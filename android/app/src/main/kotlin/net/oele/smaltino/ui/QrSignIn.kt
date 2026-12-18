@@ -61,11 +61,12 @@ import net.oele.smaltino.core.QrStep
 import net.oele.smaltino.onMain
 import net.oele.smaltino.t
 
-// Signing in with a QR code (MSC4108): a new device and one signed in already find each
-// other through the server, one showing a code and the other scanning it; two digits confirm
-// each to the other; the user approves the new device at the server's page; the device that
-// was signed in hands over its keys. A phone does either side, showing or scanning. As on the
-// web, which shows codes and does not scan.
+// Signing in with a QR code (MSC4388, or MSC4108 where the server has only that; a code
+// scanned may be either): a new device and one signed in already find each other through the
+// server, one showing a code and the other scanning it; two digits confirm each to the other;
+// the user approves the new device at the server's page; the device that was signed in hands
+// over its keys. A phone does either side, showing or scanning. As on the web, which shows
+// codes and does not scan.
 
 /** Scanning a QR code with the camera; in the tests, the code is handed in instead. */
 object QrScanning {

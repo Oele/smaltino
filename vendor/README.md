@@ -214,9 +214,18 @@ timeout (`into_future`), and `tests/sliding_sync_v4.rs` gives its lists their ra
 QR sign-in: 0.21.0 drops `with_msc4388_support()` (which Smaltino never called) and picks the
 variant of a generated code itself (#7420): MSC4388 where the homeserver offers it, MSC4108
 otherwise. It does so only with the feature `unstable-msc4388`, which neither the core nor
-vermiculatum switches on; without it, as on 0.20, a generated code is MSC4108's, and a code of
-MSC4388 is read but not taken: the core says one shown by a device signed in is no sign-in code,
-and the SDK gives up on one shown by a new device (`UnsupportedQrCodeType`).
+vermiculatum switched on at first; without it, as on 0.20, a generated code is MSC4108's, and a
+code of MSC4388 is read but not taken: the core said one shown by a device signed in is no
+sign-in code, and the SDK gives up on one shown by a new device (`UnsupportedQrCodeType`).
+
+Since then the core switches the feature on (its `Cargo.toml`; the browser's build has it too),
+and takes a code of MSC4388 shown by a device signed in (`qrlogin.rs`: the homeserver is the
+code's base URL, as the SDK's own tests have it). A code shown here is then MSC4388's where the
+server's rendezvous says it can be created (`GET .../io.element.msc4388/rendezvous`), and
+MSC4108's where the server answers that it does not know it (404, 403 or `M_UNRECOGNIZED`); where
+that question fails otherwise, the SDK falls back to MSC4108 only if `/versions` offers it.
+`crates/smaltino-core/tests/qr.rs` signs in both ways round with each: MSC4388 against the OAuth
+lab, MSC4108 through a proxy in front of it that answers MSC4388's requests as such a server.
 
 ## matrix-sdk-ui 0.21.0 + waiting for the room list page size
 

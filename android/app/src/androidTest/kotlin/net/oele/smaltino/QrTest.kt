@@ -64,6 +64,13 @@ class QrTest : AppTest() {
     private val background = CoroutineScope(Dispatchers.IO)
 
     /**
+     * Whether `code` is a sign-in code of MSC4388: the version the lab offers beside MSC4108,
+     * and which is then shown. (MSC4108's, where a server has only that, is tested in the
+     * core: tests/qr.rs.)
+     */
+    private fun isMsc4388(code: ByteArray) = code.take(18).toByteArray().contentEquals("IO_ELEMENT_MSC4388".toByteArray())
+
+    /**
      * Gives `client`'s account a recovery key, once its device vouches for itself: a device
      * lets another in only with its keys backed up, as that is what it hands over.
      */
@@ -93,6 +100,7 @@ class QrTest : AppTest() {
         val granted = background.async { ann.grantShowing(granting, steps) }
         waitUntil("the code shown by the device signed in") { steps.told.any { it is QrStep.ShowCode } }
         val code = steps.told.filterIsInstance<QrStep.ShowCode>().first().code
+        assertTrue("a code of MSC4388 to scan", isMsc4388(code))
         QrScanning.forTests = { code }
 
         app.onNodeWithTag("sign-in-qr").performClick()
@@ -131,6 +139,7 @@ class QrTest : AppTest() {
         val signedIn = background.async { signingIn.signInShowing(store, null, lab, BuildConfig.HOME, steps) }
         waitUntil("the code shown by the new device") { steps.told.any { it is QrStep.ShowCode } }
         val code = steps.told.filterIsInstance<QrStep.ShowCode>().first().code
+        assertTrue("a code of MSC4388 to scan", isMsc4388(code))
         QrScanning.forTests = { code }
         var approveAt: String? = null
         QrScanning.approveForTests = { approveAt = it }

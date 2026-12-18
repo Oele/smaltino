@@ -1,9 +1,14 @@
-//! Signing in with a QR code (MSC4108, the 2024 revision that matrix-sdk 0.19 speaks): a new
-//! device and one that is signed in already find each other through the homeserver (a
-//! rendezvous), one showing a code and the other scanning it; each confirms the other with
-//! two digits (the check code); the server's OAuth 2.0 side lets the new device in once the
-//! user approves that on the device that is signed in (the device authorization grant); and
-//! that device hands its keys and secrets over, so the new one is verified at once.
+//! Signing in with a QR code: a new device and one that is signed in already find each other
+//! through the homeserver (a rendezvous), one showing a code and the other scanning it; each
+//! confirms the other with two digits (the check code); the server's OAuth 2.0 side lets the
+//! new device in once the user approves that on the device that is signed in (the device
+//! authorization grant); and that device hands its keys and secrets over, so the new one is
+//! verified at once.
+//!
+//! Two versions of it are about: MSC4388, which newer apps show and servers offer, and
+//! MSC4108 (its 2024 revision), which came first. A code shown here is MSC4388's where the
+//! server offers that, and MSC4108's otherwise (the SDK asks the server: matrix-sdk's
+//! `unstable-msc4388`); a code scanned may be either, from this app or another.
 //!
 //! Only servers that sign in through OAuth 2.0 have it (matrix.org; asaroton with `[oauth]`).
 //!
@@ -25,7 +30,8 @@ use matrix_sdk::{
         ClientRegistrationData,
         qrcode::{
             CheckCodeSender, ContinuationMessageSender, GeneratedQrProgress, GrantLoginProgress,
-            LoginProgress, Msc4108IntentData, QrCodeData, QrCodeIntentData, QrProgress,
+            LoginProgress, Msc4108IntentData, QrCodeData, QrCodeIntent, QrCodeIntentData,
+            QrProgress,
         },
         registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType},
     },
@@ -234,13 +240,7 @@ impl QrLogin {
         on_step: Callback<QrStep>,
     ) -> Result<App> {
         let code = QrCodeData::from_bytes(code).map_err(|_| Error::NotASignInCode)?;
-        let homeserver = match code.intent_data() {
-            QrCodeIntentData::Msc4108 {
-                data: Msc4108IntentData::Reciprocate { server_name },
-                ..
-            } => server_name.clone(),
-            _ => return Err(Error::NotASignInCode),
-        };
+        let homeserver = homeserver_of(&code).ok_or(Error::NotASignInCode)?;
         let store_name = app::new_store_name(store);
         let client = app::build_client(
             &homeserver,
@@ -337,10 +337,30 @@ impl QrLogin {
     }
 }
 
+/// Where a new device that scanned `code` signs in: at the server the code names, if it is
+/// one that a device signed in shows. MSC4108's names the server; MSC4388's the base URL of
+/// the homeserver where the two meet, which is the signed-in device's own (where that device
+/// says otherwise once they have met, the SDK goes there instead).
+fn homeserver_of(code: &QrCodeData) -> Option<String> {
+    match code.intent_data() {
+        QrCodeIntentData::Msc4108 {
+            data: Msc4108IntentData::Reciprocate { server_name },
+            ..
+        } => Some(server_name.clone()),
+        QrCodeIntentData::Msc4388 { base_url, .. }
+            if code.intent() == QrCodeIntent::Reciprocate =>
+        {
+            Some(base_url.as_url().to_string())
+        }
+        _ => None,
+    }
+}
+
 /// Whether `page` is one of the server's: on the origin of its issuer or of one of its
-/// endpoints. Where the user approves a new device is said by that device (MSC4108), and the
-/// SDK takes any address; one whose code the user was talked into scanning could send them to
-/// a page of its own, dressed as their server's, that asks for their password.
+/// endpoints. Where the user approves a new device is said by that device (MSC4108 and
+/// MSC4388 alike), and the SDK takes any address; one whose code the user was talked into
+/// scanning could send them to a page of its own, dressed as their server's, that asks for
+/// their password.
 fn of_the_server(page: &Url, server: &AuthorizationServerMetadata) -> bool {
     [
         Some(&server.issuer),
@@ -488,6 +508,47 @@ mod tests {
             described["account_management_uri"] = account.into();
         }
         serde_json::from_value(described).unwrap()
+    }
+
+    /// A code of MSC4388, as any app writes it: its prefix, its version (3), who shows it
+    /// (0 a new device, 1 one signed in), a key, where the two meet, and the homeserver's
+    /// base URL.
+    fn msc4388_code(intent: u8, base_url: &str) -> Vec<u8> {
+        let rendezvous = "e8da6355-550b-4a32-a193-1619d9830668";
+        [
+            b"IO_ELEMENT_MSC4388".as_slice(),
+            &[3, intent],
+            &[7; 32],
+            &[u8::try_from(rendezvous.len()).unwrap()],
+            rendezvous.as_bytes(),
+            &[u8::try_from(base_url.len()).unwrap()],
+            base_url.as_bytes(),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn a_code_shown_by_a_device_signed_in_names_where_to_sign_in_in_either_version() {
+        let read = |bytes: &[u8]| homeserver_of(&QrCodeData::from_bytes(bytes).unwrap());
+        // MSC4388's, shown by a device signed in: at the homeserver of its base URL.
+        assert_eq!(
+            read(&msc4388_code(1, "https://matrix-client.example.org/")).as_deref(),
+            Some("https://matrix-client.example.org/")
+        );
+        // MSC4108's: at the server it names.
+        let key = matrix_sdk_crypto::vodozemac::Curve25519PublicKey::from_bytes([7; 32]);
+        let rendezvous = Url::parse(
+            "https://example.org/_matrix/client/unstable/org.matrix.msc4108/rendezvous/abc",
+        )
+        .unwrap();
+        let msc4108 = |data| QrCodeData::new_msc4108(key, rendezvous.clone(), data).to_bytes();
+        let reciprocate = Msc4108IntentData::Reciprocate {
+            server_name: "example.org".to_owned(),
+        };
+        assert_eq!(read(&msc4108(reciprocate)).as_deref(), Some("example.org"));
+        // A code that a new device shows is for a device signed in to scan, in either version.
+        assert_eq!(read(&msc4388_code(0, "https://example.org/")), None);
+        assert_eq!(read(&msc4108(Msc4108IntentData::Login)), None);
     }
 
     #[test]

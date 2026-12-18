@@ -1,8 +1,11 @@
 //! Signing in with a QR code, against the lab asaroton with its OAuth 2.0 server switched on
 //! (`scripts/lab-oauth.sh start`; its address in `SMALTINO_OAUTH_LAB_URL`, without which these are
 //! skipped). Two devices of one account, both ways round: the new one showing the code and
-//! the one signed in scanning it, and the other way. The user's approval in the browser is
-//! given over HTTP, as a browser would: the server's sign-in page, then its consent page.
+//! the one signed in scanning it, and the other way; each with MSC4388, which the lab offers
+//! and the SDK takes, and with MSC4108, where the server has only that (the lab behind a
+//! proxy that does not know MSC4388); and a code of MSC4388 that another app shows. The
+//! user's approval in the browser is given over HTTP, as a browser would: the server's
+//! sign-in page, then its consent page.
 //!
 //! And, as this is the lab where a core test can sign in at the server's page at all: what
 //! a process woken for one message does with such a session's tokens (`woken.rs`), and how
@@ -825,104 +828,343 @@ async fn a_renewal_the_woken_process_cannot_keep_signs_the_app_out_of_nothing() 
     .await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_new_device_shows_a_code_and_the_other_scans_it() {
-    at_most(Box::pin(async {
-        let Some(lab) = oauth_lab() else { return };
-        let dir = tempfile::tempdir().unwrap();
-        let store = StoreConfig {
-            base: dir.path().to_str().unwrap().to_owned(),
-            key: None,
+/// Which versions of QR sign-in the server offers. The OAuth lab offers both MSC4388 and
+/// MSC4108, and the SDK takes MSC4388 there. A server that has only MSC4108 is the lab behind
+/// a proxy that answers MSC4388's requests as a server that does not know them would (404,
+/// `M_UNRECOGNIZED`); the devices of the test then sign in through the proxy.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Offered {
+    Both,
+    OnlyMsc4108,
+}
+
+/// Where the devices of one test reach the server, as [`Offered`] says.
+struct Server {
+    url: String,
+    proxy: Option<common::Proxy>,
+    offered: Offered,
+}
+
+impl Server {
+    async fn new(lab: &str, offered: Offered) -> Self {
+        let proxy = match offered {
+            Offered::Both => None,
+            Offered::OnlyMsc4108 => {
+                let proxy = common::Proxy::start(lab);
+                proxy
+                    .add(&serde_json::json!({
+                        "action": "answer",
+                        "path": r"/io\.element\.msc4388/",
+                        "status": 404,
+                        "json": {"errcode": "M_UNRECOGNIZED", "error": "Unrecognized request"},
+                    }))
+                    .await;
+                Some(proxy)
+            }
         };
-        let name = format!("qra{}", common::run());
-        let user = register(&lab, &name, "qra-secret-1").await;
-        let old = first_device(&store, &lab, &name, "qra-secret-1").await;
+        Self {
+            url: proxy
+                .as_ref()
+                .map_or_else(|| lab.to_owned(), |p| p.url().to_owned()),
+            proxy,
+            offered,
+        }
+    }
 
-        let new_login = Arc::new(QrLogin::new());
-        let new_steps = Steps::default();
-        let signing_in = {
-            let (login, store, lab, told) = (
-                new_login.clone(),
-                store.clone(),
-                lab.clone(),
-                new_steps.callback(),
-            );
-            new_steps.run(async move {
-                login
-                    .sign_in_showing(&store, &lab, "https://smaltino.example/", true, told)
-                    .await
-            })
+    /// The code shown is of the version that is to be used: MSC4388's where the server
+    /// offers it, MSC4108's otherwise.
+    fn of_its_version(&self, code: &[u8]) {
+        let prefix: &[u8] = match self.offered {
+            Offered::Both => b"IO_ELEMENT_MSC4388",
+            Offered::OnlyMsc4108 => b"MATRIX",
         };
-        let code = new_steps
-            .wait_for("the code shown", |s| match s {
-                QrStep::ShowCode { code } => Some(code.clone()),
-                _ => None,
-            })
-            .await;
+        assert!(
+            code.starts_with(prefix),
+            "a code of {:?} expected: {}",
+            self.offered,
+            String::from_utf8_lossy(&code[..code.len().min(18)])
+        );
+    }
 
-        let old_login = Arc::new(QrLogin::new());
-        let old_steps = new_steps.beside();
-        let granting = {
-            let (login, told) = (old_login.clone(), old_steps.callback());
-            let old = Arc::new(old);
-            let granted = old.clone();
-            (
-                old_steps.run(async move { granted.grant_scanned(&login, &code, told).await }),
-                old,
-            )
-        };
-        // The scanning device shows two digits, which the user types in on the new one.
-        let digits = old_steps
-            .wait_for("the check code at the old device", |s| match s {
-                QrStep::TellCheckCode { digits } => Some(digits.clone()),
-                _ => None,
-            })
-            .await;
-        new_steps
-            .wait_for("the new device asking for it", |s| {
-                (*s == QrStep::TypeCheckCode).then_some(())
-            })
-            .await;
-        assert!(new_login.enter_check_code("1x").await.is_err());
-        new_login.enter_check_code(&digits).await.unwrap();
+    /// Where the server has only MSC4108: the devices asked for MSC4388, were told the
+    /// server does not know it, and met through MSC4108's rendezvous.
+    async fn met_by_msc4108(&self) {
+        let Some(proxy) = &self.proxy else { return };
+        let asked = async |path: &str| proxy.log(&serde_json::json!({ "path": path })).await;
+        let refused = asked(r"/io\.element\.msc4388/").await;
+        assert!(
+            !refused.is_empty() && refused.iter().all(|r| r.status == Some(404)),
+            "MSC4388 asked for and refused: {refused:#?}"
+        );
+        assert!(
+            !asked(r"/org\.matrix\.msc4108/rendezvous").await.is_empty(),
+            "a rendezvous of MSC4108"
+        );
+    }
+}
 
-        // The old device is asked to approve, in the browser.
-        let url = old_steps
-            .wait_for("the page to approve at", |s| match s {
-                QrStep::Approve { url } => Some(url.clone()),
-                _ => None,
-            })
-            .await;
-        old_login.approval_opened().await.unwrap();
-        // The new device then shows the code the server's page shows, for the user to check
-        // that it is this device the page lets in.
-        let code = new_steps
-            .wait_for("the code on the new device", |s| match s {
-                QrStep::AwaitingApproval { code } => Some(code.clone()),
-                _ => None,
-            })
-            .await;
-        let page = approve_in_browser(&url, &name, "qra-secret-1").await;
-        assert!(shows_code(&page, &code), "{code} not on the page: {page}");
+/// A new device shows a code and the device signed in scans it, on a server that offers
+/// what `offered` says. `who` names the account.
+async fn new_device_shows(offered: Offered, who: &str) {
+    let Some(lab) = oauth_lab() else { return };
+    let server = Server::new(&lab, offered).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (name, password) = (format!("{who}{}", common::run()), format!("{who}-secret-1"));
+    let user = register(&lab, &name, &password).await;
+    let old = first_device(&store, &server.url, &name, &password).await;
 
-        let new = signing_in.await.unwrap().unwrap();
-        granting.0.await.unwrap().unwrap();
-        assert_eq!(new.user_id(), user.as_str());
-        assert_ne!(new.device_id(), granting.1.device_id());
-        assert!(new.session().oauth_client.is_some());
-        new.start_sync().await;
-        verified(&new).await;
-        old_steps
-            .wait_for("done at the old device", |s| {
-                (*s == QrStep::Done).then_some(())
-            })
-            .await;
-    }))
-    .await;
+    let new_login = Arc::new(QrLogin::new());
+    let new_steps = Steps::default();
+    let signing_in = {
+        let (login, store, at, told) = (
+            new_login.clone(),
+            store.clone(),
+            server.url.clone(),
+            new_steps.callback(),
+        );
+        new_steps.run(async move {
+            login
+                .sign_in_showing(&store, &at, "https://smaltino.example/", true, told)
+                .await
+        })
+    };
+    let code = new_steps
+        .wait_for("the code shown", |s| match s {
+            QrStep::ShowCode { code } => Some(code.clone()),
+            _ => None,
+        })
+        .await;
+    server.of_its_version(&code);
+
+    let old_login = Arc::new(QrLogin::new());
+    let old_steps = new_steps.beside();
+    let granting = {
+        let (login, told) = (old_login.clone(), old_steps.callback());
+        let old = Arc::new(old);
+        let granted = old.clone();
+        (
+            old_steps.run(async move { granted.grant_scanned(&login, &code, told).await }),
+            old,
+        )
+    };
+    // The scanning device shows two digits, which the user types in on the new one.
+    let digits = old_steps
+        .wait_for("the check code at the old device", |s| match s {
+            QrStep::TellCheckCode { digits } => Some(digits.clone()),
+            _ => None,
+        })
+        .await;
+    new_steps
+        .wait_for("the new device asking for it", |s| {
+            (*s == QrStep::TypeCheckCode).then_some(())
+        })
+        .await;
+    assert!(new_login.enter_check_code("1x").await.is_err());
+    new_login.enter_check_code(&digits).await.unwrap();
+
+    // The old device is asked to approve, in the browser.
+    let url = old_steps
+        .wait_for("the page to approve at", |s| match s {
+            QrStep::Approve { url } => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    old_login.approval_opened().await.unwrap();
+    // The new device then shows the code the server's page shows, for the user to check
+    // that it is this device the page lets in.
+    let code = new_steps
+        .wait_for("the code on the new device", |s| match s {
+            QrStep::AwaitingApproval { code } => Some(code.clone()),
+            _ => None,
+        })
+        .await;
+    let page = approve_in_browser(&url, &name, &password).await;
+    assert!(shows_code(&page, &code), "{code} not on the page: {page}");
+
+    let new = signing_in.await.unwrap().unwrap();
+    granting.0.await.unwrap().unwrap();
+    assert_eq!(new.user_id(), user.as_str());
+    assert_ne!(new.device_id(), granting.1.device_id());
+    assert!(new.session().oauth_client.is_some());
+    new.start_sync().await;
+    verified(&new).await;
+    old_steps
+        .wait_for("done at the old device", |s| {
+            (*s == QrStep::Done).then_some(())
+        })
+        .await;
+    server.met_by_msc4108().await;
+}
+
+/// A device signed in shows a code and the new device scans it, on a server that offers
+/// what `offered` says; then the new device signs out again. `who` names the account.
+async fn signed_in_device_shows(offered: Offered, who: &str) {
+    let Some(lab) = oauth_lab() else { return };
+    let server = Server::new(&lab, offered).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let (name, password) = (format!("{who}{}", common::run()), format!("{who}-secret-1"));
+    let user = register(&lab, &name, &password).await;
+    let old = Arc::new(first_device(&store, &server.url, &name, &password).await);
+
+    let old_login = Arc::new(QrLogin::new());
+    let old_steps = Steps::default();
+    let granting = {
+        let (login, told, old) = (old_login.clone(), old_steps.callback(), old.clone());
+        old_steps.run(async move { old.grant_showing(&login, told).await })
+    };
+    let code = old_steps
+        .wait_for("the code shown by the old device", |s| match s {
+            QrStep::ShowCode { code } => Some(code.clone()),
+            _ => None,
+        })
+        .await;
+    server.of_its_version(&code);
+
+    let new_login = Arc::new(QrLogin::new());
+    let new_steps = old_steps.beside();
+    let signing_in = {
+        let (login, store, told) = (new_login.clone(), store.clone(), new_steps.callback());
+        new_steps.run(async move {
+            login
+                .sign_in_scanned(&store, &code, "https://smaltino.example/", false, told)
+                .await
+        })
+    };
+    // Now the new device shows the digits, and the user types them in on the old one.
+    let digits = new_steps
+        .wait_for("the check code at the new device", |s| match s {
+            QrStep::TellCheckCode { digits } => Some(digits.clone()),
+            _ => None,
+        })
+        .await;
+    old_steps
+        .wait_for("the old device asking for it", |s| {
+            (*s == QrStep::TypeCheckCode).then_some(())
+        })
+        .await;
+    old_login.enter_check_code(&digits).await.unwrap();
+    let url = old_steps
+        .wait_for("the page to approve at", |s| match s {
+            QrStep::Approve { url } => Some(url.clone()),
+            _ => None,
+        })
+        .await;
+    old_login.approval_opened().await.unwrap();
+    // The new device then shows the code the server's page shows, for the user to check
+    // that it is this device the page lets in.
+    let code = new_steps
+        .wait_for("the code on the new device", |s| match s {
+            QrStep::AwaitingApproval { code } => Some(code.clone()),
+            _ => None,
+        })
+        .await;
+    let page = approve_in_browser(&url, &name, &password).await;
+    assert!(shows_code(&page, &code), "{code} not on the page: {page}");
+
+    let new = signing_in.await.unwrap().unwrap();
+    granting.await.unwrap().unwrap();
+    assert_eq!(new.user_id(), user.as_str());
+    // At the server where the old device is, which the code named.
+    assert_eq!(
+        new.session().homeserver.trim_end_matches('/'),
+        server.url.trim_end_matches('/')
+    );
+    new.start_sync().await;
+    verified(&new).await;
+    server.met_by_msc4108().await;
+    // And signed out again, as from the account's settings: the server takes back its
+    // tokens (on this lab's plain HTTP too, where the SDK alone could not).
+    let token = new.client().session_tokens().unwrap().access_token;
+    new.logout().await.unwrap();
+    let asked = reqwest::Client::new()
+        .get(format!("{lab}/_matrix/client/v3/account/whoami"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        asked.status(),
+        401,
+        "the token still works after signing out"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_device_signed_in_shows_a_code_and_the_new_one_scans_it() {
+async fn a_new_device_shows_a_code_of_msc4388_and_the_other_scans_it() {
+    at_most(Box::pin(new_device_shows(Offered::Both, "qra"))).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_shows_a_code_of_msc4108_where_the_server_has_only_that() {
+    at_most(Box::pin(new_device_shows(Offered::OnlyMsc4108, "qrc"))).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_signed_in_shows_a_code_of_msc4388_and_the_new_one_scans_it() {
+    at_most(Box::pin(signed_in_device_shows(Offered::Both, "qrb"))).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_signed_in_shows_a_code_of_msc4108_where_the_server_has_only_that() {
+    at_most(Box::pin(signed_in_device_shows(
+        Offered::OnlyMsc4108,
+        "qrd",
+    )))
+    .await;
+}
+
+/// Another app on matrix-rust-sdk, with nothing of this core's: signed in as `name` with the
+/// password, its store at `store`, its identity made and recovery set up, as such an app has
+/// them before it lets a new device in.
+async fn another_app(
+    lab: &str,
+    store: &std::path::Path,
+    name: &str,
+    password: &str,
+) -> matrix_sdk::Client {
+    let other = matrix_sdk::Client::builder()
+        .homeserver_url(lab)
+        .sqlite_store(store, None)
+        .with_encryption_settings(matrix_sdk::encryption::EncryptionSettings {
+            auto_enable_cross_signing: true,
+            auto_enable_backups: true,
+            ..Default::default()
+        })
+        .build()
+        .await
+        .unwrap();
+    other
+        .matrix_auth()
+        .login_username(name, password)
+        .initial_device_display_name("another app")
+        .await
+        .unwrap();
+    other
+        .encryption()
+        .wait_for_e2ee_initialization_tasks()
+        .await;
+    other.encryption().recovery().enable().await.unwrap();
+    other
+}
+
+/// A code of MSC4388 that another app shows as the device signed in, as apps on
+/// matrix-rust-sdk do (Element X) where the server offers MSC4388: the new device here scans
+/// it and is let in, at the server the code names, and verified. The other app is the SDK
+/// alone, with nothing of this core's: signed in with a password, with recovery set up, it
+/// lets the new device in as such an app does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_code_of_msc4388_that_another_app_shows_is_scanned() {
+    use futures_util::StreamExt;
+    use matrix_sdk::authentication::oauth::qrcode::{GeneratedQrProgress, GrantLoginProgress};
+
     at_most(Box::pin(async {
         let Some(lab) = oauth_lab() else { return };
         let dir = tempfile::tempdir().unwrap();
@@ -930,84 +1172,83 @@ async fn a_device_signed_in_shows_a_code_and_the_new_one_scans_it() {
             base: dir.path().to_str().unwrap().to_owned(),
             key: None,
         };
-        let name = format!("qrb{}", common::run());
-        let user = register(&lab, &name, "qrb-secret-1").await;
-        let old = Arc::new(first_device(&store, &lab, &name, "qrb-secret-1").await);
+        let name = format!("qre{}", common::run());
+        let user = register(&lab, &name, "qre-secret-1").await;
 
-        let old_login = Arc::new(QrLogin::new());
-        let old_steps = Steps::default();
-        let granting = {
-            let (login, told, old) = (old_login.clone(), old_steps.callback(), old.clone());
-            old_steps.run(async move { old.grant_showing(&login, told).await })
+        let other = another_app(&lab, &dir.path().join("other-app"), &name, "qre-secret-1").await;
+
+        let grant = other.oauth().grant_login_with_qr_code().generate();
+        let mut progress = grant.subscribe_to_progress();
+        let granting = tokio::spawn(grant.into_future());
+        let mut next = async |what: &str| {
+            tokio::time::timeout(TIMEOUT, progress.next())
+                .await
+                .unwrap_or_else(|_| panic!("the other app, waiting for {what}"))
+                .expect("the other app's progress")
         };
-        let code = old_steps
-            .wait_for("the code shown by the old device", |s| match s {
-                QrStep::ShowCode { code } => Some(code.clone()),
-                _ => None,
-            })
-            .await;
+        let code = loop {
+            if let GrantLoginProgress::EstablishingSecureChannel(GeneratedQrProgress::QrReady(
+                code,
+            )) = next("its code").await
+            {
+                break code.to_bytes();
+            }
+        };
+        assert!(code.starts_with(b"IO_ELEMENT_MSC4388"), "a code of MSC4388");
 
-        let new_login = Arc::new(QrLogin::new());
-        let new_steps = old_steps.beside();
+        let login = Arc::new(QrLogin::new());
+        let steps = Steps::default();
         let signing_in = {
-            let (login, store, told) = (new_login.clone(), store.clone(), new_steps.callback());
-            new_steps.run(async move {
+            let (login, store, told) = (login.clone(), store.clone(), steps.callback());
+            steps.run(async move {
                 login
-                    .sign_in_scanned(&store, &code, "https://smaltino.example/", false, told)
+                    .sign_in_scanned(&store, &code, "https://smaltino.example/", true, told)
                     .await
             })
         };
-        // Now the new device shows the digits, and the user types them in on the old one.
-        let digits = new_steps
+        let digits = steps
             .wait_for("the check code at the new device", |s| match s {
                 QrStep::TellCheckCode { digits } => Some(digits.clone()),
                 _ => None,
             })
             .await;
-        old_steps
-            .wait_for("the old device asking for it", |s| {
-                (*s == QrStep::TypeCheckCode).then_some(())
-            })
-            .await;
-        old_login.enter_check_code(&digits).await.unwrap();
-        let url = old_steps
-            .wait_for("the page to approve at", |s| match s {
-                QrStep::Approve { url } => Some(url.clone()),
-                _ => None,
-            })
-            .await;
-        old_login.approval_opened().await.unwrap();
-        // The new device then shows the code the server's page shows, for the user to check
-        // that it is this device the page lets in.
-        let code = new_steps
+        let check = loop {
+            if let GrantLoginProgress::EstablishingSecureChannel(GeneratedQrProgress::QrScanned(
+                check,
+            )) = next("the code scanned").await
+            {
+                break check;
+            }
+        };
+        check.send(digits.parse().unwrap()).await.unwrap();
+        let (url, approval) = loop {
+            if let GrantLoginProgress::WaitingForAuth {
+                verification_uri,
+                continuation_sender,
+            } = next("the page to approve at").await
+            {
+                break (verification_uri, continuation_sender);
+            }
+        };
+        approval.confirm().await.unwrap();
+        let shown = steps
             .wait_for("the code on the new device", |s| match s {
                 QrStep::AwaitingApproval { code } => Some(code.clone()),
                 _ => None,
             })
             .await;
-        let page = approve_in_browser(&url, &name, "qrb-secret-1").await;
-        assert!(shows_code(&page, &code), "{code} not on the page: {page}");
+        let page = approve_in_browser(url.as_str(), &name, "qre-secret-1").await;
+        assert!(shows_code(&page, &shown), "{shown} not on the page: {page}");
 
         let new = signing_in.await.unwrap().unwrap();
         granting.await.unwrap().unwrap();
         assert_eq!(new.user_id(), user.as_str());
+        assert_eq!(
+            new.session().homeserver.trim_end_matches('/'),
+            lab.trim_end_matches('/')
+        );
         new.start_sync().await;
         verified(&new).await;
-        // And signed out again, as from the account's settings: the server takes back its
-        // tokens (on this lab's plain HTTP too, where the SDK alone could not).
-        let token = new.client().session_tokens().unwrap().access_token;
-        new.logout().await.unwrap();
-        let asked = reqwest::Client::new()
-            .get(format!("{lab}/_matrix/client/v3/account/whoami"))
-            .bearer_auth(token)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(
-            asked.status(),
-            401,
-            "the token still works after signing out"
-        );
     }))
     .await;
 }
@@ -1024,6 +1265,29 @@ async fn what_is_no_sign_in_code_is_refused() {
         .sign_in_scanned(
             &store,
             b"https://example.org",
+            "https://smaltino.example/",
+            true,
+            Box::new(|_| {}),
+        )
+        .await;
+    assert!(matches!(refused, Err(smaltino_core::Error::NotASignInCode)));
+    // Nor is a code of MSC4388 that a new device shows: it is for a device signed in to scan.
+    let rendezvous = "e8da6355-550b-4a32-a193-1619d9830668";
+    let base_url = "https://example.org/";
+    let shown_by_a_new_device = [
+        b"IO_ELEMENT_MSC4388".as_slice(),
+        &[3, 0],
+        &[7; 32],
+        &[u8::try_from(rendezvous.len()).unwrap()],
+        rendezvous.as_bytes(),
+        &[u8::try_from(base_url.len()).unwrap()],
+        base_url.as_bytes(),
+    ]
+    .concat();
+    let refused = login
+        .sign_in_scanned(
+            &store,
+            &shown_by_a_new_device,
             "https://smaltino.example/",
             true,
             Box::new(|_| {}),

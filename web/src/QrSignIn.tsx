@@ -9,12 +9,12 @@ import { LoadingView } from "./Loading";
 import { TextInput } from "./TextInput";
 import { webAddress } from "./webAddress";
 
-// Signing in with a QR code (MSC4108): a new device and one signed in already find each
-// other through the server, one showing a code and the other scanning it; two digits confirm
-// each to the other; the user approves the new device at the server's page; the device that
-// was signed in hands over its keys. Here a browser shows the code: as a new device, for a
-// phone signed in to scan; or as the device signed in, for a new phone to scan. (A browser
-// does not scan.) As on Android.
+// Signing in with a QR code (MSC4388, or MSC4108 where the server has only that): a new
+// device and one signed in already find each other through the server, one showing a code
+// and the other scanning it; two digits confirm each to the other; the user approves the new
+// device at the server's page; the device that was signed in hands over its keys. Here a
+// browser shows the code: as a new device, for a phone signed in to scan; or as the device
+// signed in, for a new phone to scan. (A browser does not scan.) As on Android.
 
 /** How far a QR sign-in has come, of `STAGES`: the code, the check, the approval, the keys. */
 function stageOf(step: QrStep | undefined): number {

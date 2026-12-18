@@ -7,7 +7,9 @@ import XCTest
 /// (scripts/lab-oauth.sh start; its address in SMALTINO_OAUTH_LAB, else where that script
 /// puts it; skipped where it does not answer). This device all four ways: as a new device
 /// that scans the code a device signed in shows, and that shows a code for one to scan; and
-/// as the device signed in, showing and scanning. The other device is the core itself.
+/// as the device signed in, showing and scanning. The other device is the core itself. The
+/// lab offers MSC4388 beside MSC4108, so every code is MSC4388's (MSC4108's, where a server
+/// has only that, is tested in the core: `tests/qr.rs`).
 ///
 /// The camera is stood in for (the simulator has none): where the app scans, it is handed
 /// a picture of the code, which it reads as it reads what the camera sees from there on
@@ -112,8 +114,14 @@ final class QrTests: AppTest {
         let count = take(wide ? 4 : 2)
         let bytes = Data((0..<count).map { _ in UInt8(take(2)) })
         XCTAssertEqual(take(1), 0, "and ends after them: one piece")
-        XCTAssertTrue(bytes.starts(with: Array("MATRIX".utf8)), "a sign-in code")
+        XCTAssertTrue(isMsc4388(bytes), "a sign-in code, of MSC4388")
         return bytes
+    }
+
+    /// Whether `code` is a sign-in code of MSC4388: the version the lab offers beside MSC4108,
+    /// and which is then shown.
+    private func isMsc4388(_ code: Data) -> Bool {
+        code.starts(with: Array("IO_ELEMENT_MSC4388".utf8))
     }
 
     /// The app, started without an account, with the lab's address on its form and the ways
@@ -149,6 +157,7 @@ final class QrTests: AppTest {
             do { try await ann.client.grantShowing(login: granting, listener: side) } catch { side.failed(error) }
         }
         let code = try await step(side, "the code shown by the device signed in") { if case let .showCode(code) = $0 { code } else { nil } }
+        XCTAssertTrue(isMsc4388(code), "a code of MSC4388 to scan")
         try handIn(code)
 
         app.launch()
@@ -269,6 +278,7 @@ final class QrTests: AppTest {
             try await login.signInShowing(storeDir: store, storeKey: nil, homeserver: lab.url, home: "https://smaltino.example/", listener: side)
         } check: { side in
             let code = try await self.step(side, "the code shown by the new device") { if case let .showCode(code) = $0 { code } else { nil } }
+            XCTAssertTrue(self.isMsc4388(code), "a code of MSC4388 to scan")
             try self.handIn(code)
             self.app.buttons["link-scan"].tap()
             // This device shows two digits, typed in on the new one.

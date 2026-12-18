@@ -5,11 +5,12 @@ import CoreImage.CIFilterBuiltins
 import Observation
 import SwiftUI
 
-// Signing in with a QR code (MSC4108): a new device and one signed in already find each
-// other through the server, one showing a code and the other scanning it; two digits confirm
-// each to the other; the user approves the new device at the server's page; the device that
-// was signed in hands over its keys. This device does either side, showing or scanning. As
-// on Android (ui/QrSignIn.kt), with its words and its steps.
+// Signing in with a QR code (MSC4388, or MSC4108 where the server has only that; a code
+// scanned may be either): a new device and one signed in already find each other through the
+// server, one showing a code and the other scanning it; two digits confirm each to the other;
+// the user approves the new device at the server's page; the device that was signed in hands
+// over its keys. This device does either side, showing or scanning. As on Android
+// (ui/QrSignIn.kt), with its words and its steps.
 
 // MARK: - The code itself
 
@@ -129,6 +130,11 @@ func qrPayload(_ bytes: Data) -> (payload: Data, version: Int)? {
         return (payload, version)
     }
     return nil
+}
+
+/// Whether the bytes of a QR code begin as a sign-in code's: MSC4388's, or MSC4108's.
+func isSignInCode(_ bytes: Data) -> Bool {
+    ["IO_ELEMENT_MSC4388", "MATRIX"].contains { bytes.starts(with: Array($0.utf8)) }
 }
 
 /// The bytes of the QR code in a picture, if there is one in it: for a picture handed in
@@ -255,7 +261,7 @@ private final class QrCamera: NSObject, AVCaptureMetadataOutputObjectsDelegate, 
             guard let descriptor = code.descriptor as? CIQRCodeDescriptor,
                   let bytes = qrBytes(descriptor.errorCorrectedPayload, version: descriptor.symbolVersion),
                   // (Some other code that is in sight is not what is looked for.)
-                  bytes.starts(with: Array("MATRIX".utf8)) else { continue }
+                  isSignInCode(bytes) else { continue }
             MainActor.assumeIsolated {
                 found?(bytes)
                 found = nil

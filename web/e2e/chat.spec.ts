@@ -7694,6 +7694,9 @@ test("a new browser signs in by a QR code that a signed-in one scans", async ({ 
   const shown = fresh.getByRole("img", { name: "QR code to sign in with" });
   await expect(shown).toBeVisible();
   const code = (await shown.getAttribute("data-code"))!;
+  // Of MSC4388, which the lab offers beside MSC4108 (MSC4108's, where a server has only
+  // that, is tested in the core: tests/qr.rs).
+  expect(String.fromCharCode(...code.split(",").slice(0, 18).map(Number))).toBe("IO_ELEMENT_MSC4388");
 
   await signedIn.getByTitle("Account", { exact: true }).click();
   await signedIn.getByRole("tab", { name: "Devices" }).click();
