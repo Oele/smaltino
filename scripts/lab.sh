@@ -161,6 +161,14 @@ asaroton_restart_server() {
 
 asaroton_start() {
     if p=$(asaroton_pid); then echo "already running (pid $p) on $URL"; return; fi
+    # A server that another checkout started answers on the port, though this checkout keeps
+    # no pid for it (LAB_ASAROTON_DIR unset in a worktree): a second one on the same database
+    # would only stop on its address in use, after writing its config and log here, and the
+    # tests would read mail from the wrong place. (Helpers did that three times on 2026-12-18.)
+    if curl -fsS --max-time 3 "$URL/_matrix/client/versions" > /dev/null 2>&1; then
+        echo "a lab server started from another checkout already answers on $URL: set LAB_ASAROTON_DIR to its fixture directory (the checkout's .lab it was started from)" >&2
+        exit 1
+    fi
     mkdir -p "$DATA" "$MAIL"
     # (Mail of earlier days is of no more use to a test.)
     find "$MAIL" -name '*.eml' -mtime +1 -delete
