@@ -5222,7 +5222,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "vermiculatum"
 version = "0.1.0"
-source = "git+https://github.com/Oele/vermiculatum.git?rev=218b987f25e27f72bd9e68d67cd7fe688be76210#218b987f25e27f72bd9e68d67cd7fe688be76210"
+source = "git+https://github.com/Oele/vermiculatum.git?rev=f68ceccd3188c906cb5ed41b56b82f1c7e3e1b6f#f68ceccd3188c906cb5ed41b56b82f1c7e3e1b6f"
 dependencies = [
  "base64 0.22.1",
  "futures-channel",
@@ -5238,7 +5238,7 @@ dependencies = [
 [[package]]
 name = "vermiculatum-matrix-sdk"
 version = "0.1.0"
-source = "git+https://github.com/Oele/vermiculatum.git?rev=218b987f25e27f72bd9e68d67cd7fe688be76210#218b987f25e27f72bd9e68d67cd7fe688be76210"
+source = "git+https://github.com/Oele/vermiculatum.git?rev=f68ceccd3188c906cb5ed41b56b82f1c7e3e1b6f#f68ceccd3188c906cb5ed41b56b82f1c7e3e1b6f"
 dependencies = [
  "futures-util",
  "matrix-sdk",

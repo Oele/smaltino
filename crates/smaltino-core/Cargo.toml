@@ -40,8 +40,8 @@ unicode-normalization = "0.1"
 emojis = "0.9"
 url = "2"
 # MatrixRTC signalling and its Matrix SDK adapter must use the same revision.
-vermiculatum = { git = "https://github.com/Oele/vermiculatum.git", rev = "218b987f25e27f72bd9e68d67cd7fe688be76210" }
-vermiculatum-matrix-sdk = { git = "https://github.com/Oele/vermiculatum.git", rev = "218b987f25e27f72bd9e68d67cd7fe688be76210" }
+vermiculatum = { git = "https://github.com/Oele/vermiculatum.git", rev = "f68ceccd3188c906cb5ed41b56b82f1c7e3e1b6f" }
+vermiculatum-matrix-sdk = { git = "https://github.com/Oele/vermiculatum.git", rev = "f68ceccd3188c906cb5ed41b56b82f1c7e3e1b6f" }
 ts-rs = { version = "12", optional = true }
 uniffi = { version = "0.32", optional = true }
 
@@ -58,7 +58,7 @@ matrix-sdk = { workspace = true, features = ["indexeddb", "js"] }
 # Two of a device's stores opened on their own, for the same.
 matrix-sdk-indexeddb = { version = "0.21.0", default-features = false, features = ["e2e-encryption", "state-store"] }
 matrix-sdk-ui = { workspace = true, features = ["js"] }
-vermiculatum-matrix-sdk = { git = "https://github.com/Oele/vermiculatum.git", rev = "218b987f25e27f72bd9e68d67cd7fe688be76210", features = ["js"] }
+vermiculatum-matrix-sdk = { git = "https://github.com/Oele/vermiculatum.git", rev = "f68ceccd3188c906cb5ed41b56b82f1c7e3e1b6f", features = ["js"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 
