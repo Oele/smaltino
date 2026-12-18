@@ -161,14 +161,14 @@ pub(crate) fn in_two(room: &Room) -> bool {
     room.active_members_count() <= 2
 }
 
-/// Whether the homeserver keeps sticky events (MSC4354), by what it said it offers
-/// (`call_answer::has_sticky_events`); where that cannot be told, it is taken to, as
-/// `call_items.rs` takes it.
+/// Whether the homeserver keeps sticky events (MSC4354), by what it said in `/versions`, as
+/// Vermiculatum decides it (`call_answer::has_sticky_events`); where that cannot be told, it
+/// is taken to, as `call_items.rs` takes it.
 pub(crate) async fn sticky_events_kept(client: &Client) -> bool {
-    crate::call_answer::unstable_features(client)
+    crate::call_answer::server_versions(client)
         .await
-        .map_or(true, |features| {
-            crate::call_answer::has_sticky_events(&features)
+        .map_or(true, |versions| {
+            crate::call_answer::has_sticky_events(&versions)
         })
 }
 

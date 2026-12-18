@@ -306,9 +306,10 @@ impl App {
         );
         // With no transports in it, `join` asks the homeserver for its SFU (MSC4143): at
         // `/_matrix/client/v1/rtc/transports` as Matrix 1.20 has it, else at the proposal's
-        // unstable route, else in the well-known (`org.matrix.msc4143.rtc_foci`). Not through
-        // the SDK's `Client::discover_rtc_transports`. (`a_call_finds_its_sfu_*` in
-        // tests/faults.rs, web/e2e/chat.spec.ts.)
+        // unstable route, else in the well-known (`org.matrix.msc4143.rtc_foci`); a route that
+        // answers 404, with `M_UNRECOGNIZED` or `M_NOT_FOUND`, is one the homeserver does not
+        // have. Not through the SDK's `Client::discover_rtc_transports`.
+        // (`a_call_finds_its_sfu_*` in tests/faults.rs, web/e2e/chat.spec.ts.)
         let mut config = vermiculatum_matrix_sdk::default_config(&room)
             .await
             .map_err(|e| Error::Call(e.to_string()))?;

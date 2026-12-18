@@ -308,10 +308,10 @@ async fn look(room: &Room) -> Option<(Standings, Option<u64>)> {
     let on_now = !in_call_as_read(room).await?.is_empty();
     // (The SDK keeps what the server said it offers. Where that cannot be told, sticky events
     // are taken to be kept, as they were before this was asked.)
-    let sticky_events = crate::call_answer::unstable_features(&room.client())
+    let sticky_events = crate::call_answer::server_versions(&room.client())
         .await
-        .map_or(true, |features| {
-            crate::call_answer::has_sticky_events(&features)
+        .map_or(true, |versions| {
+            crate::call_answer::has_sticky_events(&versions)
         });
     let mut read = Read {
         sticky_events_kept: sticky_events,
