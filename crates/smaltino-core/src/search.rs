@@ -47,7 +47,9 @@ use matrix_sdk::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{App, Error, Person, Result, previews::first_link, timeline::describe_msgtype};
+use crate::{
+    App, Error, Person, Result, previews::first_link, renewals, timeline::describe_msgtype,
+};
 
 /// How many messages a search on this device returns at most, the latest ones.
 const LOCAL_HITS: usize = 200;
@@ -901,7 +903,8 @@ impl App {
 
     /// `/search` with the extension's fields in its filter, which Ruma's request has no
     /// room for: the same request as JSON, with them added. Sent with the session's access
-    /// token, and once more after a refresh if the server says it has expired.
+    /// token, and once more if the server refuses it: after a renewal, or with the tokens a
+    /// renewal gave while it was on its way (`renewals::renewed_since`).
     async fn search_with_extension(
         &self,
         criteria: Criteria,
@@ -958,7 +961,7 @@ impl App {
                 .http_client()
                 .raw()
                 .post(url.clone())
-                .bearer_auth(token)
+                .bearer_auth(&token)
                 .header("content-type", "application/json")
                 .body(body.to_string())
                 .send()
@@ -977,7 +980,7 @@ impl App {
             }
             if status.as_u16() == 401 && !refreshed {
                 refreshed = true;
-                if self.client.refresh_access_token().await.is_ok() {
+                if renewals::renewed_since(&self.client, &token).await {
                     continue;
                 }
             }

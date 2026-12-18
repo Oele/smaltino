@@ -1,8 +1,13 @@
 //! Signing in at a server that leaves sign-ins to an authentication service (OAuth 2.0),
 //! against the lab server of scripts/lab-mas.sh, whose address is in `SMALTINO_MAS_URL`.
 //! Without it the tests pass without doing anything. What a browser does in between (the
-//! server's own page) is the browser tests' part: web/e2e.
+//! server's own page) is the browser tests' part (web/e2e), except where a test here signs
+//! in to see what comes after: then it posts the page's forms itself, as `qr.rs` does.
 
+mod common;
+mod renewing;
+
+use renewing::Renewing;
 use smaltino_core::{App, SignInWays, StoreConfig, sign_in_ways};
 
 fn mas_url() -> Option<String> {
@@ -139,4 +144,36 @@ async fn a_single_sign_on_answer_carries_the_word_its_sign_in_gave() {
         "{:?}",
         refused.err()
     );
+}
+
+/// Signed in at MAS's page, through a proxy in front of the lab Synapse: a request that set
+/// out with the token before a renewal and is refused after it goes again with the new
+/// token, with no second renewal; requests refused at the same moment make one renewal
+/// between them; and the app is never signed out (`tests/renewing`). Only requests through
+/// the SDK: Synapse has no search with the extension's filters, which the core sends past it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_refused_around_a_renewal_goes_again_and_renews_once() {
+    let Some(mas) = mas_url() else { return };
+    common::init_logging();
+    let name = format!("renewm{}", common::run());
+    let made = std::process::Command::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/lab-mas.sh"
+    ))
+    .args(["user", &name, "renew-secret-1"])
+    .output()
+    .expect("scripts/lab-mas.sh to run");
+    assert!(
+        made.status.success(),
+        "making the account: {}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let proxy = common::Proxy::start(&mas);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let app = renewing::signed_in_at_the_page(&store, proxy.url(), &name, "renew-secret-1").await;
+    Renewing::new(&app, &proxy).await.all_of_it(false).await;
 }

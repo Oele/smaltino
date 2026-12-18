@@ -1033,3 +1033,98 @@ impl Drop for Proxy {
         let _ = self.process.wait();
     }
 }
+
+/// The first form on `page` (or the one that sends `want`, as a named button or a hidden
+/// field): where it goes, and the fields it sends of itself. Fails the test where there is
+/// no such form.
+pub fn form(
+    page: &str,
+    base: &reqwest::Url,
+    want: Option<(&str, &str)>,
+) -> (reqwest::Url, Vec<(String, String)>) {
+    find_form(page, base, want).unwrap_or_else(|| panic!("no such form on the page: {page}"))
+}
+
+/// [`form`], or none where the page has no such form.
+pub fn find_form(
+    page: &str,
+    base: &reqwest::Url,
+    want: Option<(&str, &str)>,
+) -> Option<(reqwest::Url, Vec<(String, String)>)> {
+    let attribute = |tag: &str, name: &str| -> Option<String> {
+        let start = tag.find(&format!("{name}=\""))? + name.len() + 2;
+        let end = tag[start..].find('"')? + start;
+        Some(tag[start..end].replace("&amp;", "&"))
+    };
+    for form in page.split("<form").skip(1) {
+        let form = &form[..form.find("</form>").unwrap_or(form.len())];
+        let head = &form[..form.find('>').unwrap_or(0)];
+        let mut fields = Vec::new();
+        let mut has_want = want.is_none();
+        for tag in form
+            .split('<')
+            .filter(|t| t.starts_with("input") || t.starts_with("button"))
+        {
+            let (Some(name), value) = (
+                attribute(tag, "name"),
+                attribute(tag, "value").unwrap_or_default(),
+            ) else {
+                continue;
+            };
+            // The choice is a named button, or a hidden field beside a plain one.
+            let wanted = want == Some((name.as_str(), value.as_str()));
+            has_want |= wanted;
+            if wanted || tag.contains("type=\"hidden\"") {
+                fields.push((name, value));
+            }
+        }
+        if has_want {
+            let action = attribute(head, "action").unwrap_or_default();
+            return Some((base.join(&action).unwrap(), fields));
+        }
+    }
+    None
+}
+
+/// The user signs in at the server's page at `url` and allows the app there, as a browser
+/// would; returns the address the browser is then sent back to, which is the app's own
+/// (`smaltino.example` here) and not gone to. The OAuth lab's page allows with a button
+/// named `action`; MAS's with the first form of its page, the one that is not for signing
+/// out.
+pub async fn sign_in_at_the_page(url: &str, name: &str, password: &str) -> String {
+    let back_at_the_app = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.url().host_str() == Some("smaltino.example") {
+            attempt.stop()
+        } else {
+            attempt.follow()
+        }
+    });
+    let browser = reqwest::Client::builder()
+        .cookie_store(true)
+        .redirect(back_at_the_app)
+        .build()
+        .unwrap();
+    let mut answer = browser.get(url).send().await.unwrap();
+    // The page to sign in at, the page to allow at, and back.
+    for _ in 0..3 {
+        if answer.status().is_redirection() {
+            return answer.headers()["location"].to_str().unwrap().to_owned();
+        }
+        let at = answer.url().clone();
+        let page = answer.text().await.unwrap();
+        let (action, fields) = if page.contains("name=\"password\"") {
+            let (action, mut fields) = form(&page, &at, None);
+            fields.push(("username".to_owned(), name.to_owned()));
+            fields.push(("password".to_owned(), password.to_owned()));
+            (action, fields)
+        } else {
+            find_form(&page, &at, Some(("action", "allow")))
+                .unwrap_or_else(|| form(&page, &at, None))
+        };
+        answer = browser.post(action).form(&fields).send().await.unwrap();
+    }
+    panic!(
+        "the server's page did not send the browser back: {}",
+        answer.status()
+    );
+}

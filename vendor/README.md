@@ -227,6 +227,14 @@ that question fails otherwise, the SDK falls back to MSC4108 only if `/versions`
 `crates/smaltino-core/tests/qr.rs` signs in both ways round with each: MSC4388 against the OAuth
 lab, MSC4108 through a proxy in front of it that answers MSC4388's requests as such a server.
 
+Renewals: a request refused with an access token the client no longer holds (a renewal came
+between the request and its answer) goes again with the current one, where 0.20 renewed once
+more for it (#7576, `handle_unknown_token_error` in `src/client/futures.rs`). The core's own
+requests past the SDK do the same (`renewals::renewed_since` in smaltino-core), and
+`crates/smaltino-core/tests/renewing` holds both to it, against the OAuth lab and MAS: such a
+late refusal costs no second renewal, and requests refused at the same moment make one. A
+later SDK that changes this fails those tests.
+
 ## matrix-sdk-ui 0.21.0 + waiting for the room list page size
 
 The dynamic room list polls its page limit on every list update. In 0.20.0 an unchanged

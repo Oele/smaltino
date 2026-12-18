@@ -11,7 +11,9 @@
 //! a process woken for one message does with such a session's tokens (`woken.rs`), and how
 //! it and the app share their renewals (`renewals.rs`). A token that "ran out" is one the
 //! server does not take, which it answers as it answers one that ran out; this lab's tokens
-//! last an hour.
+//! last an hour. And what a renewal does with answers that come late around it, for a device
+//! signed in at the page and one signed in by QR code (`tests/renewing`, which `mas.rs`
+//! runs against MAS too).
 // The SDK's timeline futures nest deeply.
 #![recursion_limit = "256"]
 
@@ -31,7 +33,9 @@ use smaltino_core::{
 use tokio::sync::watch;
 
 mod common;
-use common::{TIMEOUT, register, security, syncing, wait_for};
+mod renewing;
+use common::{TIMEOUT, form, register, security, sign_in_at_the_page, syncing, wait_for};
+use renewing::Renewing;
 
 fn oauth_lab() -> Option<String> {
     common::init_logging();
@@ -139,48 +143,6 @@ fn shows_code(page: &str, code: &str) -> bool {
     !code.is_empty() && letters.contains(&code.replace(['-', ' '], ""))
 }
 
-/// The first form on `page` (or the one that sends `want`, as a named button or a hidden
-/// field): where it goes, and the fields it sends of itself.
-fn form(
-    page: &str,
-    base: &reqwest::Url,
-    want: Option<(&str, &str)>,
-) -> (reqwest::Url, Vec<(String, String)>) {
-    let attribute = |tag: &str, name: &str| -> Option<String> {
-        let start = tag.find(&format!("{name}=\""))? + name.len() + 2;
-        let end = tag[start..].find('"')? + start;
-        Some(tag[start..end].replace("&amp;", "&"))
-    };
-    for form in page.split("<form").skip(1) {
-        let form = &form[..form.find("</form>").unwrap_or(form.len())];
-        let head = &form[..form.find('>').unwrap_or(0)];
-        let mut fields = Vec::new();
-        let mut has_want = want.is_none();
-        for tag in form
-            .split('<')
-            .filter(|t| t.starts_with("input") || t.starts_with("button"))
-        {
-            let (Some(name), value) = (
-                attribute(tag, "name"),
-                attribute(tag, "value").unwrap_or_default(),
-            ) else {
-                continue;
-            };
-            // The choice is a named button, or a hidden field beside a plain one.
-            let wanted = want == Some((name.as_str(), value.as_str()));
-            has_want |= wanted;
-            if wanted || tag.contains("type=\"hidden\"") {
-                fields.push((name, value));
-            }
-        }
-        if has_want {
-            let action = attribute(head, "action").unwrap_or_default();
-            return (base.join(&action).unwrap(), fields);
-        }
-    }
-    panic!("no such form on the page: {page}");
-}
-
 /// A device of `name`, signed in with the password, with its keys backed up behind a
 /// recovery key: one that can let another in.
 async fn first_device(store: &StoreConfig, lab: &str, name: &str, password: &str) -> App {
@@ -206,46 +168,6 @@ async fn verified(app: &App) {
         s.filter(|s| s.device == DeviceTrust::Verified).map(|_| ())
     })
     .await;
-}
-
-/// The user signs in at the server's page at `url` and allows the app there, as
-/// [`approve_in_browser`] does; returns the address the browser is then sent back to,
-/// which is the app's own (`smaltino.example` here) and not gone to.
-async fn sign_in_at_the_page(url: &str, name: &str, password: &str) -> String {
-    let back_at_the_app = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.url().host_str() == Some("smaltino.example") {
-            attempt.stop()
-        } else {
-            attempt.follow()
-        }
-    });
-    let browser = reqwest::Client::builder()
-        .cookie_store(true)
-        .redirect(back_at_the_app)
-        .build()
-        .unwrap();
-    let mut answer = browser.get(url).send().await.unwrap();
-    // The page to sign in at, the page to allow at, and back.
-    for _ in 0..3 {
-        if answer.status().is_redirection() {
-            return answer.headers()["location"].to_str().unwrap().to_owned();
-        }
-        let at = answer.url().clone();
-        let page = answer.text().await.unwrap();
-        let (action, fields) = if page.contains("name=\"password\"") {
-            let (action, mut fields) = form(&page, &at, None);
-            fields.push(("username".to_owned(), name.to_owned()));
-            fields.push(("password".to_owned(), password.to_owned()));
-            (action, fields)
-        } else {
-            form(&page, &at, Some(("action", "allow")))
-        };
-        answer = browser.post(action).form(&fields).send().await.unwrap();
-    }
-    panic!(
-        "the server's page did not send the browser back: {}",
-        answer.status()
-    );
 }
 
 /// The keychain that iOS's app shares with its extension for notifications, as the core
@@ -616,10 +538,11 @@ async fn a_woken_process_renews_a_token_that_ran_out_and_the_app_goes_on_with_it
         two.one_session("after the app renewed").await;
 
         // Paused, as iOS puts the app away; a woken process renews meanwhile. Resumed, the
-        // app takes up what it kept by itself, with no request of the test's. (And may renew
-        // once more right after: a request that set out with the tokens from before is
-        // refused, and the SDK renews for it, with what was taken up. So it is what is kept,
-        // and not necessarily the woken process's renewal, that the app comes to hold.)
+        // app takes up what it kept by itself, with no request of the test's. (A request
+        // that set out with the tokens from before and is refused goes again with what was
+        // taken up, and the SDK renews nothing for it since 0.21.0, `tests/renewing`. Before,
+        // it renewed once more, so it is what is kept, and not necessarily the woken
+        // process's renewal, that the app is waited for to hold.)
         two.reader.pause().await.unwrap();
         let event_id = two.send("the shed is locked after six").await;
         two.woken_announces(
@@ -871,6 +794,17 @@ impl Server {
         }
     }
 
+    /// The lab, offering both, with a proxy in front of it that changes nothing until a
+    /// test has it do so.
+    fn through_a_proxy(lab: &str) -> Self {
+        let proxy = common::Proxy::start(lab);
+        Self {
+            url: proxy.url().to_owned(),
+            proxy: Some(proxy),
+            offered: Offered::Both,
+        }
+    }
+
     /// The code shown is of the version that is to be used: MSC4388's where the server
     /// offers it, MSC4108's otherwise.
     fn of_its_version(&self, code: &[u8]) {
@@ -889,7 +823,9 @@ impl Server {
     /// Where the server has only MSC4108: the devices asked for MSC4388, were told the
     /// server does not know it, and met through MSC4108's rendezvous.
     async fn met_by_msc4108(&self) {
-        let Some(proxy) = &self.proxy else { return };
+        let (Offered::OnlyMsc4108, Some(proxy)) = (self.offered, &self.proxy) else {
+            return;
+        };
         let asked = async |path: &str| proxy.log(&serde_json::json!({ "path": path })).await;
         let refused = asked(r"/io\.element\.msc4388/").await;
         assert!(
@@ -913,11 +849,29 @@ async fn new_device_shows(offered: Offered, who: &str) {
         base: dir.path().to_str().unwrap().to_owned(),
         key: None,
     };
+    Box::pin(new_device_signed_in(&lab, &server, &store, who, None)).await;
+    server.met_by_msc4108().await;
+}
+
+/// A new device signs in by showing a code, which the device signed in scans, at `server`
+/// (the OAuth lab at `lab`, or a proxy in front of it); `who` names the account. Returns the
+/// new device, syncing and verified, and the other one. With `keeper`, the new device's
+/// renewals are shared, as iOS's app has them.
+async fn new_device_signed_in(
+    lab: &str,
+    server: &Server,
+    store: &StoreConfig,
+    who: &str,
+    keeper: Option<Arc<dyn SessionKeeper>>,
+) -> (App, Arc<App>) {
     let (name, password) = (format!("{who}{}", common::run()), format!("{who}-secret-1"));
-    let user = register(&lab, &name, &password).await;
-    let old = first_device(&store, &server.url, &name, &password).await;
+    let user = register(lab, &name, &password).await;
+    let old = first_device(store, &server.url, &name, &password).await;
 
     let new_login = Arc::new(QrLogin::new());
+    if let Some(keeper) = keeper {
+        new_login.share_renewals(keeper);
+    }
     let new_steps = Steps::default();
     let signing_in = {
         let (login, store, at, told) = (
@@ -997,7 +951,7 @@ async fn new_device_shows(offered: Offered, who: &str) {
             (*s == QrStep::Done).then_some(())
         })
         .await;
-    server.met_by_msc4108().await;
+    (new, granting.1)
 }
 
 /// A device signed in shows a code and the new device scans it, on a server that offers
@@ -1118,6 +1072,71 @@ async fn a_device_signed_in_shows_a_code_of_msc4108_where_the_server_has_only_th
         Offered::OnlyMsc4108,
         "qrd",
     )))
+    .await;
+}
+
+/// Signed in at the OAuth lab's page, through a proxy: a request that set out with the token
+/// before a renewal and is refused after it goes again with the new token, through the SDK
+/// and past it, with no second renewal; requests refused at the same moment make one
+/// renewal between them; and the app is never signed out (`tests/renewing`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_refused_around_a_renewal_goes_again_and_renews_once() {
+    at_most(Box::pin(async {
+        let Some(lab) = oauth_lab() else { return };
+        let proxy = common::Proxy::start(&lab);
+        let dir = tempfile::tempdir().unwrap();
+        let store = StoreConfig {
+            base: dir.path().to_str().unwrap().to_owned(),
+            key: None,
+        };
+        let name = format!("renewp{}", common::run());
+        register(&lab, &name, "renew-secret-1").await;
+        let app =
+            renewing::signed_in_at_the_page(&store, proxy.url(), &name, "renew-secret-1").await;
+        let past_the_sdk = common::advertises(&lab, "net.oele.search_filters").await;
+        assert!(
+            past_the_sdk,
+            "the OAuth lab searches with the extension's filters"
+        );
+        Renewing::new(&app, &proxy)
+            .await
+            .all_of_it(past_the_sdk)
+            .await;
+    }))
+    .await;
+}
+
+/// The same for a device signed in by QR code, with its renewals shared as iOS's app has
+/// them: every renewal kept, and what is kept is what the app holds at the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_signed_in_by_qr_code_renews_once_around_a_late_refusal() {
+    at_most(Box::pin(async {
+        let Some(lab) = oauth_lab() else { return };
+        let server = Server::through_a_proxy(&lab);
+        let dir = tempfile::tempdir().unwrap();
+        let store = StoreConfig {
+            base: dir.path().to_str().unwrap().to_owned(),
+            key: None,
+        };
+        let keychain = Arc::new(Keychain::default());
+        let keeper: Arc<dyn SessionKeeper> = keychain.clone();
+        let (new, _old) = Box::pin(new_device_signed_in(
+            &lab,
+            &server,
+            &store,
+            "renewq",
+            Some(keeper),
+        ))
+        .await;
+        assert!(new.session().matrix.tokens.refresh_token.is_some());
+        keychain.signed_in(new.session());
+        let proxy = server.proxy.as_ref().expect("a proxy");
+        Renewing::new(&new, proxy).await.all_of_it(true).await;
+        assert!(
+            keychain.session(new.user_id()).matrix.tokens == new.client().session_tokens().unwrap(),
+            "what is kept is what the app holds"
+        );
+    }))
     .await;
 }
 

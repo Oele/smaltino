@@ -859,8 +859,9 @@ async fn send_as_named(
             &sticky.as_millis().to_string(),
         );
     }
-    // An access token that ran out is renewed once, as the SDK does for what it sends itself;
-    // the same transaction ID makes a second try safe.
+    // Refused, it goes once more, as what the SDK sends itself does: after a renewal of a
+    // token that ran out, or with the tokens a renewal gave while it was on its way
+    // (`renewals::renewed_since`). The same transaction ID makes a second try safe.
     let mut refreshed = false;
     loop {
         let token = client.access_token().ok_or(crate::Error::NotSignedIn)?;
@@ -868,7 +869,7 @@ async fn send_as_named(
             .http_client()
             .raw()
             .put(url.clone())
-            .bearer_auth(token)
+            .bearer_auth(&token)
             .header("content-type", "application/json")
             .body(content.to_string())
             .send()
@@ -880,7 +881,7 @@ async fn send_as_named(
         }
         if status.as_u16() == 401 && !refreshed {
             refreshed = true;
-            if client.refresh_access_token().await.is_ok() {
+            if crate::renewals::renewed_since(&client, &token).await {
                 continue;
             }
         }

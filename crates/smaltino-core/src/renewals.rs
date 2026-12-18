@@ -44,9 +44,12 @@
 //!   own again instead, under the lock, at its next renewal or resume. But a start of the
 //!   app before that (it was ended in between) finds only the refused tokens, and is signed
 //!   out. The extension, in the same case, uses nothing it renewed (`woken.rs`).
-//! - The SDK renews once more when a request that set out with the tokens before a take-up
-//!   is refused after it: under the lock and with the current refresh token, so it costs a
-//!   renewal and nothing else.
+//!
+//! A request that set out with the tokens before a renewal, and is refused after it, goes
+//! again with the tokens held then, and costs no renewal: the SDK's own requests since
+//! 0.21.0 (#7576), and the core's that go past the SDK through [`renewed_since`]
+//! (`tests/renewing`). The same for one refused after a take-up, which sets the tokens as a
+//! renewal does.
 
 use std::{
     error::Error as StdError,
@@ -271,4 +274,22 @@ impl crate::App {
             }
         });
     }
+}
+
+/// For a request that the core sends itself, past the SDK (the server's search with the
+/// extension's filters, `search.rs`; the decline of a ring, `rings.rs`), which the server
+/// refused with 401 when it was sent with the access token `sent_with`: whether to send it
+/// once more, with the tokens the client holds by then. As the SDK has it for its own
+/// requests since 0.21.0 (#7576). Where the client holds another access token by now, a
+/// renewal came between the request and its answer, and what was refused is the token
+/// before it, which that renewal ended: the request goes again with the new one, and is no
+/// reason to renew a second time, which would spend the refresh token the first renewal
+/// gave. Otherwise the tokens are renewed, once for all the requests refused at the same
+/// moment: the SDK renews one at a time, and hands the others what the renewal under way
+/// came to. (`tests/renewing`.)
+pub(crate) async fn renewed_since(client: &Client, sent_with: &str) -> bool {
+    if client.access_token().is_some_and(|held| held != sent_with) {
+        return true;
+    }
+    client.refresh_access_token().await.is_ok()
 }
