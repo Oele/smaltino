@@ -1556,6 +1556,9 @@ private struct ConversationRows: View {
         .environment(\.messageShields, shields(in: items))
         // Who shared a message sent before the user came (SharedHistory.swift).
         .environment(\.messageSharers, sharers(in: items))
+        // The conversation or thread these rows belong to. Read its items only when
+        // opening a picture, so receipts do not make every thumbnail render again.
+        .environment(\.mediaConversation, conversation)
     }
 
     /// For the reading view: what was said before each message, lines of narration aside.
@@ -1936,12 +1939,19 @@ struct MessageView: View {
     }
 }
 
-/// A message's picture, video or file, if it has one. A touch on a picture shows it by itself
-/// in the app's own viewer, with a bar to turn, share it and look at its details, as on
-/// Android and the web (OwnPicture.swift, `PictureAlone`). A touch on anything else fetches it
-/// and shows it as the system shows such a file: a video to play, a document to read; and from
-/// there, to share or keep. (A video's details, which Quick Look has no room for, are among
-/// what can be done with its message: MediaDetails.swift.)
+private struct MediaConversationKey: EnvironmentKey {
+    static let defaultValue: Conversation? = nil
+}
+
+private extension EnvironmentValues {
+    var mediaConversation: Conversation? {
+        get { self[MediaConversationKey.self] }
+        set { self[MediaConversationKey.self] = newValue }
+    }
+}
+
+/// A message's picture, video or file. The viewer can step through the pictures and
+/// videos here. A lone video or a document opens in the system's own viewer.
 struct Attached: View {
     let session: Session
     let of: EventBody
@@ -1953,7 +1963,7 @@ struct Attached: View {
     /// message's ground, rounded as one, with the message's time on it in a dark pill.
     var stamp: Message?
     /// The message it is in: who sent it and when, for a picture's details.
-    var from: Message?
+    let from: Message
     /// The widest a picture is shown; in a conversation, the room a message is given.
     var widest: CGFloat = .infinity
     /// Its file, fetched, while it is looked at.
@@ -1968,6 +1978,15 @@ struct Attached: View {
     @State private var came: CGFloat?
     @Environment(\.roomIsPublic) private var roomIsPublic
     @Environment(\.pictureBackTo) private var backTo
+    @Environment(\.mediaConversation) private var conversation
+
+    private var media: [RoomMedia] {
+        let messages = conversation?.items.compactMap(\.message) ?? [from]
+        return messages.compactMap {
+            RoomMedia(id: $0.id, body: $0.body, sender: $0.who, sent: $0.timestamp,
+                      own: $0.isOwn, roomIsPublic: roomIsPublic)
+        }
+    }
 
     var body: some View {
         // Others' pictures and videos as the account wants them shown (PictureRules.swift).
@@ -1977,7 +1996,7 @@ struct Attached: View {
             // A sound is played where it is; a voice message is drawn as its loudness.
             SoundView(session: session, source: source, filename: filename, duration: duration,
                       voice: voice, waveform: waveform, held: held)
-        } else if case let .media(kind, caption, _, filename, source, thumbnail, mime, size, width, height, duration, _, _) = of {
+        } else if case let .media(kind, _, _, filename, source, thumbnail, mime, size, width, height, duration, _, _) = of {
             let picture = kind == .image || kind == .video
             // A picture is shown by its small version, where its sender made one, as on Android
             // and the web: the whole of it by itself (`PictureAlone`), which can be opened too
@@ -2048,7 +2067,7 @@ struct Attached: View {
                     .overlay { if fetching { ProgressView() } }
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        if kind == .image {
+                        if kind == .image || (kind == .video && media.count > 1) {
                             if !troubled { alone = true }
                             return
                         }
@@ -2083,8 +2102,7 @@ struct Attached: View {
             }
             .looksAtFile($looking)
             .fullScreenCover(isPresented: $alone) {
-                PictureAlone(session: session, shown: .media(of, sender: from?.who ?? "", sent: from?.timestamp ?? 0),
-                             name: caption.isEmpty ? filename : caption, backTo: backTo)
+                RoomMediaViewer(session: session, items: media, initial: from.id, backTo: backTo)
             }
         }
     }

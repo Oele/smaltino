@@ -1,3 +1,5 @@
+import AVFoundation
+import AVKit
 import ImageIO
 import SwiftUI
 
@@ -56,6 +58,95 @@ struct OwnPicture: View {
 enum Alone {
     case own(mxc: String)
     case media(EventBody, sender: String, sent: UInt64)
+
+    var video: Bool {
+        guard case let .media(body, _, _) = self, case .media(.video, _, _, _, _, _, _, _, _, _, _, _, _) = body else { return false }
+        return true
+    }
+}
+
+/// One picture or video in the current conversation, thread or Files page. Identify the
+/// message, since two messages can refer to the very same file. Keep only the description
+/// until it is actually opened.
+struct RoomMedia: Identifiable {
+    let id: String
+    let shown: Alone
+    let name: String
+
+    @MainActor
+    init?(id: String, body: EventBody, sender: String, sent: UInt64, own: Bool, roomIsPublic: Bool, requested: Bool = false) {
+        guard case let .media(kind, caption, _, filename, _, _, _, _, _, _, _, _, _) = body,
+              kind == .image || kind == .video,
+              requested || MediaWaiting(body, own: own, roomIsPublic: roomIsPublic) == nil else { return nil }
+        self.id = id
+        shown = .media(body, sender: sender, sent: sent)
+        name = caption.isEmpty ? filename : caption
+    }
+}
+
+/// In chronological order, including when opened from Files. Only the current page is
+/// mounted. Its player, download, zoom, rotation and details all belong to that message.
+/// The ways to the one before and after stay where they are while it changes, for who does
+/// not swipe (VoiceOver stays on the button that moved, and hears what is shown now).
+struct RoomMediaViewer: View {
+    let session: Session
+    let items: [RoomMedia]
+    let initial: String
+    let backTo: String?
+    @State private var selected: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        if let index = items.firstIndex(where: { $0.id == (selected ?? initial) }) {
+            let item = items[index]
+            let previous = move(to: index - 1), next = move(to: index + 1)
+            PictureAlone(session: session, shown: item.shown, name: item.name, backTo: backTo,
+                         previous: previous, next: next)
+                .id(item.id)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if items.count > 1 { pager(previous: previous, next: next) }
+                }
+        } else {
+            // The message was removed or its picture is now hidden.
+            Color.black.ignoresSafeArea().onAppear { dismiss() }
+        }
+    }
+
+    /// (At either end the way on is dimmed, not gone: VoiceOver keeps its place on it.)
+    private func pager(previous: (() -> Void)?, next: (() -> Void)?) -> some View {
+        HStack(spacing: Space.xxl) {
+            step(t("Previous picture or video"), "chevron.left", id: "media-previous", previous)
+            step(t("Next picture or video"), "chevron.right", id: "media-next", next)
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity)
+        .background(.black)
+    }
+
+    private func step(_ label: String, _ symbol: String, id: String, _ action: (() -> Void)?) -> some View {
+        Button { action?() } label: { Image(systemName: symbol).toolSized() }
+            .disabled(action == nil)
+            .opacity(action == nil ? 0.38 : 1)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier(id)
+    }
+
+    private func move(to index: Int) -> (() -> Void)? {
+        guard items.indices.contains(index) else { return nil }
+        let item = items[index]
+        return {
+            selected = item.id
+            AccessibilityNotification.Announcement(item.name).post()
+        }
+    }
+}
+
+/// Each fetched attachment has its own temporary directory. Clear the decrypted copy
+/// when its page goes away, including a download that finished after changing pages.
+private final class ViewerFile {
+    let url: URL
+    init(_ url: URL) { self.url = url }
+    deinit { Session.letGo(url) }
 }
 
 private struct PictureBackToKey: EnvironmentKey {
@@ -90,6 +181,10 @@ struct PictureAlone: View {
     let name: String
     /// Where back leads, by name; without it, back to `name`.
     var backTo: String?
+    /// Among a room's pictures and videos (`RoomMediaViewer`), the ways to the one before and
+    /// after, by a swipe across at the size that fits: newer to the left, older to the right.
+    var previous: (() -> Void)?
+    var next: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     /// Whether the system is asked for less motion: zoomed by a double touch, and put back in
     /// the middle, the picture then is there at once.
@@ -111,13 +206,16 @@ struct PictureAlone: View {
     /// Quarter turns, clockwise, from the bar.
     @State private var turns = 0
     /// A message's file, fetched, to be shared.
-    @State private var file: URL?
+    @State private var file: ViewerFile?
+    @State private var player: AVPlayer?
     @State private var detailing = false
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let image {
+            if shown.video {
+                video
+            } else if let image {
                 GeometryReader { area in
                     drawn(image, in: area.size)
                         .frame(width: area.size.width, height: area.size.height)
@@ -138,6 +236,7 @@ struct PictureAlone: View {
         }
         .overlay(alignment: .top) { bar }
         .task(id: attempt) { await load() }
+        .onDisappear { player?.pause() }
         .sheet(isPresented: $detailing) {
             if case let .media(body, sender, sent) = shown {
                 NavigationStack {
@@ -200,11 +299,13 @@ struct PictureAlone: View {
             .accessibilityLabel(t("Back to {name}", ["name": backTo ?? name]))
             .accessibilityIdentifier("picture-close")
             Spacer(minLength: Space.s)
-            tool(t("Turn left"), "rotate.left", id: "picture-turn-left") { turns -= 1 }
-            tool(t("Turn right"), "rotate.right", id: "picture-turn-right") { turns += 1 }
+            if !shown.video {
+                tool(t("Turn left"), "rotate.left", id: "picture-turn-left") { turns -= 1 }
+                tool(t("Turn right"), "rotate.right", id: "picture-turn-right") { turns += 1 }
+            }
             if case .media = shown {
                 if let file {
-                    ShareLink(item: file) { Image(systemName: "square.and.arrow.up").toolSized() }
+                    ShareLink(item: file.url) { Image(systemName: "square.and.arrow.up").toolSized() }
                         .accessibilityLabel(t("Share"))
                         .accessibilityIdentifier("picture-share")
                 } else {
@@ -244,8 +345,29 @@ struct PictureAlone: View {
             }
             image = whole
         case let .media(body, _, _):
-            guard case let .media(_, _, _, filename, source, thumbnail, mime, _, _, _, _, _, _) = body else { return }
+            guard case let .media(kind, _, _, filename, source, thumbnail, mime, _, _, _, _, _, _) = body else { return }
+            if kind == .video {
+                failed = false
+                file = nil
+                guard let url = await session.file(source, named: filename) else {
+                    failed = true
+                    return
+                }
+                let clip = ViewerFile(url)
+                guard !Task.isCancelled else { return }
+                file = clip
+                // Only play the file fetched from the room, never another resource it refers to.
+                var options: [String: Any] = [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue]
+                if url.pathExtension.isEmpty, let mime { options[AVURLAssetOverrideMIMETypeKey] = mime }
+                let asset = AVURLAsset(url: url, options: options)
+                let playable = try? await asset.load(.isPlayable)
+                guard !Task.isCancelled else { return }
+                guard playable == true else { failed = true; return }
+                player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+                return
+            }
             if image == nil, let thumbnail { image = await session.picture(thumbnail) }
+            guard !Task.isCancelled else { return }
             let fresh = attempt > 0
             whole = .loading
             let slow = Task {
@@ -268,7 +390,10 @@ struct PictureAlone: View {
             }
             whole = .ready
             // (Its file, to be shared, once it is here, as the web's Share waits for it.)
-            file = await session.file(source, named: filename)
+            if let url = await session.file(source, named: filename) {
+                let fetched = ViewerFile(url)
+                if !Task.isCancelled { file = fetched }
+            }
         }
     }
 
@@ -282,6 +407,47 @@ struct PictureAlone: View {
                     settledMove = .zero
                 }
             }
+    }
+
+    /// Keep the system's playback controls. A drag on the seek bar belongs to the player.
+    @ViewBuilder private var video: some View {
+        if let player {
+            GeometryReader { area in
+                VideoPlayer(player: player)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(t("Video: {name}", ["name": name]))
+                    .accessibilityIdentifier("video-alone")
+                    .simultaneousGesture(DragGesture(minimumDistance: Space.xl).onEnded { value in
+                        guard value.startLocation.y < area.size.height - 2 * Touch.least else { return }
+                        _ = pageOrDismiss(value)
+                    })
+            }
+            .padding(.top, Touch.least + 2 * Space.xs)
+        } else if failed {
+            VStack(spacing: Space.s) {
+                Text(file == nil ? t("This video could not be loaded.") : t("This video could not be played here."))
+                Button(t("Try again")) { attempt += 1 }.buttonStyle(.bordered)
+            }
+            .foregroundStyle(.white)
+        } else {
+            ProgressView(t("Loading…")).tint(.white).foregroundStyle(.white)
+        }
+    }
+
+    /// Newer to the left, older to the right. No wrapping at either end.
+    private func pageOrDismiss(_ value: DragGesture.Value) -> Bool {
+        let across = value.translation.width
+        if abs(value.translation.height) > abs(across),
+           abs(value.translation.height) > 120 || abs(value.predictedEndTranslation.height) > 500 {
+            dismiss()
+            return true
+        }
+        guard abs(across) > abs(value.translation.height),
+              abs(across) >= 70 || abs(value.predictedEndTranslation.width) >= 400,
+              let move = across < 0 ? next : previous else { return false }
+        player?.pause()
+        move()
+        return true
     }
 
     /// (Measured on the screen, not on the picture, which may be turned and zoomed.)
@@ -298,9 +464,7 @@ struct PictureAlone: View {
             .onEnded { value in
                 if scale > 1 {
                     settledMove = moved
-                } else if abs(value.translation.height) > 120 || abs(value.predictedEndTranslation.height) > 500 {
-                    dismiss()
-                } else {
+                } else if !pageOrDismiss(value) {
                     withAnimation(reduced ? nil : .snappy) { moved = .zero }
                 }
             }

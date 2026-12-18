@@ -62,7 +62,9 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.Intents.intending
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
@@ -983,7 +985,7 @@ class FilesTest : AppTest() {
         app.waitForIdle()
         waitFor("the picture still by itself", hasContentDescription("the new celadon, full size"))
         // A double tap makes it larger, and then a swipe moves it instead of closing it;
-        // another double tap brings back the size that fits, and a swipe closes it.
+        // another double tap brings back the size that fits, and a vertical swipe closes it.
         app.onNode(hasContentDescription("the new celadon, full size")).performTouchInput { doubleClick() }
         app.waitForIdle()
         app.onNode(hasContentDescription("the new celadon, full size")).performTouchInput { swipeLeft() }
@@ -991,7 +993,7 @@ class FilesTest : AppTest() {
         waitFor("the picture still by itself, larger", hasContentDescription("the new celadon, full size"))
         app.onNode(hasContentDescription("the new celadon, full size")).performTouchInput { doubleClick() }
         app.waitForIdle()
-        app.onNode(hasContentDescription("the new celadon, full size")).performTouchInput { swipeLeft() }
+        app.onNode(hasContentDescription("the new celadon, full size")).performTouchInput { swipeDown() }
         waitUntil("the picture by itself gone") {
             app.onAllNodes(hasContentDescription("the new celadon, full size")).fetchSemanticsNodes().isEmpty()
         }
@@ -1111,6 +1113,89 @@ class FilesTest : AppTest() {
             app.onAllNodes(hasContentDescription("second.mp4, playing")).fetchSemanticsNodes().isEmpty()
         }
         leas.close()
+    }
+
+    /** From either list the same swipe goes to the same file, skipping ordinary attachments. */
+    @Test
+    fun swipingBetweenPicturesAndVideos() {
+        val una = register("una$run", "una-secret-1")
+        register("vos$run", "vos-secret-1")
+        val vos = peer("vos$run", "vos-secret-1")
+        val room = runBlocking { vos.createRoom("Tiles", listOf(una), true, null) }
+        signIn("una$run", "una-secret-1")
+        waitFor("the invitation", hasText("Tiles"))
+        app.onNodeWithText("Tiles").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val timeline = runBlocking {
+            vos.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
+        }
+        val film = instrumentation.context.assets.open("second.mp4").use { it.readBytes() }
+        runBlocking {
+            timeline.sendFile(Attachment("first.png", "image/png", picture(64, 48), 64u, 48u, null, null, null, null))
+            timeline.sendFile(Attachment("notes.txt", "text/plain", "notes".toByteArray(), null, null, null, null, null, null))
+            timeline.sendFile(Attachment("middle.mp4", "video/mp4", film, 64u, 48u, 1000uL, null, null, null))
+            timeline.sendFile(Attachment("last.png", "image/png", picture(80, 60), 80u, 60u, null, null, null, null))
+        }
+        val first = hasContentDescription("first.png, full size")
+        val last = hasContentDescription("last.png, full size")
+        val playing = hasContentDescription("middle.mp4, playing")
+        val next = hasContentDescription("Next picture or video")
+        val previous = hasContentDescription("Previous picture or video")
+        waitFor("the latest picture in the conversation", hasContentDescription("Picture: last.png"))
+        touchUntil("the latest picture", hasContentDescription("Picture: last.png"), last)
+        // Both ways are there for TalkBack, the one past the latest disabled, not gone.
+        waitFor("a way back", previous)
+        app.onNode(previous).assertIsEnabled()
+        app.onNode(next).assertIsNotEnabled()
+        app.onNode(last).performTouchInput { swipeLeft() }
+        app.waitForIdle()
+        waitFor("no wrap past the latest picture", last)
+        app.onNode(last).performTouchInput { swipeRight() }
+        waitFor("the previous video", playing)
+        waitFor("both ways through the room", next)
+        waitFor("the way to the oldest picture", previous)
+        app.onNodeWithTag("video-stage").performTouchInput { swipeRight() }
+        waitFor("the earliest picture, skipping the text file", first)
+        app.onNode(previous).assertIsNotEnabled()
+        app.onNode(next).assertIsEnabled()
+        app.onNode(first).performTouchInput { swipeRight() }
+        app.waitForIdle()
+        waitFor("no wrap past the earliest picture", first)
+        shot("viewer-first")
+        app.onNode(first).performTouchInput { swipeLeft() }
+        waitFor("the video again", playing)
+        app.onNodeWithContentDescription("Details").performClick()
+        waitFor("details of the video we swiped to", hasText("middle.mp4"))
+        waitFor("the video's format", hasText("video/mp4"))
+        back()
+        waitUntil("the details gone") { app.onAllNodes(hasText("video/mp4")).fetchSemanticsNodes().isEmpty() }
+        app.onNode(next).performClick()
+        waitFor("back to the last picture", last)
+        // What is shown now is said to who hears the screen.
+        waitFor("the move said", hasContentDescription("last.png"))
+        app.onNodeWithContentDescription("Back to Tiles").performClick()
+        waitUntil("the viewer closed") { app.onAllNodes(last).fetchSemanticsNodes().isEmpty() }
+        waitFor("back in the same conversation", hasContentDescription("Picture: last.png"))
+
+        // In the files list the latest comes first, but Next still goes to a newer file.
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the files in the room's info", hasTestTag("files-row"))
+        app.onNodeWithTag("files-row").performClick()
+        waitFor("the oldest file in the list", hasText("first.png"))
+        app.onNodeWithText("first.png").performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("the oldest picture from the files list", first)
+        app.onNode(next).performClick()
+        waitFor("the newer video", playing)
+        app.onNodeWithTag("video-stage").performTouchInput { swipeLeft() }
+        waitFor("the latest picture from the files list", last)
+        app.onNode(previous).performClick()
+        waitFor("the video before it", playing)
+        app.onNodeWithContentDescription("Back to Tiles").performClick()
+        waitUntil("back to the list") { app.onAllNodes(hasTestTag("video-stage")).fetchSemanticsNodes().isEmpty() }
+        waitFor("the files are still there", hasText("notes.txt"))
+        timeline.close()
     }
 
     /**
@@ -1418,6 +1503,15 @@ class FilesTest : AppTest() {
         assertTrue("not shown", app.onAllNodes(hasContentDescription("Picture: glaze.png")).fetchSemanticsNodes().isEmpty())
         app.onNodeWithTag("media-hidden").performClick()
         waitFor("the picture, asked for", hasContentDescription("Picture: glaze.png"))
+        // Opening the one we asked for must not bring a hidden neighbour into the viewer.
+        runBlocking { beas.sendFile(Attachment("hidden.png", "image/png", picture(80, 60), 80u, 60u, null, null, null, null)) }
+        waitFor("the next picture, still hidden", hasTestTag("media-hidden"))
+        app.onNodeWithContentDescription("Picture: glaze.png").performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("only the chosen picture", hasContentDescription("glaze.png, full size"))
+        app.onNodeWithContentDescription("Next picture or video").assertDoesNotExist()
+        app.onNodeWithContentDescription("Previous picture or video").assertDoesNotExist()
+        app.onNodeWithContentDescription("Back to Kiln photos").performClick()
+        waitUntil("back in the conversation") { app.onAllNodes(hasContentDescription("glaze.png, full size")).fetchSemanticsNodes().isEmpty() }
 
         // In private rooms only: this one is private, so the next shows by itself.
         app.onNodeWithContentDescription("Back to rooms").performClick()

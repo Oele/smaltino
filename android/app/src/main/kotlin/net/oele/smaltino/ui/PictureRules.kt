@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -61,3 +62,23 @@ fun pictureRulesOf(client: Client): PictureRules {
  */
 fun mediaHidden(rules: PictureRules, roomIsPublic: Boolean, own: Boolean): Boolean =
     !own && (rules.media == ShowMedia.NEVER || (rules.media == ShowMedia.PRIVATE_ROOMS && roomIsPublic))
+
+/**
+ * The pictures and videos of the conversation on screen that were asked for one by one, by
+ * their messages: they show, and its viewer moves to them as well (as on the web and iOS).
+ * Kept by the conversation (ConversationAt, in Room.kt), as long as it is open.
+ */
+val LocalMediaAsked = staticCompositionLocalOf<MutableMap<String, Boolean>?> { null }
+
+/** Whether the picture or video of message `id` was asked for, and the way to ask for it. */
+@Composable
+fun askedFor(id: String): Pair<Boolean, () -> Unit> {
+    val conversation = LocalMediaAsked.current
+    // (Outside a conversation, as before: one asked for stays shown while its row is there.)
+    var alone by remember(id) { mutableStateOf(false) }
+    val asked = alone || conversation?.get(id) == true
+    return asked to {
+        alone = true
+        conversation?.set(id, true)
+    }
+}

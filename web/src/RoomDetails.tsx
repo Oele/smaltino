@@ -13,7 +13,8 @@ import { Icon, IconButton, type IconName } from "./Icon";
 import { ListRow } from "./ListRow";
 import { download, fileSize, readFile, useMedia } from "./media";
 import { SectionHeader } from "./SectionHeader";
-import { pictureOf, Viewer } from "./Viewer";
+import { Gallery, type GalleryItem } from "./Viewer";
+import { useMediaHidden } from "./pictures";
 import { useListMotion } from "./motion";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
@@ -848,6 +849,10 @@ const KIND = { image: t("Picture"), video: t("Video"), audio: t("Sound"), file: 
  * them: a page of history at a time, and further back when asked.
  */
 function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary; onJump: (eventId: string) => void }) {
+  const [viewing, setViewing] = useState<string>();
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(() => new Set());
+  const hideOthers = useMediaHidden(room.id, false);
+  const hidden = (file: RoomFile) => hideOthers && file.sender.user_id !== client.userId && !revealed.has(file.event_id);
   const [files, setFiles] = useState<RoomFile[]>();
   const [more, setMore] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -876,9 +881,30 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
   );
   useEffect(() => {
     setFiles(undefined);
+    setViewing(undefined);
+    setRevealed(new Set());
     setMore(null);
     load();
   }, [load]);
+  // Files are listed newest first. In the viewer, left always goes to newer media.
+  const gallery: GalleryItem[] = [];
+  if (viewing && files) {
+    for (const file of files) {
+      const body = file.body as MediaBody;
+      if ((body.media !== "image" && body.media !== "video") || hidden(file)) continue;
+      gallery.push({
+        id: file.event_id,
+        body,
+        from: {
+          id: file.sender.user_id,
+          name: file.sender.display_name ?? localpart(file.sender.user_id),
+          avatar: file.sender.avatar_url,
+          timestamp: file.timestamp,
+        },
+      });
+    }
+    gallery.reverse();
+  }
   const name = room.name || t("Unnamed room");
   // What is found further back comes in under what was there (motion.ts).
   const listed = useRef<HTMLUListElement>(null);
@@ -901,11 +927,21 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
         <ul className="room-files outset" aria-label={t("Files")} ref={listed}>
           {files.map((file) => (
             <li key={file.event_id} data-flip={file.event_id}>
-              <FileEntry client={client} file={file} roomName={name} onJump={onJump} />
+              <FileEntry
+                client={client}
+                file={file}
+                hidden={hidden(file)}
+                onView={() => {
+                  if (hidden(file)) setRevealed((was) => new Set(was).add(file.event_id));
+                  setViewing(file.event_id);
+                }}
+                onJump={onJump}
+              />
             </li>
           ))}
         </ul>
       )}
+      {viewing && <Gallery client={client} items={gallery} current={viewing} onChange={setViewing} backTo={name} />}
       {files && files.length > 0 && more && (
         <button type="button" className="link" disabled={busy} onClick={() => load(more)}>
           {busy ? t("Looking…") : t("Look further back")}
@@ -917,22 +953,29 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
 
 /**
  * One file, as on Android: a row of two lines with its thumbnail (or a drawing of what it is),
- * its name, and what it is, who sent it and when; a click shows a picture by itself and saves
+ * its name, and what it is, who sent it and when. A click opens a picture or video and saves
  * anything else. Under its words, the way to its message.
  */
-function FileEntry({ client, file, roomName, onJump }: { client: Client; file: RoomFile; roomName: string; onJump: (eventId: string) => void }) {
+function FileEntry({ client, file, hidden, onView, onJump }: {
+  client: Client;
+  file: RoomFile;
+  hidden: boolean;
+  onView: () => void;
+  onJump: (eventId: string) => void;
+}) {
   const body = file.body as MediaBody;
-  const [large, setLarge] = useState(false);
   const [failed, setFailed] = useState(false);
   const picture = body.media === "image";
-  const small = useMedia(client, body.thumbnail ?? (picture ? body.source : undefined), body.thumbnail ? undefined : body.mime);
+  const small = useMedia(client, hidden ? undefined : body.thumbnail ?? (picture ? body.source : undefined), body.thumbnail ? undefined : body.mime);
   const sender = file.sender.display_name ?? localpart(file.sender.user_id);
   const open = () => {
     setFailed(false);
-    if (picture) setLarge(true);
+    if (picture || body.media === "video") onView();
     else download(client, body.source, body.filename, body.mime).catch(() => setFailed(true));
   };
-  const label = picture ? t("Show picture: {label}", { label: body.filename }) : t("Save: {name}", { name: body.filename });
+  const label = picture ? t("Show picture: {label}", { label: body.filename })
+    : body.media === "video" ? t("Show video: {label}", { label: body.filename })
+    : t("Save: {name}", { name: body.filename });
   return (
     <>
       <ListRow
@@ -957,15 +1000,6 @@ function FileEntry({ client, file, roomName, onJump }: { client: Client; file: R
           {t("Show in conversation")}
         </button>
       </div>
-      {large && (
-        <Viewer
-          client={client}
-          picture={pictureOf(body)}
-          from={{ id: file.sender.user_id, name: sender, avatar: file.sender.avatar_url, timestamp: file.timestamp }}
-          backTo={roomName}
-          onClose={() => setLarge(false)}
-        />
-      )}
     </>
   );
 }

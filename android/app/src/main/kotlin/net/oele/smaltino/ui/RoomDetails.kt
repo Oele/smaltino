@@ -62,6 +62,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1493,7 +1494,13 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
         }
     }
     LaunchedEffect(client, room.id) { load(null) }
-    var viewing by remember { mutableStateOf<Viewed?>(null) }
+    var viewing by remember(client, room.id) { mutableStateOf<String?>(null) }
+    val rules = LocalPictureRules.current
+    val me = remember(client) { client.userId() }
+    // Others' pictures that wait to be asked for (PictureRules.kt) are listed without their
+    // small picture; a touch on one is the asking, and then it shows, as on the web.
+    val asked = remember(client, room.id) { mutableStateMapOf<String, Boolean>() }
+    fun waits(file: RoomFile) = asked[file.eventId] != true && mediaHidden(rules, room.isPublic, file.sender.userId == me)
     val save = rememberSaver(client) { problem = it }
     val share = rememberSharer(client) { problem = it }
     val shown = files
@@ -1529,9 +1536,11 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
                 client,
                 file,
                 moving(settled),
+                hidden = waits(file),
                 onOpen = { media ->
                     if (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) {
-                        viewing = Viewed(media, file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
+                        asked[file.eventId] = true
+                        viewing = file.eventId
                     } else {
                         save(media)
                     }
@@ -1549,13 +1558,17 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
     }
     // Back from one by itself leads to the files, which are the room's.
     val backTo = room.name.ifEmpty { t("Unnamed room") }
-    viewing?.let { viewed ->
-        val media = viewed.media
-        if (media.media == MediaKind.VIDEO) {
-            VideoViewer(client, viewed, backTo, onShare = { share(media) }, onSave = { save(media) }, onClose = { viewing = null })
-        } else {
-            PictureViewer(client, viewed, backTo, onShare = { share(media) }, onSave = { save(media) }, onClose = { viewing = null })
+    viewing?.let { opened ->
+        // Files are listed newest first. A left swipe still goes towards newer messages.
+        val entries = remember(shown, rules, room.isPublic, me, opened, asked.toMap()) {
+            shown.orEmpty().asReversed().mapNotNull { file ->
+                val media = file.body as? EventBody.Media ?: return@mapNotNull null
+                if (media.media != MediaKind.IMAGE && media.media != MediaKind.VIDEO) return@mapNotNull null
+                if (file.eventId != opened && waits(file)) return@mapNotNull null
+                Viewed(file.eventId, media, file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
+            }
         }
+        MediaViewer(client, entries, opened, backTo, share, save) { viewing = null }
     }
 }
 
@@ -1678,10 +1691,10 @@ private const val PEOPLE_WAITING = 8
 
 /** One file of the room: a small picture of it or a drawing, its name, and what else is known. */
 @Composable
-private fun FileRow(client: Client, file: RoomFile, modifier: Modifier, onOpen: (EventBody.Media) -> Unit, onJump: () -> Unit) {
+private fun FileRow(client: Client, file: RoomFile, modifier: Modifier, hidden: Boolean, onOpen: (EventBody.Media) -> Unit, onJump: () -> Unit) {
     val body = file.body as? EventBody.Media ?: return
     val context = LocalContext.current
-    val small = body.thumbnail ?: body.source.takeIf { body.media == MediaKind.IMAGE }
+    val small = if (hidden) null else body.thumbnail ?: body.source.takeIf { body.media == MediaKind.IMAGE }
     val picture by produceState(small?.let(Pictures::mediaAtHand), client, small) {
         if (small != null) value = Pictures.mediaAtHand(small) ?: Pictures.media(client, small)
     }
@@ -1703,7 +1716,7 @@ private fun FileRow(client: Client, file: RoomFile, modifier: Modifier, onOpen: 
             supporting = "$kind$size · $sender · ${dayLabel(context, file.timestamp.toLong())}",
             leading = Leading.Thumbnail {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                    val shown = picture
+                    val shown = if (hidden) null else picture
                     if (shown != null) {
                         Image(shown, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
                     } else {

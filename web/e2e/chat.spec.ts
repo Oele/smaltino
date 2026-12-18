@@ -7322,6 +7322,31 @@ test("pictures wait to be asked for, as the settings say", async ({ browser }) =
   await asking.click();
   await expect(messages(a).getByRole("button", { name: /Show picture/ })).toBeVisible();
 
+  // The viewer must not reveal a different attachment on a swipe. Even the
+  // room's files offer no thumbnail or way across until asked individually.
+  await b.locator('.composer input[type="file"]').setInputFiles(CLIP);
+  await b.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(messages(a).getByRole("button", { name: /Show the video/ })).toBeVisible();
+  await messages(a).getByRole("button", { name: /Show picture/ }).click();
+  const viewer = a.locator("dialog.viewer");
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByRole("button", { name: /Next picture or video|Previous picture or video/ })).toHaveCount(0);
+  await a.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  const files = await roomInfo(a, "Files");
+  const list = files.getByRole("list", { name: "Files" });
+  await expect(list.getByRole("listitem")).toHaveCount(2);
+  await expect(list.locator("img")).toHaveCount(0);
+  await list.getByRole("button", { name: /^picture[.]png/ }).click();
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByRole("button", { name: /Next picture or video|Previous picture or video/ })).toHaveCount(0);
+  await a.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  // Opened from the list, it was asked for: its small picture shows there now, the video's not.
+  await expect(list.locator("img")).toHaveCount(1);
+  await files.getByRole("button", { name: "Close" }).click();
+  await expect(files).toBeHidden();
+
   // In private rooms only: this one is private, so the next shows by itself.
   await a.getByTitle("Account", { exact: true }).click();
   await a.getByRole("tab", { name: "Settings" }).click();
@@ -8288,6 +8313,146 @@ const GLAZE_FILM = Buffer.from(
   "base64",
 );
 
+async function uploadMedia(token: string, bytes: Buffer, name: string, mime: string) {
+  const uploaded = await fetch(`${LAB}/_matrix/media/v3/upload?filename=${name}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": mime },
+    body: new Uint8Array(bytes),
+  });
+  expect(uploaded.ok).toBe(true);
+  return ((await uploaded.json()) as { content_uri: string }).content_uri;
+}
+
+test("swipe through pictures and videos in the conversation and room files", async ({ browser }, testInfo) => {
+  const ann = await register("ann" + runId());
+  const token = await apiToken(ann);
+  const name = "Gallery";
+  const room = await createPlainRoom(token, name);
+  // Two messages with the same picture still have separate places in the gallery.
+  const still = readFileSync(PICTURE);
+  const clip = readFileSync(CLIP);
+  const image = await uploadPng(token, still);
+  const film = await uploadMedia(token, clip, "clip.webm", "video/webm");
+  const picture = (body: string) => sendRaw(token, room, {
+    msgtype: "m.image", body, url: image, info: { mimetype: "image/png", size: still.length, w: 64, h: 48 },
+  });
+  await picture("first.png");
+  await sendRaw(token, room, { msgtype: "m.text", body: "between frames" });
+  await sendRaw(token, room, {
+    msgtype: "m.video", body: "clip.webm", url: film,
+    info: { mimetype: "video/webm", size: clip.length, w: 160, h: 120, duration: 1000 },
+  });
+  await picture("last.png");
+
+  const page = await openPage(browser);
+  let asked = 0;
+  const filmId = film.split("/").pop()!;
+  await page.context().route(
+    (url) => url.pathname.includes("/download/") && url.pathname.includes("/" + filmId),
+    (route) => {
+      asked += 1;
+      return route.continue();
+    },
+  );
+  await signIn(page, ann);
+  await openRow(page, name);
+  const chat = messages(page);
+  await expect(chat.getByRole("button", { name: "Play video: clip.webm" })).toBeVisible();
+  await expect(chat.getByRole("button", { name: "Show picture: last.png" })).toBeVisible();
+  // (A video's tile has the way into the viewer in its corner, and still plays where it is.)
+  await chat.getByRole("button", { name: "Show video: clip.webm" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("conversation.png") });
+  await chat.getByRole("button", { name: "Show picture: first.png" }).click();
+  const viewer = page.locator("dialog.viewer");
+  const previous = viewer.getByRole("button", { name: "Previous picture or video" });
+  const next = viewer.getByRole("button", { name: "Next picture or video" });
+  const swipe = async (dx: number, dy = 0) => {
+    const box = (await viewer.locator(".viewer-stage").boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 10 });
+    await page.mouse.up();
+  };
+  await expect(viewer.getByRole("img", { name: "first.png" })).toBeVisible();
+  await expect(previous).toBeDisabled();
+  await page.screenshot({ path: testInfo.outputPath("viewer-first.png") });
+  await swipe(160);
+  await expect(viewer).toHaveAccessibleName("first.png");
+  await viewer.getByRole("button", { name: "Zoom in" }).click();
+  await swipe(-160);
+  await expect(viewer).toHaveAccessibleName("first.png");
+  await viewer.getByRole("button", { name: "Zoom out" }).click();
+  expect(asked).toBe(0);
+  await swipe(-160);
+  const video = viewer.locator("video");
+  await expect(video).toHaveAttribute("aria-label", "clip.webm");
+  await expect(video).toHaveAttribute("src", /^blob:/);
+  expect(asked).toBeGreaterThan(0);
+  await expect(viewer.getByRole("button", { name: "Zoom in" })).toHaveCount(0);
+  const details = viewer.getByRole("button", { name: "Details" });
+  await details.click();
+  const lines = viewer.getByRole("region", { name: "Details" });
+  await expect(lines).toContainText("clip.webm");
+  await expect(lines).toContainText("video/webm");
+  await details.click();
+  const [saved] = await Promise.all([page.waitForEvent("download"), viewer.getByRole("button", { name: "Download" }).click()]);
+  expect(saved.suggestedFilename()).toBe("clip.webm");
+  await swipe(-160);
+  await expect(viewer.getByRole("img", { name: "last.png" })).toBeVisible();
+  await expect(next).toBeDisabled();
+  await page.keyboard.press("ArrowRight");
+  await expect(viewer).toHaveAccessibleName("last.png");
+  await page.keyboard.press("ArrowLeft");
+  await expect(video).toBeVisible();
+  await previous.click();
+  await expect(viewer).toHaveAccessibleName("first.png");
+  // From the keyboard the focus stays in the viewer: on the button that moved, also at the
+  // end where it can go no further, and where a button went away with the picture (its zoom).
+  // What is shown now is said for who hears the screen.
+  await next.focus();
+  await page.keyboard.press("Enter");
+  await expect(video).toBeVisible();
+  await expect(next).toBeFocused();
+  await expect(viewer.getByRole("status")).toHaveText("clip.webm");
+  await page.keyboard.press("Enter");
+  await expect(viewer).toHaveAccessibleName("last.png");
+  await expect(next).toBeDisabled();
+  await expect(next).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(viewer).toHaveAccessibleName("last.png");
+  await viewer.getByRole("button", { name: "Turn left" }).focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(video).toBeVisible();
+  await expect(viewer).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(viewer).toHaveAccessibleName("first.png");
+  await expect(viewer.getByRole("status")).toHaveText("first.png");
+  await expect(previous).toBeDisabled();
+  await swipe(0, 160);
+  await expect(viewer).toHaveCount(0);
+
+  await chat.getByRole("button", { name: "Show video: clip.webm" }).click();
+  await expect(video).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+
+  // The files list is newest first, but the same swipe still goes the same way.
+  const files = await roomInfo(page, "Files");
+  const entry = files.getByRole("button", { name: /^clip[.]webm/ });
+  await entry.click();
+  await expect(video).toBeVisible();
+  await next.click();
+  await expect(viewer).toHaveAccessibleName("last.png");
+  await swipe(160);
+  await expect(video).toBeVisible();
+  await viewer.getByRole("button", { name: "Back to " + name }).click();
+  await expect(viewer).toHaveCount(0);
+  await expect(entry).toBeVisible();
+  await expect(page.locator(".room > header").getByRole("heading", { name })).toBeVisible();
+});
+
 // A picture and a video someone sent each tell their details, from "Details" among what can
 // be done with the message (a right click, or "More"), as on iOS: who sent it and when, its
 // file name, kind, size, width and height; the video also its length and how its picture and
@@ -8302,26 +8467,17 @@ test("a picture and a video tell their details", async ({ browser }) => {
   const token = await apiToken(kai);
   const roomId = await createPlainRoom(token, `Glazes ${run}`, [noa]);
   await sendRaw(token, roomId, { msgtype: "m.text", body: "the new celadon" });
-  const upload = async (bytes: Buffer, name: string, mime: string) => {
-    const uploaded = await fetch(`${LAB}/_matrix/media/v3/upload?filename=${name}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": mime },
-      body: new Uint8Array(bytes),
-    });
-    expect(uploaded.ok).toBe(true);
-    return ((await uploaded.json()) as { content_uri: string }).content_uri;
-  };
   const still = readFileSync(PICTURE);
   const pictureId = await sendRaw(token, roomId, {
     msgtype: "m.image",
     body: "celadon.png",
-    url: await upload(still, "celadon.png", "image/png"),
+    url: await uploadMedia(token, still, "celadon.png", "image/png"),
     info: { mimetype: "image/png", size: still.length, w: 64, h: 48 },
   });
   const videoId = await sendRaw(token, roomId, {
     msgtype: "m.video",
     body: "glaze.mp4",
-    url: await upload(GLAZE_FILM, "glaze.mp4", "video/mp4"),
+    url: await uploadMedia(token, GLAZE_FILM, "glaze.mp4", "video/mp4"),
     info: { mimetype: "video/mp4", size: GLAZE_FILM.length },
   });
   // (Asked until both are there: a server may answer for its messages before it has the last one

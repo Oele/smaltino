@@ -51,14 +51,12 @@ private struct Detailing: Identifiable {
 
 /// Every picture, video, sound and file sent into the room, latest first, as the core finds
 /// them (in an encrypted room it looks through what the device holds): a page of history at
-/// a time, and further back when asked. A touch on a picture shows it by itself in the app's
-/// own viewer, as one in the conversation (OwnPicture.swift, `PictureAlone`); on anything
-/// else it fetches it and shows it as the system shows such a file, by itself, to share or
-/// keep from there; "Show in conversation" under it goes to the message it came with. As on
+/// a time, and further back when asked. A touch opens the same viewer as the conversation.
+/// "Show in conversation" under a file goes to the message it came with. As on
 /// Android (ui/RoomDetails.kt, RoomFiles): a flat list, as the room's people are, each file a
 /// row of two lines (`ListRow`) with its thumbnail, and the way to its message under its
 /// words. A long press on a picture or a video offers its details (MediaDetails.swift), as
-/// its message's actions do: Quick Look, which shows a video by itself, has no room for them.
+/// its message's actions do.
 struct RoomFilesPage: View {
     let session: Session
     let roomId: String
@@ -131,10 +129,7 @@ struct RoomFilesPage: View {
         .task { if files == nil { await load(from: nil) } }
         .looksAtFile($looking)
         .fullScreenCover(item: $alone) { alone in
-            let file = alone.file
-            PictureAlone(session: session,
-                         shown: .media(file.body, sender: file.sender.displayName ?? localpart(file.sender.userId), sent: file.timestamp),
-                         name: pictureName(file.body), backTo: roomName)
+            RoomMediaViewer(session: session, items: media(including: alone.id), initial: alone.id, backTo: roomName)
         }
         .sheet(item: $detailing) { detailing in
             let file = detailing.file
@@ -156,7 +151,8 @@ struct RoomFilesPage: View {
     private func row(_ file: RoomFile, _ shared: Shared) -> some View {
         let sender = file.sender.displayName ?? localpart(file.sender.userId)
         let size = shared.size.map { ", \(fileSize($0))" } ?? ""
-        let thumbnail = FileThumbnail(session: session, file: file, shared: shared, fetching: fetching == file.eventId)
+        let hidden = MediaWaiting(file.body, own: file.sender.userId == session.userId, roomIsPublic: isPublic) != nil
+        let thumbnail = FileThumbnail(session: session, file: file, shared: shared, fetching: fetching == file.eventId, hidden: hidden)
         return VStack(alignment: .leading, spacing: 0) {
             ListRow(shared.filename, supporting: "\(shared.called)\(size) · \(sender) · \(dayLabel(file.timestamp))",
                     leading: .thumbnail(AnyView(thumbnail)), density: .twoLine) { look(at: shared, of: file) }
@@ -188,10 +184,16 @@ struct RoomFilesPage: View {
         session.rooms.first { $0.id == roomId }.map { $0.name.isEmpty ? t("Unnamed room") : $0.name }
     }
 
-    /// What a picture is called: its words, else its file name.
-    private func pictureName(_ body: EventBody) -> String {
-        guard case let .media(_, text, _, filename, _, _, _, _, _, _, _, _, _) = body else { return "" }
-        return text.isEmpty ? filename : text
+    private var isPublic: Bool { session.watch(roomId).room?.isPublic ?? true }
+
+    /// Files are listed newest first. Show only those already listed. A tap requests
+    /// that file, without also revealing any other picture that waits to be asked for.
+    private func media(including id: String) -> [RoomMedia] {
+        return (files ?? []).reversed().compactMap { file in
+            RoomMedia(id: file.eventId, body: file.body, sender: file.sender.displayName ?? localpart(file.sender.userId),
+                      sent: file.timestamp, own: file.sender.userId == session.userId, roomIsPublic: isPublic,
+                      requested: file.eventId == id)
+        }
     }
 
     /// The way further back, as the empty page's action, where there is more.
@@ -228,7 +230,10 @@ struct RoomFilesPage: View {
     }
 
     private func look(at shared: Shared, of file: RoomFile) {
-        if shared.kind == .image {
+        // A touch on a picture or video that waits to be asked for is the asking: it shows from
+        // then on, here and in the conversation, as one asked for there does (PictureRules.swift).
+        if shared.kind == .image || shared.kind == .video { Shown.shared.ask(for: shared.source) }
+        if shared.kind == .image || (shared.kind == .video && media(including: file.eventId).count > 1) {
             alone = Detailing(file: file)
             return
         }
@@ -252,6 +257,7 @@ private struct FileThumbnail: View {
     let file: RoomFile
     let shared: Shared
     let fetching: Bool
+    let hidden: Bool
     @State private var picture: UIImage?
 
     var body: some View {
@@ -259,7 +265,7 @@ private struct FileThumbnail: View {
         // are kept (design step 9, Q1), and the drawing of a file without one, not words.)
         ZStack {
             Color(.tertiarySystemFill)
-            if let picture {
+            if !hidden, let picture {
                 Image(uiImage: picture).resizable().scaledToFill()
             } else {
                 Image(systemName: symbol).font(.title3).foregroundStyle(Theme.onSurfaceVariant)
@@ -267,8 +273,8 @@ private struct FileThumbnail: View {
             if fetching { ProgressView() }
         }
         .accessibilityHidden(true)
-        .task(id: file.eventId) {
-            guard let small = shared.thumbnail ?? (shared.kind == .image ? shared.source : nil) else { return }
+        .task(id: hidden ? nil : file.eventId) {
+            guard !hidden, let small = shared.thumbnail ?? (shared.kind == .image ? shared.source : nil) else { return }
             picture = await session.picture(small)
         }
     }

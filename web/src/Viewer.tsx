@@ -1,38 +1,57 @@
 import { t } from "./i18n";
-import { type CSSProperties, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Client, EventBody } from "./core";
-import { download, mediaBlob, usePictureMedia } from "./media";
+import { download, mediaBlob, useMedia, usePictureMedia } from "./media";
 import { duration, lessMotion } from "./motion";
 import { LoadingView } from "./Loading";
 import { PictureRetry } from "./PictureRetry";
-import { DetailsList, detailsOf } from "./MediaDetails";
+import { type Detailed, DetailsList, detailedOf, detailsOf, useFound } from "./MediaDetails";
 
 type MediaBody = Extract<EventBody, { type: "media" }>;
 
-/** A picture to look at by itself. Without a `filename` it cannot be saved from here. */
-export type Picture = {
-  source: string;
-  mime?: string | null;
-  thumbnail?: string | null;
-  label: string;
-  filename?: string;
-  size?: number | null;
-  width?: number | null;
-  height?: number | null;
-};
+/** An avatar or a message attachment. Only messages have a filename. */
+type Picture = Detailed & { thumbnail?: string | null; label: string };
 
-/** The picture of a message. */
-export function pictureOf(body: MediaBody): Picture {
-  return {
-    source: body.source,
-    mime: body.mime,
-    thumbnail: body.thumbnail,
-    label: body.text || body.filename,
-    filename: body.filename,
-    size: body.size,
-    width: body.width,
-    height: body.height,
-  };
+export type GalleryItem = { id: string; body: MediaBody; from: From };
+
+/** Oldest to newest in the loaded conversation or files list. Keep the selection by
+ * message ID, even when history moves or two messages contain the same attachment.
+ * Only the selected file is opened. One dialog stays open while the reader moves, so
+ * that the keyboard focus stays in it; each file starts with its own zoom and turn. */
+export function Gallery({
+  client, items, current, onChange, backTo,
+}: {
+  client: Client;
+  items: GalleryItem[];
+  current: string;
+  onChange: (id?: string) => void;
+  backTo: string;
+}) {
+  const at = items.findIndex((entry) => entry.id === current);
+  const selected = items[at];
+  useEffect(() => {
+    if (!selected) onChange();
+  }, [selected, onChange]);
+  if (!selected) return null;
+  const { body, from } = selected;
+  return (
+    <Viewer
+      client={client}
+      shows={JSON.stringify([current, body.source])}
+      picture={{ ...detailedOf(body), thumbnail: body.thumbnail, label: body.text || body.filename }}
+      from={from}
+      backTo={backTo}
+      previous={at > 0 ? () => onChange(items[at - 1]!.id) : undefined}
+      next={at + 1 < items.length ? () => onChange(items[at + 1]!.id) : undefined}
+      onClose={() => onChange()}
+    />
+  );
+}
+
+/** Read the video tracks only if the viewer's details are open. */
+function VideoDetails({ client, picture, from }: { client: Client; picture: Picture; from?: From }) {
+  const { found } = useFound(client, picture);
+  return <DetailsList lines={detailsOf(picture, from, found)} />;
 }
 
 /** Someone's or a room's own picture, whole: `url` is its `mxc://` address. */
@@ -58,29 +77,40 @@ const FLUNG_AWAY = 0.9;
 const LEAVES_IN = 180;
 
 /**
- * A picture by itself: the whole window, dark, with a bar along the top as Element X has
+ * A picture or video by itself: the whole window, dark, with a bar along the top as Element X has
  * it: on the left, back, named after where it leads
  * (`backTo`, the conversation); on the right, what can be done with it: zoom and turn it,
  * share it where the browser can, look at its details, download it. Escape, back, or a
  * click beside the picture closes it. The wheel, the buttons and two fingers zoom, towards
  * where the pointer or the fingers are; a zoomed picture is moved by dragging. At the size
- * that fits, dragging or swiping it away in any direction closes it as well.
+ * that fits, swipe sideways through the room’s media and vertically to close. A
+ * single picture can still be dismissed in any direction.
  */
 export function Viewer({
   client,
   picture,
+  shows,
   from,
   backTo,
+  previous,
+  next,
   onClose,
 }: {
   client: Client;
   picture: Picture;
+  /** What is shown, where the viewer moves between files: a new one starts as it came. */
+  shows?: string;
   from?: From;
   backTo?: string;
+  previous?: () => void;
+  next?: () => void;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const image = useRef<HTMLImageElement>(null);
+  const browsing = Boolean(previous || next);
+  // A click after a drag on the backdrop should not dismiss the viewer.
+  const dragged = useRef(false);
   // The browser's own modal dialog: it keeps the keyboard inside and closes on Escape.
   useEffect(() => {
     if (dialog.current && !dialog.current.open) dialog.current.showModal();
@@ -88,15 +118,17 @@ export function Viewer({
 
   // The small version is at hand from the conversation, and stands in until the picture is.
   const { picture: small } = usePictureMedia(client, picture.thumbnail ?? undefined);
-  const { picture: full, retry } = usePictureMedia(client, picture.source, picture.mime);
-  const fullUrl = full.state === "ready" ? full.url : undefined;
+  const { picture: full, retry } = usePictureMedia(client, picture.video ? undefined : picture.source, picture.mime);
+  const video = useMedia(client, picture.video ? picture.source : undefined, picture.mime);
+  const [unplayable, setUnplayable] = useState(false);
+  const fullUrl = video && video !== "failed" ? video : full.state === "ready" ? full.url : undefined;
   const shown = fullUrl ?? (small.state === "ready" ? small.url : undefined);
   const delayed = full.state === "slow" || full.state === "failed";
 
   const [scale, setScale] = useState(1); // 1: the size that fits the window
   const [turns, setTurns] = useState(0); // quarter turns, clockwise
   const [moved, setMoved] = useState({ x: 0, y: 0 });
-  // At the size that fits, the picture can be carried off in any direction to close it.
+  // At the size that fits, dragging either changes the item or closes the viewer.
   const [swiped, setSwiped] = useState({ x: 0, y: 0 });
   // Only while it glides back or away does it move by itself; zooming and turning are at once.
   const [gliding, setGliding] = useState(false);
@@ -105,14 +137,14 @@ export function Viewer({
   // moment, not at once. Not where the user has asked for no such movement.
   const [closing, setClosing] = useState(false);
   function close() {
-    if (closing) return;
+    if (closing || leaving) return;
     if (lessMotion()) return onClose();
     setClosing(true);
     // (As long as styles.css has it fade away: the motion token "short".)
     window.setTimeout(onClose, duration("short"));
   }
   const fingers = useRef(new Map<number, { x: number; y: number }>());
-  const dragging = useRef<{ x: number; y: number; time: number }>(undefined);
+  const dragging = useRef<{ x: number; y: number; time: number; offset: { x: number; y: number } }>(undefined);
   const pinching = useRef<{ apart: number; scale: number; middle: { x: number; y: number }; moved: { x: number; y: number }; rest: { x: number; y: number } }>(undefined);
   // The further it is carried, the more of the conversation shows through.
   const fade = 1 - Math.min(1, Math.hypot(swiped.x, swiped.y) / (Math.max(window.innerWidth, window.innerHeight) * 0.6));
@@ -151,15 +183,39 @@ export function Viewer({
   // "Details" among what can be done with its message (MediaDetails.tsx).
   const [detailing, setDetailing] = useState(false);
   const [natural, setNatural] = useState<{ width: number; height: number }>();
+  // Moved on to another file: it comes as at the start, at the size that fits, not turned.
+  const [showing, setShowing] = useState(shows);
+  const [stepped, setStepped] = useState(false);
+  if (showing !== shows) {
+    setShowing(shows);
+    setStepped(true);
+    setScale(1);
+    setTurns(0);
+    setMoved({ x: 0, y: 0 });
+    setSwiped({ x: 0, y: 0 });
+    setGliding(false);
+    setUnplayable(false);
+    setProblem(false);
+    setUnshared(false);
+    setDetailing(false);
+    setNatural(undefined);
+  }
+  // A button that went away with the last file (a picture's zoom, for a video) leaves the
+  // keyboard in the viewer, not on the page under it.
+  useLayoutEffect(() => {
+    const here = dialog.current;
+    if (here?.open && !here.contains(document.activeElement)) here.focus();
+  }, [shows]);
   const details = detailsOf(picture, from, natural);
   // Shared through the system's own sheet, where the browser offers one for files; where it
   // has none (Firefox, Chromium on Linux), there is no Share, and Download saves it.
-  const [shareable] = useState(
+  const shareable = useMemo(
     () =>
       Boolean(filename) &&
       typeof navigator.share === "function" &&
       typeof navigator.canShare === "function" &&
       navigator.canShare({ files: [new File([""], filename ?? "picture", { type: picture.mime ?? "image/png" })] }),
+    [filename, picture.mime],
   );
   // The file to share, made as the picture is fetched to be shown, so that the sheet is asked
   // for in the click itself: Safari opens it only while the click is being answered, and
@@ -197,22 +253,37 @@ export function Viewer({
       if (!(e instanceof DOMException && e.name === "AbortError")) setUnshared(true);
     });
   };
+  const movement: CSSProperties = {
+    transform: `translate(${moved.x + swiped.x}px, ${moved.y + swiped.y}px) rotate(${turns * 90}deg) scale(${scale})`,
+    transition: gliding ? `transform ${LEAVES_IN}ms ease-out` : "none",
+  };
   return (
     <dialog
       ref={dialog}
       className={closing ? "viewer closing" : "viewer"}
       aria-label={label}
+      tabIndex={-1}
       style={{ "--fade": fade, transition: gliding ? `background-color ${LEAVES_IN}ms` : "none" } as CSSProperties}
       onClose={onClose}
+      onKeyDown={(event) => {
+        if (!browsing || closing || leaving || event.target instanceof HTMLVideoElement ||
+            event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.key === "ArrowLeft") previous?.();
+        else next?.();
+      }}
       onCancel={(event) => {
         // Escape: closed in its own time, like the cross.
         event.preventDefault();
         close();
       }}
       onClick={(event) => {
-        if (!(event.target as HTMLElement).closest("img, button, header, .viewer-details")) close();
+        if (dragged.current && event.detail) return;
+        if (!(event.target as HTMLElement).closest("img, video, button, header, .viewer-details")) close();
       }}
-      onWheel={(event) => zoomTo(event.deltaY < 0 ? scale * STEP : scale / STEP, { x: event.clientX, y: event.clientY })}
+      onWheel={(event) => !picture.video && zoomTo(event.deltaY < 0 ? scale * STEP : scale / STEP, { x: event.clientX, y: event.clientY })}
     >
       <header>
         <button
@@ -227,21 +298,25 @@ export function Viewer({
           </svg>
           {backTo && <span aria-hidden="true">{backTo}</span>}
         </button>
-        <span className="viewer-tools" role="toolbar" aria-label={t("Picture")}>
-          <Tool label={t("Zoom out")} disabled={!zoomed} onClick={() => zoomTo(scale / STEP)}>
-            <circle cx="7" cy="7" r="4.5" />
-            <path d="M10.4 10.4 14 14M5 7h4" />
-          </Tool>
-          <Tool label={t("Zoom in")} disabled={scale >= LARGEST - 0.001} onClick={() => zoomTo(scale * STEP)}>
-            <circle cx="7" cy="7" r="4.5" />
-            <path d="M10.4 10.4 14 14M5 7h4M7 5v4" />
-          </Tool>
-          <Tool label={t("Turn left")} onClick={() => setTurns((was) => was - 1)}>
-            <path d="M3.6 8.4a4.5 4.5 0 1 0 1.3-3.6L3 6.6M3 3.2v3.4h3.4" />
-          </Tool>
-          <Tool label={t("Turn right")} onClick={() => setTurns((was) => was + 1)}>
-            <path d="M12.4 8.4a4.5 4.5 0 1 1-1.3-3.6L13 6.6M13 3.2v3.4H9.6" />
-          </Tool>
+        <span className="viewer-tools" role="toolbar" aria-label={picture.video ? t("Video") : t("Picture")}>
+          {!picture.video && (
+            <>
+              <Tool label={t("Zoom out")} disabled={!zoomed} onClick={() => zoomTo(scale / STEP)}>
+                <circle cx="7" cy="7" r="4.5" />
+                <path d="M10.4 10.4 14 14M5 7h4" />
+              </Tool>
+              <Tool label={t("Zoom in")} disabled={scale >= LARGEST - 0.001} onClick={() => zoomTo(scale * STEP)}>
+                <circle cx="7" cy="7" r="4.5" />
+                <path d="M10.4 10.4 14 14M5 7h4M7 5v4" />
+              </Tool>
+              <Tool label={t("Turn left")} onClick={() => setTurns((was) => was - 1)}>
+                <path d="M3.6 8.4a4.5 4.5 0 1 0 1.3-3.6L3 6.6M3 3.2v3.4h3.4" />
+              </Tool>
+              <Tool label={t("Turn right")} onClick={() => setTurns((was) => was + 1)}>
+                <path d="M12.4 8.4a4.5 4.5 0 1 1-1.3-3.6L13 6.6M13 3.2v3.4H9.6" />
+              </Tool>
+            </>
+          )}
           {shareable && shareTaken && (
             <Tool label={t("Share")} disabled={!file} onClick={share}>
               <circle cx="12" cy="3.5" r="2" />
@@ -266,7 +341,7 @@ export function Viewer({
       {detailing && (
         <section className="viewer-details" aria-label={t("Details")}>
           <h2>{t("Details")}</h2>
-          <DetailsList lines={details} />
+          {picture.video ? <VideoDetails client={client} picture={picture} from={from} /> : <DetailsList lines={details} />}
         </section>
       )}
       {unshared && (
@@ -274,122 +349,178 @@ export function Viewer({
           {t("The file could not be shared.")}
         </p>
       )}
-      <div className="viewer-stage">
+      <div
+        className="viewer-stage"
+        onPointerDown={(event) => {
+          dragged.current = false;
+          const target = event.target as Element;
+          if (closing || leaving || target.closest("button") || event.button !== 0) return;
+          // Leave the native seek bar and volume controls to the browser.
+          if (target instanceof HTMLVideoElement && event.clientY > target.getBoundingClientRect().bottom - 56) return;
+          target.setPointerCapture(event.pointerId);
+          fingers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+          setGliding(false);
+          if (fingers.current.size === 2) {
+            // A second finger: from here the two of them zoom and move it.
+            dragged.current = true;
+            const middle = { x: rest().x, y: rest().y };
+            dragging.current = undefined;
+            setSwiped({ x: 0, y: 0 });
+            if (!picture.video) pinching.current = { ...two(), scale, moved, rest: middle };
+          } else if (fingers.current.size === 1) {
+            dragging.current = { x: event.clientX, y: event.clientY, time: event.timeStamp, offset: zoomed ? moved : swiped };
+          }
+        }}
+        onPointerMove={(event) => {
+          if (!fingers.current.has(event.pointerId)) return;
+          fingers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+          const pinch = pinching.current;
+          if (pinch && fingers.current.size === 2) {
+            const now = two();
+            const next = Math.min(LARGEST, Math.max(1, (pinch.scale * now.apart) / pinch.apart));
+            const by = next / pinch.scale;
+            // What was between the fingers stays between them.
+            const at = { x: pinch.middle.x - pinch.rest.x, y: pinch.middle.y - pinch.rest.y };
+            setScale(next);
+            setMoved({
+              x: at.x - (at.x - pinch.moved.x) * by + now.middle.x - pinch.middle.x,
+              y: at.y - (at.y - pinch.moved.y) * by + now.middle.y - pinch.middle.y,
+            });
+            return;
+          }
+          const from = dragging.current;
+          if (!from) return;
+          const at = { x: event.clientX - from.x + from.offset.x, y: event.clientY - from.y + from.offset.y };
+          if (zoomed) setMoved(at);
+          else setSwiped(at);
+        }}
+        onPointerUp={(event) => {
+          if (!fingers.current.delete(event.pointerId)) return;
+          if (pinching.current) {
+            // The fingers are done with it only when both are off.
+            if (fingers.current.size === 0) {
+              pinching.current = undefined;
+              // Nearly the size that fits is taken for it: left a hair larger, the
+              // picture would look as before but only move about, not swipe away.
+              if (scale < NEARLY_FITS) zoomTo(1);
+            }
+            return;
+          }
+          const from = dragging.current;
+          dragging.current = undefined;
+          if (!from) return;
+          const x = event.clientX - from.x;
+          const y = event.clientY - from.y;
+          const far = Math.hypot(x, y);
+          dragged.current = far > 8;
+          if (zoomed) return;
+          setGliding(true);
+          const fast = far / Math.max(1, event.timeStamp - from.time) > FLUNG_AWAY;
+          if (far > SWIPED_AWAY || (far > 24 && fast)) {
+            if (browsing && Math.abs(x) > Math.abs(y)) {
+              const go = x < 0 ? next : previous;
+              if (go) return go();
+            } else {
+              const off = (window.innerWidth + window.innerHeight) / far;
+              setLeaving(true);
+              setSwiped({ x: x * off, y: y * off });
+              window.setTimeout(onClose, LEAVES_IN);
+              return;
+            }
+          }
+          // A short pull or one beyond the first or last item springs back.
+          setSwiped({ x: 0, y: 0 });
+          window.setTimeout(() => setGliding(false), LEAVES_IN);
+        }}
+        onPointerCancel={(event) => {
+          if (!fingers.current.delete(event.pointerId)) return;
+          if (fingers.current.size === 0) pinching.current = undefined;
+          dragging.current = undefined;
+          if (!zoomed) setSwiped({ x: 0, y: 0 });
+        }}
+      >
         {problem ? (
-          <p role="alert">{t("This picture could not be saved.")}</p>
+          <p role="alert">{picture.video ? t("The file could not be saved there.") : t("This picture could not be saved.")}</p>
+        ) : picture.video ? (
+          video === "failed" || unplayable ? (
+            <p role="alert">{video === "failed" ? t("This video could not be loaded.") : t("This video could not be played here.")}</p>
+          ) : video ? (
+            <video
+              key={picture.source}
+              style={movement}
+              src={video}
+              poster={small.state === "ready" ? small.url : undefined}
+              aria-label={label}
+              controls
+              playsInline
+              onError={() => setUnplayable(true)}
+            />
+          ) : (
+            <LoadingView light words={t("Loading…")} />
+          )
         ) : shown ? (
           <img
+            key={picture.source}
             ref={image}
             className={[Math.abs(turns) % 2 === 1 ? "sideways" : "", zoomed ? "zoomed" : ""].join(" ")}
             src={shown}
             alt={label}
             draggable={false}
             onLoad={(event) => setNatural({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
-            style={{
-              transform: `translate(${moved.x + swiped.x}px, ${moved.y + swiped.y}px) rotate(${turns * 90}deg) scale(${scale})`,
-              // Carried by hand it follows at once; let go, it glides back or away.
-              transition: gliding ? `transform ${LEAVES_IN}ms ease-out` : "none",
-            }}
-            onPointerDown={(event: PointerEvent<HTMLImageElement>) => {
-              if (leaving) return;
-              event.currentTarget.setPointerCapture(event.pointerId);
-              fingers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
-              setGliding(false);
-              if (fingers.current.size === 2) {
-                // A second finger: from here the two of them zoom and move it.
-                const middle = { x: rest().x, y: rest().y };
-                dragging.current = undefined;
-                setSwiped({ x: 0, y: 0 });
-                pinching.current = { ...two(), scale, moved, rest: middle };
-              } else if (fingers.current.size === 1) {
-                const at = zoomed ? moved : swiped;
-                dragging.current = { x: event.clientX - at.x, y: event.clientY - at.y, time: event.timeStamp };
-              }
-            }}
-            onPointerMove={(event) => {
-              if (!fingers.current.has(event.pointerId)) return;
-              fingers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
-              const pinch = pinching.current;
-              if (pinch && fingers.current.size === 2) {
-                const now = two();
-                const next = Math.min(LARGEST, Math.max(1, (pinch.scale * now.apart) / pinch.apart));
-                const by = next / pinch.scale;
-                // What was between the fingers stays between them.
-                const at = { x: pinch.middle.x - pinch.rest.x, y: pinch.middle.y - pinch.rest.y };
-                setScale(next);
-                setMoved({
-                  x: at.x - (at.x - pinch.moved.x) * by + now.middle.x - pinch.middle.x,
-                  y: at.y - (at.y - pinch.moved.y) * by + now.middle.y - pinch.middle.y,
-                });
-                return;
-              }
-              const from = dragging.current;
-              if (!from) return;
-              const at = { x: event.clientX - from.x, y: event.clientY - from.y };
-              if (zoomed) setMoved(at);
-              else setSwiped(at);
-            }}
-            onPointerUp={(event) => {
-              fingers.current.delete(event.pointerId);
-              if (pinching.current) {
-                // The fingers are done with it only when both are off.
-                if (fingers.current.size === 0) {
-                  pinching.current = undefined;
-                  // Nearly the size that fits is taken for it: left a hair larger, the
-                  // picture would look as before but only move about, not swipe away.
-                  if (scale < NEARLY_FITS) zoomTo(1);
-                }
-                return;
-              }
-              const from = dragging.current;
-              dragging.current = undefined;
-              if (!from || zoomed) return;
-              setGliding(true);
-              // Far enough or fast enough, and it flies off the way it was going.
-              const far = Math.hypot(swiped.x, swiped.y);
-              const fast = far / Math.max(1, event.timeStamp - from.time) > FLUNG_AWAY;
-              if (far > SWIPED_AWAY || (far > 24 && fast)) {
-                const off = (window.innerWidth + window.innerHeight) / far;
-                setLeaving(true);
-                setSwiped({ x: swiped.x * off, y: swiped.y * off });
-                window.setTimeout(onClose, LEAVES_IN);
-              } else {
-                setSwiped({ x: 0, y: 0 });
-                window.setTimeout(() => setGliding(false), LEAVES_IN);
-              }
-            }}
-            onPointerCancel={(event) => {
-              fingers.current.delete(event.pointerId);
-              if (fingers.current.size === 0) pinching.current = undefined;
-              dragging.current = undefined;
-              if (!zoomed) setSwiped({ x: 0, y: 0 });
-            }}
+            style={movement}
           />
         ) : delayed ? null : (
           <LoadingView light words={t("Loading picture…")} />
         )}
         {delayed && <PictureRetry slow={full.state === "slow"} onRetry={retry} />}
       </div>
+      {browsing && (
+        // (At either end the way on is said to be unavailable but keeps the focus: a disabled
+        // button would drop it on the page under the viewer.)
+        <div className="viewer-tools viewer-navigation">
+          <Tool label={t("Previous picture or video")} unavailable={!previous} onClick={() => !closing && !leaving && previous?.()}>
+            <path d="M10 3 5 8l5 5" />
+          </Tool>
+          <Tool label={t("Next picture or video")} unavailable={!next} onClick={() => !closing && !leaving && next?.()}>
+            <path d="m6 3 5 5-5 5" />
+          </Tool>
+        </div>
+      )}
+      {/* Moved on with a button or a key, the reader hears what is shown now. */}
+      <p className="sr-only" role="status">
+        {stepped ? label : ""}
+      </p>
     </dialog>
   );
 }
 
-/** One of the buttons along the top: a small drawing, named for those who cannot see it. */
+/** One of the viewer’s buttons: a small drawing, named for those who cannot see it. */
 function Tool({
   label,
   disabled,
+  unavailable,
   pressed,
   onClick,
   children,
 }: {
   label: string;
   disabled?: boolean;
+  /** Shown and said as disabled, but still focusable. */
+  unavailable?: boolean;
   pressed?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
   return (
-    <button type="button" aria-label={label} title={label} disabled={disabled} aria-pressed={pressed} onClick={onClick}>
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      aria-disabled={unavailable || undefined}
+      aria-pressed={pressed}
+      onClick={unavailable ? undefined : onClick}
+    >
       <svg viewBox="0 0 16 16" aria-hidden="true">
         {children}
       </svg>

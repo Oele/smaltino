@@ -4,6 +4,78 @@ import XCTest
 /// (scripts/ios.sh puts ios/TestMedia/Kiln.jpg, 3000 by 2000 pixels, in the simulator's
 /// library.) What a picture and a video tell of themselves.
 final class MediaTests: AppTest {
+    /// The same two items in both directions. Ignore the document in between, and
+    /// keep the direction of a swipe even on the page that lists the newest first.
+    func testSwipeBetweenRoomPicturesAndVideos() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "terri\(run)"
+        try await lab.register(me, "terri-secret-1")
+        let ben = try await lab.register("ben\(run)", "ben-secret-1", signedIn: true)
+        let room = "Clay videos \(run)"
+        let roomId = try await ben.createRoom(named: room, invite: ["@\(me):\(ben.server)"])
+        try await ben.sendFile(pngOf(.orange, width: 64, height: 48), named: "tile.png", mime: "image/png", as: "m.image",
+                               info: ["w": 64, "h": 48], to: roomId)
+        try await ben.sendFile(Data("notes".utf8), named: "recipe.txt", mime: "text/plain", as: "m.file", to: roomId)
+        try await ben.sendFile(glazeFilm, named: "kiln.mp4", mime: "video/mp4", as: "m.video",
+                               info: ["w": 64, "h": 48, "duration": 1000], to: roomId)
+        try await ben.send("the firing is over", to: roomId)
+        signIn(lab, me, "terri-secret-1")
+        expandSection("Invites")
+        tap(app.buttons["accept \(room)"], until: message("the firing is over"), "the latest message")
+
+        let video = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'media' AND label CONTAINS '0:01'")).firstMatch
+        let clip = element("video-alone"), picture = element("picture-alone")
+        let previous = element("media-previous"), next = element("media-next")
+        XCTAssertTrue(video.waitForExistence(timeout: 30))
+        video.tap()
+        XCTAssertTrue(clip.waitForExistence(timeout: 30), "the latest video")
+        XCTAssertEqual(previous.label, "Previous picture or video")
+        XCTAssertEqual(next.label, "Next picture or video")
+        XCTAssertTrue(previous.isEnabled)
+        XCTAssertFalse(next.isEnabled)
+        shot("viewer-video")
+        app.swipeLeft()
+        XCTAssertTrue(clip.exists, "no wrapping to the first picture")
+        app.swipeRight()
+        XCTAssertTrue(picture.waitForExistence(timeout: 30), "the earlier picture, skipping the document")
+        XCTAssertEqual(picture.label, "tile.png, full size")
+        XCTAssertFalse(previous.isEnabled)
+        XCTAssertTrue(next.isEnabled)
+        shot("viewer-picture")
+        picture.doubleTap()
+        app.swipeLeft()
+        XCTAssertTrue(picture.exists, "a zoomed picture pans")
+        app.doubleTap()
+        app.swipeLeft()
+        XCTAssertTrue(clip.waitForExistence(timeout: 30), "the video again")
+        element("picture-details").tap()
+        XCTAssertTrue(element("detail-file-name").waitForExistence(timeout: 10))
+        XCTAssertEqual(element("detail-file-name").value as? String, "kiln.mp4")
+        element("details-close").tap()
+        XCTAssertTrue(element("detail-file-name").waitForNonExistence(timeout: 10))
+        XCTAssertEqual(element("picture-close").label, "Back to \(room)")
+        element("picture-close").tap()
+        XCTAssertTrue(video.waitForExistence(timeout: 10), "the original conversation")
+
+        tap(app.buttons["room-title"], until: element("files-row"), "the room's info")
+        let files = app.descendants(matching: .any).matching(identifier: "room-file")
+        tap(element("files-row"), until: files.firstMatch, "the files")
+        let oldest = files.element(boundBy: 2)
+        XCTAssertTrue(oldest.waitForExistence(timeout: 30))
+        XCTAssertTrue(oldest.label.contains("tile.png"))
+        oldest.tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 30))
+        next.tap()
+        XCTAssertTrue(clip.waitForExistence(timeout: 30), "forward to the video from Files")
+        previous.tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 30))
+        picture.swipeDown()
+        XCTAssertTrue(picture.waitForNonExistence(timeout: 10), "a vertical swipe still closes the viewer")
+        XCTAssertTrue(oldest.exists, "back on the files page")
+    }
+
     func testAPhotoGoesSmallerWithWordsAndIsShown() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -114,6 +186,7 @@ final class MediaTests: AppTest {
         let whole = element("picture-alone")
         tap(picture, until: whole, "the picture by itself")
         XCTAssertEqual(whole.label, "tile.png, full size")
+        XCTAssertFalse(element("media-previous").exists || element("media-next").exists, "a lone picture has no neighbours")
         XCTAssertEqual(element("picture-close").label, "Back to \(room)")
         try await eventually("the picture, wider than high as it was sent") { wide(drawnBox()) }
         try await Task.sleep(for: .milliseconds(500))

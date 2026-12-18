@@ -32,7 +32,7 @@ import { type PersonAsk, PersonMenu, PersonWays } from "./PersonMenu";
 import { type InfoStart, RoomInfoPanel } from "./RoomDetails";
 import { RoomLock, warnsUnencrypted } from "./RoomLock";
 import { SearchPanel, type SearchState } from "./SearchPanel";
-import { type From, pictureOf, Viewer } from "./Viewer";
+import { Gallery, type GalleryItem } from "./Viewer";
 import { PictureRetry } from "./PictureRetry";
 import { detailedOf, MediaDetailsDialog } from "./MediaDetails";
 import { EventSourceDialog } from "./Sources";
@@ -1664,6 +1664,13 @@ const RoomsNow = createContext<() => RoomSummary[]>(() => []);
  */
 const IntoView = createContext<(element: Element) => void>((element) => element.scrollIntoView({ block: "nearest" }));
 
+/** The gallery and the rows agree about which files the reader has asked to see. */
+const RoomMedia = createContext<{
+  hidden: (item: EventItem) => boolean;
+  reveal: (id: string) => void;
+  open: (id: string) => void;
+}>({ hidden: () => true, reveal: () => {}, open: () => {} });
+
 /** `value` as it was the last time, for as long as `same` holds of it and the one before. */
 function useSteady<T>(value: T, same: (was: T, now: T) => boolean): T {
   const kept = useRef(value);
@@ -2522,6 +2529,29 @@ function Messages({
     edit: (item: EventItem) => asked.current.onEdit(item),
     person: (userId: string) => asked.current.onPerson(userId),
   }));
+  const roomId = useContext(RoomContext);
+  const hidden = useMediaHidden(roomId, false);
+  const [revealed, setRevealed] = useState<ReadonlySet<string>>(() => new Set());
+  const [viewing, setViewing] = useState<string>();
+  const media = useMemo(() => ({
+    hidden: (item: EventItem) => hidden && !item.is_own && !revealed.has(item.id),
+    reveal: (id: string) => setRevealed((was) => new Set(was).add(id)),
+    open: setViewing,
+  }), [hidden, revealed]);
+  // Use only this timeline, including the loaded part above the drawn window.
+  // Never ask the server for older history, thumbnails or files to build the list.
+  const gallery: GalleryItem[] = [];
+  if (viewing) {
+    for (const item of visible) {
+      if (item.kind !== "event" || item.body.type !== "media" || media.hidden(item)) continue;
+      if (item.body.media !== "image" && item.body.media !== "video") continue;
+      gallery.push({
+        id: item.id,
+        body: item.body,
+        from: { id: item.sender, name: senderShown(item), avatar: item.sender_avatar, timestamp: item.timestamp },
+      });
+    }
+  }
   const known = useContext(KnownRooms);
   const knownNow = useRef(known);
   knownNow.current = known;
@@ -2696,6 +2726,7 @@ function Messages({
         <ThreadOpener.Provider value={openThread ? threadWay : undefined}>
         <Pinning.Provider value={rowPinning}>
         <IntoView.Provider value={intoView}>
+        <RoomMedia.Provider value={media}>
         {visible.slice(first).map((item, drawnAt) => {
           const index = first + drawnAt;
           switch (item.kind) {
@@ -2764,6 +2795,7 @@ function Messages({
               );
           }
         })}
+        </RoomMedia.Provider>
         </IntoView.Provider>
         </Pinning.Provider>
         </ThreadOpener.Provider>
@@ -2771,6 +2803,15 @@ function Messages({
         </KnownRooms.Provider>
       </ol>
       </div>
+      {viewing && (
+        <Gallery
+          client={client}
+          items={gallery}
+          current={viewing}
+          onChange={setViewing}
+          backTo={known.find((room) => room.id === roomId)?.name || t("Unnamed room")}
+        />
+      )}
       {((away && !around) || downInstead) && (
         // It stays in the corner of what is on screen, and takes no room among the messages.
         <div className="jump-latest">
@@ -2819,8 +2860,7 @@ function ReaderRow({
   found: boolean;
   onPerson: (userId: string) => void;
 }) {
-  const mediaHidden = useMediaHidden(useContext(RoomContext), item.is_own);
-  const [mediaAsked, setMediaAsked] = useState(false);
+  const media = useContext(RoomMedia);
   const sender = senderShown(item);
   const { text, quiet } = messageText(item.body);
   const paused = previous !== undefined && item.timestamp - previous.timestamp > READING_PAUSE;
@@ -2835,15 +2875,15 @@ function ReaderRow({
         </time>
       )}
       {speaks && <h3 className={`reading-who ${hueOf(item.sender)}`}>{sender}</h3>}
-      {body.type === "media" && (body.media === "image" || body.media === "video") && mediaHidden && !mediaAsked ? (
-        <button type="button" className="media-hidden" onClick={() => setMediaAsked(true)}>
+      {body.type === "media" && (body.media === "image" || body.media === "video") && media.hidden(item) ? (
+        <button type="button" className="media-hidden" onClick={() => media.reveal(item.id)}>
           <Icon name={body.media === "image" ? "photo" : "play"} />
           <span>{body.media === "image" ? t("Show the picture") : t("Show the video")}</span>
         </button>
       ) : (
         body.type === "media" &&
         (body.media === "image" ? (
-          <Picture client={client} body={body} from={{ id: item.sender, name: sender, avatar: item.sender_avatar, timestamp: item.timestamp }} />
+          <Picture client={client} body={body} onView={() => media.open(item.id)} />
         ) : body.media === "file" ? (
           <FileChip client={client} body={body} />
         ) : body.voice ? (
@@ -2851,7 +2891,7 @@ function ReaderRow({
         ) : body.media === "audio" ? (
           <Sound key={body.source} client={client} body={body} />
         ) : (
-          <Player client={client} body={body} />
+          <Player client={client} body={body} onView={() => media.open(item.id)} />
         ))
       )}
       {body.type === "poll" && <p className="muted">{t("Poll: {question}", { question: body.question })}</p>}
@@ -2936,8 +2976,7 @@ const EventRow = memo(function EventRow({
   const goToMessage = useContext(OpenRoomMessage);
   const quote = item.reply_to;
   // Others' pictures and videos as the user wants them shown; one asked for stays shown.
-  const mediaHidden = useMediaHidden(useContext(RoomContext), item.is_own);
-  const [mediaAsked, setMediaAsked] = useState(false);
+  const media = useContext(RoomMedia);
   const openThread = useContext(ThreadOpener);
   const pinning = useContext(Pinning);
   // Messages being chosen to be forwarded together: whether this one is among them.
@@ -3167,8 +3206,7 @@ const EventRow = memo(function EventRow({
     if (!suspended && forwardable(item) && elsewhere.length > 0) items.push({ label: t("Select"), icon: "save", onSelect: () => choosing.begin(item.id) });
     // A picture's or a video's details: who sent it and when, its name, kind, size, width and
     // height, a video's length and how it is coded (MediaDetails.tsx); last of what leaves it
-    // as it is, as on iOS. A video plays in its message, where there is no bar to offer them
-    // on; a picture's are on its viewer's bar as well.
+    // as it is, as on iOS. Both offer these details on the viewer’s bar as well.
     if (item.body.type === "media" && (item.body.media === "image" || item.body.media === "video")) {
       items.push({ label: t("Details"), icon: "info", onSelect: () => setAsking("details") });
     }
@@ -3276,21 +3314,16 @@ const EventRow = memo(function EventRow({
         )}
         {item.body.type === "media" &&
           (item.body.media === "image" || item.body.media === "video") &&
-          mediaHidden &&
-          !mediaAsked ? (
+          media.hidden(item) ? (
           // Others' pictures as the user wants them shown (pictures.ts): this one when asked.
-          <button type="button" className="media-hidden" onClick={() => setMediaAsked(true)}>
+          <button type="button" className="media-hidden" onClick={() => media.reveal(item.id)}>
             <Icon name={item.body.media === "image" ? "photo" : "play"} />
             <span>{item.body.media === "image" ? t("Show the picture") : t("Show the video")}</span>
             <span className="muted small">{item.body.text || item.body.filename}</span>
           </button>
         ) : item.body.type === "media" &&
           (item.body.media === "image" ? (
-            <Picture
-              client={client}
-              body={item.body}
-              from={{ id: item.sender, name: sender, avatar: item.sender_avatar, timestamp: item.timestamp }}
-            />
+            <Picture client={client} body={item.body} onView={() => media.open(item.id)} />
           ) : item.body.media === "file" ? (
             <FileChip client={client} body={item.body} />
           ) : item.body.voice ? (
@@ -3298,7 +3331,7 @@ const EventRow = memo(function EventRow({
           ) : item.body.media === "audio" ? (
             <Sound key={item.body.source} client={client} body={item.body} choosing={isChoosing} />
           ) : (
-            <Player client={client} body={item.body} />
+            <Player client={client} body={item.body} onView={() => media.open(item.id)} />
           ))}
         {item.body.type === "location" && <PlaceCard body={item.body} />}
         {item.body.type === "live_location" && <LiveLocationCard body={item.body} client={client} own={item.is_own} />}
@@ -3559,11 +3592,7 @@ const EventRow = memo(function EventRow({
 });
 
 /** A picture in the conversation; a click shows it by itself, as large as the window allows. */
-function Picture({ client, body, from }: { client: Client; body: MediaBody; from: From }) {
-  const [large, setLarge] = useState(false);
-  // Back from it by itself leads to this conversation, and says so.
-  const here = useContext(RoomContext);
-  const backTo = useContext(KnownRooms).find((room) => room.id === here)?.name || t("Unnamed room");
+function Picture({ client, body, onView }: { client: Client; body: MediaBody; onView: () => void }) {
   // A picture that may move (a GIF) is shown as itself, so that it does: its small
   // version is a still.
   const moves = body.mime === "image/gif" || body.mime === "image/webp" || body.mime === "image/apng";
@@ -3594,7 +3623,7 @@ function Picture({ client, body, from }: { client: Client; body: MediaBody; from
               focusAfterRetry.current = true;
               retry();
             }}
-            onOpenOriginal={source !== body.source ? () => setLarge(true) : undefined}
+            onOpenOriginal={source !== body.source ? onView : undefined}
           />
         </div>
       ) : (
@@ -3604,7 +3633,7 @@ function Picture({ client, body, from }: { client: Client; body: MediaBody; from
           aria-busy={picture.state === "loading" || undefined}
           className={`${className}${picture.state === "ready" ? " shown" : ""}`}
           style={style}
-          onClick={() => setLarge(true)}
+          onClick={onView}
           aria-label={t("Show picture: {label}", { label })}
         >
           {picture.state === "ready" ? <img src={picture.url} alt={label} /> : waiting && (
@@ -3614,7 +3643,6 @@ function Picture({ client, body, from }: { client: Client; body: MediaBody; from
           )}
         </button>
       )}
-      {large && <Viewer client={client} picture={pictureOf(body)} from={from} backTo={backTo} onClose={() => setLarge(false)} />}
     </>
   );
 }
@@ -3922,7 +3950,24 @@ function Voice({ client, body }: { client: Client; body: MediaBody }) {
  * A video or a sound. It is fetched when the user asks to play it, not before: the whole
  * file has to come down and be decrypted first, and it may be large.
  */
-function Player({ client, body }: { client: Client; body: MediaBody }) {
+function Player({ client, body, onView }: { client: Client; body: MediaBody; onView: () => void }) {
+  // The tile still plays in place. Its corner opens the same viewer as a picture.
+  return (
+    <span className="video-open">
+      <InlinePlayer client={client} body={body} />
+      <IconButton
+        icon="open"
+        label={t("Show video: {label}", { label: body.text || body.filename })}
+        onClick={(event) => {
+          event.currentTarget.parentElement?.querySelector("video")?.pause();
+          onView();
+        }}
+      />
+    </span>
+  );
+}
+
+function InlinePlayer({ client, body }: { client: Client; body: MediaBody }) {
   const [wanted, setWanted] = useState(false);
   const url = useMedia(client, wanted ? body.source : undefined, body.mime);
   const coming = wanted && url === undefined;

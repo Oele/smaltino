@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.FileProvider
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import net.oele.smaltino.t
 import android.graphics.drawable.Drawable
 import android.content.Context
@@ -57,6 +58,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -65,6 +67,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -78,13 +82,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
@@ -100,12 +107,14 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.core.Attachment
 import net.oele.smaltino.core.EventBody
+import net.oele.smaltino.core.MediaKind
 import net.oele.smaltino.core.Thumbnail
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -575,67 +584,206 @@ private const val NEARLY_FITS = 1.12f
 /** How large a double tap makes a picture that was at the size that fits. */
 private const val TAPPED_LARGE = 2.5f
 
-/** A message's picture or video as it is looked at by itself: who sent it, and when. */
-class Viewed(val media: EventBody.Media, val sender: String, val sent: Long)
+/** An entry in the open room's viewer. The same file can occur in more than one message. */
+class Viewed(val id: String, val media: EventBody.Media, val sender: String, val sent: Long)
 
 /**
- * The picture of a message by itself. Back leads to [backTo], the conversation it is in;
- * it can be shared, its details looked at, and kept.
+ * The pictures and videos already in the conversation or files list, oldest first.
+ * Only the selected one is opened. Follow its message as the list changes, and close
+ * the viewer if it goes away (for example, when the message is removed).
  */
 @Composable
-fun PictureViewer(
+fun MediaViewer(
     client: Client,
-    viewed: Viewed,
+    entries: List<Viewed>,
+    opened: String,
     backTo: String,
-    onShare: () -> Unit,
-    onSave: () -> Unit,
+    share: (EventBody.Media) -> Unit,
+    save: (EventBody.Media) -> Unit,
     onClose: () -> Unit,
 ) {
+    var selected by remember(client, opened) { mutableStateOf(opened) }
+    val index = entries.indexOfFirst { it.id == selected }
+    val viewed = entries.getOrNull(index)
+    if (viewed == null) {
+        LaunchedEffect(Unit) { onClose() }
+        return
+    }
+    fun step(by: Int): (() -> Unit)? {
+        val to = entries.getOrNull(index + by) ?: return null
+        return { if (selected == viewed.id) selected = to.id }
+    }
+    val pages = if (entries.size > 1) Pages(step(-1), step(1)) else null
+    val media = viewed.media
+    val name = media.text.ifEmpty { media.filename }
     val context = LocalContext.current
-    val picture = viewed.media
-    PictureViewer(
-        client,
-        picture.source,
-        picture.thumbnail,
-        picture.text.ifEmpty { picture.filename },
-        onSave,
-        onClose,
-        mime = picture.mime,
-        backTo = backTo,
-        onShare = onShare,
-        details = { whole -> detailsOf(context, viewed, whole?.let { it.width to it.height }) },
-    )
+    // Moved on with the buttons or a swipe: who hears the screen is told what is shown now.
+    var stepped by remember(client, opened) { mutableStateOf(false) }
+    LaunchedEffect(viewed.id) { if (viewed.id != opened) stepped = true }
+    // One window for all of them, so that moving on is not closing one and opening another,
+    // and TalkBack stays on the button that moved; each file gets its own zoom, rotation,
+    // details, download and player.
+    ViewerWindow(onClose) { here, close ->
+        key(viewed.id, media.source) {
+            if (media.media == MediaKind.VIDEO) {
+                VideoViewer(client, viewed, backTo, pages, here, onShare = { share(media) }, onSave = { save(media) }, onBack = close)
+            } else {
+                PictureViewer(
+                    client,
+                    media.source,
+                    media.thumbnail,
+                    name,
+                    onSave = { save(media) },
+                    here = here,
+                    onBack = close,
+                    onGone = onClose,
+                    mime = media.mime,
+                    backTo = backTo,
+                    onShare = { share(media) },
+                    details = { whole -> detailsOf(context, viewed, whole?.let { it.width to it.height }) },
+                    pages = pages,
+                )
+            }
+        }
+        if (pages != null) PageButtons(pages, if (stepped) name else null, Modifier.align(Alignment.TopCenter))
+    }
+}
+
+/**
+ * The window a picture or video is looked at in, over the conversation: it comes in a moment
+ * and goes in one ([here], from 0 to 1 and back), a little smaller on its way, not at once.
+ * What is in it is given the way to close it so ([close]); Android's own back does the same.
+ */
+@Composable
+private fun ViewerWindow(
+    onClose: () -> Unit,
+    content: @Composable BoxScope.(here: Animatable<Float, AnimationVector1D>, close: () -> Unit) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val here = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { here.animateTo(1f, tween(160)) }
+    val closing by rememberUpdatedState(onClose)
+    val close: () -> Unit = remember(scope) {
+        {
+            scope.launch {
+                here.animateTo(0f, tween(140))
+                closing()
+            }
+        }
+    }
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize()) { content(here, close) }
+    }
+}
+
+private class Pages(val previous: (() -> Unit)?, val next: (() -> Unit)?) {
+    fun swipe(x: Float) = if (x < 0f) next else previous
+}
+
+/**
+ * The ways to the file before and after, for who does not swipe, as TalkBack's users: both
+ * there, one at an end disabled (not gone, so that TalkBack stays on it), under the bar and
+ * clear of the picture's middle and the video's controls. [said], once the viewer has moved
+ * on, is what it shows now, said to who hears the screen.
+ */
+@Composable
+private fun PageButtons(pages: Pages, said: String?, modifier: Modifier) {
+    CompositionLocalProvider(LocalContentColor provides Color.White) {
+        Row(
+            modifier.fillMaxWidth().safeDrawingPadding().padding(start = Space.s, end = Space.s, top = Space.xxxl + Space.m),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val button = Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(Radius.full))
+            DrawnButton(Drawing.Back, t("Previous picture or video"), { pages.previous?.invoke() }, button, enabled = pages.previous != null)
+            Box(
+                Modifier.weight(1f).semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    if (said != null) contentDescription = said
+                },
+            )
+            DrawnButton(Drawing.Onward, t("Next picture or video"), { pages.next?.invoke() }, button, enabled = pages.next != null)
+        }
+    }
+}
+
+/** A video or a picture still loading. Leave taps to the native player's controls. */
+@Composable
+private fun Modifier.swipeMedia(pages: Pages?): Modifier {
+    if (pages == null) return this
+    val latest by rememberUpdatedState(pages)
+    return pointerInput(Unit) {
+        awaitEachGesture {
+            val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val speed = VelocityTracker()
+            speed.addPosition(first.uptimeMillis, first.position)
+            while (true) {
+                val point = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                val delta = point.position - first.position
+                speed.addPosition(point.uptimeMillis, point.position)
+                val sideways = abs(delta.x) > maxOf(abs(delta.y), viewConfiguration.touchSlop)
+                if (sideways) point.consume()
+                if (!point.pressed) {
+                    val velocity = speed.calculateVelocity().x
+                    if (sideways && (abs(delta.x) > SWIPED_AWAY.toPx() ||
+                            (abs(velocity) > FLUNG_AWAY.toPx() && delta.x * velocity > 0f))) {
+                        latest.swipe(delta.x)?.invoke()
+                    }
+                    break
+                }
+            }
+        }
+    }
 }
 
 /** Someone's or a room's own picture by itself, whole: `url` is its `mxc://` address. */
 @Composable
 fun OwnPictureViewer(client: Client, url: String, name: String, onClose: () -> Unit) =
-    PictureViewer(client, JSONObject().put("url", url).toString(), null, name, null, onClose, Pictures.avatarAtHand(url), backTo = name)
+    ViewerWindow(onClose) { here, close ->
+        PictureViewer(
+            client,
+            JSONObject().put("url", url).toString(),
+            null,
+            name,
+            null,
+            here = here,
+            onBack = close,
+            onGone = onClose,
+            standIn = Pictures.avatarAtHand(url),
+            backTo = name,
+        )
+    }
 
 /**
  * A picture by itself, as large as the screen: two fingers make it larger and move it,
  * with what is between them staying there, and a double tap makes it larger where it was
  * tapped, or brings back the size that fits. At that size, one finger carries it along in
  * any direction while what is behind shows through; let go far enough or fast enough and
- * it flies off that way and is closed, as in Element. `source` is what the core gave for
+ * it flies off that way and is closed. With other files to look at, a horizontal swipe
+ * goes to the adjacent one instead. `source` is what the core gave for
  * the picture; without `onSave` it cannot be kept from here, without `onShare` not shared,
  * and without `details` (given the whole picture, once it is there) it has none to show.
- * Back, in the bar over it or Android's own, leads to `backTo`.
+ * Back, in the bar over it or Android's own, leads to `backTo` ([onBack], in its own time);
+ * flown off, it is gone at once ([onGone]). Shown in a [ViewerWindow], which brings it in and
+ * takes it away ([here]).
  */
 @Composable
-fun PictureViewer(
+private fun PictureViewer(
     client: Client,
     source: String,
     thumbnail: String?,
     name: String,
     onSave: (() -> Unit)?,
-    onClose: () -> Unit,
+    here: Animatable<Float, AnimationVector1D>,
+    onBack: () -> Unit,
+    onGone: () -> Unit,
     standIn: ImageBitmap? = null,
     mime: String? = null,
     backTo: String? = null,
     onShare: (() -> Unit)? = null,
     details: ((ImageBitmap?) -> List<Pair<String, String>>)? = null,
+    pages: Pages? = null,
 ) {
+    val latestPages by rememberUpdatedState(pages)
     // Slow to come or not to be had, the whole picture can be tried again from here (as on
     // the web, and as in the conversation).
     val loading = rememberPicture(client, source)
@@ -660,166 +808,163 @@ fun PictureViewer(
     var turns by remember { mutableIntStateOf(0) }
     val turned by animateFloatAsState(turns * 90f, tween(Motion.medium, easing = Motion.standard), label = "turn")
     var area by remember { mutableStateOf(IntSize.Zero) }
-    // It comes in a moment and goes in one, a little smaller on its way: not at once.
-    val here = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { here.animateTo(1f, tween(160)) }
-    fun close() {
-        scope.launch {
-            here.animateTo(0f, tween(140))
-            onClose()
-        }
-    }
-    Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        // The further the picture is carried, the more of the conversation shows through.
-        val fade = (1f - (swiped.getDistance() / reach).coerceIn(0f, 1f)) * here.value
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = fade))
-                .semantics { paneTitle = t("Picture") },
-        ) {
-            val shown = whole ?: small
-            val playing = moving
-            if (shown != null || playing != null) {
-                val handled = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            reach = maxOf(size.width, size.height) * 0.6f
-                            val middle = Offset(size.width / 2f, size.height / 2f)
-                            // When and where the last single tap was, to know a double one.
-                            var tappedAt = 0L
-                            var tappedWhere = Offset.Zero
-                            awaitEachGesture {
-                                val first = awaitFirstDown(requireUnconsumed = false)
-                                if (leaving) return@awaitEachGesture
-                                val speed = VelocityTracker()
-                                var two = false
-                                var travelled = 0f
-                                var last = first.uptimeMillis
-                                do {
-                                    val event = awaitPointerEvent()
-                                    val down = event.changes.count { it.pressed }
-                                    val pan = event.calculatePan()
-                                    travelled += pan.getDistance()
-                                    event.changes.firstOrNull()?.let { last = it.uptimeMillis }
-                                    if (down > 1) two = true
-                                    if (two || scale > 1f) {
-                                        swiped = Offset.Zero
-                                        val was = scale
-                                        scale = (scale * event.calculateZoom()).coerceIn(1f, 8f)
-                                        // What is between the fingers stays between them.
-                                        val at = if (down > 1) event.calculateCentroid(useCurrent = false) - middle else Offset.Zero
-                                        moved = if (scale == 1f) Offset.Zero else at - (at - moved) * (scale / was) + pan
-                                    } else {
-                                        swiped += pan
-                                        event.changes.firstOrNull()?.let { speed.addPosition(it.uptimeMillis, it.position) }
-                                    }
-                                    event.changes.forEach { it.consume() }
-                                } while (down > 0)
-                                // Nearly the size that fits is taken for it: left a hair
-                                // larger, the picture would look as before but only move
-                                // about, not swipe away.
-                                if (scale > 1f && scale < NEARLY_FITS) {
-                                    scale = 1f
-                                    moved = Offset.Zero
-                                }
-                                if (!two && travelled < viewConfiguration.touchSlop && last - first.uptimeMillis < 300) {
-                                    // A tap: the second of two close together zooms.
-                                    val double = first.uptimeMillis - tappedAt < viewConfiguration.doubleTapTimeoutMillis &&
-                                        (first.position - tappedWhere).getDistance() < viewConfiguration.touchSlop * 4
-                                    tappedAt = if (double) 0L else last
-                                    tappedWhere = first.position
+    // Show the conversation behind a picture dragged away, but not between files.
+    val paging = pages != null && abs(swiped.x) > abs(swiped.y)
+    val fade = if (paging) here.value else (1f - (swiped.getDistance() / reach).coerceIn(0f, 1f)) * here.value
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = fade))
+            .semantics { paneTitle = t("Picture") },
+    ) {
+        val shown = whole ?: small
+        val playing = moving
+        if (shown != null || playing != null) {
+            val handled = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        reach = maxOf(size.width, size.height) * 0.6f
+                        val middle = Offset(size.width / 2f, size.height / 2f)
+                        // When and where the last single tap was, to know a double one.
+                        var tappedAt = 0L
+                        var tappedWhere = Offset.Zero
+                        awaitEachGesture {
+                            val first = awaitFirstDown(requireUnconsumed = false)
+                            if (leaving) return@awaitEachGesture
+                            val speed = VelocityTracker()
+                            var two = false
+                            var travelled = 0f
+                            var last = first.uptimeMillis
+                            do {
+                                val event = awaitPointerEvent()
+                                val down = event.changes.count { it.pressed }
+                                val pan = event.calculatePan()
+                                travelled += pan.getDistance()
+                                event.changes.firstOrNull()?.let { last = it.uptimeMillis }
+                                if (down > 1) two = true
+                                if (two || scale > 1f) {
                                     swiped = Offset.Zero
-                                    if (double) {
-                                        val from = scale
-                                        val to = if (from > 1f) 1f else TAPPED_LARGE
-                                        val start = moved
-                                        val at = first.position - middle
-                                        val end = if (to == 1f) Offset.Zero else at - (at - start) * (to / from)
-                                        scope.launch {
-                                            animate(0f, 1f, animationSpec = tween(160)) { part, _ ->
-                                                scale = from + (to - from) * part
-                                                moved = start + (end - start) * part
-                                            }
+                                    val was = scale
+                                    scale = (scale * event.calculateZoom()).coerceIn(1f, 8f)
+                                    // What is between the fingers stays between them.
+                                    val at = if (down > 1) event.calculateCentroid(useCurrent = false) - middle else Offset.Zero
+                                    moved = if (scale == 1f) Offset.Zero else at - (at - moved) * (scale / was) + pan
+                                } else {
+                                    swiped += pan
+                                    event.changes.firstOrNull()?.let { speed.addPosition(it.uptimeMillis, it.position) }
+                                }
+                                event.changes.forEach { it.consume() }
+                            } while (down > 0)
+                            // Nearly the size that fits is taken for it: left a hair
+                            // larger, the picture would look as before but only move
+                            // about, not swipe away.
+                            if (scale > 1f && scale < NEARLY_FITS) {
+                                scale = 1f
+                                moved = Offset.Zero
+                            }
+                            if (!two && travelled < viewConfiguration.touchSlop && last - first.uptimeMillis < 300) {
+                                // A tap: the second of two close together zooms.
+                                val double = first.uptimeMillis - tappedAt < viewConfiguration.doubleTapTimeoutMillis &&
+                                    (first.position - tappedWhere).getDistance() < viewConfiguration.touchSlop * 4
+                                tappedAt = if (double) 0L else last
+                                tappedWhere = first.position
+                                swiped = Offset.Zero
+                                if (double) {
+                                    val from = scale
+                                    val to = if (from > 1f) 1f else TAPPED_LARGE
+                                    val start = moved
+                                    val at = first.position - middle
+                                    val end = if (to == 1f) Offset.Zero else at - (at - start) * (to / from)
+                                    scope.launch {
+                                        animate(0f, 1f, animationSpec = tween(160)) { part, _ ->
+                                            scale = from + (to - from) * part
+                                            moved = start + (end - start) * part
                                         }
                                     }
-                                    return@awaitEachGesture
                                 }
-                                if (swiped == Offset.Zero) return@awaitEachGesture
-                                val flung = speed.calculateVelocity().let { Offset(it.x, it.y) }
-                                val far = swiped.getDistance() > SWIPED_AWAY.toPx()
-                                // A fling counts when it goes the way the picture was carried.
-                                val fast = flung.getDistance() > FLUNG_AWAY.toPx() &&
-                                    flung.x * swiped.x + flung.y * swiped.y > 0f
-                                val from = swiped
-                                if (far || fast) {
-                                    leaving = true
-                                    val off = from / from.getDistance() * (size.width + size.height).toFloat()
-                                    scope.launch {
-                                        animate(Offset.VectorConverter, from, off, animationSpec = tween(180)) { at, _ -> swiped = at }
-                                        onClose()
-                                    }
-                                } else {
-                                    scope.launch {
-                                        animate(Offset.VectorConverter, from, Offset.Zero) { at, _ -> swiped = at }
-                                    }
+                                return@awaitEachGesture
+                            }
+                            if (swiped == Offset.Zero) return@awaitEachGesture
+                            val flung = speed.calculateVelocity().let { Offset(it.x, it.y) }
+                            val far = swiped.getDistance() > SWIPED_AWAY.toPx()
+                            // A fling counts when it goes the way the picture was carried.
+                            val fast = flung.getDistance() > FLUNG_AWAY.toPx() &&
+                                flung.x * swiped.x + flung.y * swiped.y > 0f
+                            val from = swiped
+                            val neighbours = latestPages
+                            val sideways = neighbours != null && abs(from.x) > abs(from.y)
+                            val step = if (sideways) neighbours?.swipe(from.x) else null
+                            if ((far || fast) && step != null) {
+                                step()
+                            } else if (!sideways && (far || fast)) {
+                                leaving = true
+                                val off = from / from.getDistance() * (size.width + size.height).toFloat()
+                                scope.launch {
+                                    animate(Offset.VectorConverter, from, off, animationSpec = tween(180)) { at, _ -> swiped = at }
+                                    onGone()
+                                }
+                            } else {
+                                scope.launch {
+                                    animate(Offset.VectorConverter, from, Offset.Zero) { at, _ -> swiped = at }
                                 }
                             }
                         }
-                // The picture itself as large as fits, in its own shape, in the middle; turned,
-                // as large as fits on its side, and between the two as it turns.
-                val (wide, high) = playing?.let { it.intrinsicWidth to it.intrinsicHeight } ?: (shown!!.width to shown.height)
-                val sideways = sidewaysFit(area, wide, high)
-                val drawn = Modifier
-                        .fitted(wide, high)
-                        .graphicsLayer {
-                            val side = abs(sin(Math.toRadians(turned.toDouble()))).toFloat()
-                            val fit = 1f + (sideways - 1f) * side
-                            scaleX = scale * fit * (0.92f + 0.08f * here.value)
-                            scaleY = scale * fit * (0.92f + 0.08f * here.value)
-                            rotationZ = turned
-                            alpha = here.value
-                            translationX = moved.x + swiped.x
-                            translationY = moved.y + swiped.y
-                        }
-                Box(handled.onSizeChanged { area = it }, contentAlignment = Alignment.Center) {
-                    // A GIF plays here as it does in the conversation.
-                    if (playing != null) {
-                        Moving(playing, t("{name}, full size", "name" to name), drawn)
-                    } else if (shown != null) {
-                        Image(shown, contentDescription = t("{name}, full size", "name" to name), contentScale = ContentScale.Fit, modifier = drawn)
                     }
+            // The picture itself as large as fits, in its own shape, in the middle; turned,
+            // as large as fits on its side, and between the two as it turns.
+            val (wide, high) = playing?.let { it.intrinsicWidth to it.intrinsicHeight } ?: (shown!!.width to shown.height)
+            val sideways = sidewaysFit(area, wide, high)
+            val drawn = Modifier
+                    .fitted(wide, high)
+                    .graphicsLayer {
+                        val side = abs(sin(Math.toRadians(turned.toDouble()))).toFloat()
+                        val fit = 1f + (sideways - 1f) * side
+                        scaleX = scale * fit * (0.92f + 0.08f * here.value)
+                        scaleY = scale * fit * (0.92f + 0.08f * here.value)
+                        rotationZ = turned
+                        alpha = here.value
+                        translationX = moved.x + swiped.x
+                        translationY = moved.y + swiped.y
+                    }
+            Box(handled.onSizeChanged { area = it }, contentAlignment = Alignment.Center) {
+                // A GIF plays here as it does in the conversation.
+                if (playing != null) {
+                    Moving(playing, t("{name}, full size", "name" to name), drawn)
+                } else if (shown != null) {
+                    Image(shown, contentDescription = t("{name}, full size", "name" to name), contentScale = ContentScale.Fit, modifier = drawn)
                 }
-            } else if (!delayed) {
-                Text(t("Loading picture…"), color = Color.White, modifier = Modifier.align(Alignment.Center))
             }
-            // Slow or not to be had: said at the foot, over what stands in, with a way to try again.
-            if (delayed) {
-                PictureRetry(
-                    slow = loading.load is PictureLoad.Slow,
-                    onRetry = loading.retry,
-                    onOpenOriginal = null,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .safeDrawingPadding()
-                        .padding(start = Space.l, end = Space.l, bottom = Space.l)
-                        .clip(RoundedCornerShape(Radius.s))
-                        .background(MaterialTheme.colorScheme.surfaceContainer)
-                        .padding(vertical = Space.s),
-                    ink = MaterialTheme.colorScheme.onSurface,
-                )
+        } else {
+            Box(Modifier.fillMaxSize().swipeMedia(pages), contentAlignment = Alignment.Center) {
+                if (!delayed) Text(t("Loading picture…"), color = Color.White)
             }
-            ViewerBar(
-                backTo,
-                onBack = ::close,
-                onTurn = { turns += it },
-                onShare = onShare,
-                onDetails = details?.let { { detailing = true } },
-                onSave = onSave,
-                modifier = Modifier.align(Alignment.TopCenter).graphicsLayer { alpha = fade },
-            )
-            if (detailing && details != null) MediaDetails(details(whole), onDismiss = { detailing = false })
         }
+        // Slow or not to be had: said at the foot, over what stands in, with a way to try again.
+        if (delayed) {
+            PictureRetry(
+                slow = loading.load is PictureLoad.Slow,
+                onRetry = loading.retry,
+                onOpenOriginal = null,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .safeDrawingPadding()
+                    .padding(start = Space.l, end = Space.l, bottom = Space.l)
+                    .clip(RoundedCornerShape(Radius.s))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(vertical = Space.s),
+                ink = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        ViewerBar(
+            backTo,
+            onBack = onBack,
+            onTurn = { turns += it },
+            onShare = onShare,
+            onDetails = details?.let { { detailing = true } },
+            onSave = onSave,
+            modifier = Modifier.align(Alignment.TopCenter).graphicsLayer { alpha = fade },
+        )
+        if (detailing && details != null) MediaDetails(details(whole), onDismiss = { detailing = false })
     }
 }
 
@@ -853,16 +998,18 @@ private fun sidewaysFit(area: IntSize, wide: Int, high: Int): Float {
 /**
  * A video by itself: fetched whole (and decrypted) by the core, kept among the app's
  * passing files while it is looked at, and played by Android's own player with its own
- * controls.
+ * controls. Shown in a [ViewerWindow], which brings it in and takes it away ([here]).
  */
 @Composable
-fun VideoViewer(
+private fun VideoViewer(
     client: Client,
     viewed: Viewed,
     backTo: String,
+    pages: Pages?,
+    here: Animatable<Float, AnimationVector1D>,
     onShare: () -> Unit,
     onSave: () -> Unit,
-    onClose: () -> Unit,
+    onBack: () -> Unit,
 ) {
     val video = viewed.media
     val context = LocalContext.current
@@ -870,15 +1017,19 @@ fun VideoViewer(
     var problem by remember { mutableStateOf<String?>(null) }
     var playing by remember { mutableStateOf(false) }
     val file by produceState<File?>(null, client, video.source) {
-        value = try {
+        // A slow write from the last video must never replace the one now playing.
+        val local = File(context.cacheDir, "watching-" + java.util.UUID.randomUUID())
+        try {
             val bytes = client.media(video.source)
-            withContext(Dispatchers.IO) { File(context.cacheDir, "watching").apply { writeBytes(bytes) } }
+            withContext(Dispatchers.IO) { local.writeBytes(bytes) }
+            value = local
+            awaitCancellation()
         } catch (e: ClientException) {
             problem = e.message ?: t("That video could not be fetched.")
-            null
         } catch (_: IOException) {
             problem = t("That video could not be kept to play it.")
-            null
+        } finally {
+            local.delete()
         }
     }
     // How its picture and sound are coded, once it is here.
@@ -886,8 +1037,8 @@ fun VideoViewer(
         file?.let { value = withContext(Dispatchers.IO) { tracksOf(it) } }
     }
     val name = video.text.ifEmpty { video.filename }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black).semantics { paneTitle = t("Video") }) {
+    Box(Modifier.fillMaxSize().graphicsLayer { alpha = here.value }.background(Color.Black).semantics { paneTitle = t("Video") }) {
+        Box(Modifier.fillMaxSize().testTag("video-stage").swipeMedia(pages)) {
             val ready = file
             when {
                 problem != null -> Text(problem.orEmpty(), color = Color.White, modifier = Modifier.align(Alignment.Center))
@@ -909,21 +1060,25 @@ fun VideoViewer(
                             setVideoPath(ready.path)
                         }
                     },
+                    onRelease = { player ->
+                        player.setMediaController(null)
+                        player.stopPlayback()
+                    },
                     modifier = Modifier
                         .align(Alignment.Center)
                         .semantics { contentDescription = if (playing) t("{name}, playing", "name" to name) else t("{name}, loading", "name" to name) },
                 )
             }
-            ViewerBar(
-                backTo,
-                onBack = onClose,
-                onShare = onShare,
-                onDetails = { detailing = true },
-                onSave = onSave,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
-            if (detailing) MediaDetails(detailsOf(context, viewed, null) + inside, onDismiss = { detailing = false })
         }
+        ViewerBar(
+            backTo,
+            onBack = onBack,
+            onShare = onShare,
+            onDetails = { detailing = true },
+            onSave = onSave,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
+        if (detailing) MediaDetails(detailsOf(context, viewed, null) + inside, onDismiss = { detailing = false })
     }
 }
 

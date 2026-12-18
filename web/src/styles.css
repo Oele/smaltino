@@ -356,6 +356,11 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
   width: min(calc(var(--widest) - var(--halo-across) - var(--halo-end)), 400px, calc(360px * var(--ratio)));
   aspect-ratio: var(--ratio);
 }
+.video-open { position: relative; display: block; width: fit-content; max-width: 100%; }
+.video-open > button.icon-button {
+  position: absolute; top: var(--pill-inset); right: var(--pill-inset); background: rgb(0 0 0 / 65%); color: #fff;
+}
+.video-open > button.icon-button:hover { background: rgb(0 0 0 / 85%); }
 /* A video before it plays: its still picture, a round play button over it, its length in a
    dark pill in a corner (Android's PILL_INSET from it); no higher than 324. */
 .video-tile { position: relative; display: block; max-width: 100%; max-height: 324px; padding: 0; border: 0; border-radius: var(--radius-s); overflow: hidden; background: #202020; cursor: pointer; }
@@ -762,7 +767,7 @@ dialog.viewer::backdrop { background: none; }
 .viewer-tools button[aria-pressed="true"] { background: rgb(255 255 255 / 0.2); }
 /* Its details come up from below, as what can be done with a message does on Android. */
 .viewer-details {
-  position: fixed; left: 0; right: 0; bottom: 0; max-height: 60vh; overflow-y: auto; max-width: 40rem; margin: 0 auto;
+  position: fixed; z-index: 1; left: 0; right: 0; bottom: 0; max-height: 60vh; overflow-y: auto; max-width: 40rem; margin: 0 auto;
   padding: var(--space-l) var(--space-xl) var(--space-xl); border-radius: 1.75rem 1.75rem 0 0; box-sizing: border-box;
   background: var(--md-sys-color-surface-container-low); color: var(--md-sys-color-on-surface); box-shadow: var(--elevation-overlay);
 }
@@ -791,10 +796,17 @@ dialog:has(.source) { width: min(48rem, calc(100vw - 2rem)); }
 .viewer-problem { position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); margin: 0; padding: var(--space-s) var(--space-l); border-radius: var(--radius-s); background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
 .viewer-tools { display: flex; flex: none; gap: var(--space-xs); }
 .viewer-tools button { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; padding: 0; border-radius: var(--radius-s); background: none; color: inherit; }
-.viewer-tools button:hover:not(:disabled) { background: rgb(255 255 255 / 0.14); }
-.viewer-tools button:disabled { opacity: 0.4; }
+.viewer-tools button:hover:not(:disabled, [aria-disabled="true"]) { background: rgb(255 255 255 / 0.14); }
+.viewer-tools button:is(:disabled, [aria-disabled="true"]) { opacity: 0.4; cursor: default; }
 .viewer-tools svg { width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
-.viewer-stage { display: grid; place-items: center; min-height: 0; overflow: hidden; padding: 0 var(--space-l) var(--space-l); }
+.viewer-navigation {
+  position: absolute; inset: 50% var(--space-m) auto; transform: translateY(-50%);
+  justify-content: space-between; pointer-events: none; opacity: var(--fade, 1);
+}
+.viewer-navigation button { pointer-events: auto; width: 2.75rem; height: 2.75rem; border-radius: var(--radius-full); background: rgb(0 0 0 / 65%); }
+.viewer-navigation button:hover:not(:disabled, [aria-disabled="true"]) { background: rgb(0 0 0 / 85%); }
+.viewer-stage video { width: 100%; height: 100%; min-width: 0; min-height: 0; }
+.viewer-stage { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); touch-action: none; place-items: center; min-height: 0; overflow: hidden; padding: 0 var(--space-l) var(--space-l); }
 /* As large as fits, and no larger than it is. The window less the bar above and the edges. */
 .viewer-stage:has(.picture-retry) { position: relative; }
 .viewer-stage .picture-retry { position: absolute; bottom: var(--space-l); max-width: 100%; padding: var(--space-s) var(--space-m); border-radius: var(--radius-s); background: var(--md-sys-color-surface-container); color: var(--fg); }
@@ -2735,7 +2747,7 @@ body { letter-spacing: var(--interface-spacing, normal); }
    and to more lines than one where they do not fit on one: they reached past the window's
    edge.) */
 :root[data-large-text] .viewer > header { flex-wrap: wrap; row-gap: var(--space-xs); }
-:root[data-large-text] .viewer-tools { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; min-width: 0; }
+:root[data-large-text] .viewer > header .viewer-tools { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; min-width: 0; }
 /* (An invitation's words wrap within the window, and the inviter's address too, which has
    nowhere else to break: it stood the whole past the window's edges. Its answers, one under the
    other where they do not fit beside each other, in its middle as its words are.) */

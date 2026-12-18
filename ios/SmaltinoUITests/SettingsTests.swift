@@ -278,6 +278,16 @@ final class SettingsTests: AppTest {
         app.navigationBars.buttons.firstMatch.tap()
         tap(app.buttons["room \(fair)"], until: element("media-hidden"), "the picture in the room anyone may join, waiting")
         XCTAssertFalse(element("media").exists, "not shown there before it is asked for")
+        try await vera.sendPicture(plain(.systemBlue), named: "counter.png", to: fairId)
+        let hidden = app.descendants(matching: .any).matching(identifier: "media-hidden")
+        try await eventually("both pictures wait") { hidden.count == 2 }
+        hidden.element(boundBy: 1).tap()
+        XCTAssertTrue(element("media").waitForExistence(timeout: 30))
+        tap(element("media"), until: element("picture-alone"), "only the requested picture")
+        XCTAssertFalse(element("media-previous").exists || element("media-next").exists, "no way to swipe to the hidden picture")
+        element("picture-close").tap()
+        XCTAssertTrue(hidden.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertEqual(hidden.count, 1, "the other picture still waits")
         app.navigationBars.buttons.firstMatch.tap()
 
         // Kept with the account.

@@ -226,15 +226,17 @@ export function useMediaUrl(
   load: () => Promise<Uint8Array>,
   mime?: string,
 ): string | "failed" | undefined {
-  const [url, setUrl] = useState<string | "failed">();
+  // (Kept with what it is for: right after `key` changes, the last one's is not handed out
+  // as if it were the new one's, as a viewer moving between files would show it.)
+  const [url, setUrl] = useState<{ key: string; client: Client; url: string | "failed" }>();
   useEffect(() => {
     setUrl(undefined);
     if (!key) return;
     let current = true;
     const held = holdMedia(client, key, load, mime);
     held.url.then(
-      (loaded) => current && setUrl(loaded),
-      () => current && setUrl("failed"),
+      (loaded) => current && setUrl({ key, client, url: loaded }),
+      () => current && setUrl({ key, client, url: "failed" }),
     );
     return () => {
       current = false;
@@ -242,7 +244,7 @@ export function useMediaUrl(
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, key]);
-  return url;
+  return url && url.key === key && url.client === client ? url.url : undefined;
 }
 
 /**
