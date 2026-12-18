@@ -26,11 +26,13 @@ enum Phone {
     // MARK: what a test may look at on the phone, and keep
 
     /// The tests that run on the phone, as "Class" or "Class/test": those read through for
-    /// what they access. They do not open other apps or the photo library. They only find
-    /// notifications through `notifications(_:)` and only keep images through `AppTest.shot`.
-    /// All other tests skip on a physical device.
+    /// what they access. They do not open other apps or the photo library. (PhoneLinkTests
+    /// opens a link through iOS, which gives it to Safari only where the app does not claim
+    /// it; the test then brings the app back at once.) They only find notifications through
+    /// `notifications(_:)` and only keep images through `AppTest.shot`. All other tests skip
+    /// on a physical device.
     static let cleared: Set<String> = [
-        "PhoneTests", "PhoneCallTests", "PhoneNotificationTests", "ChatTests",
+        "PhoneTests", "PhoneCallTests", "PhoneNotificationTests", "PhoneLinkTests", "ChatTests",
         "PushTests/testWhatANotificationShowsIsChosenOnTheDevice",
     ]
 

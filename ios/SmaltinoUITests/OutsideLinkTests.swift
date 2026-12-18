@@ -9,8 +9,8 @@ import XCTest
 ///
 /// The project's own `https://links.smaltino.org/#/…` reaches the app only in the build that
 /// has that host's association (scripts/ios-sign-in-entitlements.py), which a simulator's has
-/// not: iOS hands it to Safari here. Its reading is the core's, as matrix.to's (links.rs);
-/// here it is followed as a link in a message.
+/// not: iOS hands it to Safari here (PhoneLinkTests opens it through iOS on a real iPhone). Its
+/// reading is the core's, as matrix.to's (links.rs); here it is followed as a link in a message.
 final class OutsideLinkTests: RoomTest {
     func testMatrixLinksFromOutsideOpenRoomsMessagesAndPeople() async throws {
         let lab = try Lab()
