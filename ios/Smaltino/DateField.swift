@@ -10,9 +10,9 @@ import SwiftUI
 /// both: the theme's own, light by night, is too light for the white iOS writes over today
 /// chosen in the calendar (1.7:1 on the gold), and the accent that holds that white
 /// (`Palette.accentUnderWhite`) too dark for the field's words on the field's ground by night
-/// (1.9-3.0:1). Here the field's words are always the words' colour on a ground a step lighter
-/// than the row's (a step higher still while the calendar is open), and the calendar has the
-/// accent that keeps its days readable (`calendarAccent(holding:)`, Palette.swift).
+/// (1.9-3.0:1). Here the field's words are always the words' colour, on a faint fill of that
+/// colour (a little stronger while the calendar is open), and the calendar has the accent that
+/// keeps its days readable (`calendarAccent(holding:)`, Palette.swift).
 ///
 /// To VoiceOver one button: its name, the day as its value, and that it opens a calendar, whose
 /// days are iOS's own. At the accessibility sizes of text the day stands under its name, and the
@@ -127,10 +127,12 @@ struct DateField: View {
         .environment(\.locale, Locale(identifier: Language.current))
     }
 
-    /// The capsule's ground: surface-container-high, highest while its calendar is open; where
-    /// black was chosen, black's own, as a search's field has them (`SearchField`).
+    /// The capsule's ground: the words' colour over the row's ground, faintly (12%, Material's
+    /// state layer), more so while its calendar is open (20%): a step lighter than the row by
+    /// night and darker by day, whatever the row's ground is (iOS's sheet's rows by night,
+    /// lighter than the theme's surface containers; black's; a known scheme's), as iOS's own
+    /// fill of its compact picker is. (The words on it, measured in each look: LookTests.)
     static func ground(open: Bool) -> Color {
-        if Look.shared.black { return open ? Palette.raisedHighest : Palette.raisedHigh }
-        return open ? Theme.surfaceContainerHighest : Theme.surfaceContainerHigh
+        Theme.onSurface.opacity(open ? 0.2 : 0.12)
     }
 }
