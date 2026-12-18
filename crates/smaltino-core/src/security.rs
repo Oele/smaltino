@@ -186,7 +186,9 @@ impl App {
     }
 
     /// Proves with the recovery key that this device belongs to the account: the device
-    /// becomes verified and can read the message history from the backup.
+    /// becomes verified and can read the message history from the backup. Fails with
+    /// [`Error::RecoveryWithoutIdentity`] where the key is right but the account's identity
+    /// did not come with it, so that nothing was proven.
     pub async fn recover(&self, recovery_key: &str) -> Result<()> {
         let encryption = self.client.encryption();
         // Recovering signs this device with the account's identity, and a server refuses
@@ -205,7 +207,24 @@ impl App {
                     | SecretStorageError::MissingKeyInfo { .. },
                 ) => Error::WrongRecoveryKey,
                 other => other.into(),
-            })
+            })?;
+        // What proves this device's place in the account is the identity's master key, kept
+        // on the server under the recovery key. Since matrix-sdk-crypto 0.20.1 the SDK trusts
+        // the account's identity only once it found that key there, matching the identity
+        // the server gives (GHSA-f7mj-mq4w-h54w; before, it trusted whatever identity the
+        // server gave, key or not). A server that keeps the identity's keys back leaves the
+        // key right and nothing proven, and the SDK says nothing of it: this says so.
+        let own = self.client.user_id().ok_or(Error::NotSignedIn)?;
+        let trusted = encryption
+            .get_user_identity(own)
+            .await
+            .map_err(matrix_sdk::Error::from)?
+            .is_some_and(|identity| identity.is_verified());
+        if trusted {
+            Ok(())
+        } else {
+            Err(Error::RecoveryWithoutIdentity)
+        }
     }
 
     /// Says what signing this device out would cost (see [`SignOutRisk`]), for the question

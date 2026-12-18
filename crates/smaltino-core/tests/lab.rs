@@ -1978,6 +1978,210 @@ async fn verifying_another_person() {
     .await;
 }
 
+/// Asked to verify, someone gets the request in the direct chat with them, and the SDK asks
+/// them back into it first if they had left. That is the SDK's own doing, not the user's,
+/// and it hands over none of the conversation's history: before matrix-sdk 0.20.1 it did,
+/// as an invitation the user sends does (MSC4268), and a server that passed another room
+/// off as the direct chat could so have the history of any encrypted room handed to whom it
+/// chose (GHSA-5wm5-prvm-whmh). What was said while they were away stays closed to them; an
+/// invitation the user sends still hands it over
+/// (`the_history_of_an_encrypted_room_is_shared_with_whoever_is_invited`).
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn asked_back_to_verify_without_the_history() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (vera_name, wout_name) = (format!("veraback{run}"), format!("woutback{run}"));
+    register(&lab, &vera_name, "vera-secret-1").await;
+    let wout_id = register(&lab, &wout_name, "wout-secret-1").await;
+    // Vera through a proxy, which sees whether she hands anything over.
+    let proxy = Proxy::start(&lab);
+    let (vera, _vera_sub, _vera_rooms) =
+        syncing(&store, proxy.url(), &vera_name, "vera-secret-1").await;
+    let (wout, _wout_sub, mut wout_rooms) =
+        syncing(&store, &lab, &wout_name, "wout-secret-1").await;
+    let (_vera_security_sub, mut vera_security) = security(&vera);
+    let (_wout_security_sub, mut wout_security) = security(&wout);
+    wait_for(&mut vera_security, "vera's device trusted", is_trusted).await;
+    wait_for(&mut wout_security, "wout's device trusted", is_trusted).await;
+
+    // A direct chat they were both in, which Wout left.
+    let dm = vera.start_direct_chat(wout_id.as_str()).await.unwrap();
+    wait_for(&mut wout_rooms, "wout's invitation", |rooms| {
+        find(rooms, &dm)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    wout.join_room(&dm).await.unwrap();
+    wait_for(&mut wout_rooms, "the chat joined in wout's list", |rooms| {
+        find(rooms, &dm)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+    let (on_details, mut vera_details) = channel::<Option<RoomDetails>>();
+    let _vera_details_sub = vera
+        .subscribe_room_details(&dm, Box::new(move |d| on_details(Some(d))))
+        .unwrap();
+    wait_for(&mut vera_details, "wout in the chat for vera", |d| {
+        member(d.as_ref(), &wout_id)
+            .filter(|m| m.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+    // He reads what she says before he goes, so that his device has caught up with his
+    // joining. (Where he left at once, his list had the chat as joined again by the end and
+    // the invitation back never showed, against both servers: 2026-12-18.)
+    let (on_items, mut vera_items) = channel::<Vec<TimelineItem>>();
+    let vera_timeline = vera.open_timeline(&dm, on_items).await.unwrap();
+    vera_timeline.send_text("before you go").await.unwrap();
+    {
+        let (on_items, mut wout_items) = channel::<Vec<TimelineItem>>();
+        let _wout_timeline = wout.open_timeline(&dm, on_items).await.unwrap();
+        wait_for(&mut wout_items, "wout reads vera before he goes", |items| {
+            has_text(items, "before you go")
+        })
+        .await;
+    }
+    wout.leave_room(&dm).await.unwrap();
+    wait_for(&mut wout_rooms, "the chat gone from wout's list", |rooms| {
+        find(rooms, &dm).is_none().then_some(())
+    })
+    .await;
+    let started = tokio::time::Instant::now();
+    while !wout
+        .left_rooms()
+        .await
+        .unwrap()
+        .iter()
+        .any(|r| r.room_id == dm)
+    {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the chat never among wout's rooms left"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    wait_for(&mut vera_details, "wout gone from the chat for vera", |d| {
+        (d.is_some() && member(d.as_ref(), &wout_id).is_none()).then_some(())
+    })
+    .await;
+    // What Vera says while he is away is encrypted for her devices alone.
+    vera_timeline
+        .send_text("said while wout was away")
+        .await
+        .unwrap();
+    wait_while_sending(
+        &mut vera_items,
+        "the message to reach the server",
+        |items| is_sent(items, "said while wout was away"),
+    )
+    .await;
+
+    // Vera asks him to verify: the SDK asks him back into the chat, and he comes.
+    let (_vera_stage_sub, mut vera_stage) = verification(&vera);
+    let (_wout_stage_sub, mut wout_stage) = verification(&wout);
+    let uploads = serde_json::json!({ "method": "POST", "path": r"/media/(v3/)?upload", "token": token(&vera) });
+    vera.request_verification_of_person(wout_id.as_str())
+        .await
+        .unwrap();
+    let invited =
+        serde_json::json!({ "method": "POST", "path": "/invite$", "token": token(&vera) });
+    proxy
+        .wait_for("vera's client asking wout back", &invited, |sent| {
+            sent.iter()
+                .any(|s| s.state == "done" && s.status == Some(200))
+                .then_some(())
+        })
+        .await;
+    // His device hears of the invitation. (His list is not waited for: there, where he had
+    // been in the chat before, it went on showing him joined, against both servers, on
+    // 0.20.0 as on 0.20.1: 2026-12-18.)
+    let dm_id = <&matrix_sdk::ruma::RoomId>::try_from(dm.as_str()).unwrap();
+    let started = tokio::time::Instant::now();
+    while wout.client().get_room(dm_id).map(|r| r.state()) != Some(matrix_sdk::RoomState::Invited) {
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "wout's device never heard he was asked back"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!(
+        "wout asked back in; his list has the chat as {:?}",
+        find(&wout_rooms.borrow(), &dm).map(|r| r.membership)
+    );
+    // The history goes as a file of keys, uploaded before the invitation: there is none.
+    let handed = proxy.log(&uploads).await;
+    assert!(
+        handed.is_empty(),
+        "vera handed the chat's history over: {handed:#?}"
+    );
+    wout.join_room(&dm).await.unwrap();
+    let (on_items, mut wout_items) = channel::<Vec<TimelineItem>>();
+    let _wout_timeline = wout.open_timeline(&dm, on_items).await.unwrap();
+    wait_for(&mut wout_stage, "vera's request on wout's side", |stage| {
+        matches!(stage, Verification::Requested { is_self: false, .. }).then_some(())
+    })
+    .await;
+
+    // They verify each other all the same.
+    wout.accept_verification().await.unwrap();
+    let on_wout = wait_for(&mut wout_stage, "emoji on wout's side", emoji_shown).await;
+    let on_vera = wait_for(&mut vera_stage, "emoji on vera's side", emoji_shown).await;
+    assert_eq!(on_wout, on_vera);
+    vera.confirm_verification().await.unwrap();
+    wout.confirm_verification().await.unwrap();
+    for (stage, what) in [
+        (&mut vera_stage, "done on vera's side"),
+        (&mut wout_stage, "done on wout's side"),
+    ] {
+        wait_for(stage, what, |stage| {
+            (*stage == Verification::Done).then_some(())
+        })
+        .await;
+    }
+
+    // And what was said while he was away is still closed to him.
+    let closed = wait_for(
+        &mut wout_items,
+        "the message from while away, unreadable",
+        |items| {
+            items
+                .iter()
+                .any(|i| {
+                    matches!(
+                        i,
+                        TimelineItem::Event {
+                            body: EventBody::UnableToDecrypt,
+                            ..
+                        }
+                    )
+                })
+                .then(|| items.clone())
+        },
+    )
+    .await;
+    assert!(
+        has_text(&closed, "said while wout was away").is_none(),
+        "wout read what was said while he was away"
+    );
+    let still = wout_items.borrow().clone();
+    assert!(
+        has_text(&still, "said while wout was away").is_none(),
+        "wout read what was said while he was away"
+    );
+    assert!(
+        proxy.log(&uploads).await.is_empty(),
+        "vera handed the chat's history over"
+    );
+}
+
 /// A small picture: 64 by 48 pixels.
 const PICTURE: &[u8] = include_bytes!("../../../tests/fixtures/picture.png");
 /// One second of a tone.

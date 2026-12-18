@@ -883,6 +883,11 @@ const ENCRYPTION_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 /// encryption on. The SDK then takes the room for unencrypted until sync brings the rest,
 /// and a message sent in that time goes out in plain text. So the room is not handed to
 /// the interface before its encryption is known here.
+///
+/// Since matrix-sdk 0.20.1 the SDK keeps the encryption that the request to create the
+/// room asked for, from the moment the server answers, whatever sync says or keeps back
+/// (GHSA-pmx6-3xfv-mh87): this then returns at once, and stays as a check that costs
+/// nothing.
 async fn confirm_encrypted(room: &Room) -> Result<()> {
     for _ in 0..ENCRYPTION_CHECKS {
         // Asks the server if sync has said nothing about the room yet.

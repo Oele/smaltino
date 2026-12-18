@@ -14,7 +14,7 @@ use matrix_sdk::{
         self, Curve25519PublicKey, Curve25519SecretKey, Ed25519PublicKey, Ed25519SecretKey,
         megolm::{GroupSession, SessionConfig, SessionKey},
     },
-    ruma::events::room::message::RoomMessageEventContent,
+    ruma::{UserId, events::room::message::RoomMessageEventContent},
 };
 use matrix_sdk_crypto::{
     backups::MegolmV1BackupKey,
@@ -855,6 +855,113 @@ async fn a_beginning_in_a_request_given_up_does_not_end_the_next() {
     .await;
 }
 
+/// A beginning that arrives in a comparison already under way does not replace it. Two
+/// beginnings in one request are settled by the order of the devices that sent them, and
+/// before matrix-sdk-crypto 0.20.1 the SDK did that whatever stage the comparison had
+/// reached: a beginning from the device that comes first in that order swapped a comparison
+/// of its own in, which a server could send (GHSA-45gv-27rj-p9hg). Here the device that
+/// comes first sends that second beginning itself, with its own access token, once both
+/// show their emoji: the comparison goes on as it was and ends on both devices.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_beginning_does_not_replace_a_comparison_under_way() {
+    let Some(lab) = lab_url() else { return };
+    // Both devices behind the proxy: the beginnings are seen there, and when the second one
+    // has reached the device it is sent to.
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("ilka{}", common::run());
+    let Comparing {
+        laptop,
+        mut laptop_stage,
+        phone,
+        mut phone_stage,
+        mut phone_security,
+        _kept,
+    } = comparing_through(&lab, &proxy, &store, &name).await;
+    let starts = json!({
+        "method": "PUT", "path": r"/sendToDevice/m\.key\.verification\.start/", "bodies": true,
+    });
+    let flow_id = proxy
+        .wait_for("the comparison's beginning", &starts, |sent| {
+            sent.iter()
+                .filter(|s| s.status == Some(200))
+                .find_map(flow_of)
+        })
+        .await;
+
+    // The SDK replaced a comparison only for a beginning from a device that comes before
+    // its own (of one account, by device ID).
+    let laptop_first = laptop.device_id() < phone.device_id();
+    let (sender, receiver) = if laptop_first {
+        (&laptop, &phone)
+    } else {
+        (&phone, &laptop)
+    };
+    let before = emoji_shown(&if laptop_first {
+        phone_stage.borrow().clone()
+    } else {
+        laptop_stage.borrow().clone()
+    })
+    .expect("emoji on the device the second beginning is for");
+    let second = json!({
+        "messages": { receiver.user_id(): { receiver.device_id(): {
+            "from_device": sender.device_id(),
+            "method": "m.sas.v1",
+            "transaction_id": flow_id,
+            "key_agreement_protocols": ["curve25519-hkdf-sha256"],
+            "hashes": ["sha256"],
+            "message_authentication_codes": ["hkdf-hmac-sha256.v2"],
+            "short_authentication_string": ["decimal", "emoji"],
+            "net.oele.smaltino.test": "a second beginning",
+        } } },
+    });
+    let response = reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/sendToDevice/m.key.verification.start/second-{}",
+            common::run()
+        ))
+        .bearer_auth(token(sender))
+        .json(&second)
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(
+        response.status().is_success(),
+        "the second beginning: {response:?}"
+    );
+    let receiver_sync = json!({ "path": SYNC, "body": ENCRYPTION, "token": token(receiver) });
+    let carries_it = json!({ "response": "a second beginning" });
+    let delivered = proxy
+        .wait_for(
+            "the second beginning at the device",
+            &with(&receiver_sync, carries_it),
+            |answers| answers.iter().find(|a| a.state == "done").map(|a| a.id),
+        )
+        .await;
+    proxy
+        .wait_for(
+            "the device done with that answer",
+            &with(&receiver_sync, json!({ "since": delivered })),
+            |next| (!next.is_empty()).then_some(()),
+        )
+        .await;
+    let after = if laptop_first {
+        phone_stage.borrow().clone()
+    } else {
+        laptop_stage.borrow().clone()
+    };
+    assert_eq!(
+        emoji_shown(&after),
+        Some(before),
+        "the comparison changed under the second beginning"
+    );
+
+    phone.confirm_verification().await.unwrap();
+    laptop.confirm_verification().await.unwrap();
+    both_done(&mut phone_stage, &mut laptop_stage, &mut phone_security).await;
+}
+
 /// Has `host` create an encrypted room with `guest` in it, and returns its ID once each of
 /// them can write to the other.
 async fn shared_room(
@@ -1455,6 +1562,95 @@ async fn first_message_to_someone_whose_device_was_not_announced() {
     .await;
 }
 
+/// A room this device makes encrypted is encrypted here from the start, whatever the server
+/// says of it afterwards. Before matrix-sdk 0.20.1 the SDK learnt that a new room is
+/// encrypted only from the server, and took it for unencrypted while the server kept the
+/// room's encryption back (GHSA-pmx6-3xfv-mh87): `create_room` then waited ten seconds and
+/// gave up ("could not confirm that it is encrypted"), and the room stood in the list as
+/// one without encryption. Now the SDK keeps the encryption the request asked for. Here the
+/// server's sync answers that bring the new room's encryption reach the device without any
+/// room, and asked for the room's encryption the server says there is none: the room is
+/// made all the same, and its first message reaches the server encrypted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_room_is_encrypted_when_the_server_keeps_its_encryption_back() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("sigrid{}", common::run());
+    register(&lab, &name, "sigrid-secret-1").await;
+    let (sigrid, _sigrid_sub, _sigrid_rooms) =
+        syncing(&store, proxy.url(), &name, "sigrid-secret-1").await;
+    let (_security_sub, mut sigrid_security) = security(&sigrid);
+    wait_for(&mut sigrid_security, "sigrid's device trusted", is_trusted).await;
+    let rooms_sync = json!({ "path": SYNC, "body": ROOM_LIST, "token": token(&sigrid) });
+    let brings_encryption = json!({
+        "response": r"m\.room\.encryption", "action": "strip", "member": ["rooms"],
+    });
+    let kept_back = proxy.add(&with(&rooms_sync, brings_encryption)).await;
+    let asked = json!({
+        "method": "GET", "path": r"/state/m\.room\.encryption", "token": token(&sigrid),
+    });
+    let none = json!({
+        "action": "answer", "status": 404,
+        "json": { "errcode": "M_NOT_FOUND", "error": "Event not found" },
+    });
+    proxy.add(&with(&asked, none)).await;
+
+    let room = sigrid
+        .create_room(Some("Kept back"), &[], true, None)
+        .await
+        .unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = sigrid.open_timeline(&room, on_items).await.unwrap();
+    timeline.send_text("for these eyes only").await.unwrap();
+    wait_for(&mut items, "the first message sent", |items| {
+        is_sent(items, "for these eyes only")
+    })
+    .await;
+    // The server did keep the encryption back: the answer that brought the room came
+    // without it.
+    let stripped = proxy.log(&rooms_sync).await;
+    assert!(
+        stripped.iter().any(|a| a.rule == Some(kept_back)),
+        "no sync answer brought the room's encryption: {stripped:#?}"
+    );
+
+    // What the server holds, which is what anyone running it can read. (Asked again until
+    // the message is there, as Synapse may leave one just sent out of `/messages` for a
+    // moment; never in plain text.)
+    let http = reqwest::Client::new();
+    let mut types = Vec::new();
+    for _ in 0..50 {
+        let history: serde_json::Value = http
+            .get(format!(
+                "{lab}/_matrix/client/v3/rooms/{room}/messages?dir=b&limit=50"
+            ))
+            .bearer_auth(token(&sigrid))
+            .send()
+            .await
+            .expect("lab server reachable")
+            .json()
+            .await
+            .expect("a JSON response");
+        types = history["chunk"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .filter_map(|event| event["type"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            !types.iter().any(|t| t == "m.room.message"),
+            "a message went out in plain text: {types:?}"
+        );
+        if types.iter().any(|t| t == "m.room.encrypted") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    assert!(types.iter().any(|t| t == "m.room.encrypted"), "{types:?}");
+}
+
 /// Using the recovery key signs the device with the account's identity, and a homeserver
 /// refuses a signature for a device whose keys it does not hold. The SDK neither waits for
 /// its own key upload nor looks at the refusal, so the device would stay unverified without
@@ -1560,6 +1756,95 @@ async fn recovery_key_asked_for_while_the_backup_is_set_up() {
         },
     )
     .await;
+}
+
+/// The keys of the account's identity, as the secret storage keeps them in account data.
+const IDENTITY_SECRETS: &str =
+    r"/account_data/m\.cross_signing\.(master|self_signing|user_signing)$";
+
+/// A recovery key proves a device's place in the account through the keys of the account's
+/// identity, which the server keeps under that key. A server that keeps those back, and
+/// answers as if the account had none, leaves the key right and nothing proven: before
+/// matrix-sdk-crypto 0.20.1 the SDK still took the identity the server gave for the
+/// account's own, and trusted it (GHSA-f7mj-mq4w-h54w), so that a server could have a
+/// device trust an identity of its own making. Now the identity stays untrusted, the device
+/// unverified, and `recover` says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_key_without_its_identity_proves_nothing() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("ruuda{}", common::run());
+    register(&lab, &name, "ruuda-secret-1").await;
+
+    // A first device, connected directly, makes the identity and the recovery key.
+    let (first, _first_sub, _first_rooms) = syncing(&store, &lab, &name, "ruuda-secret-1").await;
+    let (_first_security_sub, mut first_security) = security(&first);
+    wait_for(&mut first_security, "the first device trusted", is_trusted).await;
+    let key = first.new_recovery_key().await.unwrap();
+    wait_for(&mut first_security, "recovery on", |s| {
+        s.filter(|s| s.recovery == RecoveryStatus::Enabled)
+            .map(|_| ())
+    })
+    .await;
+
+    // The second device signs in through the proxy, where the identity's keys are not to
+    // be found.
+    let proxy = Proxy::start(&lab);
+    let (second, _second_sub, _second_rooms) =
+        syncing(&store, proxy.url(), &name, "ruuda-secret-1").await;
+    let (_second_security_sub, mut second_security) = security(&second);
+    wait_for(
+        &mut second_security,
+        "the second device unverified, recovery incomplete",
+        |s| {
+            s.filter(|s| {
+                s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
+            })
+            .map(|_| ())
+        },
+    )
+    .await;
+    let secrets = json!({ "method": "GET", "path": IDENTITY_SECRETS, "token": token(&second) });
+    let not_found = json!({
+        "action": "answer", "status": 404,
+        "json": { "errcode": "M_NOT_FOUND", "error": "Account data not found" },
+    });
+    let withheld = proxy.add(&with(&secrets, not_found)).await;
+
+    let recovered = second.recover(&key).await;
+    assert!(
+        matches!(
+            recovered,
+            Err(smaltino_core::Error::RecoveryWithoutIdentity)
+        ),
+        "{recovered:?}"
+    );
+    // The identity's three keys were asked for, and none came.
+    let asked = proxy.log(&secrets).await;
+    assert!(
+        asked.iter().filter(|a| a.rule == Some(withheld)).count() >= 3,
+        "{asked:#?}"
+    );
+    // The identity the server gave is not trusted as the account's own, and nothing has
+    // vouched for this device.
+    let own = UserId::parse(second.user_id()).unwrap();
+    let identity = second
+        .client()
+        .encryption()
+        .get_user_identity(&own)
+        .await
+        .unwrap()
+        .expect("the account's identity, from the server");
+    assert!(
+        !identity.is_verified(),
+        "the identity the server gave was trusted without its master key"
+    );
+    let now = (*second_security.borrow_and_update()).expect("the security state");
+    assert_eq!(
+        (now.device, now.recovery),
+        (DeviceTrust::Unverified, RecoveryStatus::Incomplete)
+    );
 }
 
 /// A reset of the identity that a fault interrupts, as [`started_over_with`] leaves it.

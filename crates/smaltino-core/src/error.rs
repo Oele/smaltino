@@ -49,6 +49,10 @@ pub enum Error {
     OwnAccount,
     #[error("that is not this account's recovery key")]
     WrongRecoveryKey,
+    #[error(
+        "the recovery key is right, but the server did not hand over this account's identity with it, so it verified nothing: verify this device with another one"
+    )]
+    RecoveryWithoutIdentity,
     #[error("that is not this account's password")]
     WrongPassword,
     #[error("that is not an email address")]
