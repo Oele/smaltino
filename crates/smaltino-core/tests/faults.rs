@@ -7453,6 +7453,39 @@ async fn asks_nothing_more(proxy: &Proxy, token: &str, what: &str) {
     );
 }
 
+/// Something new for the device of `session` from another sign-in of the same account
+/// (`token`), for both of its syncs: an entry of the account's data, which the sync of the
+/// rooms brings, and a message to the device, which the sync of encryption brings. Each ends
+/// a long poll that is under way.
+async fn something_new(lab: &str, token: &str, session: &smaltino_core::Session) {
+    let (user, device) = (&session.matrix.meta.user_id, &session.matrix.meta.device_id);
+    let http = reqwest::Client::new();
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        .to_string();
+    for (url, body) in [
+        (
+            format!("{lab}/_matrix/client/v3/user/{user}/account_data/org.example.news"),
+            json!({ "at": at }),
+        ),
+        (
+            format!("{lab}/_matrix/client/v3/sendToDevice/org.example.news/news{at}"),
+            json!({ "messages": { user.as_str(): { device.as_str(): { "at": at } } } }),
+        ),
+    ] {
+        let answer = http
+            .put(&url)
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert!(answer.status().is_success(), "{url}: {}", answer.status());
+    }
+}
+
 /// Deletes `user`'s device `device_id` from another sign-in of theirs, with the password.
 async fn delete_device(lab: &str, name: &str, password: &str, device_id: &str) {
     let token = api_login(lab, name, password).await;
@@ -7525,10 +7558,14 @@ async fn session_end_soft_logout_asks_nothing_more_and_signs_in_again_as_the_dev
     let key = device_key(&lab, &looker, &before).await;
     assert!(key.is_some(), "the device's keys at the server");
 
-    // The server ends the sign-in, and keeps the device.
+    // The server ends the sign-in, and keeps the device. And it has something new for the
+    // device at once, which ends the sync's long polls: their next requests meet the
+    // refusal. (Without it the refusal waited for a long poll to end by itself, after 30
+    // seconds, as long as the wait below: in a busy run it came too late, 18 December 2026.)
     proxy
         .add(&with(&json!({ "token": refused }), soft_logout()))
         .await;
+    something_new(&lab, &looker, &before).await;
     wait_for(&mut states, "sign in again", |seen| {
         seen.iter()
             .any(|s| matches!(s, SyncState::SignInAgain))
