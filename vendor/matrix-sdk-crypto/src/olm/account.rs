@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-18: a pre-key message that does not decrypt
+// with its session says who sent it. See vendor/README.md and
+// vendor/matrix-sdk-crypto.patch in the smaltino repository.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -1405,8 +1409,11 @@ impl Account {
                             "Failed to decrypt a pre-key message with the corresponding session"
                         );
 
+                        // The sender, not our own user ID
+                        // (matrix-org/matrix-rust-sdk#7631), so that the
+                        // sender's device is found and unwedged.
                         return Err(OlmError::SessionWedged(
-                            session.our_device_keys.user_id.to_owned(),
+                            sender.to_owned(),
                             session.sender_key(),
                         ));
                     }

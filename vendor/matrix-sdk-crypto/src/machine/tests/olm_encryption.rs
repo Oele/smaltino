@@ -11,9 +11,14 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-18: tests for a pre-key message that does
+// not decrypt with its session. See vendor/README.md and
+// vendor/matrix-sdk-crypto.patch in the smaltino repository.
 
 use std::{
     collections::BTreeMap,
+    iter,
     time::{Duration, SystemTime},
 };
 
@@ -22,15 +27,15 @@ use matrix_sdk_common::deserialized_responses::{
 };
 use matrix_sdk_test::async_test;
 use ruma::{
-    DeviceKeyAlgorithm, DeviceKeyId, SecondsSinceUnixEpoch,
+    DeviceKeyAlgorithm, DeviceKeyId, SecondsSinceUnixEpoch, UserId,
     canonical_json::to_canonical_value,
     device_id,
     events::{AnyToDeviceEvent, dummy::ToDeviceDummyEventContent},
     user_id,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use strass::assert_let;
-use vodozemac::Ed25519SecretKey;
+use vodozemac::{Ed25519SecretKey, base64_decode, base64_encode, olm::PreKeyMessage};
 
 use crate::{
     DecryptionSettings, DeviceData, OlmMachine, TrustRequirement,
@@ -38,6 +43,7 @@ use crate::{
         test_helpers::{
             create_session, get_machine_pair, get_machine_pair_with_session,
             get_machine_pair_with_setup_sessions_test_helper,
+            receive_encrypted_to_device_test_helper,
         },
         tests::{self, megolm_sender_data::receive_to_device_event},
     },
@@ -249,6 +255,106 @@ async fn olm_encryption_test_helper(use_fallback_key: bool) {
         .expect_err(
             "Decrypting a replayed event should not succeed, even if it's a pre-key message",
         );
+}
+
+// Ours (smaltino): a pre-key message that does not decrypt with its session.
+
+/// A pre-key message that belongs to an Olm session the recipient has, but does
+/// not decrypt with it, marks the sender's device as wedged, and a new session
+/// is made with it. The error carried the recipient's own user ID instead of
+/// the sender's (matrix-org/matrix-rust-sdk#7631), so the device was looked up
+/// in the wrong account, and for a device of another account nothing was done.
+#[async_test]
+async fn test_a_wedged_pre_key_message_from_another_account_is_unwedged() {
+    wedged_pre_key_message_test_helper(tests::alice_id(), tests::user_id()).await;
+}
+
+/// The same for another device of our own account, which the lookup found
+/// with either user ID.
+#[async_test]
+async fn test_a_wedged_pre_key_message_from_our_other_device_is_unwedged() {
+    wedged_pre_key_message_test_helper(tests::user_id(), tests::user_id()).await;
+}
+
+async fn wedged_pre_key_message_test_helper(alice_id: &UserId, bob_id: &UserId) {
+    let (alice, bob) = get_machine_pair_with_session(alice_id, bob_id, false).await;
+    let bob_device = alice.get_device(bob.user_id(), bob.device_id(), None).await.unwrap().unwrap();
+    let decryption_settings =
+        DecryptionSettings { sender_device_trust_requirement: TrustRequirement::Untrusted };
+
+    // Alice writes twice before Bob answers: both are pre-key messages of one
+    // session.
+    let mut contents = Vec::new();
+    for _ in 0..2 {
+        let (session, content, _) =
+            bob_device.encrypt("m.dummy", ToDeviceDummyEventContent::new()).await.unwrap();
+        alice.store().save_sessions(&[session]).await.unwrap();
+        contents.push(content);
+    }
+
+    // Bob takes the first, which makes his session.
+    let first = receive_encrypted_to_device_test_helper(
+        alice.user_id(),
+        &bob,
+        &decryption_settings,
+        contents.remove(0),
+    )
+    .await;
+    assert_let!(ProcessedToDeviceEvent::Decrypted { .. } = first);
+
+    // His session is older than the time within which a device is not
+    // unwedged again.
+    let alice_curve_key = alice.identity_keys().curve25519.to_base64();
+    let mut changes = Changes::default();
+    {
+        let sessions = bob.store().get_sessions(&alice_curve_key).await.unwrap().unwrap();
+        let mut sessions = sessions.lock().await;
+        assert_eq!(sessions.len(), 1);
+        let an_hour_ago = SystemTime::now() - Duration::from_secs(3601);
+        sessions[0].creation_time = SecondsSinceUnixEpoch::from_system_time(an_hour_ago).unwrap();
+        changes.sessions.push(sessions[0].clone());
+    }
+    bob.store().save_changes(changes).await.unwrap();
+
+    // The second comes damaged: still one of that session (it has its ID), but
+    // it does not decrypt with it.
+    let mut second: Value = serde_json::from_str(contents[0].json().get()).unwrap();
+    let body = &mut second["ciphertext"][bob.identity_keys().curve25519.to_base64()]["body"];
+    let sent = body.as_str().unwrap().to_owned();
+    let mut bytes = base64_decode(&sent).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    let damaged = base64_encode(&bytes);
+    assert_eq!(
+        PreKeyMessage::from_base64(&damaged).unwrap().session_id(),
+        PreKeyMessage::from_base64(&sent).unwrap().session_id(),
+    );
+    *body = damaged.into();
+    let second = receive_encrypted_to_device_test_helper(
+        alice.user_id(),
+        &bob,
+        &decryption_settings,
+        serde_json::from_value(second).unwrap(),
+    )
+    .await;
+    assert_let!(ProcessedToDeviceEvent::UnableToDecrypt { .. } = second);
+
+    // Bob marks Alice's device as wedged, and claims a one-time key of it for a
+    // new session.
+    let alice_device =
+        bob.store().get_device_data(alice.user_id(), alice.device_id()).await.unwrap().unwrap();
+    assert!(
+        bob.inner.session_manager.is_device_wedged(&alice_device),
+        "the sender's device is not marked as wedged"
+    );
+    let (_, request) = bob
+        .get_missing_sessions(iter::empty())
+        .await
+        .unwrap()
+        .expect("no one-time key is claimed for the sender's device");
+    assert!(
+        request.one_time_keys.get(alice.user_id()).is_some_and(|d| d.contains_key(alice.device_id())),
+        "the key claim is not for the sender's device: {request:?}"
+    );
 }
 
 #[async_test]

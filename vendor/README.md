@@ -405,6 +405,34 @@ kept, once the comparison has gone past its start, and leaves `machine.rs` as it
 The crate's own unit tests build again with this change since 2026-12-18: the
 `VerificationMachine` that the tests in `machine.rs` make by hand has the new field too.
 
+## matrix-sdk-crypto 0.21.0 + a wedged Olm session with another account's device is mended
+
+Ours, added on 2026-12-18: one line in `src/olm/account.rs` (`Account::decrypt_olm_message`),
+and unit tests in `src/machine/tests/olm_encryption.rs` (each says so at its top). Not
+upstream: reported by someone else as
+[matrix-org/matrix-rust-sdk#7631](https://github.com/matrix-org/matrix-rust-sdk/issues/7631)
+(open since 2026-12-13, no answer, no pull request), who had not shown it in a test; `main` at
+9d1a09c (2026-12-18) has the same line.
+
+Why it is needed: when a pre-key message belongs to an Olm session this device has but does
+not decrypt with it, `OlmError::SessionWedged` carried our own user ID instead of the
+sender's. The machine then looked for the sender's device by its Curve25519 key in our own
+account (`SessionManager::mark_device_as_wedged`), found none, and did nothing, without a
+word in the log: no new Olm session with that device, so what it sent over the broken one
+(room keys among it) kept failing until it made a new session by itself, and the messages
+those keys were for stayed unreadable. For another device of our own account the lookup
+found the device all the same. Now the error names the sender, as the function's two other
+`SessionWedged` errors do. `test_a_wedged_pre_key_message_from_another_account_is_unwedged`
+gives the receiving machine, through `receive_sync_changes`, a damaged second pre-key message
+of a session it already has (an hour old, past the interval in which a device is not
+unwedged again), and fails without the change ("the sender's device is not marked as
+wedged"); `test_a_wedged_pre_key_message_from_our_other_device_is_unwedged` does the same
+for a device of the same account and passes with and without it. No lab test: the fault
+needs an Olm message damaged on its way to a session that was already made.
+
+When it can go: when a release of matrix-sdk-crypto names the sender in that error (#7631
+fixed, and the first test passes without the change).
+
 ## matrix-sdk 0.21.0 + sliding sync as MSC4186 was accepted
 
 This change supports servers implementing sliding sync as
