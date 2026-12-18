@@ -536,15 +536,17 @@ final class LookTests: RoomTest {
         }
 
         // The date of a form's date field, as the field shows it, closed or with its calendar
-        // open: the contrast of its words on the field's ground, 4.5:1 or more. (The date is
-        // the field's button, at its row's end.)
-        func field(_ picker: String, _ what: String) {
+        // open: the contrast of its words on the field's ground, 4.5:1 or more; says where it
+        // stands. (The date is the field's button, at its row's end. While a popover is open,
+        // what is under it may be hidden from XCTest, as iOS's compact picker's date was:
+        // then where it stood closed, `closed`, which a popover beside it does not move.)
+        @discardableResult
+        func field(_ picker: String, _ what: String, closed: CGRect? = nil) -> CGRect? {
             let date = element(picker).buttons.firstMatch
-            guard date.exists else {
+            guard let frame = date.exists ? date.frame : closed else {
                 findings.append("\(what): no date to measure in the field \(picker)")
-                return
+                return nil
             }
-            let frame = date.frame
             let middle = frame.insetBy(dx: frame.width * 0.1, dy: frame.height * 0.25)
             var capture: XCUIScreenshot?
             _ = shot(what) { picture in
@@ -553,11 +555,12 @@ final class LookTests: RoomTest {
             }
             guard let capture, let words = AuditScene(app, capture).colours(in: middle, minimumPixels: 8) else {
                 findings.append("\(what): nothing measured of the field \(picker) at \(frame)")
-                return
+                return frame
             }
-            let line = "\(what) field \(picker) at \(frame): \(hex(words.ink)) on \(hex(words.ground)), \(words.ratio)"
+            let line = "\(what) field \(picker) at \(frame)\(date.exists ? "" : " (as closed)"): \(hex(words.ink)) on \(hex(words.ground)), \(words.ratio)"
             note(line)
             if words.ratio < 4.5 { findings.append("\(line): the date under 4.5:1") }
+            return frame
         }
         // A form's date field (`picker`, holding `holds`): its calendar opened from the date at
         // its row's end (as the export's test chooses a day), measured as the conversation's
@@ -569,13 +572,13 @@ final class LookTests: RoomTest {
             let row = element(picker)
             XCTAssertTrue(row.waitForExistence(timeout: 10), "the date field \(picker)")
             reach(row.buttons.firstMatch, "the date of \(picker)")
-            field(picker, "\(named)-\(picker)-closed-\(look)")
+            let closed = field(picker, "\(named)-\(picker)-closed-\(look)")
             row.buttons.firstMatch.tap()
             XCTAssertTrue(days.waitForExistence(timeout: 10), "iOS's calendar of \(picker)")
             shown = holds
             let popover = !larger
             try measure(picker, chosen: holds, look, popover: popover)
-            if popover { field(picker, "\(named)-\(picker)-open-\(look)") }
+            if popover { field(picker, "\(named)-\(picker)-open-\(look)", closed: closed) }
             if another, calendar.isDate(holds, inSameDayAs: today), let past {
                 choose(past)
                 try measure("\(picker)-past", chosen: past, look, popover: popover)

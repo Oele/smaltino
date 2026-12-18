@@ -344,12 +344,12 @@ final class RoomInfoTests: RoomTest {
         let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
         let monthAgo = Calendar.current.date(byAdding: .month, value: -1, to: today)!
         // Each day a button, heard as its name with the day as its value (DateField.swift).
-        let said = { (date: Date) in date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(Locale(identifier: "en"))) }
+        let written = { (date: Date) in date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(Locale(identifier: "en"))) }
         for (field, name, day) in [("export-first-day", "First day", monthAgo), ("export-last-day", "Last day", today)] {
             let date = element(field).buttons.firstMatch
             XCTAssertTrue(date.exists, "the date of \(field)")
             XCTAssertEqual(date.label, name, "what VoiceOver hears of \(field)")
-            XCTAssertEqual(date.value as? String, said(day), "the day \(field) holds")
+            XCTAssertEqual(date.value as? String, written(day), "the day \(field) holds")
         }
         chooseDay(yesterday, in: "export-last-day", shown: today)
         exportWatched()
