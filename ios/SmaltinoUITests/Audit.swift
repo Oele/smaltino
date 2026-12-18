@@ -519,6 +519,54 @@ final class AuditScene {
     /// furthest from that (WCAG's ratio of their luminances, 1 to 21). Nil where nothing of it
     /// is in the picture.
     func contrast(in frame: CGRect, minimumPixels: Int = 1) -> (ratio: Double, ink: UInt32)? {
+        guard let bytes = pixels(in: frame) else { return nil }
+        // (Counted in steps of 8 a channel, the middle of each: a ground that shades by a
+        // point or two, as a bar's glass does, is one colour, not more than its words.)
+        var counts: [UInt32: Int] = [:]
+        for at in stride(from: 0, to: bytes.count, by: 4) {
+            counts[Self.step(bytes, at), default: 0] += 1
+        }
+        guard let ground = counts.max(by: { $0.value < $1.value })?.key else { return nil }
+        let under = Self.luminance(ground)
+        return counts.filter { $0.value >= minimumPixels }.keys.map { colour in
+            let over = Self.luminance(colour)
+            return (ratio: (max(over, under) + 0.05) / (min(over, under) + 0.05), ink: colour)
+        }.max { $0.ratio < $1.ratio }
+    }
+
+    /// The ground and the words in `frame`, found as `contrast(in:)` finds them, but each the
+    /// mean of the picture's own pixels of its step rather than the step's middle, and their
+    /// ratio of those: near 4.5:1 the middles can move a ratio by some hundredths (white on
+    /// #986C25 is 4.66:1, its steps' middles 4.47:1). Nil where nothing of it is in the picture.
+    func colours(in frame: CGRect, minimumPixels: Int = 1) -> (ground: UInt32, ink: UInt32, ratio: Double)? {
+        guard let bytes = pixels(in: frame) else { return nil }
+        var counts: [UInt32: Int] = [:], sums: [UInt32: (Int, Int, Int)] = [:]
+        for at in stride(from: 0, to: bytes.count, by: 4) {
+            let key = Self.step(bytes, at)
+            counts[key, default: 0] += 1
+            let sum = sums[key] ?? (0, 0, 0)
+            sums[key] = (sum.0 + Int(bytes[at]), sum.1 + Int(bytes[at + 1]), sum.2 + Int(bytes[at + 2]))
+        }
+        func mean(_ key: UInt32) -> UInt32 {
+            let (count, sum) = (counts[key] ?? 1, sums[key] ?? (0, 0, 0))
+            let channel = { (total: Int) in UInt32((Double(total) / Double(count)).rounded()) }
+            return channel(sum.0) << 16 | channel(sum.1) << 8 | channel(sum.2)
+        }
+        guard let ground = counts.max(by: { $0.value < $1.value }).map({ mean($0.key) }) else { return nil }
+        return counts.filter { $0.value >= minimumPixels }.keys.map { key in
+            let ink = mean(key)
+            return (ground: ground, ink: ink, ratio: Self.ratio(ink, ground))
+        }.max { $0.ratio < $1.ratio }
+    }
+
+    /// WCAG's contrast ratio of two colours 0xRRGGBB, 1 to 21.
+    static func ratio(_ one: UInt32, _ other: UInt32) -> Double {
+        let (a, b) = (luminance(one), luminance(other))
+        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
+    /// The pixels of the picture in `frame`, four bytes each (red, green, blue and one unused).
+    private func pixels(in frame: CGRect) -> [UInt8]? {
         guard let image else { return nil }
         let pixels = CGRect(x: frame.minX * scale, y: frame.minY * scale, width: frame.width * scale, height: frame.height * scale)
             .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
@@ -532,20 +580,13 @@ final class AuditScene {
             context.draw(part, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
-        guard drawn else { return nil }
-        // (Counted in steps of 8 a channel, the middle of each: a ground that shades by a
-        // point or two, as a bar's glass does, is one colour, not more than its words.)
-        var counts: [UInt32: Int] = [:]
-        for at in stride(from: 0, to: bytes.count, by: 4) {
-            let step = { (value: UInt8) in UInt32(value & 0xF8 | 4) }
-            counts[step(bytes[at]) << 16 | step(bytes[at + 1]) << 8 | step(bytes[at + 2]), default: 0] += 1
-        }
-        guard let ground = counts.max(by: { $0.value < $1.value })?.key else { return nil }
-        let under = Self.luminance(ground)
-        return counts.filter { $0.value >= minimumPixels }.keys.map { colour in
-            let over = Self.luminance(colour)
-            return (ratio: (max(over, under) + 0.05) / (min(over, under) + 0.05), ink: colour)
-        }.max { $0.ratio < $1.ratio }
+        return drawn ? bytes : nil
+    }
+
+    /// The step of 8 a channel, its middle, that the pixel at `at` falls in, as 0xRRGGBB.
+    private static func step(_ bytes: [UInt8], _ at: Int) -> UInt32 {
+        let step = { (value: UInt8) in UInt32(value & 0xF8 | 4) }
+        return step(bytes[at]) << 16 | step(bytes[at + 1]) << 8 | step(bytes[at + 2])
     }
 
     /// The relative luminance of a colour 0xRRGGBB (WCAG 2).

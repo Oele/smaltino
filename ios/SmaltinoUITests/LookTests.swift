@@ -341,6 +341,221 @@ final class LookTests: RoomTest {
         XCTAssertTrue(why.waitForNonExistence(timeout: 10), "the list, gone")
     }
 
+    /// iOS's calendar of a day to go to (from a day's line in the conversation), in light,
+    /// dark and black. The day chosen reads on iOS's fill of it at 4.5:1 or more, today or
+    /// not: iOS writes white over the accent when today is the day chosen, whatever the
+    /// accent, and over the gold by night that was 1.7:1 until the calendar took
+    /// `Palette.accentUnderWhite` for it then (pairs.json's `white`). Today stays marked: in
+    /// the accent and readable (3:1, its digits being large text) while another day is chosen,
+    /// and filled with a colour of the accent's, not a grey, while it is. So after a day of
+    /// the month before and back, after Cancel (the calendar opens on today again) and with
+    /// Go (the room's first day). Each look kept as pictures (`calendar-…`), every finding
+    /// said together at the end.
+    func testTheDayChosenInTheCalendarInEachLook() async throws {
+        try await calendarDays(larger: false)
+    }
+
+    /// The same at a large accessibility size of text (AX L), where iOS draws the calendar's
+    /// digits larger: the day chosen, another day and back to today, in each look.
+    func testTheDayChosenInTheCalendarAtALargeTextSize() async throws {
+        try await calendarDays(larger: true)
+    }
+
+    private func calendarDays(larger: Bool) async throws {
+        let lab = try Lab()
+        let me = "clay" + Lab.run
+        let author = try await lab.register(me, "clay-secret-1", signedIn: true)
+        let room = "Firings " + Lab.run
+        let roomId = try await author.createRoom(named: room, invite: [])
+        try await author.send("the glaze is ready", to: roomId)
+        if larger {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        }
+        signIn(lab, me, "clay-secret-1")
+        let row = app.buttons["room \(room)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room, in the list")
+
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: .now)
+        let days = app.datePickers.firstMatch.collectionViews.firstMatch
+        let cancel = app.navigationBars["Go to a date"].buttons["Cancel"]
+        let go = app.buttons["date-go"]
+        let named = larger ? "calendar-larger" : "calendar"
+        var findings: [String] = []
+        // The month the calendar shows.
+        var shown = today
+
+        // As in RoomInfoTests, a day by its English month and its number as a word of its own.
+        func month(_ date: Date) -> String {
+            date.formatted(Date.FormatStyle().month(.wide).locale(Locale(identifier: "en")))
+        }
+        func cell(_ date: Date) -> XCUIElement {
+            let number = calendar.component(.day, from: date)
+            let query = days.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label MATCHES %@",
+                                                          month(date), "(?s).*\\b\(number)\\b.*"))
+            XCTAssertTrue(query.firstMatch.waitForExistence(timeout: 10), "\(month(date)) \(number) in the calendar")
+            XCTAssertEqual(query.count, 1, "one \(month(date)) \(number) in the month shown")
+            return query.firstMatch
+        }
+        func open() {
+            tap(app.buttons["day-line"], until: app.buttons["Choose a date…"], "where to go from a day's line")
+            app.buttons["Choose a date…"].tap()
+            XCTAssertTrue(days.waitForExistence(timeout: 10), "iOS's calendar")
+            XCTAssertTrue(go.exists && cancel.exists, "Go and Cancel")
+            shown = today
+        }
+        func turn(_ by: Int) {
+            let arrow = app.buttons[by < 0 ? "Previous Month" : "Next Month"]
+            XCTAssertTrue(arrow.waitForExistence(timeout: 10) && arrow.isEnabled && arrow.isHittable,
+                          "the \(by < 0 ? "previous" : "next") month, to be touched")
+            arrow.tap()
+            shown = calendar.date(byAdding: .month, value: by, to: shown) ?? shown
+            settle()
+        }
+        func choose(_ date: Date) {
+            let day = cell(date)
+            XCTAssertTrue(day.isEnabled && day.isHittable, "\(day.label), to be chosen")
+            day.tap()
+        }
+        // A day before today in its month (none on the first), and the 15th of the month before.
+        let past = calendar.component(.day, from: today) > 1 ? calendar.date(byAdding: .day, value: -1, to: today) : nil
+        var before = calendar.dateComponents([.year, .month], from: calendar.date(byAdding: .month, value: -1, to: today) ?? today)
+        before.day = 15
+        let monthBefore = try XCTUnwrap(calendar.date(from: before))
+
+        func chroma(_ colour: UInt32) -> Int {
+            let channels = [Int(colour >> 16 & 0xFF), Int(colour >> 8 & 0xFF), Int(colour & 0xFF)]
+            return channels.max()! - channels.min()!
+        }
+        func hex(_ colour: UInt32) -> String { String(format: "%06X", colour) }
+        // A day as XCTest frames it, a tenth in from each edge: its digits and, around them,
+        // iOS's fill of it (a disk, or at large sizes a rounded square), which is the colour
+        // most of it has; or the sheet's ground, for a day that has none.
+        func digits(_ rect: CGRect) -> CGRect {
+            rect.insetBy(dx: rect.width * 0.1, dy: rect.height * 0.1)
+        }
+        // Its middle, well within the fill: the digits and the fill alone. The frame reaches
+        // past the fill's edge, and there the sheet's ground, further from a light fill than
+        // white digits are, was taken for the digits (today chosen, white on the gold by
+        // night at 1.7:1, measured as the sheet's 222222 on it at 9.3:1).
+        func middle(_ rect: CGRect) -> CGRect {
+            let half = min(rect.width, rect.height) * 0.22
+            return CGRect(x: rect.midX - half, y: rect.midY - half, width: 2 * half, height: 2 * half)
+        }
+
+        // One picture: the day chosen, today, and a plain day beside them, as they are drawn.
+        func measure(_ name: String, chosen: Date, _ look: String) throws {
+            settle()
+            XCTAssertTrue(calendar.isDateInToday(today), "midnight crossed during the calendar test")
+            let what = "\(named)-\(name)-\(look)"
+            func buttons(_ node: XCUIElementSnapshot) -> [XCUIElementSnapshot] {
+                node.elementType == .button ? [node] : node.children.flatMap { buttons($0) }
+            }
+            let grid = buttons(try days.snapshot()).filter { $0.label.contains(month(shown)) }
+            let todayShown = calendar.isDate(today, equalTo: shown, toGranularity: .month)
+            let todayChosen = calendar.isDate(chosen, inSameDayAs: today)
+            let todayAt = todayShown ? cell(today).frame : nil
+            let chosenAt = calendar.isDate(chosen, equalTo: shown, toGranularity: .month) ? cell(chosen).frame : nil
+            var capture: XCUIScreenshot?
+            _ = shot(what) { picture in
+                capture = picture
+                return true
+            }
+            let scene = AuditScene(app, try XCTUnwrap(capture))
+            // A day neither chosen nor today, whole on screen: the sheet's ground, and its digits.
+            guard let plain = grid.first(where: { $0.isEnabled && $0.frame != chosenAt && $0.frame != todayAt && scene.inSight($0.frame) }),
+                  let ground = scene.colours(in: digits(plain.frame), minimumPixels: 8) else {
+                findings.append("\(what): no plain day to measure in \(grid.map(\.label))")
+                return
+            }
+            note("\(what) plain \(plain.label) at \(plain.frame): \(hex(ground.ink)) on \(hex(ground.ground)), \(ground.ratio)")
+            if let chosenAt {
+                if !scene.inSight(chosenAt) { findings.append("\(what): the day chosen out of sight at \(chosenAt)") }
+                guard let disk = scene.colours(in: digits(chosenAt), minimumPixels: 8),
+                      let inner = scene.colours(in: middle(chosenAt), minimumPixels: 8) else {
+                    findings.append("\(what): nothing measured of the day chosen at \(chosenAt)")
+                    return
+                }
+                // (The fill from the whole day, most of which it is; its digits' contrast from
+                // the middle, where nothing else is: whichever of the two most of it has.)
+                let apart = AuditScene.ratio(disk.ground, ground.ground)
+                let line = "\(what) chosen \(todayChosen ? "today" : "day") at \(chosenAt): \(hex(inner.ink)) and \(hex(inner.ground)), \(inner.ratio); its fill \(hex(disk.ground)) \(apart):1 from the ground, chroma \(chroma(disk.ground))"
+                note(line)
+                if inner.ratio < 4.5 { findings.append("\(line): the digits under 4.5:1") }
+                if apart < 1.5 { findings.append("\(line): no fill that stands out from the ground") }
+                if todayChosen && chroma(disk.ground) < 40 { findings.append("\(line): today chosen, not filled in the accent") }
+            }
+            if let todayAt, !todayChosen {
+                guard let mark = scene.colours(in: digits(todayAt), minimumPixels: 8) else {
+                    findings.append("\(what): nothing measured of today at \(todayAt)")
+                    return
+                }
+                // (Its digits in the accent on a faint fill of it: whichever of the two most of
+                // it has, the digits being larger at large sizes.)
+                let accent = max(chroma(mark.ink), chroma(mark.ground))
+                let line = "\(what) today marked at \(todayAt): \(hex(mark.ink)) on \(hex(mark.ground)), \(mark.ratio), chroma \(accent)"
+                note(line)
+                if mark.ratio < 3 || accent < 40 { findings.append("\(line): today not marked readably in the accent") }
+            }
+            // iOS's selected trait, where it says one: on the day chosen alone.
+            let selected = grid.filter(\.isSelected)
+            if !selected.isEmpty && !(selected.count == 1 && selected[0].frame == chosenAt) {
+                findings.append("\(what): selected says \(selected.map(\.label)), the day chosen is at \(String(describing: chosenAt))")
+            }
+        }
+
+        for look in ["light", "dark", "black"] {
+            if larger {
+                // (At this size the settings have a chip for each look, in the segments' order:
+                // Choices.swift, `chipsAtLargeText`.)
+                openSettings()
+                let chip = element("appearance-\(["system", "light", "dark", "black"].firstIndex(of: look) ?? 0)")
+                reach(chip, "the chip for \(look)")
+                chip.tap()
+                XCTAssertTrue(chip.isSelected, "\(look), chosen")
+                closeAccount()
+            } else {
+                appearance(look.capitalized)
+            }
+            tap(row, until: message("the glaze is ready"), "the conversation")
+            open()
+            try measure("today", chosen: today, look)
+            if let past {
+                choose(past)
+                try measure("past", chosen: past, look)
+                choose(today)
+                try measure("today-again", chosen: today, look)
+            }
+            if !larger {
+                // A day of the month before, and today marked when its month is back.
+                turn(-1)
+                choose(monthBefore)
+                try measure("month-before", chosen: monthBefore, look)
+                turn(1)
+                try measure("month-back", chosen: monthBefore, look)
+                choose(today)
+                try measure("month-back-today", chosen: today, look)
+                // Another day chosen and cancelled: the calendar opens on today again.
+                if let past { choose(past) } else {
+                    turn(-1)
+                    choose(monthBefore)
+                }
+                cancel.tap()
+                XCTAssertTrue(go.waitForNonExistence(timeout: 10), "the calendar, cancelled")
+                open()
+                try measure("reopened", chosen: today, look)
+            }
+            go.tap()
+            XCTAssertTrue(go.waitForNonExistence(timeout: 10), "the calendar, gone with Go")
+            let start = showing("created the room")
+            try await eventually("the room's first day: its start") { start.exists && start.isHittable }
+            XCTAssertFalse(element("toast").exists, "nothing went wrong")
+            back()
+        }
+        XCTAssertTrue(calendar.isDateInToday(today), "midnight crossed during the calendar test")
+        XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))
+    }
+
     /// The grounds are iOS's own in light and dark, and only the accent is the theme's
     /// (design step 9, Q1: neutral grounds on all three apps, the theme's colour for buttons,
     /// links, chosen things, badges): the room list and the conversation white by day and

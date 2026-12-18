@@ -48,6 +48,14 @@ enum Palette {
     /// glass); else that accent made lighter in its own hue until it does: by night a pale
     /// tint of it (Theme.swift, made by scripts/make-theme.sh from pairs.json's `glass`).
     static var glassAccent: Color { ThemeRoles.chosen.glassAccent }
+    /// The accent under iOS's own white words: iOS's calendar fills today, when it is the day
+    /// chosen, with the accent and writes its digits over it in white whatever the accent is
+    /// (on the gold by night that was 1.7:1). The theme's accent where white holds 4.6:1 on
+    /// it (by day, in smaltino's own); else that accent made darker in its own hue until it
+    /// does, the lightest such tone (Theme.swift, made by scripts/make-theme.sh from
+    /// pairs.json's `white`). Android's calendar has onPrimary on primary instead, and the
+    /// web's is the browser's own.
+    static var accentUnderWhite: Color { ThemeRoles.chosen.accentUnderWhite }
 }
 
 /// The conversation's own colours, and those of the box it is written in and of what opens in

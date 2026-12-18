@@ -25,7 +25,10 @@ includes `role: .destructive` buttons the app draws (`DangerWords`); iOS's own r
 remains only in system alerts and menus. Text on iOS's glass bar buttons uses
 `glassAccent` (`onGlass()`): the accent, lightened in its own hue until it reaches
 4.5:1 on the lightest glass grey seen by night (`glass` in
-[pairs.json](../scripts/theme/pairs.json)).
+[pairs.json](../scripts/theme/pairs.json)). Where iOS itself writes white on the
+accent (its calendar's chosen today), the accent there is `accentUnderWhite`: the
+accent, darkened in its own hue until white holds 4.6:1 on it (`white` in
+pairs.json), used only while that white is drawn.
 
 Use short sentences and the same words for the same action across the three apps.
 Label buttons with the action in sentence case, such as “Set up recovery”. End

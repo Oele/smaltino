@@ -23,8 +23,9 @@
 // --in-chat-*, a block for each theme, chosen by data-palette and data-accent on <html>),
 // web/src/themes.ts (what the settings offer), the Android app's ui/Colors.kt (a ColorScheme
 // for each theme, light and dark) and the iOS app's Theme.swift (each role as a colour that is
-// light by day and dark by night, of the theme chosen, and the accent on iOS's glass, made to
-// hold on it: pairs.json's `glass`), and scripts/theme/themes.json (every
+// light by day and dark by night, of the theme chosen, the accent on iOS's glass, made to
+// hold on it: pairs.json's `glass`, and the accent under iOS's own white words: pairs.json's
+// `white`), and scripts/theme/themes.json (every
 // role of every theme, for the check). The files are made, not written: change a palette here
 // and run it again.
 import { readFileSync, writeFileSync } from "node:fs";
@@ -498,6 +499,35 @@ for (const theme of themes) {
   }
 }
 
+// The accent under iOS's own white words (pairs.json's `white`), which no theme draws and the
+// web and Android do not have: iOS's calendar fills today, when it is the day chosen, with
+// the accent and writes its digits over it in white, whatever the accent is. Primary as it is
+// where white holds pairs.json's least (4.6:1) on it; else its tone moved darker, its hue
+// kept, until white does: the lightest such tone, so that it stays near the accent. iOS's
+// alone.
+const whitened = [];
+for (const theme of themes) {
+  const label = `${theme.palette}${theme.accent ? ` ${theme.accent}` : ""}`;
+  for (const variant of ["light", "dark"]) {
+    const scheme = theme[variant];
+    if (!scheme) continue;
+    const { colour: white, least } = PAIRS.white;
+    const primary = scheme.roles.primary;
+    let now = primary;
+    for (let step = 1; contrast(white, now) < least; step++) {
+      if (step > 100) {
+        console.error(`${label} ${variant}: no tone of ${primary} holds white ${white} at ${least}:1`);
+        process.exit(1);
+      }
+      now = toned(primary, -step);
+    }
+    scheme.accentUnderWhite = now;
+    if (now !== primary) {
+      whitened.push(`${label} ${variant}: primary ${primary} → ${now} (under ${white}: ${contrast(white, primary).toFixed(2)} → ${contrast(white, now).toFixed(2)})`);
+    }
+  }
+}
+
 // ── What is written ─────────────────────────────────────────────────────────────────────
 
 const kebab = (role) => role.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
@@ -678,9 +708,10 @@ const swiftPair = (theme, pick) => `Color(light: ${swiftHex(pick(theme.light ?? 
 const swiftRoles = (theme) => `    static let ${swiftName(theme)} = ThemeRoles(
 ${ROLES.map((role) => `        ${role}: ${swiftPair(theme, (scheme) => scheme.roles[role])},`).join("\n")}
 ${IN_CHAT.map((role) => `        inChat${role[0].toUpperCase()}${role.slice(1)}: ${swiftPair(theme, (scheme) => scheme.inChat[role])},`).join("\n")}
-        glassAccent: ${swiftPair(theme, (scheme) => scheme.glassAccent)}
+        glassAccent: ${swiftPair(theme, (scheme) => scheme.glassAccent)},
+        accentUnderWhite: ${swiftPair(theme, (scheme) => scheme.accentUnderWhite)}
     )`;
-const swiftFields = [...ROLES, ...IN_CHAT.map((role) => `inChat${role[0].toUpperCase()}${role.slice(1)}`), "glassAccent"];
+const swiftFields = [...ROLES, ...IN_CHAT.map((role) => `inChat${role[0].toUpperCase()}${role.slice(1)}`), "glassAccent", "accentUnderWhite"];
 const swiftSample = (s) => (s ? `Sample(ground: ${swiftHex(s.ground.toUpperCase())}, accent: ${swiftHex(s.accent.toUpperCase())})` : "nil");
 writeFileSync(
   new URL("../../ios/Smaltino/Theme.swift", import.meta.url),
@@ -697,8 +728,9 @@ enum Theme {
 ${ROLES.map((role) => `    static var ${role}: Color { ThemeRoles.chosen.${role} }`).join("\n")}
 }
 
-/// One theme's colours: Material's roles, the conversation's own (\`InChat\`), and the accent
-/// on iOS's glass (\`glassAccent\`, Palette.swift), each light by day and dark by night; a theme
+/// One theme's colours: Material's roles, the conversation's own (\`InChat\`), the accent on
+/// iOS's glass (\`glassAccent\`, Palette.swift) and the accent under iOS's own white words
+/// (\`accentUnderWhite\`, Palette.swift), each light by day and dark by night; a theme
 /// that is dark only has its dark ones in both. (A class: the chosen one is handed out at every
 /// colour drawn, by reference.)
 final class ThemeRoles: Sendable {
@@ -768,7 +800,7 @@ writeFileSync(
   `${JSON.stringify(
     themes.map((theme) => ({
       palette: theme.palette, accent: theme.accent ?? null,
-      ...Object.fromEntries(["light", "dark"].filter((variant) => theme[variant]).map((variant) => [variant, { roles: theme[variant].roles, inChat: theme[variant].inChat, glassAccent: theme[variant].glassAccent }])),
+      ...Object.fromEntries(["light", "dark"].filter((variant) => theme[variant]).map((variant) => [variant, { roles: theme[variant].roles, inChat: theme[variant].inChat, glassAccent: theme[variant].glassAccent, accentUnderWhite: theme[variant].accentUnderWhite }])),
     })),
     null,
     1,
@@ -777,5 +809,6 @@ writeFileSync(
 
 for (const line of adjusted) console.log(`moved to hold: ${line}`);
 for (const line of glassy) console.log(`on iOS's glass: ${line}`);
+for (const line of whitened) console.log(`under iOS's white: ${line}`);
 for (const line of names) console.log(`note: ${line}`);
 console.log(`theme: ${themes.length} themes (smaltino with ${ACCENTS.length} accents, ${KNOWN.length} known schemes), ${ROLES.length} roles and ${IN_CHAT.length} of the conversation's, light and dark, for the web, Android and iOS`);

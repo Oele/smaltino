@@ -849,10 +849,21 @@ private struct DayToGoTo: View {
     let go: () -> Void
     @Environment(\.dismiss) private var dismiss
 
+    /// The calendar's accent. iOS marks today in it (its digits, a faint disk) and fills the
+    /// day chosen with it, but writes white over that fill when today is the day chosen,
+    /// whatever the accent: on a light accent (the gold by night) the digits went (1.7:1).
+    /// So the accent that holds white while today is chosen (`Palette.accentUnderWhite`), and
+    /// the theme's own while another day is, which marks today's digits readably on the
+    /// sheet's ground. (iOS's own today: the device's date, as iOS marks it, not `Days.now`.)
+    private var accent: Color {
+        Calendar.current.isDateInToday(day) ? Palette.accentUnderWhite : Theme.primary
+    }
+
     var body: some View {
         NavigationStack {
             DatePicker(t("Go to a date"), selection: $day, in: ...Days.now, displayedComponents: .date)
                 .datePickerStyle(.graphical)
+                .tint(accent)
                 .environment(\.locale, Locale(identifier: Language.current))
                 .padding(.horizontal)
                 .frame(maxHeight: .infinity, alignment: .top)

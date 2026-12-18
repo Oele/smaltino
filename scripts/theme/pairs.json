@@ -33,5 +33,10 @@
     "about": "iOS's glass under a bar's buttons (a sheet's Cancel and Done, iOS 26 on), which no theme draws: the darkest grey the accessibility audit has seen there by day, the lightest by night (ios/SmaltinoUITests/Audit.swift, step9d-parental-code-set-dark: #6C6C6C, of #68 to #6F). The accent's words on it hold 4.5:1: make-theme.mjs moves primary's tone within its hue until they do, as the iOS app's glassAccent (Theme.swift, Palette.swift); the web and Android have no such glass and keep primary.",
     "light": "#E8E8E8",
     "dark": "#6F6F6F"
+  },
+  "white": {
+    "about": "iOS's own white words on the accent, which no theme chooses: iOS's calendar (a day to go to, in a conversation) fills today, when it is the day chosen, with the accent and writes its digits over it in white whatever the accent is (#FFFFFF in the pictures of the screen; on smaltino's gold by night, #F3BD6E, that was 1.70:1). The accent under them holds them at 4.6:1 or more (WCAG's 4.5:1 for words, with a tenth to spare: the pictures of the screen round colours a little): make-theme.mjs moves primary's tone within its hue, darker, until white does, and keeps the lightest such tone, as the iOS app's accentUnderWhite (Theme.swift, Palette.swift). Android's calendar draws the chosen day in onPrimary on primary, and the web's is the browser's own: both keep primary.",
+    "colour": "#FFFFFF",
+    "least": 4.6
   }
 }

@@ -58,7 +58,8 @@
     "own": "#DFDFDF",
     "mention": "#FFDDB1"
    },
-   "glassAccent": "#7E570F"
+   "glassAccent": "#7E570F",
+   "accentUnderWhite": "#7E570F"
   },
   "dark": {
    "roles": {
@@ -116,7 +117,8 @@
     "own": "#313131",
     "mention": "#3A2600"
    },
-   "glassAccent": "#FFF1E3"
+   "glassAccent": "#FFF1E3",
+   "accentUnderWhite": "#986C25"
   }
  },
  {
@@ -178,7 +180,8 @@
     "own": "#DFDFDF",
     "mention": "#FFDBC8"
    },
-   "glassAccent": "#8C4F26"
+   "glassAccent": "#8C4F26",
+   "accentUnderWhite": "#8C4F26"
   },
   "dark": {
    "roles": {
@@ -236,7 +239,8 @@
     "own": "#313131",
     "mention": "#43220A"
    },
-   "glassAccent": "#FFF1EA"
+   "glassAccent": "#FFF1EA",
+   "accentUnderWhite": "#A26641"
   }
  },
  {
@@ -298,7 +302,8 @@
     "own": "#DFDFDF",
     "mention": "#FFD9E1"
    },
-   "glassAccent": "#8D4A5D"
+   "glassAccent": "#8D4A5D",
+   "accentUnderWhite": "#8D4A5D"
   },
   "dark": {
    "roles": {
@@ -356,7 +361,8 @@
     "own": "#313131",
     "mention": "#431F29"
    },
-   "glassAccent": "#FFF0F2"
+   "glassAccent": "#FFF0F2",
+   "accentUnderWhite": "#A36173"
   }
  },
  {
@@ -418,7 +424,8 @@
     "own": "#DFDFDF",
     "mention": "#EEDBFF"
    },
-   "glassAccent": "#6D538B"
+   "glassAccent": "#6D538B",
+   "accentUnderWhite": "#6D538B"
   },
   "dark": {
    "roles": {
@@ -476,7 +483,8 @@
     "own": "#313131",
     "mention": "#322344"
    },
-   "glassAccent": "#FBF0FF"
+   "glassAccent": "#FBF0FF",
+   "accentUnderWhite": "#8369A3"
   }
  },
  {
@@ -538,7 +546,8 @@
     "own": "#DFDFDF",
     "mention": "#D9E2FF"
    },
-   "glassAccent": "#475D92"
+   "glassAccent": "#475D92",
+   "accentUnderWhite": "#475D92"
   },
   "dark": {
    "roles": {
@@ -596,7 +605,8 @@
     "own": "#313131",
     "mention": "#1C2948"
    },
-   "glassAccent": "#F2F3FF"
+   "glassAccent": "#F2F3FF",
+   "accentUnderWhite": "#5E74A8"
   }
  },
  {
@@ -658,7 +668,8 @@
     "own": "#DFDFDF",
     "mention": "#9CF1F0"
    },
-   "glassAccent": "#006A6A"
+   "glassAccent": "#006A6A",
+   "accentUnderWhite": "#006A6A"
   },
   "dark": {
    "roles": {
@@ -716,7 +727,8 @@
     "own": "#313131",
     "mention": "#002F30"
    },
-   "glassAccent": "#C4FFFE"
+   "glassAccent": "#C4FFFE",
+   "accentUnderWhite": "#238181"
   }
  },
  {
@@ -778,7 +790,8 @@
     "own": "#DFDFDF",
     "mention": "#BCF0B4"
    },
-   "glassAccent": "#3B6939"
+   "glassAccent": "#3B6939",
+   "accentUnderWhite": "#3B6939"
   },
   "dark": {
    "roles": {
@@ -836,7 +849,8 @@
     "own": "#313131",
     "mention": "#153016"
    },
-   "glassAccent": "#D4FFCB"
+   "glassAccent": "#D4FFCB",
+   "accentUnderWhite": "#517F4E"
   }
  },
  {
@@ -898,7 +912,8 @@
     "own": "#D7D6C8",
     "mention": "#CEDEDF"
    },
-   "glassAccent": "#005F96"
+   "glassAccent": "#005F96",
+   "accentUnderWhite": "#005F96"
   },
   "dark": {
    "roles": {
@@ -956,7 +971,8 @@
     "own": "#1B444F",
     "mention": "#004360"
    },
-   "glassAccent": "#F0F5FF"
+   "glassAccent": "#F0F5FF",
+   "accentUnderWhite": "#0078BD"
   }
  },
  {
@@ -1018,7 +1034,8 @@
     "own": "#E0D0AA",
     "mention": "#EDCC9F"
    },
-   "glassAccent": "#9F3300"
+   "glassAccent": "#9F3300",
+   "accentUnderWhite": "#9F3300"
   },
   "dark": {
    "roles": {
@@ -1076,7 +1093,8 @@
     "own": "#46413E",
     "mention": "#5F3919"
    },
-   "glassAccent": "#FFF1EB"
+   "glassAccent": "#FFF1EB",
+   "accentUnderWhite": "#B85B0F"
   }
  },
  {
@@ -1138,7 +1156,8 @@
     "own": "#CCD0DA",
     "mention": "#D8C9F4"
    },
-   "glassAccent": "#761DDD"
+   "glassAccent": "#761DDD",
+   "accentUnderWhite": "#761DDD"
   },
   "dark": {
    "roles": {
@@ -1196,7 +1215,8 @@
     "own": "#45475A",
     "mention": "#4E4367"
    },
-   "glassAccent": "#FBF0FF"
+   "glassAccent": "#FBF0FF",
+   "accentUnderWhite": "#8765B0"
   }
  },
  {
@@ -1258,7 +1278,8 @@
     "own": "#4C566A",
     "mention": "#4B616E"
    },
-   "glassAccent": "#E4F8FF"
+   "glassAccent": "#E4F8FF",
+   "accentUnderWhite": "#437B8A"
   }
  },
  {
@@ -1320,7 +1341,8 @@
     "own": "#44475A",
     "mention": "#51456D"
    },
-   "glassAccent": "#FBF1FF"
+   "glassAccent": "#FBF1FF",
+   "accentUnderWhite": "#8462B5"
   }
  },
  {
@@ -1382,7 +1404,8 @@
     "own": "#4A505D",
     "mention": "#35516B"
    },
-   "glassAccent": "#EDF4FF"
+   "glassAccent": "#EDF4FF",
+   "accentUnderWhite": "#3C79AB"
   }
  },
  {
@@ -1444,7 +1467,8 @@
     "own": "#2D3249",
     "mention": "#2D3B5D"
    },
-   "glassAccent": "#F2F3FF"
+   "glassAccent": "#F2F3FF",
+   "accentUnderWhite": "#4973C4"
   }
  }
 ]
