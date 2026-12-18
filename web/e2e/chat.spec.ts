@@ -6,6 +6,7 @@ import { basename, resolve } from "node:path";
 import { promisify } from "node:util";
 import { inflateSync } from "node:zlib";
 import { type Browser, type BrowserContextOptions, chromium, type ConsoleMessage, expect, type Locator, type Page, type Route, test } from "@playwright/test";
+import { withoutMetadata } from "../src/metadata";
 import { ACCENTS, THEMES } from "../src/themes";
 import {
   accountData,
@@ -2047,7 +2048,8 @@ test("names, pictures and files", async ({ browser }) => {
   // Where the browser can share files, the picture itself is handed to its sheet, in the click.
   await wallViewer.getByRole("button", { name: "Share" }).click();
   await expect.poll(() => a.evaluate(() => (window as unknown as { handed: unknown[] }).handed)).toEqual([
-    [basename(WALL), "image/png", statSync(WALL).size, "click"],
+    // (As it was sent: without the words its PNG had, metadata.spec.ts.)
+    [basename(WALL), "image/png", withoutMetadata(readFileSync(WALL)).length, "click"],
   ]);
   await wallViewer.getByRole("button", { name: /^Back to / }).click();
   await expect(wallViewer).toHaveCount(0);
@@ -8073,8 +8075,8 @@ function streamsOf(path: string): Stream[] {
 
 // A video larger than 720p goes as 720p, where pictures go smaller: H.264 in an MP4 file,
 // upright, its sound with it, and with its new size, length and a picture of it in the
-// message. Switched off, it goes as it is. (As on Android, by the browser's own encoders;
-// where a browser has none for H.264 it goes as it is all the same.)
+// message. Switched off, it goes as it is, but for its metadata. (As on Android, by the
+// browser's own encoders; where a browser has none for H.264 it goes as it is all the same.)
 test("videos larger than 720p are sent as 720p, unless switched off", async ({ browser }, testInfo) => {
   test.setTimeout(150_000);
   const run = runId();
@@ -8143,7 +8145,8 @@ test("videos larger than 720p are sent as 720p, unless switched off", async ({ b
     await send(path, can.h264 ? name : basename(path));
     const { event, bytes, streams } = await arrived(index + 1);
     if (!can.h264) {
-      expect(bytes.equals(readFileSync(path))).toBe(true);
+      // As it is, but for its metadata (metadata.spec.ts).
+      expect(bytes.equals(Buffer.from(withoutMetadata(readFileSync(path))))).toBe(true);
       continue;
     }
     expect(event.body).toBe(name);
@@ -8161,7 +8164,7 @@ test("videos larger than 720p are sent as 720p, unless switched off", async ({ b
   }
   if (can.h264) expect(await a.evaluate(() => (window as unknown as { gettingReady?: boolean }).gettingReady)).toBe(true);
 
-  // Switched off, the video goes as it is.
+  // Switched off, the video goes as it is, but for its metadata (metadata.spec.ts).
   await a.getByTitle("Account", { exact: true }).click();
   await a.getByRole("tab", { name: "Settings" }).click();
   const smaller = a.getByRole("switch", { name: "Send pictures smaller" });
@@ -8174,7 +8177,7 @@ test("videos larger than 720p are sent as 720p, unless switched off", async ({ b
   await send(wide, "wide.mp4");
   await expect(messages(a).getByRole("button", { name: "Play video: wide.mp4" })).toHaveCount(2);
   const { event, bytes } = await arrived(4);
-  expect(bytes.equals(readFileSync(wide))).toBe(true);
+  expect(bytes.equals(Buffer.from(withoutMetadata(readFileSync(wide))))).toBe(true);
   expect(event.info).toMatchObject({ mimetype: "video/mp4", w: 1920, h: 1080, size: bytes.length });
 });
 

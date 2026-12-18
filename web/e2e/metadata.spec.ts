@@ -1,0 +1,199 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { expect, type Page, test } from "@playwright/test";
+import { orientationOf, SAMPLE_MARK, withoutMetadata } from "../src/metadata";
+import { apiToken, createPlainRoom, downloadMedia, LAB, rawEvents, register, runId, type User } from "./lab";
+
+// Pictures, sounds and videos go without what they say of where, when and by whom they were
+// made (src/metadata.ts), and without anything else of them changing. The samples, with such
+// metadata in them and nobody named, are in tests/fixtures/metadata (made by make.py there);
+// Android's MediaMetadataTest and iOS's MediaMetadataTests strip the same ones.
+
+const SAMPLES = resolve("../tests/fixtures/metadata");
+
+interface Sample {
+  mime: string;
+  width?: number;
+  height?: number;
+  frames?: number;
+  durationMs?: number;
+  orientation?: number;
+  /** What must be gone after stripping (in Latin-1). */
+  forbidden: string[];
+  /** What must still be there: what showing or playing it needs. */
+  kept: string[];
+}
+
+const expected = JSON.parse(readFileSync(join(SAMPLES, "expected.json"), "utf8")) as Record<string, Sample>;
+
+function sample(name: string): Uint8Array {
+  return new Uint8Array(readFileSync(join(SAMPLES, name)));
+}
+
+function holds(bytes: Uint8Array, text: string): boolean {
+  return Buffer.from(bytes).includes(Buffer.from(text, "latin1"));
+}
+
+/** What ffprobe says of a sound or a video: its length in milliseconds, and its pictures' size. */
+function probed(path: string): { durationMs: number; width?: number; height?: number } {
+  const result = spawnSync("ffprobe", ["-v", "error", "-show_entries", "format=duration:stream=width,height", "-of", "json", path], { encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`ffprobe failed on ${path}: ${result.stderr}`);
+  const said = JSON.parse(result.stdout) as { format: { duration: string }; streams: { width?: number; height?: number }[] };
+  const picture = said.streams.find((stream) => stream.width);
+  return { durationMs: Math.round(Number(said.format.duration) * 1000), width: picture?.width, height: picture?.height };
+}
+
+/** The sound and the pictures of a file, decoded by ffmpeg, as a checksum. */
+function decoded(path: string): string {
+  const result = spawnSync("ffmpeg", ["-v", "error", "-i", path, "-map", "0", "-f", "md5", "-"], { encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`ffmpeg failed on ${path}: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+type Facts = { width: number; height: number; frames: number; durationMs: number } | "unreadable";
+
+/** What this browser shows of a picture: its size (turned as its note says), frames and how long they last together. */
+function pictureFacts(page: Page, bytes: Uint8Array, mime: string): Promise<Facts> {
+  return page.evaluate(
+    async ({ data, mime }) => {
+      const blob = new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: mime });
+      let bitmap: ImageBitmap;
+      try {
+        bitmap = await createImageBitmap(blob);
+      } catch {
+        return "unreadable" as const;
+      }
+      const facts = { width: bitmap.width, height: bitmap.height, frames: 1, durationMs: 0 };
+      bitmap.close();
+      // Chromium's ImageDecoder counts the frames of a GIF, an animated WebP or PNG.
+      type Decoder = {
+        tracks: { ready: Promise<void>; selectedTrack: { frameCount: number } | null };
+        decode(options: { frameIndex: number }): Promise<{ image: { duration: number | null; close(): void } }>;
+        close(): void;
+      };
+      const ImageDecoder = (window as unknown as { ImageDecoder?: { new (init: { data: ArrayBuffer; type: string }): Decoder; isTypeSupported(type: string): Promise<boolean> } }).ImageDecoder;
+      if (ImageDecoder && (await ImageDecoder.isTypeSupported(mime))) {
+        const decoder = new ImageDecoder({ data: await blob.arrayBuffer(), type: mime });
+        await decoder.tracks.ready;
+        facts.frames = decoder.tracks.selectedTrack?.frameCount ?? 1;
+        for (let index = 0; index < facts.frames; index++) {
+          const { image } = await decoder.decode({ frameIndex: index });
+          facts.durationMs += (image.duration ?? 0) / 1000;
+          image.close();
+        }
+        decoder.close();
+      }
+      return facts;
+    },
+    { data: Buffer.from(bytes).toString("base64"), mime },
+  );
+}
+
+test("every sample loses its metadata, and keeps its pictures, frames and sound", async ({ page }, testInfo) => {
+  await page.goto("/");
+  expect(Object.keys(expected).length).toBeGreaterThanOrEqual(19);
+  for (const [name, about] of Object.entries(expected)) {
+    const original = sample(name);
+    const stripped = withoutMetadata(sample(name));
+    for (const gone of about.forbidden) expect(holds(stripped, gone), `${name} without ${JSON.stringify(gone)}`).toBe(false);
+    for (const kept of about.kept) expect(holds(stripped, kept), `${name} still with ${JSON.stringify(kept)}`).toBe(true);
+    expect(holds(stripped, SAMPLE_MARK), `${name}: no marker left`).toBe(false);
+    // Stripped again, nothing changes.
+    expect(Buffer.from(withoutMetadata(stripped.slice())).equals(Buffer.from(stripped)), `${name} stripped twice`).toBe(true);
+    // A turned picture keeps its orientation, and that alone.
+    expect(orientationOf(stripped), `${name}'s orientation`).toBe(about.orientation ?? 1);
+
+    if (about.mime.startsWith("image/")) {
+      const before = await pictureFacts(page, original, about.mime);
+      const after = await pictureFacts(page, stripped, about.mime);
+      // (Chromium shows no HEIC: unreadable before and after alike.)
+      expect(after, `${name} as this browser shows it`).toEqual(before);
+      if (after !== "unreadable") {
+        expect(after, `${name}'s size and frames`).toMatchObject({ width: about.width, height: about.height, frames: about.frames });
+        if (about.durationMs) expect(Math.round(after.durationMs), `${name}'s timing`).toBe(about.durationMs);
+      }
+    } else {
+      const [before, after] = [original, stripped].map((bytes, index) => {
+        const path = testInfo.outputPath(`${index === 0 ? "original" : "stripped"}-${name}`);
+        writeFileSync(path, bytes);
+        return path;
+      }) as [string, string];
+      const facts = probed(after);
+      expect(Math.abs(facts.durationMs - about.durationMs!), `${name}'s length: ${facts.durationMs} ms`).toBeLessThanOrEqual(15);
+      if (about.width) expect(facts, `${name}'s pictures`).toMatchObject({ width: about.width, height: about.height });
+      // The same sound and pictures, sample for sample. (An MP3 with an ID3v1 tag at its end
+      // is not compared: ffmpeg decodes that tag as a few more samples of sound.)
+      if (name !== "tags.mp3") expect(decoded(after), `${name} decoded`).toBe(decoded(before));
+    }
+  }
+});
+
+// ---- Sent through the lab ------------------------------------------------------------------
+
+async function signIn(page: Page, user: User) {
+  await page.goto("/");
+  await page.getByLabel("Server").waitFor({ timeout: 15_000 }).catch(() => page.reload());
+  await page.getByLabel("Server").fill(LAB);
+  await page.getByLabel("Username").fill(user.name);
+  await page.getByLabel("Password").fill(user.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+}
+
+// What the app sends, picked as files: as the server keeps it, without the samples' metadata,
+// with "Send pictures smaller" on (a photo made smaller) and off (pictures as they are, but
+// for their metadata, and a turned photo upright). A sound and a video go as they are, but
+// for their tags, place and dates.
+test("what is sent says nothing of where, when and by whom it was made", async ({ page }) => {
+  test.setTimeout(150_000);
+  const run = runId();
+  const nia = await register(`nia${run}`);
+  const token = await apiToken(nia);
+  const roomName = `Samples ${run}`;
+  const roomId = await createPlainRoom(token, roomName);
+  await signIn(page, nia);
+  await page.getByRole("navigation", { name: "Rooms" }).locator("button.room-row").filter({ hasText: roomName }).click();
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
+
+  const send = async (name: string, as: string) => {
+    await page.locator('.composer input[type="file"]').setInputFiles({ name: as, mimeType: expected[name]!.mime, buffer: Buffer.from(sample(name)) });
+    await expect(page.getByRole("list", { name: "Files to send" }).getByRole("button", { name: `Remove ${as}` })).toBeVisible();
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByRole("list", { name: "Files to send" })).toHaveCount(0, { timeout: 30_000 });
+  };
+  /** The file sent as `as`, as the server has it, and its event's info. */
+  const arrived = async (as: string) => {
+    let content: { url?: string; info?: { w?: number; h?: number; mimetype?: string } } | undefined;
+    await expect
+      .poll(async () => {
+        content = (await rawEvents(token, roomId)).map((e) => e.content).find((c) => c.body === as) as typeof content;
+        return content?.url;
+      }, { timeout: 60_000 })
+      .toBeTruthy();
+    return { bytes: new Uint8Array(await downloadMedia(token, content!.url!)), info: content!.info ?? {} };
+  };
+  const clean = (bytes: Uint8Array, name: string) => {
+    for (const gone of expected[name]!.forbidden) expect(holds(bytes, gone), `${name} as sent, without ${JSON.stringify(gone)}`).toBe(false);
+  };
+
+  // Smaller: made again as a JPEG, which has nothing of the camera's notes.
+  await send("exif.jpg", "smaller.jpg");
+  clean((await arrived("smaller.jpg")).bytes, "exif.jpg");
+
+  await page.evaluate(() => localStorage.setItem("smaltino.send-smaller", "off"));
+  for (const name of ["exif.jpg", "text.png", "comment.gif", "moving.webp", "tags.wav", "tags.mp3", "located.mp4"]) {
+    await send(name, name);
+    const { bytes } = await arrived(name);
+    clean(bytes, name);
+    // As it was, but for its metadata: what the sample stripped here is.
+    expect(Buffer.from(bytes).equals(Buffer.from(withoutMetadata(sample(name)))), `${name} as sent, stripped and nothing else`).toBe(true);
+  }
+  // A turned photo goes upright, as it is shown, without even its orientation note.
+  await send("turned.jpg", "turned.jpg");
+  const turned = await arrived("turned.jpg");
+  clean(turned.bytes, "turned.jpg");
+  expect(orientationOf(turned.bytes)).toBe(1);
+  expect(holds(turned.bytes, "Exif\0\0")).toBe(false);
+  expect(turned.info).toMatchObject({ w: 48, h: 64, mimetype: "image/jpeg" });
+});

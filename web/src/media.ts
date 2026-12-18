@@ -10,6 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Client, Thumbnail } from "./core";
+import { orientationOf, withoutMetadata } from "./metadata";
 import { smallerVideo } from "./video";
 
 /** The bytes and the object URL made of them. The bytes are kept for handing them on: the
@@ -426,7 +427,8 @@ function asJpeg(name: string): string {
 
 /**
  * A file picked or pasted by the user, read into what the core wants; a picture made smaller
- * where pictures go smaller, and a video larger than 720p made 720p then.
+ * where pictures go smaller, and a video larger than 720p made 720p then; a picture, a sound
+ * or a video without its private metadata either way.
  */
 export async function readFile(file: File): Promise<{
   name: string;
@@ -457,10 +459,12 @@ export async function readFile(file: File): Promise<{
       known = { width: bitmap.width, height: bitmap.height };
       // Not made smaller, a HEIC photo goes as JPEG all the same, at its full size: other
       // browsers than Safari cannot show HEIC. Only a browser that reads HEIC can do this
-      // (Safari; elsewhere createImageBitmap has failed above, and it goes as it is).
+      // (Safari; elsewhere createImageBitmap has failed above, and it goes as it is). So
+      // does a JPEG whose orientation note says it is to be turned: it goes upright, as on
+      // Android and iOS (the note is all that would be left of its notes otherwise).
       const smaller = sendSmaller()
         ? await madeSmaller(bitmap, bytes, mime)
-        : mime === "image/heic" || mime === "image/heif"
+        : mime === "image/heic" || mime === "image/heif" || (mime === "image/jpeg" && orientationOf(bytes) !== 1)
           ? await asFullJpeg(bitmap)
           : undefined;
       if (smaller) {
@@ -482,6 +486,10 @@ export async function readFile(file: File): Promise<{
   } else if (mime.startsWith("audio/")) {
     known = await probe(file, "audio");
   }
+  // Whatever goes as it is, or was made here, goes without what it says of where, when and by
+  // whom it was made (metadata.ts): a picture's EXIF, XMP and comments, a sound's tags, a
+  // video's place and dates. Without anything of the picture or the sound being coded again.
+  if (/^(image|audio|video)\//.test(mime)) bytes = withoutMetadata(bytes);
   return { name, mime, bytes, ...known };
 }
 
@@ -585,7 +593,14 @@ export async function startRecording(): Promise<Recording> {
             // How long it is: as long as the sound in it, which in Safari can be less than the
             // time it was recorded for.
             const duration = heard?.duration ?? lasted;
-            resolve({ name: `voice-${stamp}.${extension}`, mime, bytes, duration, waveform: heard?.waveform ?? new Float32Array() });
+            // (Without whatever the browser wrote into it besides the sound.)
+            resolve({
+              name: `voice-${stamp}.${extension}`,
+              mime,
+              bytes: withoutMetadata(bytes),
+              duration,
+              waveform: heard?.waveform ?? new Float32Array(),
+            });
           } catch (e) {
             reject(e instanceof Error ? e : new Error(String(e)));
           }
