@@ -344,6 +344,125 @@ final class MessageActionTests: RoomTest {
         XCTAssertTrue(hittable, "the refusal toast must be in front of the pinned list")
     }
 
+    /// One change at a time for the whole list. Close still works, and a late
+    /// refusal belongs in the conversation once the list has gone.
+    func testClosingTheListWhileAnUnpinIsPendingShowsTheRefusalInTheConversation() async throws {
+        try await delayedUnpin(reopen: false)
+    }
+
+    func testReopeningTheListWhileAnUnpinIsPendingShowsTheRefusalThere() async throws {
+        try await delayedUnpin(reopen: true)
+    }
+
+    private func delayedUnpin(reopen: Bool) async throws {
+        let lab = try Lab()
+        let proxy = try XCTUnwrap(labProxy(), "the lab proxy for the delayed refusal")
+        let me = "eve\(Lab.run)"
+        try await lab.register(me, "eve-secret-1")
+        let fay = try await lab.register("fay\(Lab.run)", "fay-secret-1", signedIn: true)
+        let shelf = "Shelf \(Lab.run)"
+        let user = "@\(me):\(fay.server)"
+        let room = try await fay.createRoom(named: shelf, invite: [user])
+        try await fay.promote(user, in: room)
+        let older = try await fay.send("the blue pots", to: room)
+        let newer = try await fay.send("the green pots", to: room)
+        try await fay.setState("m.room.pinned_events", ["pinned": [older, newer]], in: room)
+        signIn(Lab(through: proxy), me, "eve-secret-1")
+        accept(shelf, saying: "the green pots")
+
+        let bar = app.buttons["pinned-open"]
+        let close = app.buttons["pinned-close"]
+        let rows = app.buttons.matching(identifier: "pinned-message")
+        let buttons = app.buttons.matching(identifier: "pinned-unpin")
+        func checkList() async throws {
+            try await eventually("both pins can be removed, newest first") {
+                rows.count == 2 && rows.element(boundBy: 0).label.contains("the green pots")
+                    && rows.element(boundBy: 1).label.contains("the blue pots") && buttons.count == 2
+                    && buttons.element(boundBy: 0).isEnabled && buttons.element(boundBy: 1).isEnabled
+                    && buttons.firstMatch.isHittable
+            }
+        }
+        touch(bar, until: buttons.firstMatch, "the pins")
+        try await checkList()
+
+        // Count even a second PUT, to either row, until this room's rule is removed.
+        // Said in the app's words, over the list when it is open again, else over the conversation.
+        let reason = "The green pots must stay pinned."
+        let said = "You do not have permission to unpin messages here."
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~!:+"))
+        let encoded = try XCTUnwrap(room.addingPercentEncoding(withAllowedCharacters: allowed))
+        let path = "/rooms/" + NSRegularExpression.escapedPattern(for: encoded) + #"/state/m\.room\.pinned_events/?(?:\?.*)?$"#
+        let rule = try await askProxy(proxy, "POST", "/_proxy/rules", [
+            "action": "answer", "method": "PUT", "path": path, "wait": true, "seconds": 30, "times": 2,
+            "status": 403, "json": ["errcode": "M_FORBIDDEN", "error": reason],
+        ]) as? [String: Any]
+        let id = try XCTUnwrap(rule?["id"] as? Int)
+        let rulePath = "/_proxy/rules/\(id)"
+        addTeardownBlock { _ = try await askProxy(proxy, "DELETE", rulePath) }
+        func held() async throws -> Bool {
+            let rules = try await askProxy(proxy, "GET", "/_proxy/rules") as? [[String: Any]]
+            return rules?.contains {
+                $0["id"] as? Int == id && $0["action"] as? String == "answer"
+                    && $0["hits"] as? Int == 1 && $0["holding"] as? Int == 1
+            } == true
+        }
+
+        // Observe first, assert after releasing the request, even on a broken build.
+        func observe(_ seconds: Double, _ check: () async throws -> Bool) async throws -> Bool {
+            let until = Date().addingTimeInterval(seconds)
+            repeat {
+                if try await check() { return true }
+                try await Task.sleep(for: .milliseconds(100))
+            } while Date() < until
+            return false
+        }
+        buttons.firstMatch.tap()
+        let pending = try await observe(10) { try await held() }
+        func locked() -> Bool {
+            buttons.count == 2 && !buttons.element(boundBy: 0).isEnabled && !buttons.element(boundBy: 1).isEnabled
+        }
+        let disabled = try await observe(2) { locked() }
+        shot(reopen ? "pinned-unpin-before-reopen" : "pinned-unpin-pending")
+        let canClose = close.exists && close.isEnabled && close.isHittable
+        if canClose { close.tap() }
+        let closed = try await observe(5) { !close.exists && bar.exists && bar.isHittable }
+        var reopened = false
+        if reopen && closed {
+            bar.tap()
+            reopened = try await observe(5) { close.exists && close.isHittable && locked() }
+        }
+        let stillHeld = try await held()
+        // Deleting just this rule releases its answer and leaves the retry untouched.
+        _ = try await askProxy(proxy, "DELETE", rulePath)
+        let toast = element(reopen ? "pinned-refusal" : "toast")
+        let explained = try await observe(5) {
+            toast.exists && toast.label == said && !toast.label.contains(reason) && toast.isHittable
+        }
+        shot(reopen ? "pinned-unpin-after-reopen" : "pinned-unpin-after-close")
+        let kept = try await fay.state("m.room.pinned_events", in: room)
+        XCTAssertTrue(canClose && closed, "Close must return to the conversation while the change is pending")
+        if reopen { XCTAssertTrue(reopened, "the change must still be pending in the reopened list") }
+        XCTAssertTrue(pending && stillHeld, "exactly one PUT held before and after Close")
+        XCTAssertEqual(kept?["pinned"] as? [String], [older, newer])
+        XCTAssertTrue(toast.waitForNonExistence(timeout: 15))
+
+        if !reopen { touch(bar, until: buttons.firstMatch, "the pins after closing") }
+        try await checkList()
+        buttons.firstMatch.tap()
+        try await eventually("only the older pin left on the server") {
+            let now = try await fay.state("m.room.pinned_events", in: room)
+            return now?["pinned"] as? [String] == [older]
+        }
+        try await eventually("the remaining pin ready to change") {
+            rows.count == 1 && rows.firstMatch.label.contains("the blue pots")
+                && buttons.count == 1 && buttons.firstMatch.isEnabled
+        }
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(explained, reopen ? "show the reason on the reopened list" : "show the reason over the conversation")
+        XCTAssertTrue(disabled, "both Unpin buttons must be disabled until the change finishes")
+    }
+
     /// Who has read up to where: under the last message each has read; a touch lists them,
     /// and each of them leads to who it is.
     func testWhoHasReadUpToWhereAndWhoTheyAre() async throws {

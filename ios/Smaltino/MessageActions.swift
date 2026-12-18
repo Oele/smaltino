@@ -71,8 +71,6 @@ struct MessageActions: View {
     @State private var further: Further?
     @State private var reporting = false
     @State private var reason = ""
-    /// What the room keeps pinned, asked again as this is shown; until then, as last known.
-    @State private var pins: Pins?
 
     /// What takes the place of the list of things to do.
     private enum Further {
@@ -103,7 +101,7 @@ struct MessageActions: View {
     private var versioned: Bool { more != nil && message.edited }
     /// Whether it is pinned, for those who may change that; nil for everyone else.
     private var pinned: Bool? {
-        guard more != nil, let now = pins ?? work?.pins, now.mayChange, let eventId = message.eventId else { return nil }
+        guard let now = more?.pins, now.mayChange, let eventId = message.eventId else { return nil }
         return now.messages.contains { $0.eventId == eventId }
     }
     private var reports: Bool { more != nil && !message.isOwn }
@@ -183,10 +181,9 @@ struct MessageActions: View {
         .presentationDetents(further == nil ? [fitting, .large] : [.large])
         .presentationDragIndicator(.visible)
         .onAppear {
-            pins = work?.pins
             if often == nil { often = Emojis.ownList(of: home?.session) }
         }
-        .task { if message.actionable, let now = await work?.askPins() { pins = now } }
+        .task { if let more { await more.askPins() } }
         .task { if message.actionable, let kept = await Emojis.kept(by: home?.session) { often = kept } }
     }
 
@@ -318,6 +315,7 @@ struct MessageActions: View {
                         more.pin(eventId, !pinned)
                         dismiss()
                     }
+                    .disabled(more.changingPins)
                 }
                 if forwards && !suspended {
                     action(t("Forward"), "arrowshape.turn.up.right", "action-forward") { further = .forwarding }

@@ -19,8 +19,15 @@ final class MessageWork {
     private(set) var toldOnPins: String?
     /// What the room keeps pinned, as last asked (PinnedPage.swift).
     private(set) var pins: Pins?
-    /// Whether the list of what is pinned is shown.
-    var showingPinned = false
+    /// Whether the list of what is pinned is shown. A refusal said over it goes with it.
+    var showingPinned = false {
+        didSet { if !showingPinned { toldOnPins = nil } }
+    }
+    /// Whether a pin or unpin is on its way. Each write replaces the room's whole list, so no
+    /// other change is offered (Unpin in the list, Pin in a message's menu) until the list it
+    /// made is in.
+    private(set) var changingPins = false
+    @ObservationIgnored private var pinWrites = 0
     /// How many times something was pinned or unpinned from here: asked again after each.
     private(set) var pinChanges = 0
     /// Who has read a message, while they are listed (ReadersView.swift); and the one of
@@ -64,6 +71,11 @@ final class MessageWork {
     /// The conversation this is about: given when it comes on screen.
     func open(_ session: Session, roomId: String, conversation: Conversation) {
         if self.session == nil { opened = .now }
+        // (A write for another room or account no longer holds back changes here.)
+        if self.session !== session || self.roomId != roomId {
+            pinWrites += 1
+            changingPins = false
+        }
         self.session = session
         self.roomId = roomId
         self.conversation = conversation
@@ -230,25 +242,34 @@ final class MessageWork {
     // MARK: Pinned messages
 
     /// Asks what the room keeps pinned now; what was known stays where that cannot be asked.
+    /// (An answer asked for before a change of the pins came in is older than that change.)
     @discardableResult
     func askPins() async -> Pins? {
         guard let session else { return pins }
-        if let now = try? await session.client.pins(roomId: roomId) { pins = now }
+        let change = pinChanges
+        if let now = try? await session.client.pins(roomId: roomId), change == pinChanges { pins = now }
         return pins
     }
 
-    /// Pins a message, or takes it off the pinned ones.
+    /// Pins a message, or takes it off the pinned ones: one change at a time.
     func pin(_ eventId: String, _ pinned: Bool) {
-        guard let session else { return }
+        guard let session, !changingPins else { return }
         let here = roomId
+        pinWrites += 1
+        let write = pinWrites
+        changingPins = true
         Task { [weak self] in
             do {
                 try await session.client.setPinned(roomId: here, eventId: eventId, pinned: pinned)
-                guard let self, self.session === session, self.roomId == here else { return }
+                guard let self else { return }
+                defer { self.pinWritten(write) }
+                guard self.session === session, self.roomId == here else { return }
                 await askPins()
                 pinChanges += 1
             } catch {
-                guard let self, self.session === session, self.roomId == here, !Task.isCancelled else { return }
+                guard let self else { return }
+                pinWritten(write)
+                guard self.session === session, self.roomId == here, !Task.isCancelled else { return }
                 let words = pinFailure(said(error), pinning: pinned)
                 tell(words, onPins: showingPinned)
                 if UIAccessibility.isVoiceOverRunning {
@@ -256,6 +277,11 @@ final class MessageWork {
                 }
             }
         }
+    }
+
+    /// The write `write` is done with, and the list it made is in: changes are offered again.
+    private func pinWritten(_ write: Int) {
+        if pinWrites == write { changingPins = false }
     }
 
     /// The server's explanation can include technical details and private identifiers.

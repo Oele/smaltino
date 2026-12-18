@@ -87,6 +87,8 @@ struct PinnedPage: View {
                                 // (Words a line high, touched over `Touch.least`.)
                                 Button { work.pin(pinned.eventId, false) } label: { UnpinLabel().touchArea() }
                                     .buttonStyle(.borderless)
+                                    // (One change at a time: MessageWork.changingPins.)
+                                    .disabled(work.changingPins)
                                     .accessibilityIdentifier("pinned-unpin")
                             }
                         }
