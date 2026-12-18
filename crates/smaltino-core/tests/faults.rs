@@ -8373,10 +8373,23 @@ enum SfuNamed {
     /// route of the proposal's, nothing in the well-known, and no `org.matrix.msc4143` (the
     /// unstable flag) in `/versions`.
     AsSpecified,
+    /// A homeserver of Matrix 1.20 that has dropped the flags of what it now has under the
+    /// specified names: `v1.20` among its versions, and none of `org.matrix.msc4143`,
+    /// `org.matrix.msc4143.stable`, `org.matrix.msc4354` or `org.matrix.msc4354.stable` in
+    /// `/versions` (`org.matrix.msc4195.stable` stays); its SFU as [`Self::AsSpecified`] has it.
+    /// Sticky events are specified in 1.20 too, so the call of the test is in sticky
+    /// memberships (`m.rtc.member`, [`Self::sticky`]), sent with the stable
+    /// `sticky_duration_ms`.
+    OfMatrix120Alone,
     /// As the proposal had it before it was merged: only
     /// `/_matrix/client/unstable/org.matrix.msc4143/rtc/transports`, the list under
     /// `rtc_transports`; nothing in the well-known, and no `org.matrix.msc4143.stable`.
     AsProposed,
+    /// As [`Self::AsProposed`], but the specified route answers 404 with `M_NOT_FOUND`, as
+    /// some homeservers do for a route they do not have (others say `M_UNRECOGNIZED`).
+    /// Vermiculatum took that for "gone" and gave up the call; since aa1a746 it asks the next
+    /// route.
+    NotFoundAtTheSpecifiedRoute,
     /// From before there was a route: neither one, the SFU in the well-known
     /// (`org.matrix.msc4143.rtc_foci`) as a standalone token service (a `livekit`
     /// transport with its `livekit_service_url` and no `url`), no `get_token` at the
@@ -8437,7 +8450,10 @@ impl SfuNamed {
     /// The transports that such a homeserver offers, as vermiculatum gives them.
     fn offered(self, sfu: &LabSfu) -> serde_json::Value {
         match self {
-            Self::AsSpecified | Self::AsProposed => {
+            Self::AsSpecified
+            | Self::OfMatrix120Alone
+            | Self::AsProposed
+            | Self::NotFoundAtTheSpecifiedRoute => {
                 json!([{ "type": "m.livekit", "url": sfu.url }])
             }
             Self::InTheWellKnown => {
@@ -8450,8 +8466,10 @@ impl SfuNamed {
     /// newest first, the next only where the one before is not there.
     fn routes(self) -> &'static [(&'static str, Option<u16>)] {
         match self {
-            Self::AsSpecified => &[("v1", Some(200))],
-            Self::AsProposed => &[("v1", Some(404)), ("unstable", Some(200))],
+            Self::AsSpecified | Self::OfMatrix120Alone => &[("v1", Some(200))],
+            Self::AsProposed | Self::NotFoundAtTheSpecifiedRoute => {
+                &[("v1", Some(404)), ("unstable", Some(200))]
+            }
             Self::InTheWellKnown => &[("v1", Some(404)), ("unstable", Some(404))],
         }
     }
@@ -8481,8 +8499,16 @@ impl SfuNamed {
         routes.len() / expected.len()
     }
 
+    /// Whether the call of the test is in sticky memberships (`m.rtc.member`, MSC4143), in a
+    /// room where neither may write call.member state: where that is what tells this kind of
+    /// homeserver from another.
+    fn sticky(self) -> bool {
+        self == Self::OfMatrix120Alone
+    }
+
     /// Has the proxy make the lab server such a homeserver for everyone who signs in through
     /// it. Before anyone does: a client keeps what `/versions` and the well-known said.
+    #[allow(clippy::too_many_lines)] // one homeserver after the other
     async fn rules(self, proxy: &Proxy, sfu: &LabSfu) {
         let unknown = json!({
             "action": "answer", "status": 404,
@@ -8508,8 +8534,41 @@ impl SfuNamed {
                     strip(json!(["unstable_features", "org.matrix.msc4143"])),
                 ),
             ],
+            Self::OfMatrix120Alone => vec![
+                with(
+                    &path(STABLE_TRANSPORTS),
+                    answer(json!({ "transports": offered })),
+                ),
+                with(&path(UNSTABLE_TRANSPORTS), unknown),
+                with(
+                    &path(WELL_KNOWN),
+                    strip(json!(["org.matrix.msc4143.rtc_foci"])),
+                ),
+                with(&path(VERSIONS), answer(of_matrix_1_20(proxy).await)),
+            ],
             Self::AsProposed => vec![
                 with(&path(STABLE_TRANSPORTS), unknown),
+                with(
+                    &path(UNSTABLE_TRANSPORTS),
+                    answer(json!({ "rtc_transports": offered })),
+                ),
+                with(
+                    &path(WELL_KNOWN),
+                    strip(json!(["org.matrix.msc4143.rtc_foci"])),
+                ),
+                with(
+                    &path(VERSIONS),
+                    strip(json!(["unstable_features", "org.matrix.msc4143.stable"])),
+                ),
+            ],
+            Self::NotFoundAtTheSpecifiedRoute => vec![
+                with(
+                    &path(STABLE_TRANSPORTS),
+                    json!({
+                        "action": "answer", "status": 404,
+                        "json": { "errcode": "M_NOT_FOUND", "error": "Not found" },
+                    }),
+                ),
                 with(
                     &path(UNSTABLE_TRANSPORTS),
                     answer(json!({ "rtc_transports": offered })),
@@ -8546,9 +8605,123 @@ impl SfuNamed {
     }
 }
 
+/// What the lab server answers to `/versions` as a homeserver of Matrix 1.20 would that no
+/// longer names the flags of what it has under the specified names
+/// ([`SfuNamed::OfMatrix120Alone`]). Asked through `proxy` before it has rules.
+async fn of_matrix_1_20(proxy: &Proxy) -> serde_json::Value {
+    let mut said: serde_json::Value =
+        reqwest::get(format!("{}/_matrix/client/versions", proxy.url()))
+            .await
+            .expect("lab server reachable")
+            .json()
+            .await
+            .expect("a JSON answer");
+    let versions = said["versions"].as_array_mut().expect("versions");
+    if !versions.contains(&json!("v1.20")) {
+        versions.push(json!("v1.20"));
+    }
+    let features = said["unstable_features"]
+        .as_object_mut()
+        .expect("unstable features");
+    for flag in [
+        "org.matrix.msc4143",
+        "org.matrix.msc4143.stable",
+        "org.matrix.msc4354",
+        "org.matrix.msc4354.stable",
+    ] {
+        features.remove(flag);
+    }
+    said
+}
+
+/// Has a third person (`admin`) create a room that is not encrypted, with `host` and `guest`
+/// in it, where neither may write call.member state (50) but both may send `m.rtc.member`
+/// (0), and whose call slot is open (MSC4143), and leave it to the two of them; returns its
+/// ID once both see each other alone in it. A call there is in sticky memberships, where the
+/// homeserver keeps sticky events, or not at all.
+async fn restricted_call_room(
+    (lab, admin): (&str, &str),
+    proxy: &Proxy,
+    store: &StoreConfig,
+    (host, host_rooms): (&App, &mut watch::Receiver<Vec<RoomSummary>>),
+    (guest, guest_rooms): (&App, &mut watch::Receiver<Vec<RoomSummary>>),
+) -> String {
+    register(lab, admin, "admin-secret-1").await;
+    let (admin, _admin_sub, _admin_rooms) =
+        syncing(store, proxy.url(), admin, "admin-secret-1").await;
+    let room = admin
+        .create_room(
+            Some("Restricted calls"),
+            &[host.user_id().to_owned(), guest.user_id().to_owned()],
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    for (app, rooms, who) in [
+        (host, &mut *host_rooms, "host"),
+        (guest, &mut *guest_rooms, "guest"),
+    ] {
+        wait_for(rooms, &format!("the {who}'s invitation"), |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.membership == Membership::Invited)
+                .map(|_| ())
+        })
+        .await;
+        app.join_room(&room).await.unwrap();
+    }
+    let state = format!("{}/_matrix/client/v3/rooms/{room}/state", proxy.url());
+    let http = reqwest::Client::new();
+    let levels_at = format!("{state}/m.room.power_levels/");
+    let mut levels: serde_json::Value = http
+        .get(&levels_at)
+        .bearer_auth(token(&admin))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    levels["events"][vermiculatum::room_state::EVENT_TYPE] = 50.into();
+    levels["events"][vermiculatum::sticky::STABLE_EVENT_TYPE] = 0.into();
+    for (path, content) in [
+        (levels_at.clone(), levels),
+        (
+            format!("{state}/m.rtc.slot/m.call%23room"),
+            json!({ "status": "open", "application": { "type": "m.call" } }),
+        ),
+    ] {
+        http.put(&path)
+            .bearer_auth(token(&admin))
+            .json(&content)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    admin.leave_room(&room).await.unwrap();
+    for (rooms, whose) in [(host_rooms, "host"), (guest_rooms, "guest")] {
+        wait_for(
+            rooms,
+            &format!("the {whose} alone with the other"),
+            |rooms| {
+                find(rooms, &room)
+                    .filter(|r| r.membership == Membership::Joined && r.member_count == 2)
+                    .map(|_| ())
+            },
+        )
+        .await;
+    }
+    room
+}
+
 /// Two people on a homeserver that names its SFU `named`: what a call there is set up with
 /// is that SFU, found where that homeserver has it, and on a lab server with an SFU (not
-/// Synapse's) they call each other through it.
+/// Synapse's) they call each other through it: the host calls, the guest joins, or, where
+/// the call is in sticky memberships ([`SfuNamed::sticky`]), is rung and answers.
 #[allow(clippy::too_many_lines)] // one story, told in order
 async fn a_call_through_the_sfu(named: SfuNamed, host_name: &str, guest_name: &str) {
     use vermiculatum::MatrixClient as _;
@@ -8589,7 +8762,20 @@ async fn a_call_through_the_sfu(named: SfuNamed, host_name: &str, guest_name: &s
 
     // The call: both in it, each into the SFU, the guest also into the host's (for the
     // host's media).
-    let room = call_room((&host, &mut host_rooms), (&guest, &mut guest_rooms)).await;
+    let room = if named.sticky() {
+        restricted_call_room(
+            (&lab, &format!("{host_name}admin")),
+            &proxy,
+            &store,
+            (&host, &mut host_rooms),
+            (&guest, &mut guest_rooms),
+        )
+        .await
+    } else {
+        call_room((&host, &mut host_rooms), (&guest, &mut guest_rooms)).await
+    };
+    let (to_rings, mut guest_rings) = collecting::<Vec<Ring>>();
+    let _ringing = named.sticky().then(|| guest.subscribe_rings(to_rings));
     let (host_call, mut host_heard) = in_a_call(&host, &room).await.expect("the host in the call");
     let own = host_call.own_sfu().await.expect("the host into its SFU");
     assert!(own.url.starts_with("ws"), "{}", own.url);
@@ -8599,6 +8785,18 @@ async fn a_call_through_the_sfu(named: SfuNamed, host_name: &str, guest_name: &s
         "not a token: {}",
         own.token
     );
+    if named.sticky() {
+        // (Answering: with nothing that rings, a member who may not write call.member state
+        // has no way into the call.)
+        let ring = wait_for(&mut guest_rings, "the guest rung", |all| {
+            all.last()?
+                .iter()
+                .find(|r| r.rings && r.room_id == room && r.caller.user_id == host.user_id())
+                .cloned()
+        })
+        .await;
+        guest.dismiss_ring_event(&room, &ring.event_id).unwrap();
+    }
     let (guest_call, mut guest_heard) = in_a_call(&guest, &room)
         .await
         .expect("the guest in the call");
@@ -8630,6 +8828,10 @@ async fn a_call_through_the_sfu(named: SfuNamed, host_name: &str, guest_name: &s
         "not a token: {}",
         theirs.token
     );
+
+    if named.sticky() {
+        sticky_memberships_of_both(&proxy, &host, &guest, &room).await;
+    }
 
     // The tokens came from the homeserver, or, from before it gave them, from the token
     // service the well-known names, for an OpenID token of the homeserver's.
@@ -8686,6 +8888,58 @@ async fn a_call_through_the_sfu(named: SfuNamed, host_name: &str, guest_name: &s
     .await;
 }
 
+/// Both are in the call of `room` in sticky memberships of the accepted format
+/// (`m.rtc.member`), neither in call.member state, and each sent its own with the stable
+/// `sticky_duration_ms`, as on a homeserver of Matrix 1.20 that names no flag of MSC4354.
+async fn sticky_memberships_of_both(proxy: &Proxy, host: &App, guest: &App, room: &str) {
+    let sdk_room = host
+        .client()
+        .get_room(<&matrix_sdk::ruma::RoomId>::try_from(room).unwrap())
+        .unwrap();
+    for app in [host, guest] {
+        let who = app.user_id();
+        // (A membership comes back with sync, a moment after its sender is in the call.)
+        let mut sticky = false;
+        for _ in 0..100 {
+            sticky = sdk_room.sticky_events().live().iter().any(|e| {
+                e.key.sender.as_str() == who
+                    && e.key.event_type.to_string() == vermiculatum::sticky::STABLE_EVENT_TYPE
+            });
+            if sticky {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(sticky, "{who} in the call in a sticky m.rtc.member");
+        let sent = proxy
+            .log(&json!({
+                "method": "PUT", "token": token(app),
+                "path": r"/send/m\.rtc\.member/[^?]*\?(.*&)?sticky_duration_ms=",
+            }))
+            .await;
+        assert!(
+            sent.iter().any(|s| s.status == Some(200)),
+            "{who}'s membership sent with the stable sticky_duration_ms: {sent:?}"
+        );
+        let prefixed_in_path = proxy
+            .log(&json!({ "path": r"msc4354", "token": token(app) }))
+            .await;
+        let prefixed_in_body = proxy
+            .log(&json!({ "body": r"msc4354\.sticky_duration_ms", "token": token(app) }))
+            .await;
+        assert!(
+            prefixed_in_path.is_empty() && prefixed_in_body.is_empty(),
+            "{who} sent nothing with MSC4354's prefix: {prefixed_in_path:?} {prefixed_in_body:?}"
+        );
+    }
+    let in_state = vermiculatum_matrix_sdk::member_events(&sdk_room)
+        .await
+        .unwrap()
+        .iter()
+        .any(|e| e.content["application"] == "m.call");
+    assert!(!in_state, "nobody in the call by room state");
+}
+
 /// A homeserver of Matrix 1.20, which names its SFU at the specified route alone.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_finds_its_sfu_at_the_route_matrix_specifies() {
@@ -8694,12 +8948,41 @@ async fn a_call_finds_its_sfu_at_the_route_matrix_specifies() {
     Box::pin(a_call_through_the_sfu(SfuNamed::AsSpecified, &host, &guest)).await;
 }
 
+/// A homeserver of Matrix 1.20 that names none of the flags of MSC4143 and MSC4354 any more:
+/// it has sticky events, and two who may not write call.member state call each other in
+/// sticky memberships, sent with the stable `sticky_duration_ms`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_finds_its_sfu_and_sticky_events_at_a_homeserver_of_matrix_1_20_alone() {
+    let run = common::run();
+    let (host, guest) = (format!("rtc120host{run}"), format!("rtc120guest{run}"));
+    Box::pin(a_call_through_the_sfu(
+        SfuNamed::OfMatrix120Alone,
+        &host,
+        &guest,
+    ))
+    .await;
+}
+
 /// A homeserver from before MSC4143 was merged, with only the proposal's route.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_finds_its_sfu_at_the_route_of_the_proposal() {
     let run = common::run();
     let (host, guest) = (format!("rtcprophost{run}"), format!("rtcpropguest{run}"));
     Box::pin(a_call_through_the_sfu(SfuNamed::AsProposed, &host, &guest)).await;
+}
+
+/// A homeserver with only the proposal's route, which answers `M_NOT_FOUND` at the specified
+/// one: the call asks the proposal's route next, and works.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_finds_its_sfu_past_a_route_not_found() {
+    let run = common::run();
+    let (host, guest) = (format!("rtcnfhost{run}"), format!("rtcnfguest{run}"));
+    Box::pin(a_call_through_the_sfu(
+        SfuNamed::NotFoundAtTheSpecifiedRoute,
+        &host,
+        &guest,
+    ))
+    .await;
 }
 
 /// A homeserver from before either route, which names a token service in its well-known.
