@@ -716,7 +716,11 @@ button.file-line { display: block; padding: var(--space-xs) 0; border-radius: va
 button.file-line:hover:not(:disabled) { background: none; box-shadow: none; text-decoration: underline; }
 /* Keep the seek bar wide enough to use even for a short file name. */
 .sound { display: flex; align-items: center; column-gap: var(--space-s); flex-wrap: wrap; width: 21rem; max-width: 100%; }
-.sound-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* The name has the whole width beside the play button before a word of it breaks: "Save" stands at
+   its end where the name fits on the line beside it, and under it, where it begins, where it does
+   not (a long name, or large text), as Android's sound puts it (BesideOrUnder). */
+.sound-about { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-s); flex: 1 1 0; min-width: 0; }
+.sound-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .sound-position { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-s); width: 100%; font: var(--md-sys-typescale-body-small); font-variant-numeric: tabular-nums; }
 .sound-position input { flex: 1; min-width: min(7rem, 100%); margin: 0; height: 2rem; accent-color: var(--accent); cursor: pointer; }
 .sound-position input:disabled { cursor: default; }

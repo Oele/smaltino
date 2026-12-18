@@ -4007,14 +4007,16 @@ function Sound({ client, body, choosing }: { client: Client; body: MediaBody; ch
         label={playing ? t("Pause sound: {name}", { name: body.filename }) : t("Play sound: {name}", { name: body.filename })}
         onClick={toggle}
       />
-      <span className="sound-name">{body.filename}</span>
-      <button
-        type="button"
-        className="link"
-        onClick={() => download(client, body.source, body.filename, body.mime).catch(() => setProblem(t("This sound could not be loaded.")))}
-      >
-        {t("Save")}
-      </button>
+      <span className="sound-about">
+        <span className="sound-name">{body.filename}</span>
+        <button
+          type="button"
+          className="link"
+          onClick={() => download(client, body.source, body.filename, body.mime).catch(() => setProblem(t("This sound could not be loaded.")))}
+        >
+          {t("Save")}
+        </button>
+      </span>
       <span className="sound-position">
         <input
           type="range"

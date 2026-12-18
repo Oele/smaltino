@@ -363,7 +363,7 @@ fun ListRow(
  * button stays beside them. [top]: the two at the top of the row, as in a row of three lines,
  * rather than in the middle of each other. [under]: the control under the words always, the
  * words the whole width (a setting's switch). (Also a ring's two answers, beside or under who
- * is calling: Calls.kt.)
+ * is calling: Calls.kt; and a sound's "Save", beside or under its name: Sounds.kt.)
  */
 @Composable
 internal fun BesideOrUnder(

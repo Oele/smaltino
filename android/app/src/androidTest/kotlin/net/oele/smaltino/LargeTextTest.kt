@@ -29,6 +29,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import net.oele.smaltino.core.EventBody
+import net.oele.smaltino.core.MediaKind
 import net.oele.smaltino.ui.AnswerGreen
 import net.oele.smaltino.ui.Avatar
 import net.oele.smaltino.ui.DraftCard
@@ -37,6 +39,7 @@ import net.oele.smaltino.ui.RingCard
 import net.oele.smaltino.ui.RoundButtons
 import net.oele.smaltino.ui.RoundDrawnButton
 import net.oele.smaltino.ui.SmaltinoTheme
+import net.oele.smaltino.ui.Sound
 import net.oele.smaltino.ui.Space
 import net.oele.smaltino.ui.inChat
 import org.junit.Assert.assertEquals
@@ -48,10 +51,10 @@ import org.junit.runner.RunWith
 /**
  * At the accessibility sizes of text (a font scale of 1.45 or more, LargeText.kt), what is not
  * a list's row keeps its words whole too: a call that rings, the attach panel's round buttons,
- * the card of what is answered over the message box (docs/STYLE.md, "Large text"). Each drawn
- * alone, with no server, in a width of 360 at the usual size and at twice it (a LocalDensity
- * with a font scale of 2), as ListRowTest and FieldsTest draw theirs. With `-e smaltinoShots 1`
- * each is kept as a picture at both sizes (`large-…`).
+ * the card of what is answered over the message box, a shared sound's name (docs/STYLE.md,
+ * "Large text"). Each drawn alone, with no server, in a width of 360 at the usual size and at
+ * twice it (a LocalDensity with a font scale of 2), as ListRowTest and FieldsTest draw theirs.
+ * With `-e smaltinoShots 1` each is kept as a picture at both sizes (`large-…`).
  */
 @RunWith(AndroidJUnit4::class)
 class LargeTextTest {
@@ -203,6 +206,49 @@ class LargeTextTest {
         val (quoted, named) = counted(2f)
         assertEquals("three lines of the message at twice the size", 3, quoted)
         assertTrue("the heading on more lines than one at twice the size: $named", named > 1)
+    }
+
+    /**
+     * A shared sound (not a voice message): "Save" beside its name at the usual size; at twice
+     * it, in a message as wide as one on a device 360 wide (Room.kt: 78 % of it less the halo),
+     * under the name, where the name begins, rather than beside it with a word of it broken. As
+     * the web has it (screens.spec.ts, the walk at 200 % text).
+     */
+    @Test
+    fun aSoundsSaveStandsUnderANameItWouldBreak() {
+        var scale by mutableStateOf(1f)
+        val name = "birdsong.ogg"
+        val sound = EventBody.Media(
+            media = MediaKind.AUDIO, text = "", html = null, filename = name, source = "mxc://example.org/birdsong",
+            thumbnail = null, mime = "audio/ogg", size = 4_000u, width = null, height = null, duration = 12_000u,
+            voice = false, waveform = emptyList(),
+        )
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Column(Modifier.widthIn(max = 260.dp).then(tagged("sound"))) {
+                            Sound(nobody, sound, onKeep = {}, onProblem = {})
+                        }
+                    }
+                }
+            }
+        }
+        val usualName = words(name)
+        val usualSave = words("Save")
+        assertTrue("Save beside the name at the usual size: $usualSave, the name $usualName", usualSave.left >= usualName.right)
+        shot("large-sound-usual")
+        scale = 2f
+        compose.waitForIdle()
+        shot("large-sound-large")
+        val said = words(name)
+        val save = words("Save")
+        val box = bounds("sound")
+        assertTrue("the name whole", wholeWords(name))
+        assertEquals("the name on one line", 1, layout(name).lineCount)
+        assertTrue("Save under the name: $save, the name $said", save.top >= said.bottom)
+        assertTrue("Save where the name begins: $save, the name $said", save.left >= said.left && save.left <= said.left + Space.s + 1.dp)
+        assertTrue("Save within the message: $save, $box", save.right <= box.right + 1.dp)
     }
 
     private fun tagged(tag: String) = Modifier.testTag(tag)

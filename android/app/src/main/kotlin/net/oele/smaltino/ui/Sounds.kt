@@ -249,11 +249,23 @@ fun Sound(client: Client, sound: EventBody.Media, onKeep: () -> Unit, onProblem:
     Column(Modifier.widthIn(min = 260.dp, max = 300.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
             DrawnButton(if (isPlaying) Drawing.Pause else Drawing.Play, if (isPlaying) t("Pause") else t("Play"), onClick = toggle)
-            Column(Modifier.weight(1f)) {
-                Text(sound.filename)
-                Text(time, style = MaterialTheme.typography.labelMedium.tabular(), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            TextButton(onClick = onKeep, contentPadding = PaddingValues(horizontal = Space.s)) { Text(t("Save")) }
+            // "Save" grows with the text: at twice the size, beside the name, it left even a short
+            // name too little room and broke it. It stands beside the name where the name's longest
+            // word fits there, and otherwise under it, where it begins (as on the web).
+            BesideOrUnder(
+                Modifier.weight(1f),
+                top = false,
+                words = {
+                    Column {
+                        Text(sound.filename)
+                        Text(time, style = MaterialTheme.typography.labelMedium.tabular(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
+                control = {
+                    TextButton(onClick = onKeep, contentPadding = PaddingValues(horizontal = Space.s)) { Text(t("Save")) }
+                },
+                gap = Space.s,
+            )
         }
         Slider(
             value = shown,
