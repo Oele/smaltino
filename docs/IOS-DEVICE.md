@@ -16,7 +16,7 @@ scripts/ios-device.sh test asaroton ChatTests
 scripts/ios-device.sh test synapse ChatTests
 ```
 
-With no class or method filter the runner executes the tests cleared for the device. `SMALTINO_IOS_APPLE=local` enables the optional local push gateway for tests that use Apple's sandbox. A gateway URL can also be supplied. Tests lock and wake the device and may grant permissions to the app and runner.
+With no class or method filter the runner executes the tests cleared for the device. The device build claims the project's links to rooms (`applinks:links.smaltino.org`) unless `SMALTINO_IOS_APP_LINKS=0` is set, so `PhoneLinkTests` can check that iOS hands `https://links.smaltino.org/#/…` to the app. The build log lists the signed app's associated domains. `SMALTINO_IOS_APPLE=local` enables the optional local push gateway for tests that use Apple's sandbox. A gateway URL can also be supplied. Tests lock and wake the device and may grant permissions to the app and runner.
 
 ## Privacy
 
@@ -24,7 +24,7 @@ The physical-device allowlist lives in `ios/SmaltinoUITests/Phone.swift`. Before
 
 Use `AppTest.shot` for screenshots. It checks that Smaltino is in front and looks for system overlays both before and after the capture. Use the app's delivered-notification view or `Phone.notifications` for Smaltino's notifications. Avoid saving system UI trees or unrelated notification text in failure messages.
 
-The device runner disables XCTest recordings, automatic attachments and failure diagnostics. It copies the allowlisted app screenshots and test notes from the result bundle, then removes the remote bundle. Results in `.lab/ios-device/` include build and test logs, summaries, screenshots and optional gateway or lab access logs. Keep these out of version control and review them before sharing a failure report.
+The device runner disables XCTest recordings, automatic attachments and failure diagnostics. It copies the allowlisted app screenshots and test notes from the result bundle, then removes the remote bundle. With `SMALTINO_IPHONE_KEEP_RESULTS=1` it first copies the bundle itself, but only when every attachment in it is one of the allowlisted ones. Results in `.lab/ios-device/` include build and test logs, summaries, screenshots and optional gateway or lab access logs. Keep these out of version control and review them before sharing a failure report.
 
 ## Running on a shared Mac
 

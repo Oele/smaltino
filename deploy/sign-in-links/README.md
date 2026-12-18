@@ -17,7 +17,7 @@ fragment after this host's root, `https://links.smaltino.org/#/<identifier>`:
 
 The identifier may also be written unencoded (`#/#pottery:example.org`), as matrix.to
 accepts. On a device with the app, Android (the distributed build, verified) and iOS (the
-opted-in Release build, universal link) open the link in the app. In a browser, the root
+opted-in Release build and the device test build, universal link) open the link in the app. In a browser, the root
 serves a small static page ([index.html](index.html), [links.js](links.js),
 [links.css](links.css), [favicon.svg](favicon.svg)). Its script reads the fragment,
 which the browser never sends to the server, and offers "Open in the web app"
@@ -80,8 +80,9 @@ The host must be able to reach its own public HTTPS address. On failure it
 restores the previous files and reports the backup path if recovery fails.
 Repeat the HTTPS checks from another machine with
 `python3 -I ./install-links.py --check`. The checks cover the six public
-responses and the sign-in callback. Opening a room on a phone still requires
-a device test.
+responses and the sign-in callback. Opening a room on a device still requires
+a device test; on iOS, `scripts/ios-device.sh test asaroton PhoneLinkTests`
+([iOS device tests](../../docs/IOS-DEVICE.md)).
 
 ## Manual site setup
 
@@ -169,6 +170,10 @@ nginx, OpenSSL, curl, jq, Python 3 and Node.
   and later, that build registers `https://smaltino.org/` as its public OAuth client URI.
   Inspect the signed app's entitlements and its embedded profile before testing OAuth and
   SSO browser returns on a device. Other builds and iOS 17.0–17.3 use `net.oele.smaltino:/oauth`.
+  `SMALTINO_IOS_APP_LINKS=1` requests `applinks:links.smaltino.org` alone, in any build
+  configuration, and leaves sign-in unchanged. `scripts/ios-device.sh` sets it for the
+  development build it installs on the test device, so that `PhoneLinkTests` can open links
+  to rooms through iOS. Its build log names the signed app's associated domains.
   [Apple associated domains](https://developer.apple.com/documentation/xcode/supporting-associated-domains)
 - **Switching sign-in.** Verify the hosted files and reciprocal links on signed builds
   before choosing the new callback for new sign-in attempts. Use the same exact redirect

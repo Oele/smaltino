@@ -25,7 +25,15 @@
 # (pictures of smaltino's screen, "app-…", and the tests' notes) in
 # .lab/ios-device/shots-SERVER/, and the results summed up in
 # .lab/ios-device/summary-SERVER.txt. The results bundle on the Mac is deleted once those
-# are out of it.
+# are out of it. SMALTINO_IPHONE_KEEP_RESULTS=1 keeps a copy of it first, as
+# .lab/ios-device/device-results-SERVER.xcresult, but only where every attachment in it is
+# the tests' own (none of XCTest's, see below).
+#
+# The app claims the project's links to rooms, https://links.smaltino.org/#/…, as the
+# opted-in Release build does (applinks:links.smaltino.org, scripts/ios-sign-in-entitlements.py;
+# its sign-in stays that of any development build): iOS hands such a link to it on the
+# phone (PhoneLinkTests). The build log says what the signed app claims.
+# SMALTINO_IOS_APP_LINKS=0 builds it without.
 #
 # On a physical device, nothing of the system screens or of
 # another app is kept (docs/IOS-DEVICE.md, "Privacy"). No film or picture by XCTest itself,
@@ -148,7 +156,8 @@ MAC
 
 # The build itself, into $kept/build.log (see `build`). Each step's failure is the end of it.
 build_steps() {
-    local id=$1 config team key_id issuer home packages attempt status build_number
+    local id=$1 config team key_id issuer home packages attempt status build_number domains
+    local links=${SMALTINO_IOS_APP_LINKS:-1}
     build_number=$(scripts/mobile-build-number.sh) || return
     config=$HOME/.config/smaltino/app-store-connect
     [ -s "$config" ] || { echo "ios-device: no $config (TEAM_ID, KEY_ID, ISSUER_ID)"; return 1; }
@@ -158,9 +167,10 @@ build_steps() {
     home=
     [ ! -s ~/.config/smaltino/home-url ] || home=$(tr -d '[:space:]' < ~/.config/smaltino/home-url)
     scripts/ios.sh sync || return
-    # The core for phones, and the bindings and Swift packages with it.
+    # The core for phones, and the bindings and Swift packages with it; and the app's
+    # entitlements, with the project's links to rooms unless SMALTINO_IOS_APP_LINKS=0.
     on_mac env SMALTINO_HOME="$home" SMALTINO_TEAM="$team" SMALTINO_VERSION="$(git rev-parse --short HEAD)" \
-        scripts/build-ios.sh --device-only || return
+        SMALTINO_IOS_APP_LINKS="$links" scripts/build-ios.sh --device-only || return
     on_mac sh -c 'rm -f ios/build/device/Build/Products/*.xctestrun' || return
     keychain_in || return
     # The app and its tests, for the phone, signed by the keychain above; the profiles (and
@@ -185,7 +195,15 @@ build_steps() {
         on_mac rm -rf ios/build/device
     done
     keychain_out
-    return "$status"
+    [ "$status" -eq 0 ] || return "$status"
+    # The associated domains the app was signed with, in the log; a build that was to claim the
+    # project's links fails without them.
+    domains=$(on_mac codesign -d --entitlements - --xml ios/build/device/Build/Products/Debug-iphoneos/Smaltino.app \
+        | python3 -c 'import plistlib, sys; print(" ".join(plistlib.loads(sys.stdin.buffer.read()).get("com.apple.developer.associated-domains", [])))') \
+        || { echo "ios-device: the signed app's entitlements could not be read"; return 1; }
+    echo "ios-device: the app is signed with associated domains: ${domains:-none}"
+    [ "$links" = 0 ] || [[ " $domains " == *" applinks:links.smaltino.org "* ]] \
+        || { echo "ios-device: the app was not signed with applinks:links.smaltino.org"; return 1; }
 }
 
 # Builds the app and its tests for the phone (whose identifier is $1), signed for it.
@@ -319,14 +337,14 @@ case "$command" in
         # anything leaves the Mac. Anything else is XCTest's own and may show the phone's
         # screen: not fetched, and the results on the Mac go with it.
         shots=$kept/shots-$server
-        rm -rf "$shots"
+        rm -rf "$shots" "$kept/device-results-$server.xcresult"
         mkdir -p "$shots"
         if on_mac sh -c "xcrun xcresulttool export attachments \
             --path ios/build/device-results-$server.xcresult --output-path ios/build/device-shots > /dev/null 2>&1" \
             && scp -q -o BatchMode=yes "$mac:$copy/ios/build/device-shots/manifest.json" "$shots/all.json"; then
-            mapfile -t ours < <(python3 - "$shots/all.json" "$shots/manifest.json" <<'PY'
+            mapfile -t ours < <(python3 - "$shots/all.json" "$shots/manifest.json" "$shots/dropped" <<'PY'
 import collections, json, re, sys
-ours = re.compile(r"^(app-.+|seen|local-network|phone-settings|banner-check|notification-words)_[0-9]+_[0-9A-Fa-f-]+(\.[a-z]+)?$")
+ours = re.compile(r"^(app-.+|seen|local-network|phone-settings|banner-check|notification-words|link-route)_[0-9]+_[0-9A-Fa-f-]+(\.[a-z]+)?$")
 tests, dropped = json.load(open(sys.argv[1])), collections.Counter()
 for test in tests:
     kept = [a for a in test.get("attachments", []) if ours.match(a.get("suggestedHumanReadableName", ""))]
@@ -339,6 +357,7 @@ for test in tests:
     for a in kept:
         print(a["exportedFileName"])
 json.dump(tests, open(sys.argv[2], "w"), indent=1)
+open(sys.argv[3], "w").write("%d\n" % sum(dropped.values()))
 if dropped:
     print("ios-device: %d attachment(s) not of the tests' own left behind and deleted on the Mac: %s"
           % (sum(dropped.values()), ", ".join("%s x%d" % kv for kv in sorted(dropped.items()))), file=sys.stderr)
@@ -349,6 +368,17 @@ PY
                 ssh -o BatchMode=yes "$mac" "cd $copy/ios/build/device-shots && tar cf - $(printf '%q ' "${ours[@]}")" | tar xf - -C "$shots"
             fi
             echo "the tests' attachments: $shots/ (${#ours[@]})"
+            # The results bundle as well, where asked, and only where every attachment in it
+            # is the tests' own (nothing was left behind above).
+            if [ -n "${SMALTINO_IPHONE_KEEP_RESULTS:-}" ]; then
+                if [ "$(cat "$shots/dropped" 2> /dev/null)" = 0 ]; then
+                    ssh -o BatchMode=yes "$mac" "cd $copy/ios/build && tar cf - device-results-$server.xcresult" | tar xf - -C "$kept"
+                    echo "the results bundle: $kept/device-results-$server.xcresult"
+                else
+                    echo "ios-device: the results bundle holds attachments of XCTest's own: not kept" >&2
+                fi
+            fi
+            rm -f "$shots/dropped"
         fi
         on_mac rm -rf ios/build/device-shots "ios/build/device-results-$server.xcresult" ios/build/device-run/Logs
         # Whether the phone reached the lab at all: a request from an address other than the

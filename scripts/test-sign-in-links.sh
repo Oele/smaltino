@@ -150,7 +150,7 @@ PY
 entitlements=(python3 scripts/ios-sign-in-entitlements.py)
 app="$fixture/app.entitlements"
 for configuration in Debug Release; do
-    [ "$(env -u SMALTINO_IOS_SIGN_IN_LINKS "${entitlements[@]}" "$configuration" "$app")" = false ]
+    [ "$(env -u SMALTINO_IOS_SIGN_IN_LINKS -u SMALTINO_IOS_APP_LINKS "${entitlements[@]}" "$configuration" "$app")" = false ]
     cmp ios/Smaltino.entitlements "$app"
 done
 official=(env SMALTINO_IOS_SIGN_IN_LINKS=1 SMALTINO_TEAM=Y5U8QWXW6P)
@@ -168,6 +168,34 @@ PY
 if "${official[@]}" "${entitlements[@]}" Debug "$app" 2>/dev/null; then exit 1; fi
 if SMALTINO_TEAM=OTHER SMALTINO_IOS_SIGN_IN_LINKS=1 "${entitlements[@]}" Release "$app" 2>/dev/null; then exit 1; fi
 if SMALTINO_IOS_SIGN_IN_LINKS=yes "${entitlements[@]}" Release "$app" 2>/dev/null; then exit 1; fi
+# The device test build (scripts/ios-device.sh) claims the universal links alone, in Debug as in
+# Release, and keeps the app's own sign-in callback (Build.verifiedSignIn false).
+domains() {
+    python3 - "$1" <<'PY'
+import plistlib
+import sys
+from pathlib import Path
+
+generated = plistlib.loads(Path(sys.argv[1]).read_bytes())
+domains = generated.pop("com.apple.developer.associated-domains", [])
+assert generated == plistlib.loads(Path("ios/Smaltino.entitlements").read_bytes())
+print(" ".join(domains))
+PY
+}
+for configuration in Debug Release; do
+    [ "$(env -u SMALTINO_IOS_SIGN_IN_LINKS SMALTINO_IOS_APP_LINKS=1 SMALTINO_TEAM=Y5U8QWXW6P "${entitlements[@]}" "$configuration" "$app")" = false ]
+    [ "$(domains "$app")" = "applinks:$site" ]
+done
+# With both, the opted-in Release build is as without the second.
+[ "$(SMALTINO_IOS_APP_LINKS=1 "${official[@]}" "${entitlements[@]}" Release "$app")" = true ]
+[ "$(domains "$app")" = "applinks:$site webcredentials:$site" ]
+if SMALTINO_TEAM=OTHER SMALTINO_IOS_APP_LINKS=1 "${entitlements[@]}" Debug "$app" 2>/dev/null; then exit 1; fi
+if env -u SMALTINO_TEAM SMALTINO_IOS_APP_LINKS=1 "${entitlements[@]}" Debug "$app" 2>/dev/null; then exit 1; fi
+if SMALTINO_TEAM=Y5U8QWXW6P SMALTINO_IOS_APP_LINKS=yes "${entitlements[@]}" Debug "$app" 2>/dev/null; then exit 1; fi
+# Both configurations of the app sign with what the script wrote (scripts/build-ios.sh writes
+# it before every build), so that a device's Debug build can carry the links too.
+[ "$(grep -c 'CODE_SIGN_ENTITLEMENTS = generated/Smaltino.entitlements;' ios/Smaltino.xcodeproj/project.pbxproj)" = 2 ]
+if grep -q 'CODE_SIGN_ENTITLEMENTS = Smaltino.entitlements;' ios/Smaltino.xcodeproj/project.pbxproj; then exit 1; fi
 
 # Another HTTP Host on the same connection cannot advertise these apps.
 [ "$(curl -sS --max-time 3 --noproxy '*' --unix-socket "$fixture/https.sock" --cacert "$fixture/cert.pem" \
