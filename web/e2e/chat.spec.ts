@@ -9551,6 +9551,103 @@ test("a button leads to the first unread message", async ({ browser }) => {
   await expect.poll(fromEnd).toBeLessThan(2);
 });
 
+// The way up to what is new is a whole button: as high as Material's buttons are (40), with its
+// arrow and its words wholly on it (it was drawn 20 high, its words over its edges: the place of
+// no height it floats in stretched it to that); the day that shows under it while the reader goes
+// back stands clear of it. And so at twice the size of text on a window as narrow as a device's,
+// where the button takes its words on two lines.
+test("the way up to what is new is a whole button, with the day clear under it", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const run = runId();
+  const tes = await register(`tep${run}`);
+  const lio = await register(`lip${run}`);
+  const token = await apiToken(tes);
+  const server = tes.userId.split(":").slice(1).join(":");
+  const name = `Pills ${run}`;
+  const roomId = await createPublicRoom(token, name, `pills-${run}`, "Much is said here");
+  const l = await openPage(browser);
+  await signIn(l, lio);
+  // She is looking at the page throughout: where she stops reading is only noted while she is.
+  await attention(l, true);
+  await startNew(l, "Join a room");
+  await l.getByLabel("Room name or address").fill(`#pills-${run}:${server}`);
+  await l.getByRole("button", { name: `Join #pills-${run}:${server}` }).click();
+  await expect(l.locator(".room > header").getByRole("heading", { name })).toBeVisible();
+  await say(l, "read up to here");
+  await expect(messages(l).getByText("read up to here")).toBeVisible();
+  // She looks at another room while sixty messages come in.
+  await startNew(l, "New room");
+  await l.getByLabel("Room name").fill(`Aside ${run}`);
+  await l.getByRole("button", { name: "Create room" }).click();
+  await expect(l.locator(".room > header").getByRole("heading", { name: `Aside ${run}` })).toBeVisible();
+  for (let n = 1; n <= 60; n++) await sendRaw(token, roomId, { msgtype: "m.text", body: `pill ${n} of sixty` });
+  await expect(row(l, name)).toContainText("pill 60 of sixty");
+  await openRow(l, name);
+  await expect(messages(l).getByText("pill 60 of sixty")).toBeInViewport();
+  const jump = l.getByRole("button", { name: /Jump to first unread/ });
+  await expect(jump).toBeVisible();
+
+  // The button, its arrow and its words (where their lines are drawn), the messages, and the
+  // day while it shows, all at once.
+  type Box = { top: number; bottom: number; left: number; right: number };
+  const measure = () =>
+    l.evaluate(() => {
+      const box = (r: DOMRect | null | undefined) => (r ? { top: r.top, bottom: r.bottom, left: r.left, right: r.right } : null);
+      const view = document.querySelector(".room-main .messages");
+      const button = view?.querySelector(".jump-unread button");
+      const words = document.createRange();
+      const text = [...(button?.childNodes ?? [])].find((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim());
+      if (text) words.selectNodeContents(text);
+      const day = [...(view?.querySelectorAll(".day-chip") ?? [])].find((one) => one.checkVisibility({ visibilityProperty: true }));
+      return {
+        view: box(view?.getBoundingClientRect()),
+        button: box(button?.getBoundingClientRect()),
+        arrow: box(button?.querySelector("svg.icon")?.getBoundingClientRect()),
+        words: text ? box(words.getBoundingClientRect()) : null,
+        lines: text ? new Set([...words.getClientRects()].map((line) => Math.round(line.top))).size : 0,
+        day: box(day?.querySelector("span")?.getBoundingClientRect()),
+      };
+    });
+  const within = (inner: Box, outer: Box) =>
+    inner.top >= outer.top - 0.5 && inner.bottom <= outer.bottom + 0.5 && inner.left >= outer.left - 0.5 && inner.right <= outer.right + 0.5;
+  // As high as Material's button at the least, with its arrow and words on it, in the messages.
+  const whole = async (what: string) => {
+    const at = await measure();
+    const seen = `${what}: ${JSON.stringify(at)}`;
+    expect(at.view && at.button && at.arrow && at.words, seen).toBeTruthy();
+    expect(at.button!.bottom - at.button!.top, `${seen}: as high as a button`).toBeGreaterThanOrEqual(40);
+    expect(within(at.words!, at.button!), `${seen}: its words on it`).toBe(true);
+    expect(within(at.arrow!, at.button!), `${seen}: its arrow on it`).toBe(true);
+    expect(within(at.button!, at.view!), `${seen}: within the messages`).toBe(true);
+    return at;
+  };
+  // Going back, the day shows under the button, clear of it.
+  const dayUnder = async (what: string) => {
+    await l.locator(".messages").evaluate((el) => el.scrollBy(0, -100));
+    await expect(l.locator(".day-chip span")).toBeVisible();
+    await expect(jump).toBeVisible();
+    const at = await whole(what);
+    const seen = `${what}: ${JSON.stringify(at)}`;
+    expect(at.day, seen).toBeTruthy();
+    expect(at.day!.top, `${seen}: the day under the button`).toBeGreaterThanOrEqual(at.button!.bottom);
+    await expect(l.locator(".day-chip span")).toBeHidden({ timeout: 3000 });
+  };
+
+  const usual = await whole("at the latest");
+  expect(usual.lines, "its words on one line").toBe(1);
+  await wheelUpFromEnd(l, 400);
+  await dayUnder("going back");
+
+  // At twice the size of text, on a window as narrow as a device's: its words on two lines.
+  await l.setViewportSize({ width: 390, height: 1100 });
+  await l.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
+  await expect(l.locator("html")).toHaveAttribute("data-large-text", "");
+  await expect(jump).toBeVisible();
+  const large = await whole("at twice the text");
+  expect(large.button!.bottom - large.button!.top, "taller with its text").toBeGreaterThan(usual.button!.bottom - usual.button!.top);
+  await dayUnder("going back at twice the text");
+});
+
 // What she writes herself is never new to her: two big pictures, the first with a caption,
 // and a message right after them, sent with the conversation open, come under no line, and
 // no button leads up to them; the server has her read up to the last of them, and the list
