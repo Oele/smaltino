@@ -236,7 +236,6 @@ import net.oele.smaltino.core.Person
 import net.oele.smaltino.core.Reaction
 import net.oele.smaltino.core.Reader
 import net.oele.smaltino.core.ReplyPreview
-import net.oele.smaltino.core.Pins
 import net.oele.smaltino.core.CommandHelp
 import net.oele.smaltino.core.Commanded
 import net.oele.smaltino.core.RoomDetails
@@ -339,8 +338,11 @@ fun RoomScreen(
             onThreadOpened()
         }
     }
-    // Pins are refreshed when something happens in the room, or when their list opens.
-    var pins by remember(room.id) { mutableStateOf<Pins?>(null) }
+    // Pins are refreshed when something happens in the room, or when their list opens; and
+    // changed one at a time (Pinning.kt).
+    val pinScope = rememberCoroutineScope()
+    val pinning = remember(client, room.id) { Pinning(client, room.id, pinScope) }
+    val pins = pinning.pins
     var showPinned by remember(room.id) { mutableStateOf(false) }
     LaunchedEffect(pinnedAsked) {
         if (pinnedAsked) {
@@ -359,15 +361,16 @@ fun RoomScreen(
         selectedEvent = eventId
         roomSeeks++
     }
-    val pinning = rememberCoroutineScope()
-    var pinChanges by remember(room.id) { mutableStateOf(0) }
-    LaunchedEffect(room.id, room.latest?.timestamp, showPinned, room.membership, pinChanges) {
-        if (room.membership != Membership.JOINED) return@LaunchedEffect
-        pins = try {
-            client.pins(room.id)
-        } catch (_: ClientException) {
-            pins
-        }
+    LaunchedEffect(pinning, room.latest?.timestamp, showPinned, room.membership) {
+        if (room.membership == Membership.JOINED) pinning.read()
+    }
+    // A refusal to change the pins is said where the user is when it comes: over their list
+    // while it is open (the conversation's toast is behind it), and it goes with the list;
+    // else over the conversation. As on iOS.
+    val toldOnPins = remember(room.id) { mutableStateOf<Told?>(null) }
+    LaunchedEffect(showPinned) { if (!showPinned) toldOnPins.value = null }
+    SideEffect {
+        pinning.refused = { words -> if (showPinned) toldOnPins.value = Told(words, failed = true) else failed(words) }
     }
     val wanted = selectedEvent ?: sought
     // (Each time it is asked for, also the same one again.)
@@ -620,6 +623,7 @@ fun RoomScreen(
                                 thread = under,
                                 onPerson = { person = it },
                                 onCommanded = {},
+                                pinning = pinning,
                             )
                         }
                     } else Conversation(
@@ -630,7 +634,7 @@ fun RoomScreen(
                         told = told,
                         onPerson = { person = it },
                         onThread = { thread = it },
-                        onPinned = { pinChanges += 1 },
+                        pinning = pinning,
                         replacedBy = room.replacedBy,
                         onOpenRoom = onOpenRoom,
                         onCommanded = { outcome ->
@@ -653,7 +657,8 @@ fun RoomScreen(
     if (showPinned) {
         // What the room keeps pinned: a touch leads to the message, wherever it is. A list to
         // look at, in a sheet as the other lists are ([ListSheet]).
-        ListSheet(t("Pinned messages"), onDismiss = { showPinned = false }) {
+        // (A refusal said over it: [toldOnPins].)
+        ListSheet(t("Pinned messages"), onDismiss = { showPinned = false }, told = toldOnPins) {
             val kept = pins
             if (kept == null) {
                 LoadingInline(Modifier.padding(bottom = Space.l))
@@ -705,20 +710,13 @@ fun RoomScreen(
                                 )
                             }
                             if (kept.mayChange) {
-                                val (unpin, unpinCut) = keptFromEdge()
+                                // Kept from the edge of the screen ([keptFromEdge]), and one
+                                // change at a time (Pinning.changing).
+                                val (unpin, unpinCut) = keptFromEdge(Modifier.testTag("pinned-unpin"))
                                 TextButton(
-                                    onClick = {
-                                        pinning.launch {
-                                            try {
-                                                client.setPinned(room.id, pinned.eventId, false)
-                                                pins = client.pins(room.id)
-                                            } catch (e: ClientException) {
-                                                failed(e.message)
-                                            }
-                                        }
-                                    },
+                                    onClick = { pinning.write(pinned.eventId, false) },
                                     modifier = unpin,
-                                    enabled = !unpinCut,
+                                    enabled = !unpinCut && !pinning.changing,
                                 ) { Text(t("Unpin")) }
                             }
                         }
@@ -962,8 +960,8 @@ private fun Conversation(
     thread: String? = null,
     /** Called with the event ID of a message to open the thread under it. None in a thread. */
     onThread: ((String) -> Unit)? = null,
-    /** Called when a message was pinned or unpinned from here. */
-    onPinned: () -> Unit = {},
+    /** What the room keeps pinned, and the changing of it (Pinning.kt). */
+    pinning: Pinning? = null,
     /** The room that replaced this one, if one did: then no box, but the way there. */
     replacedBy: String? = null,
     /** Opens another room: the one that replaced this, for one. */
@@ -997,7 +995,7 @@ private fun Conversation(
             onCommanded,
             thread,
             onThread,
-            onPinned,
+            pinning,
             at = at,
             live = live.takeIf { at == null },
             onAt = { event ->
@@ -1087,7 +1085,7 @@ private fun ConversationAt(
     onCommanded: (Commanded) -> Unit,
     thread: String?,
     onThread: ((String) -> Unit)?,
-    onPinned: () -> Unit,
+    pinning: Pinning?,
     /** The message the room is opened at, by its event ID; none for the room as it goes on. */
     at: String?,
     /** Called with a message to open the room at, or with none to go back to the latest. */
@@ -1446,17 +1444,10 @@ private fun ConversationAt(
             PictureViewer(client, shown, backTo, onShare = { share(file) }, onSave = { save(file) }, onClose = { viewing = null })
         }
     }
-    val pinsNow by produceState<Pins?>(null, acting?.id) {
-        value = if (acting == null) {
-            null
-        } else {
-            try {
-                client.pins(roomId)
-            } catch (_: ClientException) {
-                null
-            }
-        }
-    }
+    // What is pinned, asked again as a message's menu opens; the menu follows a change while
+    // it is open.
+    LaunchedEffect(acting?.id) { if (acting != null) pinning?.read() }
+    val pinsNow = pinning?.pins
     // How forwarding to several conversations went, in each (SendTo.kt).
     sending?.let { run ->
         SentSummary(client, run, onOpen = { id ->
@@ -1484,18 +1475,9 @@ private fun ConversationAt(
             onThread = item.eventId?.let { under -> onThread?.let { open -> { open(under) } } },
             // Whether it is pinned, for those who may change that; and the changing.
             pinned = pinsNow?.takeIf { it.mayChange }?.let { kept -> item.eventId?.let { event -> kept.messages.any { it.eventId == event } } },
-            onPin = { now ->
-                item.eventId?.let { event ->
-                    leaving.launch {
-                        try {
-                            client.setPinned(roomId, event, now)
-                            onPinned()
-                        } catch (e: ClientException) {
-                            refuse(e.message)
-                        }
-                    }
-                }
-            },
+            // (One change at a time: Pinning.changing.)
+            pinsChanging = pinning?.changing == true,
+            onPin = { now -> item.eventId?.let { event -> pinning?.write(event, now) } },
             roomId = roomId,
         )
     }

@@ -1,0 +1,83 @@
+package net.oele.smaltino.ui
+
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import net.oele.smaltino.Client
+import net.oele.smaltino.ClientException
+import net.oele.smaltino.core.Pins
+import net.oele.smaltino.t
+
+/**
+ * What a room keeps pinned, as last asked, and the changing of it from here: one change at
+ * a time. Each change writes the room's whole list of pins, so a second one sent before the
+ * first is answered could write it away: while one is on its way ([changing]) no other is
+ * offered (Unpin in the list, Pin or Unpin among what can be done with a message), until the
+ * list it made has been read again, as on the web and iOS. (The core makes them one at a time
+ * in each room as well.) A list asked for before a change was answered is older than it, and
+ * is not shown: it would bring back what was just unpinned.
+ *
+ * Made once a room (Room.kt), and given to the conversation in it, its threads' too.
+ */
+@Stable
+class Pinning(private val client: Client, private val roomId: String, private val scope: CoroutineScope) {
+    /** What the room keeps pinned, as last asked; none before the first answer. */
+    var pins by mutableStateOf<Pins?>(null)
+        private set
+
+    /** Whether a pin or unpin is on its way, until the list it made is in. */
+    var changing by mutableStateOf(false)
+        private set
+
+    /** Says why a change was refused, in the app's words ([pinFailure]): where the user is when it comes. */
+    var refused: (String) -> Unit = {}
+
+    /** How many changes made here were answered. */
+    private var changes = 0
+
+    /** Asks what the room keeps pinned now; what was known stays where that cannot be asked. */
+    suspend fun read() {
+        val change = changes
+        val now = try {
+            client.pins(roomId)
+        } catch (_: ClientException) {
+            return
+        }
+        if (change == changes) pins = now
+    }
+
+    /** Pins a message, or takes it off the pinned ones: nothing while another change is on its way. */
+    fun write(eventId: String, pinned: Boolean) {
+        if (changing) return
+        changing = true
+        scope.launch {
+            try {
+                client.setPinned(roomId, eventId, pinned)
+                changes += 1
+                read()
+            } catch (e: ClientException) {
+                refused(pinFailure(e.message, pinned))
+            } finally {
+                changing = false
+            }
+        }
+    }
+}
+
+/**
+ * Why a pin or unpin was refused, in the app's words: the server's explanation can carry
+ * technical details and private identifiers (as on the web and iOS).
+ */
+fun pinFailure(reason: String?, pinning: Boolean): String = when {
+    reason == "your account is locked" -> t("Your account is locked")
+    reason == "your account is suspended: you can read, but not send" -> suspendedWords()
+    reason == "parental control does not allow that" -> t("Parental control on")
+    reason == "not signed in" -> t("This account is not signed in here.")
+    reason == "you are not in this room" -> t("Not in this room.")
+    reason != null && ("M_FORBIDDEN" in reason || "[403]" in reason) ->
+        if (pinning) t("You do not have permission to pin messages here.") else t("You do not have permission to unpin messages here.")
+    else -> if (pinning) t("Could not pin this message.") else t("Could not unpin this message.")
+}

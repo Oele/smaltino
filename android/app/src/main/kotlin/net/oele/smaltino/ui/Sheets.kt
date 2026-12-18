@@ -1,5 +1,7 @@
 package net.oele.smaltino.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -7,10 +9,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Rect
@@ -36,10 +40,13 @@ import androidx.compose.ui.unit.dp
  * as high as it needs where it is less. What can be touched in it is kept from the bottom edge
  * of the screen ([keptFromEdge]). Sent away with a swipe down, a touch beside it or the back
  * key, as every sheet here is: it has no button of its own to close it.
+ *
+ * What is [told] while it is up (a change asked for in it that was refused) is said over the
+ * foot of its list, as over the conversation's ([Toast]): the conversation's is behind it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ListSheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun ListSheet(title: String, onDismiss: () -> Unit, told: MutableState<Told?>? = null, content: @Composable ColumnScope.() -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(),
@@ -50,7 +57,14 @@ fun ListSheet(title: String, onDismiss: () -> Unit, content: @Composable ColumnS
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(start = Space.l, end = Space.l, bottom = Space.s).semantics { heading() },
         )
-        content()
+        if (told == null) {
+            content()
+        } else {
+            Box {
+                Column(content = content)
+                Toast(told, Modifier.align(Alignment.BottomCenter))
+            }
+        }
     }
 }
 

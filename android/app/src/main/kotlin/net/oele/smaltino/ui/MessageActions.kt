@@ -117,6 +117,8 @@ fun MessageActions(
     pinned: Boolean? = null,
     /** Called to pin the message (true) or take it off the pinned ones. */
     onPin: (Boolean) -> Unit = {},
+    /** Whether a change of the pins is on its way: then no other is offered (Pinning.kt). */
+    pinsChanging: Boolean = false,
     /** The room the message is in, for the room's own emoji among the reactions. */
     roomId: String? = null,
     /** Every version of the message, oldest first, for one that was corrected. */
@@ -364,7 +366,7 @@ fun MessageActions(
                         }
                     }
                     if (pinned != null && !suspended) {
-                        SheetAction(Drawing.Pin, if (pinned) t("Unpin") else t("Pin")) {
+                        SheetAction(Drawing.Pin, if (pinned) t("Unpin") else t("Pin"), enabled = !pinsChanging, modifier = Modifier.testTag("action-pin")) {
                             onDismiss()
                             onPin(!pinned)
                         }
@@ -397,15 +399,15 @@ fun linksIn(text: String): List<String> =
 
 /** One action row, shared with the room details screen. */
 @Composable
-internal fun Action(drawing: Drawing, label: String, danger: Boolean = false, modifier: Modifier = Modifier, onClick: (() -> Unit)?) {
-    ListRow(label, modifier, leading = Leading.Icon(drawing), danger = danger, onClick = onClick)
+internal fun Action(drawing: Drawing, label: String, danger: Boolean = false, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: (() -> Unit)?) {
+    ListRow(label, modifier, leading = Leading.Icon(drawing), danger = danger, enabled = enabled, onClick = onClick)
 }
 
 /** One thing to do in a sheet: an [Action], kept from the edge of the screen ([keptFromEdge]). */
 @Composable
-internal fun SheetAction(drawing: Drawing, label: String, danger: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun SheetAction(drawing: Drawing, label: String, danger: Boolean = false, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     val (row, cut) = keptFromEdge(modifier)
-    Action(drawing, label, danger, row, if (cut) null else onClick)
+    Action(drawing, label, danger, row, enabled, if (cut) null else onClick)
 }
 
 /**
