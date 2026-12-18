@@ -17,7 +17,8 @@ import SwiftUI
 /// To VoiceOver one button: its name, the day as its value, and that it opens a calendar, whose
 /// days are iOS's own. At the accessibility sizes of text the day stands under its name, and the
 /// calendar comes as a sheet with Done, where it has the room to grow. The tests know the row as
-/// `id`, the day's button in it as its only button, and Done as `<id>-done`.
+/// `id`, the day's button in it as its only button (which a list makes as large as the row, to
+/// XCTest), where the day stands as `<id>-date`, and Done as `<id>-done`.
 struct DateField: View {
     let label: String
     @Binding var date: Date
@@ -26,6 +27,11 @@ struct DateField: View {
     let id: String
     @State private var open = false
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// How wide the calendar stands in its popover, as iOS's compact picker has it: a popover
+    /// asks its content how wide it would be by itself, and iOS's calendar says next to
+    /// nothing (one column of days, 44 wide, was all that showed).
+    static let calendarWidth: CGFloat = 320
 
     init(_ label: String, date: Binding<Date>, in range: ClosedRange<Date>? = nil, id: String) {
         self.label = label
@@ -67,6 +73,10 @@ struct DateField: View {
             .accessibilityValue(shown)
             .accessibilityHint(t("Opens a calendar"))
             .popover(isPresented: $open) { calendar(large: large) }
+            // (For the tests, where the day stands: to XCTest a list gives a row's button the
+            // whole row.)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("\(id)-date")
         }
         .motion(Motion.standard(Motion.short), value: open)
         .accessibilityElement(children: .contain)
@@ -95,6 +105,8 @@ struct DateField: View {
             .presentationDetents([.large])
         } else {
             days
+                .frame(width: Self.calendarWidth)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(Space.s)
                 .presentationCompactAdaptation(.popover)
                 .presentationBackground(Theme.surfaceContainer)

@@ -537,12 +537,14 @@ final class LookTests: RoomTest {
 
         // The date of a form's date field, as the field shows it, closed or with its calendar
         // open: the contrast of its words on the field's ground, 4.5:1 or more; says where it
-        // stands. (The date is the field's button, at its row's end. While a popover is open,
-        // what is under it may be hidden from XCTest, as iOS's compact picker's date was:
-        // then where it stood closed, `closed`, which a popover beside it does not move.)
+        // stands. (Where the date is drawn, `<field>-date`, DateField.swift; or, for iOS's
+        // compact picker, its button. While a popover is open, what is under it may be hidden
+        // from XCTest, as the compact picker's date was: then where it stood closed, `closed`,
+        // which a popover beside it does not move.)
         @discardableResult
         func field(_ picker: String, _ what: String, closed: CGRect? = nil) -> CGRect? {
-            let date = element(picker).buttons.firstMatch
+            let drawn = element("\(picker)-date")
+            let date = drawn.exists ? drawn : element(picker).buttons.firstMatch
             guard let frame = date.exists ? date.frame : closed else {
                 findings.append("\(what): no date to measure in the field \(picker)")
                 return nil
@@ -571,9 +573,10 @@ final class LookTests: RoomTest {
         func formDate(_ picker: String, holds: Date, another: Bool, _ look: String) throws {
             let row = element(picker)
             XCTAssertTrue(row.waitForExistence(timeout: 10), "the date field \(picker)")
-            reach(row.buttons.firstMatch, "the date of \(picker)")
+            let date = element("\(picker)-date")
+            reach(date, "the date of \(picker)")
             let closed = field(picker, "\(named)-\(picker)-closed-\(look)")
-            row.buttons.firstMatch.tap()
+            date.tap()
             XCTAssertTrue(days.waitForExistence(timeout: 10), "iOS's calendar of \(picker)")
             shown = holds
             let popover = !larger
@@ -586,11 +589,9 @@ final class LookTests: RoomTest {
                 try measure("\(picker)-today-again", chosen: today, look, popover: popover)
             }
             if popover {
-                // (Beside it at the screen's foot, where neither the popover nor a row of the
-                // form or the sheet half up stands: in the popover's dismissing region's middle,
-                // as RoomInfoTests touches it, the popover over the sheet half up was touched.)
-                let window = app.windows.firstMatch.frame
-                app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: window.midX, dy: window.maxY - 30)).tap()
+                // (Beside it, not in the middle of the region that dismisses it: the popover
+                // stands there.)
+                touchBesidePopover()
             } else {
                 let done = app.buttons["\(picker)-done"]
                 XCTAssertTrue(done.exists && done.isHittable, "Done, over the calendar of \(picker)")

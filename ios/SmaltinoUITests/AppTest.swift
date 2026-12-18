@@ -119,21 +119,34 @@ class AppTest: XCTestCase {
         let calendar = Calendar.current
         let row = element(field)
         XCTAssertTrue(row.waitForExistence(timeout: 10), "the date field \(field)")
-        // (The date stands at the row's end, a button; its name at the start opens nothing.)
+        // (The date stands at the row's end, a button, touched where it is drawn; its name at
+        // the start opens nothing.)
         let date = row.buttons.firstMatch
         XCTAssertTrue(date.exists, "the date in \(field): \(row.debugDescription)")
-        date.tap()
+        element("\(field)-date").tap()
         let days = app.datePickers.collectionViews.firstMatch
         XCTAssertTrue(days.waitForExistence(timeout: 10), "iOS's calendar: \(app.debugDescription)")
         let month = { (date: Date) in calendar.component(.year, from: date) * 12 + calendar.component(.month, from: date) }
         let steps = month(day) - month(shown)
         for _ in 0..<abs(steps) { app.buttons[steps < 0 ? "Previous Month" : "Next Month"].tap() }
         calendarDay(day, in: days).tap()
-        let beside = app.buttons["PopoverDismissRegion"]
-        if beside.waitForExistence(timeout: 5) { beside.tap() }
+        touchBesidePopover()
         XCTAssertTrue(days.waitForNonExistence(timeout: 10), "iOS's calendar, closed: \(app.debugDescription)")
         let said = day.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(Locale(identifier: "en")))
         XCTAssertEqual(date.value as? String, said, "the day \(field) says")
+    }
+
+    /// Closes the popover that stands open (a date field's calendar) with a touch beside it, on
+    /// iOS's region that dismisses it ("PopoverDismissRegion", the whole window under the
+    /// popover; not a button, as iOS's compact date picker's was): at the screen's foot, or
+    /// higher up where the popover reaches down to it.
+    func touchBesidePopover() {
+        let window = app.windows.firstMatch.frame
+        let popover = app.popovers.firstMatch
+        let over = popover.exists ? popover.frame : .null
+        var at = CGPoint(x: window.midX, y: window.maxY - 30)
+        if over.contains(at) { at.y = window.minY + 120 }
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: at.x, dy: at.y)).tap()
     }
 
     /// The day `day` in iOS's calendar `days` (`chooseDay`), in the month it shows.

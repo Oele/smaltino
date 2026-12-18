@@ -350,6 +350,7 @@ final class RoomInfoTests: RoomTest {
             XCTAssertTrue(date.exists, "the date of \(field)")
             XCTAssertEqual(date.label, name, "what VoiceOver hears of \(field)")
             XCTAssertEqual(date.value as? String, written(day), "the day \(field) holds")
+            XCTAssertFalse(element(field).staticTexts[name].exists, "\(name) heard once, as the button's name: \(element(field).debugDescription)")
         }
         chooseDay(yesterday, in: "export-last-day", shown: today)
         exportWatched()
