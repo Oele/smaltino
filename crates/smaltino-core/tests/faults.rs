@@ -8361,3 +8361,356 @@ async fn a_privacy_change_elsewhere_can_replace_a_skipped_echo() {
     assert_eq!(app.privacy().await, off);
     set_privacy_elsewhere(&lab, id.as_str(), &other, &app, Privacy::default()).await;
 }
+
+/// The ways homeservers have had of naming the SFU of calls (`MatrixRTC`, MSC4143), newest
+/// first: what the proxy makes the lab server look like in the tests below. A call finds
+/// its SFU through vermiculatum, which asks the specified route first, then the proposal's,
+/// and reads the well-known last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SfuNamed {
+    /// As Matrix 1.20 specifies it: `GET /_matrix/client/v1/rtc/transports`, the list
+    /// under `transports`, the SFU as an `m.livekit` transport with its `url` alone; no
+    /// route of the proposal's, nothing in the well-known, and no `org.matrix.msc4143` (the
+    /// unstable flag) in `/versions`.
+    AsSpecified,
+    /// As the proposal had it before it was merged: only
+    /// `/_matrix/client/unstable/org.matrix.msc4143/rtc/transports`, the list under
+    /// `rtc_transports`; nothing in the well-known, and no `org.matrix.msc4143.stable`.
+    AsProposed,
+    /// From before there was a route: neither one, the SFU in the well-known
+    /// (`org.matrix.msc4143.rtc_foci`) as a standalone token service (a `livekit`
+    /// transport with its `livekit_service_url` and no `url`), no `get_token` at the
+    /// homeserver, and no `org.matrix.msc4143.stable`.
+    InTheWellKnown,
+}
+
+const STABLE_TRANSPORTS: &str = r"^/_matrix/client/v1/rtc/transports";
+const UNSTABLE_TRANSPORTS: &str = r"^/_matrix/client/unstable/org\.matrix\.msc4143/rtc/transports";
+const WELL_KNOWN: &str = r"^/\.well-known/matrix/client";
+const VERSIONS: &str = r"^/_matrix/client/versions";
+/// The homeserver's tokens for an SFU (MSC4195), at either of its routes.
+const GET_TOKEN: &str = r"/rtc/livekit/get_token";
+/// The `OpenID` token that a standalone token service takes in return for one.
+const OPENID: &str = r"/openid/request_token";
+
+/// The SFU of the lab server, as its well-known names it: where it is, and the token service
+/// in front of it. Where the lab has none (Synapse), one that is not there: the tests below
+/// then see how it is found, and leave out the call.
+struct LabSfu {
+    url: String,
+    service_url: String,
+    there: bool,
+}
+
+async fn lab_sfu(lab: &str) -> LabSfu {
+    let known: serde_json::Value = reqwest::get(format!("{lab}/.well-known/matrix/client"))
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .unwrap_or_default();
+    let focus = known["org.matrix.msc4143.rtc_foci"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|focus| {
+            Some((
+                focus["url"].as_str()?,
+                focus["livekit_service_url"].as_str()?,
+            ))
+        });
+    match focus {
+        Some((url, service_url)) => LabSfu {
+            url: url.to_owned(),
+            service_url: service_url.to_owned(),
+            there: true,
+        },
+        None => LabSfu {
+            url: "wss://sfu.invalid/livekit/sfu".to_owned(),
+            service_url: "https://sfu.invalid/livekit/jwt".to_owned(),
+            there: false,
+        },
+    }
+}
+
+impl SfuNamed {
+    /// The transports that such a homeserver offers, as vermiculatum gives them.
+    fn offered(self, sfu: &LabSfu) -> serde_json::Value {
+        match self {
+            Self::AsSpecified | Self::AsProposed => {
+                json!([{ "type": "m.livekit", "url": sfu.url }])
+            }
+            Self::InTheWellKnown => {
+                json!([{ "type": "livekit", "livekit_service_url": sfu.service_url }])
+            }
+        }
+    }
+
+    /// The routes, and their answers, that finding the SFU takes at such a homeserver: the
+    /// newest first, the next only where the one before is not there.
+    fn routes(self) -> &'static [(&'static str, Option<u16>)] {
+        match self {
+            Self::AsSpecified => &[("v1", Some(200))],
+            Self::AsProposed => &[("v1", Some(404)), ("unstable", Some(200))],
+            Self::InTheWellKnown => &[("v1", Some(404)), ("unstable", Some(404))],
+        }
+    }
+
+    /// How many times `app` looked for the SFU through the proxy, each time asking the
+    /// routes in the order of [`Self::routes`] and nothing else; fails the test otherwise.
+    async fn asked(self, proxy: &Proxy, app: &App) -> usize {
+        let asked = proxy
+            .log(&json!({ "path": "/rtc/transports", "token": token(app) }))
+            .await;
+        let routes: Vec<(&str, Option<u16>)> = asked
+            .iter()
+            .map(|a| {
+                let route = if a.path.starts_with("/_matrix/client/v1/") {
+                    "v1"
+                } else {
+                    "unstable"
+                };
+                (route, a.status)
+            })
+            .collect();
+        let expected = self.routes();
+        assert!(
+            !routes.is_empty() && routes.chunks(expected.len()).all(|each| each == expected),
+            "the routes asked, {self:?}: {routes:?}, each time {expected:?}"
+        );
+        routes.len() / expected.len()
+    }
+
+    /// Has the proxy make the lab server such a homeserver for everyone who signs in through
+    /// it. Before anyone does: a client keeps what `/versions` and the well-known said.
+    async fn rules(self, proxy: &Proxy, sfu: &LabSfu) {
+        let unknown = json!({
+            "action": "answer", "status": 404,
+            "json": { "errcode": "M_UNRECOGNIZED", "error": "Unrecognized request" },
+        });
+        let path = |path: &str| json!({ "path": path });
+        let strip = |member: serde_json::Value| json!({ "action": "strip", "member": member });
+        let answer = |body: serde_json::Value| json!({ "action": "answer", "json": body });
+        let offered = self.offered(sfu);
+        let rules = match self {
+            Self::AsSpecified => vec![
+                with(
+                    &path(STABLE_TRANSPORTS),
+                    answer(json!({ "transports": offered })),
+                ),
+                with(&path(UNSTABLE_TRANSPORTS), unknown),
+                with(
+                    &path(WELL_KNOWN),
+                    strip(json!(["org.matrix.msc4143.rtc_foci"])),
+                ),
+                with(
+                    &path(VERSIONS),
+                    strip(json!(["unstable_features", "org.matrix.msc4143"])),
+                ),
+            ],
+            Self::AsProposed => vec![
+                with(&path(STABLE_TRANSPORTS), unknown),
+                with(
+                    &path(UNSTABLE_TRANSPORTS),
+                    answer(json!({ "rtc_transports": offered })),
+                ),
+                with(
+                    &path(WELL_KNOWN),
+                    strip(json!(["org.matrix.msc4143.rtc_foci"])),
+                ),
+                with(
+                    &path(VERSIONS),
+                    strip(json!(["unstable_features", "org.matrix.msc4143.stable"])),
+                ),
+            ],
+            Self::InTheWellKnown => vec![
+                with(&path(STABLE_TRANSPORTS), unknown.clone()),
+                with(&path(UNSTABLE_TRANSPORTS), unknown.clone()),
+                with(&path(GET_TOKEN), unknown),
+                with(
+                    &path(WELL_KNOWN),
+                    answer(json!({
+                        "m.homeserver": { "base_url": proxy.url() },
+                        "org.matrix.msc4143.rtc_foci": offered,
+                    })),
+                ),
+                with(
+                    &path(VERSIONS),
+                    strip(json!(["unstable_features", "org.matrix.msc4143.stable"])),
+                ),
+            ],
+        };
+        for rule in &rules {
+            proxy.add(rule).await;
+        }
+    }
+}
+
+/// Two people on a homeserver that names its SFU `named`: what a call there is set up with
+/// is that SFU, found where that homeserver has it, and on a lab server with an SFU (not
+/// Synapse's) they call each other through it.
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_call_through_the_sfu(named: SfuNamed, host_name: &str, guest_name: &str) {
+    use vermiculatum::MatrixClient as _;
+    let Some(lab) = lab_url() else { return };
+    let sfu = lab_sfu(&lab).await;
+    let proxy = Proxy::start(&lab);
+    named.rules(&proxy, &sfu).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    register(&lab, host_name, "host-secret-1").await;
+    register(&lab, guest_name, "guest-secret-1").await;
+    let (host, _host_sub, mut host_rooms) =
+        syncing(&store, proxy.url(), host_name, "host-secret-1").await;
+    let (guest, _guest_sub, mut guest_rooms) =
+        syncing(&store, proxy.url(), guest_name, "guest-secret-1").await;
+
+    // What a call is set up with (vermiculatum's `join` asks the same, when it is told of
+    // no transports): the homeserver's SFU, asked for at the newest route it has.
+    let client = vermiculatum_matrix_sdk::SdkClient::new(host.client().clone()).unwrap();
+    let found = client
+        .rtc_transports()
+        .await
+        .expect("the transports, found");
+    assert_eq!(
+        serde_json::to_value(&found).unwrap(),
+        named.offered(&sfu),
+        "{named:?}"
+    );
+    assert_eq!(
+        named.asked(&proxy, &host).await,
+        1,
+        "the routes asked, {named:?}"
+    );
+    if !sfu.there {
+        eprintln!("SKIPPED the call: this homeserver has no SFU to call through");
+        return;
+    }
+
+    // The call: both in it, each into the SFU, the guest also into the host's (for the
+    // host's media).
+    let room = call_room((&host, &mut host_rooms), (&guest, &mut guest_rooms)).await;
+    let (host_call, mut host_heard) = in_a_call(&host, &room).await.expect("the host in the call");
+    let own = host_call.own_sfu().await.expect("the host into its SFU");
+    assert!(own.url.starts_with("ws"), "{}", own.url);
+    assert_eq!(
+        own.token.split('.').count(),
+        3,
+        "not a token: {}",
+        own.token
+    );
+    let (guest_call, mut guest_heard) = in_a_call(&guest, &room)
+        .await
+        .expect("the guest in the call");
+    let both = |all: &Vec<CallUpdate>| {
+        all.iter()
+            .rev()
+            .find_map(|u| match u {
+                CallUpdate::Members { members, .. } => Some(members.clone()),
+                _ => None,
+            })
+            .filter(|members| members.len() == 2)
+    };
+    let at_guest = wait_for(&mut guest_heard, "both in the call, at the guest", both).await;
+    wait_for(&mut host_heard, "both in the call, at the host", both).await;
+    let hosts = at_guest
+        .iter()
+        .find(|m| !m.own)
+        .expect("the host, at the guest");
+    assert_eq!(hosts.user_id, host.user_id());
+    let theirs = guest_call
+        .sfu_of(&hosts.member_id)
+        .await
+        .expect("the host's SFU, at the guest")
+        .expect("an SFU the guest can get into");
+    assert_eq!(theirs.url, own.url, "{named:?}");
+    assert_eq!(
+        theirs.token.split('.').count(),
+        3,
+        "not a token: {}",
+        theirs.token
+    );
+
+    // The tokens came from the homeserver, or, from before it gave them, from the token
+    // service the well-known names, for an OpenID token of the homeserver's.
+    for (who, app) in [("host", &host), ("guest", &guest)] {
+        let tokens = proxy
+            .log(&json!({ "path": GET_TOKEN, "token": token(app) }))
+            .await;
+        let openid = proxy
+            .log(&json!({ "method": "POST", "path": OPENID, "token": token(app) }))
+            .await;
+        let from_the_homeserver = tokens.iter().any(|t| t.status == Some(200));
+        let from_the_service = openid.iter().any(|t| t.status == Some(200));
+        if named == SfuNamed::InTheWellKnown {
+            assert!(
+                from_the_service && !from_the_homeserver,
+                "the {who}'s tokens, {named:?}: {tokens:?} {openid:?}"
+            );
+        } else {
+            assert!(
+                from_the_homeserver && !from_the_service,
+                "the {who}'s tokens, {named:?}: {tokens:?} {openid:?}"
+            );
+        }
+    }
+
+    // Each call asked for the SFU as above: the newest route first, an older one only where
+    // the newer one is not there.
+    assert!(
+        named.asked(&proxy, &host).await >= 2,
+        "the host's call, {named:?}"
+    );
+    assert!(
+        named.asked(&proxy, &guest).await >= 1,
+        "the guest's call, {named:?}"
+    );
+
+    guest_call.leave();
+    wait_for(
+        &mut guest_heard,
+        "the end of the call, at the guest",
+        |all| {
+            all.iter()
+                .any(|u| matches!(u, CallUpdate::Ended { problem: None }))
+                .then_some(())
+        },
+    )
+    .await;
+    host_call.leave();
+    wait_for(&mut host_heard, "the end of the call, at the host", |all| {
+        all.iter()
+            .any(|u| matches!(u, CallUpdate::Ended { problem: None }))
+            .then_some(())
+    })
+    .await;
+}
+
+/// A homeserver of Matrix 1.20, which names its SFU at the specified route alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_finds_its_sfu_at_the_route_matrix_specifies() {
+    let run = common::run();
+    let (host, guest) = (format!("rtcspechost{run}"), format!("rtcspecguest{run}"));
+    Box::pin(a_call_through_the_sfu(SfuNamed::AsSpecified, &host, &guest)).await;
+}
+
+/// A homeserver from before MSC4143 was merged, with only the proposal's route.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_finds_its_sfu_at_the_route_of_the_proposal() {
+    let run = common::run();
+    let (host, guest) = (format!("rtcprophost{run}"), format!("rtcpropguest{run}"));
+    Box::pin(a_call_through_the_sfu(SfuNamed::AsProposed, &host, &guest)).await;
+}
+
+/// A homeserver from before either route, which names a token service in its well-known.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_finds_its_sfu_in_the_well_known_of_a_homeserver_without_a_route() {
+    let run = common::run();
+    let (host, guest) = (format!("rtcwellhost{run}"), format!("rtcwellguest{run}"));
+    Box::pin(a_call_through_the_sfu(
+        SfuNamed::InTheWellKnown,
+        &host,
+        &guest,
+    ))
+    .await;
+}
