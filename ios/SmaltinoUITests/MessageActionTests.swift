@@ -444,7 +444,20 @@ final class MessageActionTests: RoomTest {
         if reopen { XCTAssertTrue(reopened, "the change must still be pending in the reopened list") }
         XCTAssertTrue(pending && stillHeld, "exactly one PUT held before and after Close")
         XCTAssertEqual(kept?["pinned"] as? [String], [older, newer])
-        XCTAssertTrue(toast.waitForNonExistence(timeout: 15))
+        var settled = false
+        var remaining: TimeInterval = 15
+        if !reopen {
+            // The first picture can catch the toast fading in. Keep a second one past
+            // Motion.enter's 300 ms, within the same wait for the toast to disappear.
+            let deadline = Date().addingTimeInterval(remaining)
+            try await Task.sleep(for: .milliseconds(500))
+            let inConversation = !close.exists && bar.exists && bar.isHittable
+            let stillExplained = toast.exists && toast.label == said && toast.isHittable
+            let captured = shot("pinned-unpin-after-close-settled")
+            settled = inConversation && stillExplained && captured
+            remaining = min(remaining, deadline.timeIntervalSinceNow)
+        }
+        XCTAssertTrue(remaining > 0 && toast.waitForNonExistence(timeout: remaining))
 
         if !reopen { touch(bar, until: buttons.firstMatch, "the pins after closing") }
         try await checkList()
@@ -461,6 +474,120 @@ final class MessageActionTests: RoomTest {
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))
         XCTAssertTrue(explained, reopen ? "show the reason on the reopened list" : "show the reason over the conversation")
         XCTAssertTrue(disabled, "both Unpin buttons must be disabled until the change finishes")
+        if !reopen { XCTAssertTrue(settled, "keep the reason visible over the conversation after the fade-in") }
+    }
+
+    /// A fast second touch on Unpin, another row and Pin on a different message
+    /// must leave only the first change in flight.
+    func testRapidUnpinTapsAndTheMessageMenuSendOnlyOneChange() async throws {
+        let lab = try Lab()
+        let proxy = try XCTUnwrap(labProxy(), "the lab proxy for the pending change")
+        let me = "eve\(Lab.run)"
+        try await lab.register(me, "eve-secret-1")
+        let fay = try await lab.register("fay\(Lab.run)", "fay-secret-1", signedIn: true)
+        let shelf = "Shelf \(Lab.run)"
+        let user = "@\(me):\(fay.server)"
+        let room = try await fay.createRoom(named: shelf, invite: [user])
+        try await fay.promote(user, in: room)
+        let older = try await fay.send("the blue pots", to: room)
+        let newer = try await fay.send("the green pots", to: room)
+        try await fay.setState("m.room.pinned_events", ["pinned": [older, newer]], in: room)
+        try await fay.send("the red pots", to: room)
+        signIn(Lab(through: proxy), me, "eve-secret-1")
+        accept(shelf, saying: "the red pots")
+
+        let bar = app.buttons["pinned-open"]
+        let rows = app.buttons.matching(identifier: "pinned-message")
+        let buttons = app.buttons.matching(identifier: "pinned-unpin")
+        let green = buttons.element(boundBy: 0)
+        let blue = buttons.element(boundBy: 1)
+        touch(bar, until: buttons.firstMatch, "the pins")
+        try await eventually("both ways to unpin, newest first") {
+            rows.count == 2 && rows.element(boundBy: 0).label.contains("the green pots")
+                && rows.element(boundBy: 1).label.contains("the blue pots") && buttons.count == 2
+                && green.isEnabled && blue.isEnabled && green.isHittable && blue.isHittable
+        }
+
+        // Stall before forwarding, so sync cannot give away the answer during these taps.
+        // Match every pin PUT for this room, including a duplicate with a different body.
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~!:+"))
+        let encoded = try XCTUnwrap(room.addingPercentEncoding(withAllowedCharacters: allowed))
+        let path = "/rooms/" + NSRegularExpression.escapedPattern(for: encoded) + #"/state/m\.room\.pinned_events/?(?:\?.*)?$"#
+        let rule = try await askProxy(proxy, "POST", "/_proxy/rules", [
+            "action": "stall", "method": "PUT", "path": path, "seconds": 30,
+        ]) as? [String: Any]
+        let id = try XCTUnwrap(rule?["id"] as? Int)
+        let rulePath = "/_proxy/rules/\(id)"
+        addTeardownBlock { _ = try await askProxy(proxy, "DELETE", rulePath) }
+        func onlyPut(_ state: String) async throws -> Int? {
+            let log = try await askProxy(proxy, "POST", "/_proxy/log", [
+                "method": "PUT", "path": path, "bodies": true,
+            ]) as? [[String: Any]]
+            guard let log, log.count == 1, let put = log.first, put["rule"] as? Int == id,
+                  put["fault"] as? String == "stall", put["state"] as? String == state,
+                  let body = put["body"] as? String,
+                  let json = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+                  json["pinned"] as? [String] == [older] else { return nil }
+            if state == "done" {
+                guard put["upstream"] as? Int == 200, put["status"] as? Int == 200 else { return nil }
+            }
+            return put["id"] as? Int
+        }
+
+        // Touch the screen even when XCTest would decline to tap a disabled button.
+        func twice(_ target: XCUIElement) {
+            still(target)
+            let frame = target.frame
+            let screen = app.frame
+            XCTAssertTrue(!frame.isEmpty && screen.contains(frame))
+            note("pin-taps double touch at centre of \(frame), enabled \(target.isEnabled)")
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - screen.minX, dy: frame.midY - screen.minY)).doubleTap()
+        }
+        twice(green)
+        try await eventually("only the unpin of green held", seconds: 5) { try await onlyPut("held") != nil }
+        let pending = try await onlyPut("held")
+        let request = try XCTUnwrap(pending)
+        XCTAssertFalse(green.isEnabled || blue.isEnabled)
+        twice(blue)
+        XCTAssertEqual(buttons.count, 2)
+        XCTAssertFalse(green.isEnabled || blue.isEnabled)
+        shot("pin-taps-list")
+        let close = app.buttons["pinned-close"]
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        let menu = element("action-pin")
+        let red = message("the red pots")
+        try await eventually("back at the unpinned message", seconds: 3) { red.exists && red.isHittable }
+        red.press(forDuration: 1)
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertEqual(menu.label, "Pin")
+        XCTAssertFalse(menu.isEnabled)
+        twice(menu)
+        XCTAssertTrue(menu.exists && !menu.isEnabled, "the disabled action leaves the menu open")
+        shot("pin-taps-menu")
+        let before = try await fay.state("m.room.pinned_events", in: room)
+        XCTAssertTrue(before?["pinned"] as? [String] == [older, newer])
+        let waiting = try await onlyPut("held")
+        XCTAssertEqual(waiting, request, "the same single PUT after all three double taps")
+        note("pin-taps one PUT held, both rows disabled, menu Pin disabled, two pins still on the server")
+
+        _ = try await askProxy(proxy, "DELETE", rulePath)
+        try await eventually("Pin available in the same menu") { menu.exists && menu.isEnabled && menu.isHittable }
+        XCTAssertEqual(menu.label, "Pin")
+        putAway(menu)
+        try await eventually("one pin in the conversation") { bar.exists && bar.label == "1 pinned message" }
+        touch(bar, until: buttons.firstMatch, "the remaining pin")
+        try await eventually("only blue left, ready to change") {
+            rows.count == 1 && rows.firstMatch.label.contains("the blue pots")
+                && buttons.count == 1 && buttons.firstMatch.isEnabled && buttons.firstMatch.isHittable
+        }
+        shot("pin-taps-remaining")
+        let after = try await fay.state("m.room.pinned_events", in: room)
+        XCTAssertTrue(after?["pinned"] as? [String] == [older])
+        let done = try await onlyPut("done")
+        XCTAssertEqual(done, request, "the same single PUT completed with HTTP 200")
+        note("pin-taps one PUT completed, menu restored, only blue pinned in the list and on the server")
     }
 
     /// Who has read up to where: under the last message each has read; a touch lists them,
