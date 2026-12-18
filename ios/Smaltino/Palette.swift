@@ -58,6 +58,20 @@ enum Palette {
     static var accentUnderWhite: Color { ThemeRoles.chosen.accentUnderWhite }
 }
 
+extension View {
+    /// The accent of an iOS calendar that holds `day`. iOS marks today in its accent (its
+    /// digits, a faint disk) and fills the day chosen with it, but writes white over that fill
+    /// when today is the day chosen, whatever the accent: on a light accent (the gold by night)
+    /// the digits went (1.7:1). So `Palette.accentUnderWhite` while today is the day held, and
+    /// the theme's own accent while another day is, which marks today's digits readably on the
+    /// calendar's ground. For every calendar of the app: the conversation's, of a day to go to,
+    /// and those the forms' date fields open (`DateField`), whose own words are not in it.
+    /// (iOS's own today: the device's date, as iOS marks it, not `Days.now`.)
+    func calendarAccent(holding day: Date) -> some View {
+        tint(Calendar.current.isDateInToday(day) ? Palette.accentUnderWhite : Theme.primary)
+    }
+}
+
 /// The conversation's own colours, and those of the box it is written in and of what opens in
 /// the box's place (the picker, commands, the formatting bar, drafts), the theme's for it
 /// (Theme.swift): in smaltino's own black on white, white on black in the dark (and in black),

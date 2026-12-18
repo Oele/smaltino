@@ -575,11 +575,10 @@ private struct ChooseDays: View {
     var body: some View {
         NavigationStack {
             Form {
-                DatePicker(t("From"), selection: $from, in: ...to, displayedComponents: .date)
-                    .accessibilityIdentifier("search-days-from")
+                // (The first no later than the last, the last no later than today.)
+                DateField(t("From"), date: $from, in: Date.distantPast...to, id: "search-days-from")
                     .raised()
-                DatePicker(t("To"), selection: $to, in: from...Date.now, displayedComponents: .date)
-                    .accessibilityIdentifier("search-days-to")
+                DateField(t("To"), date: $to, in: from...Date.now, id: "search-days-to")
                     .raised()
                 Section {
                     Button(t("Between these days")) {

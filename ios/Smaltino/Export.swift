@@ -138,15 +138,9 @@ struct ExportView: View {
                     ChoiceRow(label: t("All of it"), chosen: !some, id: "export-period-all") { some = false }
                     ChoiceRow(label: t("Only a period"), chosen: some, id: "export-period-some") { some = true }
                     if some {
-                        // (Dates as the app's language writes them, not the device's.)
-                        DatePicker(t("First day"), selection: $first, displayedComponents: .date)
-                            .datePickerStyle(.compact)
-                            .environment(\.locale, Locale(identifier: Language.current))
-                            .accessibilityIdentifier("export-first-day")
-                        DatePicker(t("Last day"), selection: $last, displayedComponents: .date)
-                            .datePickerStyle(.compact)
-                            .environment(\.locale, Locale(identifier: Language.current))
-                            .accessibilityIdentifier("export-last-day")
+                        // (Any days: the wrong way round is said under them, and stops the export.)
+                        DateField(t("First day"), date: $first, id: "export-first-day")
+                        DateField(t("Last day"), date: $last, id: "export-last-day")
                     }
                 } header: {
                     SettingsHeader(t("Period"), id: "period-head")
