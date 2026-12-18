@@ -5,6 +5,9 @@ Every text given to t("…") or tx("…") in the web client, the Android app or 
 table of web/src/i18n, with the same {names} in it (as must what a command does, which the
 core says, and what a notification says on Apple's devices, which the push gateway names); a table must hold nothing that is no
 longer used. No text names one kind of device ("this phone"): the apps are on all kinds.
+No text writes the app's name in small letters ("smaltino is locked"): where it is shown it is
+"Smaltino", in the tables and in what the apps show outside them (their names on the device,
+the sign-in page, the tab, a theme, a device's name), and small only where it is technical.
 With --list, prints the texts that are used, as JSON, one object to fill in.
 """
 
@@ -124,6 +127,78 @@ def one_kind_of_device(said: str) -> str | None:
     return found.group(0) if found else None
 
 
+# The app's name as a word in small letters. Where it is a part of something technical it is
+# not a word of its own: an address (smaltino.org, links.smaltino.org/…, smaltino://…), an ID
+# (net.oele.smaltino), a path or a repository (github.com/Oele/smaltino), a key
+# (smaltino.theme), a user agent (smaltino/1791) or a crate (smaltino-core).
+NAME_IN_SMALL = re.compile(r"(?<![\w./@:$-])smaltino(?![\w-]|[./:]\S)")
+# A literal: in double quotes, or a template in backquotes (TypeScript's).
+LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)*"|`[^`\n]*`')
+# What only a log says, never the user: Android's log, Apple's, a browser's console.
+LOGGED = re.compile(r"\b(?:Log\.[a-z]|NSLog\(|console\.[a-z])")
+# Where the name alone, as a literal of its own, is shown rather than an ID.
+SHOWN_ALONE = (
+    re.compile(r'\bText\(\s*("(?:[^"\\]|\\.)*")'),  # Compose's and SwiftUI's Text("…")
+    re.compile(r'document\.title\s*=\s*(.+)'),  # the browser's tab
+    re.compile(r'android:label="([^"]*)"'),  # the name under the icon on Android
+    re.compile(r'INFOPLIST_KEY_CFBundleDisplayName = ("?[^";]*"?);'),  # and on iOS, in "Share", in "Open in …?"
+    re.compile(r'^\s*"name": ("(?:[^"\\]|\\.)*"),'),  # a theme's name, on the web
+    re.compile(r'\bOfferedTheme\("[^"]*", ("[^"]*")'),  # on Android
+    re.compile(r'\bOffered\(id: "[^"]*", name: ("[^"]*")'),  # on iOS
+)
+# Words between the tags of a page: React's (a word broken where <wbr /> is joined again), and
+# the web client's pages.
+BETWEEN_TAGS = re.compile(r">([^<>{}]+)[<{]")
+
+
+def name_in_small_letters(texts: dict[str, str]) -> list[str]:
+    """Places outside the tables where an app shows its name in small letters (the texts
+    in them are looked at with the tables)."""
+    found = []
+
+    def look(where: str, said: str) -> None:
+        if NAME_IN_SMALL.search(said):
+            found.append(f"{where}: shows the app's name in small letters ({said.strip()[:80]!r}): write \"Smaltino\"")
+
+    sources = (
+        sorted((ROOT / "web" / "src").rglob("*.ts*"))
+        + sorted((ROOT / "web" / "public").glob("*.js"))
+        + kotlin()
+        + swift()
+        + sorted(p for folder in ("SmaltinoShare", "SmaltinoBroadcast", "CallMedia") for p in (ROOT / "ios" / folder).rglob("*.swift"))
+        + sorted((ROOT / "android" / "app" / "src").glob("*/AndroidManifest.xml"))
+        + [ROOT / "ios" / "Smaltino.xcodeproj" / "project.pbxproj"]
+    )
+    for source in sources:
+        tsx = source.suffix == ".tsx"
+        for number, line in enumerate(source.read_text().splitlines(), 1):
+            if line.lstrip().startswith(("//", "*", "/*", "<!--")):
+                continue
+            where = f"{source.relative_to(ROOT)}:{number}"
+            # A text with words around the name (a device's name, say); one that is the name
+            # alone is an ID (a theme's, a log's tag, the app's settings), unless it is shown.
+            if not LOGGED.search(line):
+                for literal in LITERAL.finditer(line):
+                    try:
+                        said = json.loads(literal.group(0).replace("\\$", "$"))
+                    except ValueError:
+                        said = literal.group(0)
+                    if said != "smaltino" and said not in texts:
+                        look(where, literal.group(0))
+            for shown in SHOWN_ALONE:
+                for match in shown.finditer(line):
+                    look(where, match.group(1))
+            if tsx:
+                for words in BETWEEN_TAGS.finditer(line.replace("<wbr />", "")):
+                    if not re.search(r"[\"'`=;]", words.group(1)):
+                        look(where, words.group(1))
+    for page in [ROOT / "web" / "index.html", *sorted((ROOT / "web" / "public").glob("*.html"))]:
+        text = re.sub(r"<(script|style)\b.*?</\1>|<!--.*?-->", "", page.read_text(), flags=re.S)
+        for words in BETWEEN_TAGS.finditer(text):
+            look(str(page.relative_to(ROOT)), words.group(1))
+    return found
+
+
 def main() -> int:
     texts = used()
     if "--list" in sys.argv:
@@ -134,6 +209,9 @@ def main() -> int:
     for text, where in texts.items():
         if text not in MEANS_THAT_KIND and (word := one_kind_of_device(text)):
             faults.append(f"{where}: {text!r} names one kind of device ({word!r}); {kinds}")
+        if NAME_IN_SMALL.search(text):
+            faults.append(f"{where}: {text!r} writes the app's name in small letters: write \"Smaltino\"")
+    faults += name_in_small_letters(texts)
     for table in sorted(TABLES.glob("*.json")):
         words = json.loads(table.read_text())
         for text, where in texts.items():
@@ -144,6 +222,8 @@ def main() -> int:
                 faults.append(f"{table.name}: other names in braces than {text!r}: {said!r}")
             elif text not in MEANS_THAT_KIND and (word := one_kind_of_device(said)):
                 faults.append(f"{table.name}: what it makes of {text!r} names one kind of device ({word!r}); {kinds}")
+            elif NAME_IN_SMALL.search(said):
+                faults.append(f"{table.name}: what it makes of {text!r} writes the app's name in small letters: write \"Smaltino\"")
         faults += [f"{table.name}: translates a text nothing uses: {text!r}" for text in words if text not in texts]
     for fault in faults[:400]:
         print(fault, file=sys.stderr)
