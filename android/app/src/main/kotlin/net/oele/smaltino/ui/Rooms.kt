@@ -649,10 +649,12 @@ private fun LeftRoomsSheet(
                         density = RowDensity.Compact,
                     )
                     // What can be done about it: under the row, in line with its words, the
-                    // main thing last. Forgetting lets its history go: red words.
-                    Answers(Modifier.padding(start = Space.l + RowDensity.Compact.words, end = Space.l)) {
+                    // main thing last. Forgetting lets its history go: red words. Kept from the
+                    // edge of the screen while the sheet is halfway ([keptFromEdge]).
+                    val (answers, cut) = keptFromEdge(Modifier.padding(start = Space.l + RowDensity.Compact.words, end = Space.l))
+                    Answers(answers) {
                         DangerTextButton(
-                            enabled = !busy,
+                            enabled = !busy && !cut,
                             onClick = {
                                 act({
                                     client.forgetRoom(room.roomId)
@@ -664,7 +666,7 @@ private fun LeftRoomsSheet(
                         // Joining: filled, wherever a room is offered to join.
                         if (!room.banned) {
                             Button(
-                                enabled = !busy && !LocalSuspended.current,
+                                enabled = !busy && !cut && !LocalSuspended.current,
                                 onClick = { act({ client.joinRoom(room.roomId) }) { onJoined(room.roomId) } },
                                 modifier = Modifier.semantics { contentDescription = t("Join again: {name}", "name" to room.name) },
                             ) { Text(t("Join again")) }

@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -211,10 +212,18 @@ internal fun ColumnScope.RoundButtons(
         for (row in all.chunked(perRow)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xs)) {
                 for (one in row) {
-                    RoundButton(one.drawing, one.label, one.on, Modifier.weight(1f).testTag(one.tag)) {
-                        onDismiss()
-                        one.act()
-                    }
+                    // (Kept from the edge of the screen while the panel is halfway.)
+                    val (kept, cut) = keptFromEdge(Modifier.weight(1f).testTag(one.tag))
+                    RoundButton(
+                        one.drawing,
+                        one.label,
+                        one.on,
+                        kept,
+                        onClick = {
+                            onDismiss()
+                            one.act()
+                        }.takeUnless { cut },
+                    )
                 }
                 // (A short last row keeps the places of a full one.)
                 repeat(perRow - row.size) { Spacer(Modifier.weight(1f)) }
@@ -245,16 +254,24 @@ private const val PER_ROW = 4
 /**
  * One round button: its drawing on a tonal circle, its name under it, the two one thing to
  * touch. [on] is for what is switched on (the formatting bar, while it is open): the circle
- * is then filled, and a screen reader hears it as chosen.
+ * is then filled, and a screen reader hears it as chosen. Without [onClick] it is shown as it
+ * stands and cannot be touched (one of the attach panel's, cut off by the edge of the screen
+ * while the panel is halfway: [keptFromEdge]).
  */
 @Composable
-internal fun RoundButton(drawing: Drawing, label: String, switched: Boolean?, modifier: Modifier, onClick: () -> Unit) {
+internal fun RoundButton(drawing: Drawing, label: String, switched: Boolean?, modifier: Modifier, onClick: (() -> Unit)?) {
     val scheme = MaterialTheme.colorScheme
     val on = switched == true
     Column(
         modifier
             .clip(RoundedCornerShape(Radius.l))
-            .clickable(role = Role.Button, onClick = onClick)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier.semantics(mergeDescendants = true) { role = Role.Button }
+                },
+            )
             .then(if (switched != null) Modifier.semantics { selected = on } else Modifier)
             .padding(vertical = Space.s),
         horizontalAlignment = Alignment.CenterHorizontally,

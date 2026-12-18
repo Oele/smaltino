@@ -15,6 +15,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasText
@@ -388,6 +390,81 @@ abstract class AppTest {
     protected fun fontScale(scale: Float) {
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("settings put system font_scale $scale"))
             .use { it.readBytes() }
+    }
+
+    /**
+     * That nothing in an open sheet that can be touched now (a row, a button, an emoji) shows
+     * only a sliver of itself: of each, nothing shows, or all of it, or at least 48dp. A sheet
+     * that opens halfway has the bottom edge of the screen across what lies there, where a
+     * touch meant to draw the sheet up would take it (Sheets.kt, `keptFromEdge`). Something
+     * there is to touch all the same. In the sheet named [pane], or in any sheet.
+     */
+    protected fun noSliverToTouch(where: String, pane: String? = null) {
+        val dp = instrumentation.targetContext.resources.displayMetrics.density
+        val sheet = if (pane == null) SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle) else SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, pane)
+        val touchable = app.onAllNodes(hasClickAction() and isEnabled() and hasAnyAncestor(sheet)).fetchSemanticsNodes()
+        for (one in touchable) {
+            val shown = one.boundsInWindow.height
+            val whole = one.size.height.toFloat()
+            val what = (one.config.getOrNull(SemanticsProperties.Text) ?: one.config.getOrNull(SemanticsProperties.ContentDescription))
+                ?.joinToString() ?: one.config.toString()
+            assertTrue(
+                "$where: ${shown / dp} dp of “$what” to touch, of ${whole / dp}",
+                shown <= 0f || shown >= minOf(48 * dp, whole) - 1,
+            )
+        }
+        assertTrue("$where: nothing to touch", touchable.any { it.boundsInWindow.height > 0f })
+    }
+
+    /**
+     * A sheet for [walkedWithoutSlivers]: its [name] in what a failure says, its [pane] title,
+     * what it [lists], and how to [open] it from where the app is.
+     */
+    protected class Sheet(val name: String, val pane: String, val lists: SemanticsMatcher, val open: () -> Unit)
+
+    /**
+     * [sheets] that open halfway, as one that holds more than half the screen does, each
+     * walked through at the usual size of text and then at twice it, with nothing in it to
+     * touch showing a sliver of itself ([noSliverToTouch]): halfway, where what it lists
+     * reaches past the bottom edge of the screen; drawn up; and let down to halfway again by
+     * the back key, as Material's sheet is. A second back key sends it away. Each opens from
+     * where the app is: at twice the size the app starts again first, and [again] brings it
+     * back there.
+     */
+    protected fun walkedWithoutSlivers(vararg sheets: Sheet, again: () -> Unit) {
+        val halfway = SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss) and SemanticsMatcher.keyIsDefined(SemanticsActions.Expand)
+        try {
+            for ((scale, size) in listOf(1f to "usual", 2f to "large")) {
+                if (scale != 1f) {
+                    fontScale(scale)
+                    startAgain()
+                    again()
+                }
+                for (sheet in sheets) {
+                    val name = sheet.name
+                    sheet.open()
+                    waitFor("$name, halfway, at the $size size", halfway)
+                    waitFor("what $name lists, at the $size size", sheet.lists)
+                    app.waitForIdle()
+                    val list = app.onAllNodes(sheet.lists).onFirst().fetchSemanticsNode()
+                    assertTrue(
+                        "$name halfway reaching past the edge at the $size size: ${list.boundsInWindow} of ${list.size}",
+                        list.boundsInWindow.height < list.size.height - 1,
+                    )
+                    noSliverToTouch("$name, halfway, at the $size size", sheet.pane)
+                    shot("sliver-${sheet.pane}-$size".lowercase().replace(' ', '-'))
+                    expandSheet()
+                    noSliverToTouch("$name, drawn up, at the $size size", sheet.pane)
+                    back()
+                    waitFor("$name halfway again, at the $size size", halfway)
+                    noSliverToTouch("$name, halfway again, at the $size size", sheet.pane)
+                    back()
+                    waitUntil("$name gone, at the $size size") { app.onAllNodes(sheet.lists).fetchSemanticsNodes().isEmpty() }
+                }
+            }
+        } finally {
+            fontScale(1f)
+        }
     }
 
     /** The screen as it is this moment, whether it is still or not. */

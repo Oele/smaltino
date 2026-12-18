@@ -58,7 +58,8 @@ private val ON_TAB = 20.dp
  * picture, where a picture stands ([Leading.Reaction]), the person's name, and under it what
  * the reaction is called ([reactionNames]). A reaction's own tab lists who gave it as people
  * are listed everywhere ([PersonRow]): their picture, their name and their address. One's own
- * is marked "You", as the room's people are; a touch on someone leads to who it is.
+ * is marked "You", as the room's people are; a touch on someone leads to who it is (not on a
+ * sliver of them at the edge of the screen: [keptFromEdge]).
  *
  * The sheet stays as high whichever tab is open (asked 2026-12-01: it jumped between them):
  * as high as "All" needs, its longest list, up to as high as a sheet may be (and half up first
@@ -119,21 +120,23 @@ fun ReactionsList(client: Client, roomId: String, reactions: List<Reaction>, onP
                 for (reaction in reactions) {
                     items(reaction.by, key = { "${reaction.key} ${it.userId}" }) { person ->
                         val name = person.displayName ?: localpart(person.userId)
+                        val (row, cut) = keptFromEdge(Modifier.testTag("reacted"))
                         ListRow(
                             name,
-                            Modifier.testTag("reacted"),
+                            row,
                             supporting = nameOf(reaction.key),
                             leading = Leading.Reaction { size -> ReactionDrawn(client, reaction.key, size, Modifier.testTag("reaction-drawn")) },
                             trailing = marks(person.userId),
                             density = RowDensity.TwoLine,
                             onClickLabel = t("About {sender}", "sender" to name),
-                            onClick = { about(person.userId) },
+                            onClick = { about(person.userId) }.takeUnless { cut },
                         )
                     }
                 }
             } else {
                 items(shown.by, key = { it.userId }) { person ->
-                    PersonRow(client, person, modifier = Modifier.testTag("reactor"), trailing = marks(person.userId), onClick = { about(person.userId) })
+                    val (row, cut) = keptFromEdge(Modifier.testTag("reactor"))
+                    PersonRow(client, person, modifier = row, trailing = marks(person.userId), onClick = { about(person.userId) }.takeUnless { cut })
                 }
             }
         }

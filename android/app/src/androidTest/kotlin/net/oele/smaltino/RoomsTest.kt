@@ -12,7 +12,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
-import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasContentDescription
@@ -446,14 +445,7 @@ class RoomsTest : AppTest() {
         signIn("una$run", "una-secret-1")
         waitFor("the room in the list", hasText("Slip trail"))
         val dp = instrumentation.targetContext.resources.displayMetrics.density
-        val inSheet = hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle))
-        fun touchable(where: String) {
-            for (row in app.onAllNodes(hasClickAction() and inSheet).fetchSemanticsNodes()) {
-                val shown = row.boundsInWindow.height
-                val what = row.config.getOrNull(SemanticsProperties.Text)?.joinToString() ?: row.config.toString()
-                assertTrue("$where: $shown px of “$what” to touch", shown <= 0f || shown >= 48 * dp - 1)
-            }
-        }
+        fun touchable(where: String) = noSliverToTouch(where, "Slip trail")
         try {
             for ((scale, size) in listOf(1f to "usual", 2f to "large")) {
                 if (scale != 1f) {

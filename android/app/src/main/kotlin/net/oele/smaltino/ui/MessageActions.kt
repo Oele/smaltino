@@ -4,7 +4,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.compositionLocalOf
@@ -13,9 +12,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.onClick
 import net.oele.smaltino.t
 import net.oele.smaltino.core.RoomSummary
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.lazy.items
@@ -405,41 +401,22 @@ internal fun Action(drawing: Drawing, label: String, danger: Boolean = false, mo
     ListRow(label, modifier, leading = Leading.Icon(drawing), danger = danger, onClick = onClick)
 }
 
-/** One thing to do in a sheet: an [Action], kept from the edge of the screen ([cutOff]). */
+/** One thing to do in a sheet: an [Action], kept from the edge of the screen ([keptFromEdge]). */
 @Composable
 internal fun SheetAction(drawing: Drawing, label: String, danger: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val (row, cut) = cutOff(modifier)
+    val (row, cut) = keptFromEdge(modifier)
     Action(drawing, label, danger, row, if (cut) null else onClick)
 }
 
 /**
  * One of a few to choose in a sheet (how much to hear of a room): a row with its mark, kept
- * from the edge of the screen as [SheetAction] is ([cutOff]). Cut off, it still says whether
- * it holds.
+ * from the edge of the screen as [SheetAction] is ([keptFromEdge]). Cut off, it still says
+ * whether it holds.
  */
 @Composable
 internal fun SheetChoice(label: String, chosen: Boolean, modifier: Modifier = Modifier, onChoose: () -> Unit) {
-    val (row, cut) = cutOff(modifier)
+    val (row, cut) = keptFromEdge(modifier)
     ListRow(label, row, leading = Leading.Radio(chosen, if (cut) null else onChoose))
-}
-
-/**
- * Whether a row of a sheet is cut off with less than a touch target of it showing, and the
- * row's [modifier] for that. A sheet that opens halfway can leave just a sliver of the row
- * under its last whole one at the bottom edge of the screen (18dp of "Mute" in the room's
- * sheet, 11dp of "Delete" in a message's): such a row is hidden and cannot be touched until
- * the sheet is drawn up over it, so that the space is there to drag the sheet by. At large
- * text a row is taller, and stays as it is while 48dp of it show.
- */
-@Composable
-private fun cutOff(modifier: Modifier): Pair<Modifier, Boolean> {
-    val minHeight = with(LocalDensity.current) { 48.dp.toPx() }
-    var cut by remember { mutableStateOf(false) }
-    val row = modifier.onGloballyPositioned {
-        val visible = it.boundsInWindow().height
-        cut = visible > 0 && visible < minHeight
-    }
-    return (if (cut) row.alpha(0f) else row) to cut
 }
 
 /**
@@ -534,7 +511,8 @@ val LocalReadersList = compositionLocalOf<(List<Reader>) -> Unit> { {} }
  * X's "Seen by": the latest first, each as people are listed
  * everywhere ([PersonRow]: their picture, their name and their address), and at the end when
  * they read it ([readAt]: the time today, else the day too). A touch on someone leads to who
- * it is. As on the web (RoomView.tsx, `Readers`) and iOS (ReadersView.swift).
+ * it is (not on a sliver of them at the edge of the screen: [keptFromEdge]). As on the web
+ * (RoomView.tsx, `Readers`) and iOS (ReadersView.swift).
  */
 @Composable
 fun ReadersList(client: Client, readers: List<Reader>, onPerson: (String) -> Unit, onDismiss: () -> Unit) {
@@ -542,16 +520,17 @@ fun ReadersList(client: Client, readers: List<Reader>, onPerson: (String) -> Uni
     ListSheet(t("Read by"), onDismiss) {
         LazyColumn(Modifier.fillMaxWidth().testTag("readers-list"), contentPadding = PaddingValues(top = Space.s, bottom = Space.l)) {
             items(readers, key = { it.person.userId }) { reader ->
+                val (row, cut) = keptFromEdge(Modifier.testTag("reader"))
                 PersonRow(
                     client,
                     reader.person,
-                    modifier = Modifier.testTag("reader"),
+                    modifier = row,
                     trailing = reader.timestamp?.let { Trailing.Meta(readAt(context, it.toLong())) } ?: Trailing.None,
                     about = true,
                     onClick = {
                         onDismiss()
                         onPerson(reader.person.userId)
-                    },
+                    }.takeUnless { cut },
                 )
             }
         }

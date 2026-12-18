@@ -355,4 +355,40 @@ class AttachPanelTest : PanelTest() {
         // What is written stays.
         app.onNodeWithTag("composer").assertExists()
     }
+
+    /**
+     * The panel leaves no sliver of a button to touch at the bottom edge of the screen, as it
+     * opens and drawn up, at the usual size of text and at twice it, where its round buttons
+     * stand two to a line (SheetEdgeTest has the other sheets that open halfway).
+     */
+    @Test
+    fun fThePanelLeavesNoSliverToTouchAtTheEdge() {
+        noPhotoQuestion()
+        inARoom("Kiln")
+        val shown = { app.onAllNodes(hasTestTag("attach-panel")).fetchSemanticsNodes().isNotEmpty() }
+        try {
+            for ((scale, size) in listOf(1f to "usual", 2f to "large")) {
+                if (scale != 1f) {
+                    fontScale(scale)
+                    startAgain()
+                    // (The conversation opens again as the app starts.)
+                    waitFor("the conversation, at twice the size", hasTestTag("composer"))
+                }
+                openPanel()
+                app.waitForIdle()
+                noSliverToTouch("the panel as it opens, at the $size size", "Attach")
+                shot("sliver-attach-$size")
+                expandSheet()
+                noSliverToTouch("the panel drawn up, at the $size size", "Attach")
+                back()
+                if (shown()) {
+                    noSliverToTouch("the panel let down again, at the $size size", "Attach")
+                    back()
+                }
+                panelGone("at the $size size")
+            }
+        } finally {
+            fontScale(1f)
+        }
+    }
 }

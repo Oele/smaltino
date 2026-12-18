@@ -664,16 +664,24 @@ fun RoomScreen(
                 val settled = filled(true)
                 LazyColumn(Modifier.fillMaxWidth().testTag("pinned-list"), contentPadding = PaddingValues(top = Space.xs, bottom = Space.l)) {
                     items(kept.messages, key = { it.eventId }) { pinned ->
-                        // Its words in line with the title, 16 in; "Unpin" at its end.
+                        // Its words in line with the title, 16 in; "Unpin" at its end. Each kept
+                        // from the edge of the screen while the sheet is halfway ([keptFromEdge]).
                         Row(moving(settled).fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xs), verticalAlignment = Alignment.CenterVertically) {
+                            val (message, cut) = keptFromEdge(Modifier.weight(1f))
                             Column(
-                                Modifier
-                                    .weight(1f)
+                                message
                                     .clip(RoundedCornerShape(Radius.s))
-                                    .clickable(onClickLabel = t("Go to the message")) {
-                                        goToMessage(pinned.eventId)
-                                        showPinned = false
-                                    }
+                                    .then(
+                                        if (cut) {
+                                            // (Still read as one, its words and its mark.)
+                                            Modifier.semantics(mergeDescendants = true) {}
+                                        } else {
+                                            Modifier.clickable(onClickLabel = t("Go to the message")) {
+                                                goToMessage(pinned.eventId)
+                                                showPinned = false
+                                            }
+                                        },
+                                    )
                                     .padding(horizontal = Space.s, vertical = Space.s)
                                     .testTag("pinned-message"),
                             ) {
@@ -697,16 +705,21 @@ fun RoomScreen(
                                 )
                             }
                             if (kept.mayChange) {
-                                TextButton(onClick = {
-                                    pinning.launch {
-                                        try {
-                                            client.setPinned(room.id, pinned.eventId, false)
-                                            pins = client.pins(room.id)
-                                        } catch (e: ClientException) {
-                                            failed(e.message)
+                                val (unpin, unpinCut) = keptFromEdge()
+                                TextButton(
+                                    onClick = {
+                                        pinning.launch {
+                                            try {
+                                                client.setPinned(room.id, pinned.eventId, false)
+                                                pins = client.pins(room.id)
+                                            } catch (e: ClientException) {
+                                                failed(e.message)
+                                            }
                                         }
-                                    }
-                                }) { Text(t("Unpin")) }
+                                    },
+                                    modifier = unpin,
+                                    enabled = !unpinCut,
+                                ) { Text(t("Unpin")) }
                             }
                         }
                     }

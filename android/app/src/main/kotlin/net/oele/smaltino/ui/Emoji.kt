@@ -289,7 +289,7 @@ fun EmojiPicker(onDismiss: () -> Unit, custom: CustomEmoji? = null, user: String
         Column(
             Modifier.semantics { paneTitle = t("Emoji") }.fillMaxWidth().height(460.dp)
                 .padding(start = Space.m, end = Space.m, bottom = Space.m),
-        ) { EmojiBody(onPick, custom, user) }
+        ) { EmojiBody(onPick, custom, user, inSheet = true) }
     }
 }
 
@@ -299,10 +299,11 @@ fun EmojiPicker(onDismiss: () -> Unit, custom: CustomEmoji? = null, user: String
  * first, as WhatsApp has them; the row above has a sign for each group,
  * which goes to it, and marks the group being looked at. A search in their names shows only
  * what it finds. Those picked most often are [user]'s account's (the account of [custom]'s
- * room, unless said otherwise), and what is picked counts for it.
+ * room, unless said otherwise), and what is picked counts for it. In a sheet ([inSheet]), each
+ * is kept from the edge of the screen, as a sheet's rows are ([keptFromEdge]).
  */
 @Composable
-fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null, user: String? = custom?.client?.userId()) {
+fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null, user: String? = custom?.client?.userId(), inSheet: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val groups by produceState<List<EmojiGroup>?>(null) { value = Emojis.groups(context) }
@@ -426,14 +427,21 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
         }
     }
     val tile: @Composable (Emoji) -> Unit = { emoji ->
+        val (kept, cut) = if (inSheet) keptFromEdge() else Modifier to false
         Box(
-            Modifier
+            kept
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(Radius.s))
-                .clickable {
-                    Emojis.picked(context, emoji.symbol, account, user)
-                    onPick(emoji.symbol)
-                }
+                .then(
+                    if (cut) {
+                        Modifier
+                    } else {
+                        Modifier.clickable {
+                            Emojis.picked(context, emoji.symbol, account, user)
+                            onPick(emoji.symbol)
+                        }
+                    },
+                )
                 .clearAndSetSemantics {
                     contentDescription = emoji.name
                     role = Role.Button
@@ -445,11 +453,12 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
     }
     // One of the room's own, by its name as it is written.
     val ownTile: @Composable (PackImage) -> Unit = { image ->
+        val (kept, cut) = if (inSheet) keptFromEdge() else Modifier to false
         Box(
-            Modifier
+            kept
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(Radius.s))
-                .clickable { custom?.onPick?.invoke(image) }
+                .then(if (cut) Modifier else Modifier.clickable { custom?.onPick?.invoke(image) })
                 .clearAndSetSemantics {
                     contentDescription = ":${image.name}:"
                     role = Role.Button
