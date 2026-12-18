@@ -1380,7 +1380,7 @@ async fn an_identity_is_started_over_when_nothing_is_left_to_prove_it() {
 /// A reset of the identity given up where the server asks for the password changes nothing:
 /// the backup of message keys and the recovery key stay as they were, so the key, found after
 /// all, still makes the device verified and brings the history back. (Until
-/// matrix-org/matrix-rust-sdk#7551, ported in vendor/, the SDK deleted the backup and switched
+/// matrix-org/matrix-rust-sdk#7551, in matrix-sdk 0.21, the SDK deleted the backup and switched
 /// recovery off before it asked.)
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, told in order

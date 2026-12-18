@@ -2907,8 +2907,8 @@ impl App {
                     // bookkeeping is off: events show twice, and a later change removes
                     // the wrong one. An event that is there twice is the sign. The cache
                     // itself is sound, so a timeline built anew from it is right. Both
-                    // causes are mended: #7468 in matrix-sdk 0.20.0, #7570 in vendor/
-                    // until a release has it (vendor/README.md). On 0.20.0 the check did
+                    // causes are mended: #7468 in matrix-sdk 0.20.0, #7570 in 0.21.0
+                    // (in vendor/ before that). On 0.20.0 with #7570 the check did
                     // not fire in 240 runs of the core's export and rebuilt-timeline tests
                     // against both lab servers (8 December 2026). It stays for whatever
                     // else might do the same, and costs one pass over the items.

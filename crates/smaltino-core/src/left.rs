@@ -4,7 +4,7 @@
 //!
 //! Forgetting is the SDK's: it tells the server, and the device lets go of the room too, its
 //! state and the conversation it kept. A room joined again later is set up anew. (Before
-//! matrix-org/matrix-rust-sdk#7511, ported in vendor/, such a room had no conversation until
+//! matrix-org/matrix-rust-sdk#7511, in matrix-sdk 0.21, such a room had no conversation until
 //! the app started anew, so from 2026-11-19 to 2026-12-01 forgetting only told the server and
 //! marked the room on the device. The rooms marked then stay out of the list of rooms left
 //! until the user is in them again.)

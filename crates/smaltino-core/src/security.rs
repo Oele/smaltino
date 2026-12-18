@@ -172,7 +172,7 @@ impl App {
         encryption.wait_for_e2ee_initialization_tasks().await;
         // So it does while a reset of the identity is being finished: once the new identity
         // is with the server, the SDK deletes the old backup, switches recovery off and makes
-        // a new backup (#7551, ported in vendor/: before it, the first two came before the
+        // a new backup (#7551, in matrix-sdk 0.21: before it, the first two came before the
         // password). Since matrix-sdk 0.20 the device counts as verified as soon as the new
         // identity has signed it (#7325), before all that, and the apps offer a new recovery
         // key from then on (2026-12-01: the web's test of a reset, 6 times in 20). Where a
@@ -289,7 +289,7 @@ impl App {
     /// told the identity changed, and those who verified it are asked to verify again. The
     /// server may first want the account's password, or an approval at its own page: then
     /// [`App::confirm_identity_reset`] finishes it, and nothing is given up before (since
-    /// matrix-org/matrix-rust-sdk#7551, ported in vendor/). Afterwards there is no recovery
+    /// matrix-org/matrix-rust-sdk#7551, in matrix-sdk 0.21). Afterwards there is no recovery
     /// key until a new one is made ([`App::new_recovery_key`]).
     ///
     /// Sync rests from here until the new keys are with the server: a query of the account's

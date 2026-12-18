@@ -1314,7 +1314,7 @@ impl App {
     /// invitation to the same room comes as any other.
     pub async fn leave_room(&self, room_id: &str) -> Result<()> {
         // (From 2026-11-06 to 2026-12-01 an invitation was declined with a plain `/leave`,
-        // not forgotten: before matrix-org/matrix-rust-sdk#7511, ported in vendor/, the SDK
+        // not forgotten: before matrix-org/matrix-rust-sdk#7511, in matrix-sdk 0.21, the SDK
         // could not set up a forgotten room again until the client restarted. And asaroton
         // before its #124 (production 3db7cdad06f7) never sent a new invitation to a room
         // whose invitation was declined and forgotten before its sliding sync connection
