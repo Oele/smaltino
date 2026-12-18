@@ -1362,6 +1362,7 @@ private fun ConversationAt(
                 // With answers a vote, without any the end of the poll.
                 onPoll = { item, answers -> ask { if (answers == null) it.endPoll(item.id) else it.vote(item.id, answers) } },
                 latestAsked = latestAsked,
+                pickerRoom = pickerRoom,
             )
             if (thread == null) TypingLine(typing, Modifier.align(Alignment.BottomStart))
             // (Over the typing line's place, so that the two can be read at once.)
@@ -1594,8 +1595,15 @@ private fun Messages(
      * typing); without it, the list's own room under its latest message.
      */
     foot: Dp = 0.dp,
+    /**
+     * What the picker under the box measures its height against (PickerSize.kt): told here of
+     * the way up to what is new, which floats over the messages' top, and of the place they
+     * keep under the latest.
+     */
+    pickerRoom: PickerRoom? = null,
 ) {
     val reading = LocalReading.current
+    SideEffect { pickerRoom?.padding = maxOf(Space.s, foot) }
     // Going to another day, from a day's line: which choice is being made, if one is.
     var dates by remember { mutableStateOf(false) }
     var choosingDay by remember { mutableStateOf(false) }
@@ -1965,6 +1973,8 @@ private fun Messages(
             }
         }
     } else if (unreadAbove) {
+        // Gone, it no longer stands over the messages the picker measures from.
+        DisposableEffect(pickerRoom) { onDispose { pickerRoom?.wayUpFoot = 0f } }
         FilledTonalButton(
             onClick = {
                 following = false
@@ -1975,7 +1985,9 @@ private fun Messages(
                 }
             },
             // (Around the button a touch is the button's, not the conversation's under it.)
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = Space.s).zIndex(1f).keepsTouches().testTag("jump-unread"),
+            // The picker under the box keeps a strip of the messages under it (PickerSize.kt).
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = Space.s).zIndex(1f).keepsTouches()
+                .onGloballyPositioned { pickerRoom?.wayUpFoot = it.boundsInRoot().bottom }.testTag("jump-unread"),
             contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
         ) {
             // Up, as a drawing before the words (an arrow among them before).

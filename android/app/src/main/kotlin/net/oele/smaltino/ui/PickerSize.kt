@@ -51,10 +51,12 @@ import net.oele.smaltino.t
 // It opens as tall as the keyboard was the last time it was up, and at least [OPEN_SHARE] of
 // the window; where the window is short (a device on its side), no taller than leaves the box
 // and a quarter of the conversation in sight. Its handle drags it between [LOW_SHARE] of the
-// window and all of the conversation but a strip ([HIGH_STRIP]), the box and the room's bar
-// staying; let go, it comes to rest at the nearest of three heights: low, as it opens, and
-// nearly all. Which of the three was chosen is kept on the device, and the picker opens at
-// it from then on. The same on the web (StickerPicker.tsx) and on iOS (ComposerPicker.swift).
+// window and all of the messages but a strip ([HIGH_STRIP]) over the place they keep under the
+// latest ([BELOW_LATEST], and their own padding), the box and what stands over the messages (the
+// room's bar, the way up to what is new) staying; let go, it comes to rest at the nearest of
+// three heights: low, as it opens, and nearly all. Which of the three was chosen is kept on the
+// device, and the picker opens at it from then on. The same on the web (StickerPicker.tsx) and
+// on iOS (ComposerPicker.swift).
 
 /** The three heights the picker comes to rest at. */
 enum class PickerStop { LOW, OPEN, HIGH }
@@ -71,6 +73,15 @@ class PickerRoom {
 
     /** Where the list of messages ends: the box stands under it, and the picker under that. */
     var listFoot by mutableFloatStateOf(0f)
+
+    /**
+     * Where the way up to what is new ends, which floats over the top of the messages (Room.kt,
+     * `Messages`); 0 while it is not there. The messages that nothing covers begin under it.
+     */
+    var wayUpFoot by mutableFloatStateOf(0f)
+
+    /** The place the messages keep under the latest: for who is typing, and their own. */
+    var padding by mutableStateOf(Space.s)
 }
 
 /** The three heights for this window and this conversation, in pixels; low ≤ open ≤ high. */
@@ -96,11 +107,13 @@ data class PickerStops(val low: Float, val open: Float, val high: Float) {
 }
 
 /**
- * The stops for a window `window` high, a conversation `whole` high with a box `box` high at
- * its foot (above the picker), and a keyboard that was `keyboard` high; `strip` of the
- * conversation stays in sight at the highest. All in pixels.
+ * The stops for a window `window` high, a conversation `whole` high (from the top of the
+ * messages that nothing covers, under the room's bar and the way up to what is new) with a box
+ * `box` high at its foot (above the picker), and a keyboard that was `keyboard` high; `strip`
+ * of the messages stays in sight at the highest, over `below` kept under the latest (the line
+ * of who has read it, and the messages' padding). All in pixels.
  */
-fun pickerStops(window: Float, whole: Float, box: Float, keyboard: Float, strip: Float): PickerStops {
+fun pickerStops(window: Float, whole: Float, box: Float, keyboard: Float, strip: Float, below: Float): PickerStops {
     if (whole <= 0f) {
         // Not laid out yet: by the window alone.
         val open = maxOf(keyboard, window * OPEN_SHARE)
@@ -108,10 +121,14 @@ fun pickerStops(window: Float, whole: Float, box: Float, keyboard: Float, strip:
     }
     // The room for the messages and the picker together, under the bar and over the box.
     val room = (whole - box).coerceAtLeast(0f)
-    val high = (room - strip).coerceAtLeast(0f)
+    // Room for the line under the latest even while there is none, so that its coming cannot
+    // change the picker's height. On a short window that is given up before the lowest stop is.
+    val ceiling = (room - strip).coerceAtLeast(0f)
+    val lowest = window * LOW_SHARE
+    val high = maxOf(ceiling - below, minOf(lowest, ceiling))
     // As it opens: the box and a quarter of the conversation stay in sight.
     val most = (room - whole * KEEP_SHARE).coerceIn(0f, high)
-    val low = (window * LOW_SHARE).coerceAtMost(most)
+    val low = lowest.coerceAtMost(most)
     val open = maxOf(keyboard, window * OPEN_SHARE).coerceIn(low, most)
     return PickerStops(low, open, high)
 }
@@ -125,8 +142,19 @@ private const val LOW_SHARE = 0.30f
 /** Of the conversation, at least this share stays in sight as the picker opens. */
 private const val KEEP_SHARE = 0.25f
 
-/** At its highest, this much of the conversation stays in sight under the room's bar. */
+/** At its highest, this much of the messages stays in sight over the place they keep under the latest. */
 private val HIGH_STRIP = 48.dp
+
+/**
+ * Under the latest message, kept at the highest stop besides the messages' padding: the line
+ * that says who has read it or whether it was sent (24dp), and the space over it. Kept while
+ * there is none, so that one coming does not change the picker's height. As iOS's
+ * `MessageMeasure.receipt` and `Space.xxs`, and the web's BELOW_LATEST.
+ */
+private val BELOW_LATEST = 24.dp + Space.xxs
+
+/** Under the way up to what is new, which floats over the top of the messages, as iOS keeps it. */
+private val UNDER_WAY_UP = Space.s
 
 /** Where the stop that was chosen, and how high the keyboard was, are kept (with the tab the picker was left on). */
 private const val KEPT = "picker"
@@ -245,11 +273,16 @@ fun pickerStopsHere(room: PickerRoom?, top: Float?): PickerStops {
     val window = LocalWindowInfo.current.containerSize.height.toFloat()
     val keyboard = keptKeyboard()
     val strip = with(density) { HIGH_STRIP.toPx() }
-    if (room == null) return pickerStops(window, 0f, 0f, keyboard, strip)
+    if (room == null) return pickerStops(window, 0f, 0f, keyboard, strip, 0f)
     // The box, and whatever else stands between the messages and the picker: down to the
     // picker, or, before it is there, down to the conversation's foot.
     val box = ((top ?: room.foot) - room.listFoot).coerceAtLeast(0f)
-    return pickerStops(window, room.foot - room.top, box, keyboard, strip)
+    // From the top of the messages that nothing covers: under the way up to what is new, where
+    // it floats over them, and the space under it (as iOS measures from under the pin and the
+    // way up, which stand over its messages).
+    val clear = if (room.wayUpFoot > 0f) maxOf(room.top, room.wayUpFoot + with(density) { UNDER_WAY_UP.toPx() }) else room.top
+    val below = with(density) { (BELOW_LATEST + room.padding).toPx() }
+    return pickerStops(window, (room.foot - clear).coerceAtLeast(0f), box, keyboard, strip, below)
 }
 
 /**
