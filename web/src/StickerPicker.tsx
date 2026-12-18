@@ -1,5 +1,5 @@
 import { t } from "./i18n";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Client, Gif, ImagePack, PackImage } from "./core";
 import { EDGE, EmojiBody, placed, useEscape } from "./EmojiPicker";
@@ -15,6 +15,7 @@ import {
   useWindowHeight,
   type PickerStop,
   type PickerStops,
+  UNDER_WAY_UP,
 } from "./pickerSize";
 import { Sticker } from "./PackPicture";
 import { Icon, IconButton } from "./Icon";
@@ -298,11 +299,29 @@ export function Picker({
   const docked = narrow && !!dock;
   const [stop, setStop] = useState<PickerStop>(keptStop);
   const [dragged, setDragged] = useState<number>();
-  // (The conversation under the room's bar, down to the window's foot, with the box at its foot.)
-  const conversation = dock?.parentElement?.getBoundingClientRect();
+  // (The conversation under the room's bar, down to the window's foot, with the box at its foot;
+  // under the box, measured from the top of its messages that nothing covers: under the bars
+  // over them, and under the way up to what is new, which floats over their top, and the space
+  // under that; with the padding they keep under the latest, for who is typing. As iOS's
+  // PickerRoom, from under the pin and the way up, and Android's.)
+  const frame = dock?.parentElement;
+  const conversation = frame?.getBoundingClientRect();
   const box = dock?.previousElementSibling?.getBoundingClientRect();
+  const view = frame?.querySelector<HTMLElement>(":scope > .conversation-frame > .messages");
+  const wayUp = view?.querySelector(":scope > .jump-unread button")?.getBoundingClientRect();
+  const top = Math.max(view?.getBoundingClientRect().top ?? conversation?.top ?? 0, wayUp ? wayUp.bottom + UNDER_WAY_UP : 0);
+  const padding = view ? parseFloat(getComputedStyle(view).paddingBottom) || 0 : 0;
+  // The way up comes and goes as the messages are read: measured anew as it does.
+  const [, remeasure] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const watched = dock?.parentElement?.querySelector(":scope > .conversation-frame > .messages");
+    if (!watched) return;
+    const watching = new MutationObserver(remeasure);
+    watching.observe(watched, { childList: true });
+    return () => watching.disconnect();
+  }, [dock]);
   const stops = docked
-    ? pickerStops(windowHeight, conversation?.height ?? 0, box?.height ?? 0, keptKeyboard(), PICKER_HEIGHT)
+    ? pickerStops(windowHeight, conversation ? Math.max(conversation.bottom - top, 0) : 0, box?.height ?? 0, keptKeyboard(), padding, PICKER_HEIGHT)
     : popoverStops(windowHeight, anchor.top - EDGE - Math.max(conversation?.top ?? 0, 0) - EDGE, PICKER_HEIGHT);
   const height = Math.min(Math.max(dragged ?? stops[stop], 0), stops.high);
   const rest = (at: PickerStop) => {

@@ -8,8 +8,10 @@ import { watchWindowWidth, windowAtMost } from "./textSize";
 // (Android's PickerSize.kt, iOS's ComposerPicker.swift): as tall as the keyboard was the last
 // time it was up, and at least OPEN_SHARE of the window, but no taller than leaves the box and
 // a quarter of the conversation in sight. Its handle drags it between LOW_SHARE of the window
-// and all of the conversation but a strip (HIGH_STRIP); let go, it comes to rest at the nearest
-// of three heights, low, as it opens, and nearly all. On a wider window it is a box by the
+// and all of the messages but a strip (HIGH_STRIP) over the place they keep under the latest
+// (BELOW_LATEST, and their own padding), the box and what stands over the messages (the room's
+// bar, the way up to what is new) staying; let go, it comes to rest at the nearest of three
+// heights, low, as it opens, and nearly all. On a wider window it is a box by the
 // button that opened it, over a strip of the conversation only: it opens taller there
 // (POPOVER_OPEN_SHARE), and reaches at most up to the room's bar. Which of the three was
 // chosen is kept in this browser, and the picker opens at it from then on.
@@ -29,8 +31,17 @@ export const POPOVER_OPEN_SHARE = 0.6;
 export const LOW_SHARE = 0.3;
 /** Of the conversation, at least this share stays in sight as the picker opens under the box. */
 export const KEEP_SHARE = 0.25;
-/** At its highest under the box, this much of the conversation stays in sight under the room's bar. */
+/** At its highest under the box, this much of the messages stays in sight over the place they keep under the latest. */
 export const HIGH_STRIP = 48;
+/**
+ * Under the latest message, kept at the highest stop besides their own padding: the line that
+ * says who has read it or whether it was sent (24), and the space over it (2). Kept while there
+ * is none, so that one coming does not change the picker's height. As iOS's
+ * `MessageMeasure.receipt` and `Space.xxs`.
+ */
+export const BELOW_LATEST = 24 + 2;
+/** Under the way up to what is new, which floats over the top of the messages, as iOS keeps it: Space.s. */
+export const UNDER_WAY_UP = 8;
 /** A keyboard lower than this is a bar of suggestions over a keyboard of keys: not one to be as tall as. */
 const KEYBOARD_LEAST = 160;
 /** How fast a drag let go has to be, to go on to the next stop, in pixels a millisecond (Material's 125 a second). */
@@ -39,18 +50,24 @@ export const FLICK = 0.125;
 const clamp = (n: number, low: number, high: number) => Math.min(Math.max(n, low), high);
 
 /**
- * The stops under the box, for a window `window` high, a conversation `whole` high (under the
- * room's bar, down to the window's foot) with a box `box` high at its foot, and a keyboard
- * that was `keyboard` high; opened at least `least` high where there is room for it (the web's
- * picker had 400 pixels by its button before it stood under the box). As on Android and iOS.
+ * The stops under the box, for a window `window` high, a conversation `whole` high (from the
+ * top of the messages that nothing covers, under the room's bar and the way up to what is new,
+ * down to the window's foot) with a box `box` high at its foot, a keyboard that was `keyboard`
+ * high, and messages that keep `padding` under the latest (the place of the line of who is
+ * typing); opened at least `least` high where there is room for it (the web's picker had 400
+ * pixels by its button before it stood under the box). As on Android and iOS.
  */
-export function pickerStops(window: number, whole: number, box: number, keyboard: number, least = 0): PickerStops {
+export function pickerStops(window: number, whole: number, box: number, keyboard: number, padding: number, least = 0): PickerStops {
   // The room for the messages and the picker together, under the bar and over the box.
   const room = Math.max(whole - box, 0);
-  const high = Math.max(room - HIGH_STRIP, 0);
+  // Room for the line under the latest even while there is none, so that its coming cannot
+  // change the picker's height. On a short window that is given up before the lowest stop is.
+  const ceiling = Math.max(room - HIGH_STRIP, 0);
+  const lowest = window * LOW_SHARE;
+  const high = Math.max(ceiling - BELOW_LATEST - padding, Math.min(lowest, ceiling));
   // As it opens: the box and a quarter of the conversation stay in sight.
   const most = clamp(room - whole * KEEP_SHARE, 0, high);
-  const low = Math.min(window * LOW_SHARE, most);
+  const low = Math.min(lowest, most);
   return { low, open: clamp(Math.max(keyboard, window * OPEN_SHARE, least), low, most), high };
 }
 
