@@ -80,6 +80,10 @@ final class NotificationFilterTests: RoomTest {
         let heldBack = element("notifications-held-back")
         XCTAssertTrue(heldBack.waitForExistence(timeout: 10), "what the extension showed as nothing, as the app has it")
         let before = heldBack.label
+        // What iOS has for the app already (on a device, notifications of earlier runs may
+        // stand, from the same app): only what comes now counts.
+        XCTAssertTrue(told.waitForExistence(timeout: 10), "the app's record of its notifications")
+        let shownBefore = entries(told.label)
 
         // Out of sight: Oz writes, invites Kim to a room of his, and rings; then Gus writes.
         try await outOfSight()
@@ -115,11 +119,13 @@ final class NotificationFilterTests: RoomTest {
         try await eventually("gus's message, as iOS has it", seconds: 30) {
             told.label.contains("allowed words \(run)") && told.label.contains("gus\(run)")
         }
-        let shown = told.label
-        for words in ["barred words", "oz\(run)", "Den \(run)", "New message", "seen on its way"] {
-            XCTAssertFalse(shown.contains(words), "iOS has a notification that says \"\(words)\"")
+        let shown = entries(told.label, besides: shownBefore)
+        if Phone.here {
+            Phone.keep("notification-filter", (["held back:"] + held + ["shown since:"] + shown).joined(separator: "\n"))
         }
-        if Phone.here { Phone.keep("held-back", held.joined(separator: "\n")) }
+        for words in ["barred words", "oz\(run)", "Den \(run)", "New message", "seen on its way"] {
+            XCTAssertFalse(shown.contains { $0.contains(words) }, "iOS has a notification that says \"\(words)\": \(shown)")
+        }
         shot("parental-barred-shows-nothing")
         // Its time over, Oz's ring is not said to have been missed either.
         try await Task.sleep(for: .seconds(25))
@@ -128,6 +134,16 @@ final class NotificationFilterTests: RoomTest {
     }
 
     // MARK: helpers
+
+    /// The notifications in `label` (`notifications-told`: newest first), but for one of each
+    /// in `besides` (what stood before).
+    private func entries(_ label: String, besides: [String] = []) -> [String] {
+        var all = label == "none" ? [] : label.components(separatedBy: " ¶ ")
+        for old in besides {
+            if let at = all.lastIndex(of: old) { all.remove(at: at) }
+        }
+        return all
+    }
 
     /// Turns notifications on from the notice above the rooms, answers iOS's question, and
     /// waits until the homeserver has a token from Apple for this device.

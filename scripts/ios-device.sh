@@ -355,7 +355,7 @@ case "$command" in
             && scp -q -o BatchMode=yes "$mac:$copy/ios/build/device-shots/manifest.json" "$shots/all.json"; then
             mapfile -t ours < <(python3 - "$shots/all.json" "$shots/manifest.json" "$shots/dropped" <<'PY'
 import collections, json, re, sys
-ours = re.compile(r"^(app-.+|seen|local-network|phone-settings|banner-check|notification-words|link-route)_[0-9]+_[0-9A-Fa-f-]+(\.[a-z]+)?$")
+ours = re.compile(r"^(app-.+|seen|local-network|phone-settings|banner-check|notification-words|notification-filter|link-route)_[0-9]+_[0-9A-Fa-f-]+(\.[a-z]+)?$")
 tests, dropped = json.load(open(sys.argv[1])), collections.Counter()
 for test in tests:
     kept = [a for a in test.get("attachments", []) if ours.match(a.get("suggestedHumanReadableName", ""))]
