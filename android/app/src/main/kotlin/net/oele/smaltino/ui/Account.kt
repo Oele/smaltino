@@ -1580,7 +1580,7 @@ private fun SmallerSetting() {
             t("Photos are sent at most 2048 pixels wide or high: sooner there, and with less data. What the camera wrote into them, such as where they were taken, is left out.") +
                 " " + t("Videos larger than 720p go as 720p.")
         } else {
-            t("Off: pictures are sent as they are.")
+            t("Off: pictures are sent at their full size. What the camera wrote into them, such as where they were taken, is still left out.")
         },
         Sending.smaller,
         "send-smaller",

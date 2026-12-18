@@ -351,7 +351,7 @@ final class SettingsTests: AppTest {
         XCTAssertTrue(showing("Videos larger than 720p go as 720p.").exists, "what that means for videos")
         flip("send-smaller")
         XCTAssertFalse(showing("Videos larger than 720p go as 720p.").exists, "nothing of videos while off")
-        XCTAssertTrue(showing("Off: pictures are sent as they are.").exists, "what that means")
+        XCTAssertTrue(showing("Off: pictures are sent at their full size. What the camera wrote into them, such as where they were taken, is still left out.").exists, "what that means")
         shot("send-smaller-off")
         closeAccount()
 

@@ -958,7 +958,7 @@
   "Custom emoji": "Emoji propio",
   "Send pictures smaller": "Enviar fotos más pequeñas",
   "Photos are sent at most 2048 pixels wide or high: sooner there, and with less data. What the camera wrote into them, such as where they were taken, is left out.": "Las fotos se envían con 2048 píxeles de ancho o alto como mucho: llegan antes y con menos datos. Lo que la cámara escribió en ellas, como dónde se tomaron, no se envía.",
-  "Off: pictures are sent as they are.": "Desactivado: las fotos se envían tal como son.",
+  "Off: pictures are sent at their full size. What the camera wrote into them, such as where they were taken, is still left out.": "Desactivado: las fotos se envían a su tamaño completo. Lo que la cámara escribió en ellas, como dónde se tomaron, tampoco se envía.",
   "Import ZIP": "Importar ZIP",
   "ZIP file": "Archivo ZIP",
   "PNG, GIF, JPEG or WebP up to 1 MiB each. ZIP up to 16 MiB.": "PNG, GIF, JPEG o WebP de hasta 1 MiB cada uno. El ZIP puede ocupar hasta 16 MiB.",

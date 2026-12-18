@@ -958,7 +958,7 @@
   "Custom emoji": "Eigen emoji",
   "Send pictures smaller": "Foto's kleiner versturen",
   "Photos are sent at most 2048 pixels wide or high: sooner there, and with less data. What the camera wrote into them, such as where they were taken, is left out.": "Foto's gaan met hooguit 2048 pixels breed of hoog: sneller aan, en met minder data. Wat de camera erin schreef, zoals waar ze genomen zijn, gaat niet mee.",
-  "Off: pictures are sent as they are.": "Uit: foto's gaan zoals ze zijn.",
+  "Off: pictures are sent at their full size. What the camera wrote into them, such as where they were taken, is still left out.": "Uit: foto's gaan op hun volle grootte. Wat de camera erin schreef, zoals waar ze genomen zijn, gaat ook dan niet mee.",
   "Import ZIP": "ZIP importeren",
   "ZIP file": "ZIP-bestand",
   "PNG, GIF, JPEG or WebP up to 1 MiB each. ZIP up to 16 MiB.": "PNG, GIF, JPEG of WebP tot 1 MiB per afbeelding. Het ZIP-bestand mag maximaal 16 MiB zijn.",
