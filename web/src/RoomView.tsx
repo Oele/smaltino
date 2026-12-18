@@ -2541,6 +2541,16 @@ function Messages({
       was.pinned.size === now.pinned.size &&
       [...now.pinned].every((id) => was.pinned.has(id)),
   );
+  // The day of what is at the top of the view, over the messages; under the button to what is
+  // new where that is there, in its place, as far under it as the button is tall (its words on
+  // two lines at a large size of text), and under the word that a message is looked for.
+  // (The day's own line among the messages says the same to a screen reader.)
+  const wayUp = !seeking && unreadAbove;
+  const day = topDay && (
+    <div className={["day-chip", seeking ? "below" : "", topDay.shown ? "shown" : ""].join(" ")} aria-hidden="true">
+      <span>{dayLabel(topDay.at)}</span>
+    </div>
+  );
   return (
     <div
       className={reading ? "messages reading" : "messages"}
@@ -2616,7 +2626,7 @@ function Messages({
             {t("Looking for the message…")}
           </span>
         </div>
-      ) : unreadAbove && (
+      ) : wayUp && (
         // It stays at the top of what is on screen, and takes no room among the messages.
         <div className="jump-unread">
           {/* A tonal pill, with an arrow up drawn before its words (as on Android). */}
@@ -2635,14 +2645,10 @@ function Messages({
           >
             {t("Jump to first unread")}
           </Button>
+          {day}
         </div>
       )}
-      {topDay && (
-        // (The day's own line among the messages says the same to a screen reader.)
-        <div className={["day-chip", unreadAbove ? "below" : "", topDay.shown ? "shown" : ""].join(" ")} aria-hidden="true">
-          <span>{dayLabel(topDay.at)}</span>
-        </div>
-      )}
+      {!wayUp && day}
       {toDates && onJumpTo && <DayMenus client={client} at={dayMenuAt} onClose={() => setDayMenuAt(undefined)} onJumpTo={onJumpTo} />}
       {/* The line about older messages, then the list of them: together at least as tall as
           the view, the messages at its foot. */}
