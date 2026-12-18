@@ -370,6 +370,97 @@ final class MessageActionTests: RoomTest {
         return (fay, room, older, newer)
     }
 
+    /// The refusal to unpin runs to several lines on the sheet at AX2. A long reason from the
+    /// server stays out of it: the app says why in its own words (MessageWork.pinFailure).
+    func testAtAX2TheListHasRoomForALongUnpinRefusal() async throws {
+        let lab = try Lab()
+        let proxy = try XCTUnwrap(labProxy(), "the lab proxy for the long refusal")
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        let (fay, room, older, newer) = try await twoPins(in: lab, through: proxy)
+        let close = app.buttons["pinned-close"]
+        let rows = app.buttons.matching(identifier: "pinned-message")
+        let buttons = app.buttons.matching(identifier: "pinned-unpin")
+        touch(app.buttons["pinned-open"], until: buttons.firstMatch, "the pins")
+        func ready() async throws {
+            try await eventually("the green pots first, ready to unpin") {
+                rows.count == 2 && rows.firstMatch.label.contains("the green pots")
+                    && rows.element(boundBy: 1).label.contains("the blue pots")
+                    && buttons.count == 2 && buttons.firstMatch.label == "Unpin"
+                    && buttons.firstMatch.isEnabled && buttons.firstMatch.isHittable
+            }
+        }
+        try await ready()
+
+        let reason = "The green pots must stay pinned while the kiln is hot. "
+            + "Ask the workshop leader to check the firing schedule before Friday."
+        let said = "You do not have permission to unpin messages here."
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~!:+"))
+        let encoded = try XCTUnwrap(room.addingPercentEncoding(withAllowedCharacters: allowed))
+        let path = "/rooms/" + NSRegularExpression.escapedPattern(for: encoded) + #"/state/m\.room\.pinned_events/?(?:\?.*)?$"#
+        let blue = #""pinned"\s*:\s*\[\s*"# + NSRegularExpression.escapedPattern(for: "\"\(older)\"") + #"\s*\]"#
+        let rule = try await askProxy(proxy, "POST", "/_proxy/rules", [
+            "action": "answer", "method": "PUT", "path": path, "body": blue, "times": 1,
+            "status": 403, "json": ["errcode": "M_FORBIDDEN", "error": reason],
+        ]) as? [String: Any]
+        let id = try XCTUnwrap(rule?["id"] as? Int)
+        let rulePath = "/_proxy/rules/\(id)"
+        addTeardownBlock { _ = try await askProxy(proxy, "DELETE", rulePath) }
+
+        // Keep the picture and the accessibility frame within the four seconds the toast lasts.
+        let screen = app.windows.firstMatch.frame
+        let toast = element("pinned-refusal")
+        XCTAssertFalse(toast.exists)
+        buttons.firstMatch.tap()
+        let present = toast.waitForExistence(timeout: 2)
+        let captured = shot("pinned-unpin-long-ax2")
+        let item = present ? (try? toast.snapshot()) : nil
+        let hittable = present && toast.isHittable
+        let frame = item?.frame ?? .zero
+        let onSheet = close.exists && close.isHittable && frame.minY >= close.frame.maxY
+        let label = item?.label ?? ""
+        // Even with no spaces or margins these words need this many lines at AX2.
+        // This only catches too little space. Check the picture as far as the last word.
+        let font = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: UITraitCollection(
+            preferredContentSizeCategory: .accessibilityLarge))
+        let width = label.split(separator: " ").reduce(CGFloat.zero) { total, word in
+            total + (String(word) as NSString).size(withAttributes: [.font: font]).width
+        }
+        let lines = (width / max(1, frame.width)).rounded(.up)
+        note("pinned-unpin-long-ax2 screen \(screen), toast \(frame), line \(font.lineHeight), "
+             + "need at least \(lines) lines, label \(label), hittable \(hittable)")
+
+        func changes() async throws -> [[String: Any]]? {
+            try await askProxy(proxy, "POST", "/_proxy/log", ["method": "PUT", "path": path]) as? [[String: Any]]
+        }
+        let puts = try await changes()
+        XCTAssertEqual(puts?.count, 1)
+        let refused = try XCTUnwrap(puts?.first)
+        XCTAssertEqual(refused["rule"] as? Int, id)
+        XCTAssertEqual(refused["status"] as? Int, 403)
+        XCTAssertTrue(refused["upstream"] is NSNull)
+        let kept = try await fay.state("m.room.pinned_events", in: room)
+        XCTAssertTrue(kept?["pinned"] as? [String] == [older, newer])
+        XCTAssertTrue(toast.waitForNonExistence(timeout: 15))
+        try await ready()
+        buttons.firstMatch.tap()
+        try await eventually("only the blue pots left in the list and on the server") {
+            let now = try await fay.state("m.room.pinned_events", in: room)
+            return now?["pinned"] as? [String] == [older] && rows.count == 1
+                && rows.firstMatch.label.contains("the blue pots") && buttons.count == 1 && buttons.firstMatch.isEnabled
+        }
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        let retried = try await changes()
+        XCTAssertEqual(retried?.count, 2)
+        XCTAssertEqual(retried?.last?["upstream"] as? Int, 200)
+        XCTAssertEqual(retried?.last?["status"] as? Int, 200)
+        XCTAssertTrue(captured && onSheet && hittable, "the reason over the open list")
+        XCTAssertEqual(label, said, "the whole refusal, in the app's words, in the accessibility label")
+        XCTAssertFalse(label.contains("kiln"), "none of the server's words")
+        XCTAssertTrue(!frame.isEmpty && screen.contains(frame), "the whole toast on screen")
+        XCTAssertGreaterThanOrEqual((frame.height / font.lineHeight).rounded(), lines, "room for the refusal at AX2")
+    }
+
     private func delayedUnpin(reopen: Bool) async throws {
         let lab = try Lab()
         let proxy = try XCTUnwrap(labProxy(), "the lab proxy for the delayed refusal")
