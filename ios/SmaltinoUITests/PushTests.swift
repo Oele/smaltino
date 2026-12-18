@@ -203,14 +203,21 @@ final class PushTests: AppTest {
         XCTAssertFalse(notification(mark).waitForExistence(timeout: 10), "a notification of one's own message")
 
         // A message that was deleted before the device could ask for it has nothing to
-        // say. The extension cannot take a notification away: it goes on as it came, with
-        // the words of the push, and a build for testing says under the title why.
+        // say. The extension shows nothing at all for it, with Apple's leave to
+        // (NotificationFilter.swift). A build without that leave (SMALTINO_IOS_NSE_FILTERING=0)
+        // cannot take a notification away: it goes on as it came, with the words of the push,
+        // and a build for testing says under the title why.
         let deleted = try await wim.send("Never mind this one.", to: roomId)
         try await wim.deleteBeforeItIsAnnounced(deleted, in: roomId)
-        XCTAssertTrue(notification("\(mark): nothing to announce").waitForExistence(timeout: 90),
-                      "the notification of a deleted message, as it came")
-        shot("notification-as-it-came")
-        XCTAssertTrue(notification("New message").exists, "the words the push came with")
+        if Build.notificationFiltering {
+            XCTAssertFalse(notification(mark).waitForExistence(timeout: 30), "the notification of a deleted message, as it came")
+            XCTAssertFalse(notification("New message").exists, "the words the push came with")
+        } else {
+            XCTAssertTrue(notification("\(mark): nothing to announce").waitForExistence(timeout: 90),
+                          "the notification of a deleted message, as it came")
+            shot("notification-as-it-came")
+            XCTAssertTrue(notification("New message").exists, "the words the push came with")
+        }
         XCTAssertFalse(notification("Never mind this one.").exists, "the words of a deleted message")
 
         // And touched, a notification opens its room.

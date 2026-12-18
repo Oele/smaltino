@@ -34,6 +34,7 @@ enum Phone {
     static let cleared: Set<String> = [
         "PhoneTests", "PhoneCallTests", "PhoneNotificationTests", "PhoneLinkTests", "ChatTests",
         "PushTests/testWhatANotificationShowsIsChosenOnTheDevice",
+        "NotificationFilterTests/testOutOfSightWhatParentalControlBarsShowsNothingAtAll",
     ]
 
     /// Skips `test` on the phone unless it is `cleared`.

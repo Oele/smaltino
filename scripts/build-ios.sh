@@ -19,6 +19,9 @@
 #   scripts/build-ios.sh [--release] [--device | --device-only] [--core-only]
 #
 # --release builds an optimised core (slow; the app is then built in Release as well).
+# SMALTINO_IOS_NSE_FILTERING=0 builds the extension for notifications without Apple's leave to
+# show nothing for a push the app would say nothing of (scripts/ios-nse-entitlements.py): for
+# signing that does not have it. By default a build claims it.
 # --device also builds the core for phones (aarch64-apple-ios); --device-only builds it for
 # phones alone, and stops after the bindings (scripts/publish-ios.sh archives the app).
 # The app itself is built here for the simulator. --core-only stops after the bindings.
@@ -65,6 +68,7 @@ fi
 generated=ios/generated
 mkdir -p "$generated"
 verified_sign_in=$(python3 scripts/ios-sign-in-entitlements.py "$configuration" "$generated/Smaltino.entitlements")
+nse_filtering=$(python3 scripts/ios-nse-entitlements.py "$generated/SmaltinoNotifications.entitlements")
 rm -rf "$generated/include" "$generated/swift" "$generated/notify"
 
 targets=()
@@ -125,10 +129,19 @@ cat > "$generated/swift/Build.swift" <<EOF
 // Written by scripts/build-ios.sh.
 enum Build {
     static let verifiedSignIn = $verified_sign_in
+    static let notificationFiltering = $nse_filtering
     static let home = $(swift_string "${SMALTINO_HOME:-https://smaltino.invalid/}")
     static let version = $(swift_string "${SMALTINO_VERSION:-dev}")
     static let push = $(swift_string "${SMALTINO_PUSH:-}")
     static let giphy = $(swift_string "${SMALTINO_GIPHY:-}")
+}
+EOF
+# And to the extension for notifications: whether it claims Apple's leave to show nothing
+# for a push (ios/Shared/NotificationFilter.swift), as its entitlements, written above, say.
+cat > "$generated/notify/Filtering.swift" <<EOF
+// Written by scripts/build-ios.sh.
+enum Filtering {
+    static let claimed = $nse_filtering
 }
 EOF
 

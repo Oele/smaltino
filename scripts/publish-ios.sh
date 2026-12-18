@@ -5,7 +5,9 @@
 #   2. archives the app there, its build number from scripts/mobile-build-number.sh (as Android's
 #      versionCode), unsigned, and then signed as no one in particular with what it asks
 #      leave for: first the extensions inside it, for notifications, for sharing and for
-#      showing the screen in a call (ios/SmaltinoNotifications.entitlements,
+#      showing the screen in a call (ios/generated/SmaltinoNotifications.entitlements, made
+#      from ios/SmaltinoNotifications.entitlements with Apple's leave to show nothing for a
+#      push unless SMALTINO_IOS_NSE_FILTERING=0: scripts/ios-nse-entitlements.py;
 #      ios/SmaltinoShare.entitlements, ios/SmaltinoBroadcast.entitlements: the app group),
 #      then the app around it
 #      (ios/generated/Smaltino.entitlements, made from ios/Smaltino.entitlements);
@@ -81,13 +83,20 @@ case "$sign_in_links" in
     0|1) ;;
     *) echo "publish-ios: SMALTINO_IOS_SIGN_IN_LINKS must be 0 or 1" >&2; exit 2 ;;
 esac
+# The extension's leave to show nothing for a push the app would say nothing of: claimed
+# unless SMALTINO_IOS_NSE_FILTERING=0, the way out should the App ID's profile lack it.
+nse_filtering=${SMALTINO_IOS_NSE_FILTERING:-1}
+case "$nse_filtering" in
+    0|1) ;;
+    *) echo "publish-ios: SMALTINO_IOS_NSE_FILTERING must be 0 or 1" >&2; exit 2 ;;
+esac
 scripts/ios.sh sync
 key="\$HOME/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8"
 # Everything on the Mac in one go: a dropped connection leaves nothing half-uploaded behind
 # that a second run would trip over (the archive and export are made anew each time).
 ssh -o BatchMode=yes "$mac" "set -e; cd $copy
     [ -s $key ] || { echo 'publish-ios: the API key is not on the Mac: $key' >&2; exit 1; }
-    env SMALTINO_TEAM='$TEAM_ID' SMALTINO_IOS_SIGN_IN_LINKS='$sign_in_links' SMALTINO_HOME='$home' SMALTINO_PUSH='$push' SMALTINO_GIPHY='$giphy' SMALTINO_VERSION='$commit' scripts/build-ios.sh --release --device-only
+    env SMALTINO_TEAM='$TEAM_ID' SMALTINO_IOS_SIGN_IN_LINKS='$sign_in_links' SMALTINO_IOS_NSE_FILTERING='$nse_filtering' SMALTINO_HOME='$home' SMALTINO_PUSH='$push' SMALTINO_GIPHY='$giphy' SMALTINO_VERSION='$commit' scripts/build-ios.sh --release --device-only
     auth=(-allowProvisioningUpdates -authenticationKeyPath $key
           -authenticationKeyID '$KEY_ID' -authenticationKeyIssuerID '$ISSUER_ID')
     rm -rf ios/build/Smaltino.xcarchive ios/build/export
@@ -103,7 +112,7 @@ ssh -o BatchMode=yes "$mac" "set -e; cd $copy
     # (The Mac's shell is zsh, which takes a pattern that finds nothing for an error.)
     [ ! -d \$app/Frameworks ] || find \$app/Frameworks -maxdepth 1 -name '*.framework' \\
         -exec codesign --force --sign - {} \\;
-    codesign --force --sign - --entitlements ios/SmaltinoNotifications.entitlements --generate-entitlement-der \\
+    codesign --force --sign - --entitlements ios/generated/SmaltinoNotifications.entitlements --generate-entitlement-der \\
         \$app/PlugIns/SmaltinoNotifications.appex
     # (Where the app's Release configuration embeds it: not until Apple knows its App ID.)
     [ ! -d \$app/PlugIns/SmaltinoShare.appex ] || codesign --force --sign - \\

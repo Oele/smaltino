@@ -129,7 +129,8 @@ build() {
     build_number=$(scripts/mobile-build-number.sh)
     [ ! -s ~/.config/smaltino/home-url ] || home=$(tr -d '[:space:]' < ~/.config/smaltino/home-url)
     on_mac env SMALTINO_HOME="$home" SMALTINO_TEAM="$team" SMALTINO_VERSION="$(git rev-parse --short HEAD)" SMALTINO_BUILD_NUMBER="$build_number" \
-        SMALTINO_IOS_SIGN_IN_LINKS="${SMALTINO_IOS_SIGN_IN_LINKS:-0}" scripts/build-ios.sh "$@"
+        SMALTINO_IOS_SIGN_IN_LINKS="${SMALTINO_IOS_SIGN_IN_LINKS:-0}" SMALTINO_IOS_NSE_FILTERING="${SMALTINO_IOS_NSE_FILTERING:-1}" \
+        scripts/build-ios.sh "$@"
 }
 
 # Makes the simulator of that name if there is none yet, and starts it; waits until it has

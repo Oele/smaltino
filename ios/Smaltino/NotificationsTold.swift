@@ -9,8 +9,11 @@ import UserNotifications
 /// ("who", "room": NotificationFaces.swift; "-" for none put on), and for a ring how many
 /// turns of the ringtone its sound lasts ("-" for any other); one notification after
 /// another, newest first, separated by " ¶ ". And the kinds the app told iOS of, with their
-/// actions (CallNotificationTests). Started otherwise, and in every build that is not for
-/// testing: nothing.
+/// actions (CallNotificationTests). And what the extension showed as nothing at all
+/// (`NotificationFilter.heldBack`: `EVENT_ID why`, oldest first, separated by " ¶ "), with what
+/// the extension's choice makes of each case it knows (`NotificationFilter.checked`) and
+/// whether the build claims Apple's leave for it (NotificationFilterTests). Started otherwise,
+/// and in every build that is not for testing: nothing.
 struct NotificationsToldForTests: ViewModifier {
     func body(content: Content) -> some View {
         #if DEBUG
@@ -18,6 +21,11 @@ struct NotificationsToldForTests: ViewModifier {
             content.overlay(alignment: .topLeading) {
                 NotificationsToldLabel()
                 NotificationKindsLabel()
+                NotificationsHeldBackLabel()
+                Color.clear.frame(width: 1, height: 1)
+                    .accessibilityElement()
+                    .accessibilityLabel("claimed=\(Build.notificationFiltering); \(NotificationFilter.checked)")
+                    .accessibilityIdentifier("notification-filter-checked")
             }
         } else {
             content
@@ -29,6 +37,25 @@ struct NotificationsToldForTests: ViewModifier {
 }
 
 #if DEBUG
+/// What the extension showed as nothing at all lately, as it noted it in the settings it
+/// shares with the app (`NotificationFilter.heldBack`).
+private struct NotificationsHeldBackLabel: View {
+    @State private var told = ""
+
+    var body: some View {
+        Color.clear.frame(width: 1, height: 1)
+            .accessibilityElement()
+            .accessibilityLabel(told.isEmpty ? "none" : told)
+            .accessibilityIdentifier("notifications-held-back")
+            .task {
+                while !Task.isCancelled {
+                    told = NotificationFilter.heldBack.joined(separator: " ¶ ")
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+    }
+}
+
 /// The kinds of notification the app told iOS of, with their actions, as iOS has them:
 /// `kind: action=Title[options], …`, the kinds in order, separated by " ¶ ". The options are
 /// those that say how it is done: "foreground" (it brings the app to the front),

@@ -156,8 +156,9 @@ MAC
 
 # The build itself, into $kept/build.log (see `build`). Each step's failure is the end of it.
 build_steps() {
-    local id=$1 config team key_id issuer home packages attempt status build_number domains
+    local id=$1 config team key_id issuer home packages attempt status build_number domains signed
     local links=${SMALTINO_IOS_APP_LINKS:-1}
+    local filtering=${SMALTINO_IOS_NSE_FILTERING:-1}
     build_number=$(scripts/mobile-build-number.sh) || return
     config=$HOME/.config/smaltino/app-store-connect
     [ -s "$config" ] || { echo "ios-device: no $config (TEAM_ID, KEY_ID, ISSUER_ID)"; return 1; }
@@ -168,9 +169,11 @@ build_steps() {
     [ ! -s ~/.config/smaltino/home-url ] || home=$(tr -d '[:space:]' < ~/.config/smaltino/home-url)
     scripts/ios.sh sync || return
     # The core for phones, and the bindings and Swift packages with it; and the app's
-    # entitlements, with the project's links to rooms unless SMALTINO_IOS_APP_LINKS=0.
+    # entitlements, with the project's links to rooms unless SMALTINO_IOS_APP_LINKS=0, and the
+    # extension's, with Apple's leave to show nothing for a push unless
+    # SMALTINO_IOS_NSE_FILTERING=0 (scripts/ios-nse-entitlements.py).
     on_mac env SMALTINO_HOME="$home" SMALTINO_TEAM="$team" SMALTINO_VERSION="$(git rev-parse --short HEAD)" \
-        SMALTINO_IOS_APP_LINKS="$links" scripts/build-ios.sh --device-only || return
+        SMALTINO_IOS_APP_LINKS="$links" SMALTINO_IOS_NSE_FILTERING="$filtering" scripts/build-ios.sh --device-only || return
     on_mac sh -c 'rm -f ios/build/device/Build/Products/*.xctestrun' || return
     keychain_in || return
     # The app and its tests, for the phone, signed by the keychain above; the profiles (and
@@ -204,6 +207,14 @@ build_steps() {
     echo "ios-device: the app is signed with associated domains: ${domains:-none}"
     [ "$links" = 0 ] || [[ " $domains " == *" applinks:links.smaltino.org "* ]] \
         || { echo "ios-device: the app was not signed with applinks:links.smaltino.org"; return 1; }
+    # And whether the extension for notifications was signed with the leave to show nothing.
+    signed=$(on_mac codesign -d --entitlements - --xml \
+        ios/build/device/Build/Products/Debug-iphoneos/Smaltino.app/PlugIns/SmaltinoNotifications.appex \
+        | python3 -c 'import plistlib, sys; print(int(plistlib.loads(sys.stdin.buffer.read()).get("com.apple.developer.usernotifications.filtering", False)))') \
+        || { echo "ios-device: the extension's entitlements could not be read"; return 1; }
+    echo "ios-device: the extension is signed with notification filtering: $([ "$signed" = 1 ] && echo yes || echo no)"
+    [ "$signed" = "$filtering" ] \
+        || { echo "ios-device: the extension's filtering ($signed) is not what was asked ($filtering)"; return 1; }
 }
 
 # Builds the app and its tests for the phone (whose identifier is $1), signed for it.

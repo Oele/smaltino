@@ -18,6 +18,17 @@ scripts/ios-device.sh test synapse ChatTests
 
 With no class or method filter the runner executes the tests cleared for the device. The device build claims the project's links to rooms (`applinks:links.smaltino.org`) unless `SMALTINO_IOS_APP_LINKS=0` is set, so `PhoneLinkTests` can check that iOS hands `https://links.smaltino.org/#/…` to the app. The build log lists the signed app's associated domains. `SMALTINO_IOS_APPLE=local` enables the optional local push gateway for tests that use Apple's sandbox. A gateway URL can also be supplied. Tests lock and wake the device and may grant permissions to the app and runner.
 
+## Notification filtering
+
+Apple granted the managed entitlement `com.apple.developer.usernotifications.filtering` ("Notification (NSE) Filtering") for the notification service extension's App ID, `net.oele.smaltino.notifications`, and it is enabled on that App ID in the developer portal. With it the extension shows nothing at all for a push that the app would not show. This covers what parental control does not allow, a message deleted before it could be read and the other cases listed in `ios/Shared/NotificationFilter.swift`, which also match what Android does. Without the entitlement such a push arrives as a bare "New message". A push the extension cannot check, for example before the first unlock or after a failure or timeout, still arrives as "New message".
+
+Every build claims the entitlement by default: simulator builds (`scripts/ios.sh`), device builds (`scripts/ios-device.sh`) and release builds (`scripts/publish-ios.sh`). `scripts/ios-nse-entitlements.py` writes the extension's entitlements to `ios/generated/SmaltinoNotifications.entitlements` and tells the extension and the UI tests whether the build claims the entitlement (`Filtering.claimed`, `Build.notificationFiltering`). If signing has a profile without the entitlement, it fails with a message that names `com.apple.developer.usernotifications.filtering`. In that case either enable the capability on the App ID or build with `SMALTINO_IOS_NSE_FILTERING=0`. That build shows those pushes as "New message" again. `scripts/ios-device.sh` writes `the extension is signed with notification filtering: yes|no` to its build log and fails if the signature does not match the setting. `scripts/publish-ios.sh --export-only` lists each part's entitlements.
+
+```sh
+SMALTINO_IOS_APPLE=local scripts/ios-device.sh test asaroton NotificationFilterTests
+SMALTINO_IOS_NSE_FILTERING=0 scripts/publish-ios.sh   # only while the profile lacks it
+```
+
 ## Privacy
 
 The physical-device allowlist lives in `ios/SmaltinoUITests/Phone.swift`. Before adding a test, check its interactions with Settings, notifications, media pickers and screenshot capture. A test must restrict queries outside Smaltino to the settings and notifications it needs.

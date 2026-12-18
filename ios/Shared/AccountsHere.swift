@@ -109,6 +109,19 @@ enum AccountsHere {
         all().map(\.userId).first { kept.string(forKey: tagKey($0)) == tag }
     }
 
+    /// Whether `tag` is surely the tag of no account kept here: the keychain can be read, and
+    /// every account kept has a tag where it is looked for, none of them this one. Not sure
+    /// where the keychain is closed (before the device was unlocked once after it started),
+    /// nor where an account's tag cannot be read: then a push with `tag` may be its, and the
+    /// extension shows it (NotificationFilter.swift).
+    static func surelyNone(tagged tag: String) -> Bool {
+        guard let here = allIfOpen() else { return false }
+        return here.allSatisfy { account in
+            guard let its = kept.string(forKey: tagKey(account.userId)) else { return false }
+            return its != tag
+        }
+    }
+
     /// The account that was on screen last: the one a new start of the app shows.
     static var shown: String? {
         get { kept.string(forKey: shownKey) }

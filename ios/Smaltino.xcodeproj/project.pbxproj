@@ -679,7 +679,7 @@
 		5A17A1000000000000000066 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = SmaltinoNotifications.entitlements;
+				CODE_SIGN_ENTITLEMENTS = generated/SmaltinoNotifications.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEAD_CODE_STRIPPING = YES;
@@ -711,7 +711,7 @@
 		5A17A1000000000000000067 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = SmaltinoNotifications.entitlements;
+				CODE_SIGN_ENTITLEMENTS = generated/SmaltinoNotifications.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEAD_CODE_STRIPPING = YES;

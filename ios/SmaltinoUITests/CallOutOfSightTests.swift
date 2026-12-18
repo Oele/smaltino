@@ -201,10 +201,10 @@ final class CallOutOfSightTests: RoomTest {
 
     /// The same out of sight, through Apple's push service and the extension for
     /// notifications: Oz's ring comes as a push all the same (the homeserver knows nothing of
-    /// parental control), and the extension says nothing of it (in a build for testing, under
-    /// its title, why: "nothing to announce"; an extension cannot keep a notification from
-    /// being shown without a leave Apple gives on request, which the app does not have), and
-    /// no "Missed call" follows it; Gus's rings, and is a missed call when its time is over.
+    /// parental control), and the extension shows nothing at all for it, with Apple's leave
+    /// to (NotificationFilter.swift; a build without it, SMALTINO_IOS_NSE_FILTERING=0, lets the
+    /// push go on as it came, and says under its title why: "nothing to announce"), and no
+    /// "Missed call" follows it; Gus's rings, and is a missed call when its time is over.
     /// Needs Apple, as CallNotificationTests' tests through it: SMALTINO_IOS_APPLE.
     func testOutOfSightOnlyWhatParentalControlAllowsRings() async throws {
         guard let real = ProcessInfo.processInfo.environment["SMALTINO_APPLE"], !real.isEmpty else {
@@ -226,12 +226,18 @@ final class CallOutOfSightTests: RoomTest {
         allowOnly(gus, code: "86420")
         XCTAssertTrue(ozRow.waitForNonExistence(timeout: 30), "oz's conversation, no longer listed")
 
-        // Oz calls, out of sight: a push comes, and says nothing of a call.
+        // Oz calls, out of sight: a push comes, and shows nothing (or, without the leave to,
+        // nothing of a call).
         try await outOfSight()
         try await oz.joinCall(in: barred)
         try await oz.ring(in: barred, for: 25)
         let passed = notification("nothing to announce")
-        XCTAssertTrue(passed.waitForExistence(timeout: 90), "the push for oz's ring, through the extension")
+        if Build.notificationFiltering {
+            XCTAssertFalse(passed.waitForExistence(timeout: 30), "the push for oz's ring, as it came")
+            XCTAssertFalse(notification("New message").exists, "the words the push came with")
+        } else {
+            XCTAssertTrue(passed.waitForExistence(timeout: 90), "the push for oz's ring, through the extension")
+        }
         Thread.sleep(forTimeInterval: 0.7)
         shot("parental-ring-barred-out-of-sight")
         XCTAssertFalse(notification("oz\(run) is calling").exists, "oz's ring")

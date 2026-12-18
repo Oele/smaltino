@@ -22,10 +22,12 @@ import UserNotifications
 ///
 /// Where the core has nothing better (the message could not be found or read in time, no
 /// account is kept, or none can be read yet: before the device was unlocked once after it
-/// started), the notification goes on as it came. So it does where the core says
-/// there is nothing to tell (a message the user's settings pass over, one that was deleted
-/// meanwhile): an extension cannot keep a notification from being shown without a leave
-/// Apple gives on request, which the app does not have. Nothing is written but what
+/// started), the notification goes on as it came. Where the core says there is nothing to
+/// tell (parental control does not allow it, the user's settings pass it over, it was
+/// deleted meanwhile), nothing is shown at all, as Android shows nothing then: with Apple's
+/// leave to hand iOS an empty notification for that (`NotificationFilter`), which a build
+/// claims unless SMALTINO_IOS_NSE_FILTERING=0; without it the notification goes on as it
+/// came there too. Nothing is written but what
 /// reading a message needs: its key, where the device did not have it yet, and a sign-in
 /// at the server's own page whose token had run out, renewed here and kept where the app
 /// takes it from (`KeptSessions`, each account's in its own `Kept`; the core renews one
@@ -80,9 +82,9 @@ final class NotificationService: UNNotificationServiceExtension {
     private enum Whose {
         /// That of the account whose tag it came with.
         case account(String)
-        /// It came with a tag of no account kept here: one that signed out, whose
-        /// homeserver could not be told to stop.
-        case stranger
+        /// It came with a tag of no account kept here (`tag`, where it could be read): one
+        /// that signed out, whose homeserver could not be told to stop.
+        case stranger(tag: String?)
         /// It came without a tag, through a pusher made by a build from before there were
         /// tags: to be guessed.
         case unsaid
@@ -95,10 +97,10 @@ final class NotificationService: UNNotificationServiceExtension {
     /// it came; a tag of no account here is taken away.
     private static func whose(_ came: UNNotificationContent) -> (UNNotificationContent, Whose) {
         guard let tag = came.userInfo["account"] as? String else { return (came, .unsaid) }
-        guard let said = came.mutableCopy() as? UNMutableNotificationContent else { return (came, .stranger) }
+        guard let said = came.mutableCopy() as? UNMutableNotificationContent else { return (came, .stranger(tag: nil)) }
         guard let userId = AccountsHere.account(tagged: tag) else {
             said.userInfo.removeValue(forKey: "account")
-            return (said, .stranger)
+            return (said, .stranger(tag: tag))
         }
         said.userInfo["account"] = userId
         return (said, .account(userId))
@@ -156,11 +158,11 @@ final class NotificationService: UNNotificationServiceExtension {
     ///   counting what that counted.
     /// - Answered or declined on another device: not missed. The room's missed calls that the
     ///   ring took along are shown again, quietly, as when the app takes a ring over; and the
-    ///   push's own notification says quietly that a call was begun (one that a push brings
-    ///   has to say something: only a leave Apple gives on request lets an extension show
-    ///   nothing).
-    /// - Taken over by the app: the same quiet word, which the app takes away as it took the
-    ///   ring's (on screen it never shows).
+    ///   push's own notification shows nothing, as Android leaves nothing of such a ring
+    ///   (`over`). In a build without Apple's leave to show nothing, it says quietly that a
+    ///   call was begun.
+    /// - Taken over by the app: the same, nothing (without the leave: the same quiet word,
+    ///   which the app takes away as it took the ring's; on screen it never shows).
     /// - Still on when the time to hold it back is up (some 25 seconds), or a moment before
     ///   the ring is over by itself: the ring again, in the push's own notification, without
     ///   its sound a second time and without coming over the screen; "Missed call" follows it
@@ -220,7 +222,7 @@ final class NotificationService: UNNotificationServiceExtension {
             // The "Missed call" that waits for the ring's end, said now. (Taken back by the app
             // in the meantime: the app says what became of the ring.)
             guard let missed = await center.pendingNotificationRequests().first(where: { $0.identifier == identifier }) else {
-                return Self.begun(plain, ring)
+                return Self.over(plain, ring)
             }
             center.removePendingNotificationRequests(withIdentifiers: [identifier])
             return missed.content
@@ -232,9 +234,9 @@ final class NotificationService: UNNotificationServiceExtension {
                         identifier: CallNotification.missedIdentifier(ring.roomId, of: userId), content: back, trigger: nil))
                 }
             }
-            return Self.begun(plain, ring)
+            return Self.over(plain, ring)
         case .takenOver:
-            return Self.begun(plain, ring)
+            return Self.over(plain, ring)
         case .stillOn, .ended(.unknown):
             return quiet
         }
@@ -249,10 +251,19 @@ final class NotificationService: UNNotificationServiceExtension {
         return quiet
     }
 
+    /// What the push's own notification says of a ring that is over and not missed (`plain`:
+    /// its words without faces): nothing at all, as Android leaves nothing of it, where the
+    /// build claims Apple's leave for that (`NotificationFilter`); else that it was `begun`.
+    private static func over(_ plain: UNNotificationContent, _ ring: Ring) -> UNNotificationContent {
+        guard NotificationFilter.showsNothing(.ringOverElsewhere, claimed: Filtering.claimed) else { return begun(plain, ring) }
+        return nothingShown(ring.eventId, "a ring over and not missed")
+    }
+
     /// That `ring` was begun, quietly, among its room's notifications: what the push's own
-    /// notification says of a ring that is over and not missed (`plain`: its words without
-    /// faces). It still names the ring, so that the app, where it took the ring over, takes it
-    /// away as it takes the ring's own (CallNotifications.swift).
+    /// notification says of a ring that is over and not missed, in a build without Apple's
+    /// leave to show nothing (`plain`: its words without faces). It still names the ring, so
+    /// that the app, where it took the ring over, takes it away as it takes the ring's own
+    /// (CallNotifications.swift).
     private static func begun(_ plain: UNNotificationContent, _ ring: Ring) -> UNNotificationContent {
         guard let begun = plain.mutableCopy() as? UNMutableNotificationContent else { return plain }
         var told = ring
@@ -316,14 +327,19 @@ final class NotificationService: UNNotificationServiceExtension {
         switch whose {
         case let .account(userId):
             asked = accounts.filter { $0.userId == userId }
-        case .stranger:
-            return (asItCame(came, "for an account not signed in here"), nil, nil)
+        case let .stranger(tag):
+            // (Nothing at all only where it is sure that no account kept here has the tag.)
+            let sure = tag.map(AccountsHere.surelyNone(tagged:)) ?? false
+            return (passedOver(came, "for an account not signed in here", .stranger(sure: sure)), nil, nil)
         case .unsaid:
             asked = AccountsHere.owners(of: roomId, event: eventId, among: accounts)
         }
         await turns.take()
         let began = Date()
         var outcome = "unknown"
+        // What each account asked said, for whether nothing is to be shown at all: only where
+        // every one said there is nothing to tell (`NotificationFilter`).
+        var answers: [NotificationFilter.Answer] = []
         for (userId, _) in asked {
             // (Within the time there is for all of them, counted from when it came.)
             let left = within - Date().timeIntervalSince(arrived)
@@ -331,7 +347,10 @@ final class NotificationService: UNNotificationServiceExtension {
             // What brings the account back, read right before it is used: the app, or this
             // process for a notification before, may have renewed its tokens meanwhile. Its
             // renewals are kept in its own `Kept` (`KeptSessions` is told whose).
-            guard let kept = Keychain.all().first(where: { $0.userId == userId })?.kept else { continue }
+            guard let kept = Keychain.all().first(where: { $0.userId == userId })?.kept else {
+                answers.append(.notAsked)
+                continue
+            }
             let woken = await announcementFor(
                 session: kept.session, storeKey: kept.storeKey, stores: stores.path,
                 roomId: roomId, eventId: eventId, within: left, keeper: KeptSessions())
@@ -354,13 +373,36 @@ final class NotificationService: UNNotificationServiceExtension {
                 return (said, shows == .nothing ? nil : (NotificationFaces(ring, worded: said), userId), said.categoryIdentifier == CallNotification.category ? ring : nil)
             case .nothing:
                 outcome = "nothing to announce"
+                answers.append(.nothing)
             case .unknown:
-                break
+                answers.append(.unknown)
             }
         }
+        // (Those the time did not reach.)
+        answers += Array(repeating: NotificationFilter.Answer.notAsked, count: asked.count - answers.count)
         await turns.give()
         measure(outcome, since: began)
-        return (asItCame(came, outcome), nil, nil)
+        return (passedOver(came, outcome, .asked(answers)), nil, nil)
+    }
+
+    /// The notification `came` shown as nothing at all, where `outcome` says the user is not
+    /// to be told of it and the build claims Apple's leave for that (`NotificationFilter`);
+    /// else as it came (`why`, which a build for testing says under the title).
+    private static func passedOver(_ came: UNNotificationContent, _ why: String,
+                                   _ outcome: NotificationFilter.Outcome) -> UNNotificationContent {
+        guard NotificationFilter.showsNothing(outcome, claimed: Filtering.claimed) else { return asItCame(came, why) }
+        return nothingShown(came.userInfo["event_id"] as? String, why)
+    }
+
+    /// What iOS shows as no notification at all, from an extension with Apple's leave for it
+    /// (com.apple.developer.usernotifications.filtering): an empty one. `eventId` and `why`
+    /// for the log, and in a build for testing for the tests (`NotificationFilter.heldBack`).
+    private static func nothingShown(_ eventId: String?, _ why: String) -> UNNotificationContent {
+        NSLog("smaltino: a notification is shown as nothing: \(why)")
+        #if DEBUG
+        NotificationFilter.noteHeldBack(eventId, why)
+        #endif
+        return UNNotificationContent()
     }
 
     /// The notification `came`, saying what the core found to tell of it, as `userId`'s, as
