@@ -219,8 +219,11 @@ def android(flavor: str) -> list[dict]:
         return json.loads(kept.read_text())
     found = [part(f"{group}:{name}", version, pom_licence(group, name, version) or MAVEN.get(f"{group}:{name}"))
              for group, name, version in gradle_list(flavor)]
-    kept.parent.mkdir(parents=True, exist_ok=True)
-    kept.write_text(json.dumps(found))
+    # An answer with a licence not found is not kept: once Gradle's cache has the POMs again
+    # (they can be pruned), the next run must ask again rather than repeat the failure.
+    if all(p["licence"] != "unknown" for p in found):
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text(json.dumps(found))
     return found
 
 
