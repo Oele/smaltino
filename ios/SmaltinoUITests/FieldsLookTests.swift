@@ -605,14 +605,18 @@ final class FieldsLookTests: RoomTest {
             return
         }
         // Keep the password picture as taken. Continue may still be under the keyboard's
-        // glass, even when hittable. Scroll in the empty margin of the security page.
-        if id == "reset-confirm", !AuditScene(app, XCUIScreen.main.screenshot()).inSight(button.frame) {
+        // glass, even when hittable. Scroll in the empty margin of the security page. A drag
+        // can also put the keyboard away, which lets the page fall back and takes Continue
+        // down near the foot again: draw it up again then, a few times at most.
+        if id == "reset-confirm" {
             let window = app.windows.firstMatch
-            window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.34)).withOffset(CGVector(dx: 8, dy: 0))
-                .press(forDuration: 0.05,
-                       thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.14)).withOffset(CGVector(dx: 8, dy: 0)),
-                       withVelocity: .slow, thenHoldForDuration: 0.3)
-            settle()
+            for _ in 0..<3 where !AuditScene(app, XCUIScreen.main.screenshot()).inSight(button.frame) {
+                window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.34)).withOffset(CGVector(dx: 8, dy: 0))
+                    .press(forDuration: 0.05,
+                           thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.14)).withOffset(CGVector(dx: 8, dy: 0)),
+                           withVelocity: .slow, thenHoldForDuration: 0.3)
+                settle()
+            }
         }
         let frame = button.frame
         let scene = AuditScene(app, XCUIScreen.main.screenshot())
