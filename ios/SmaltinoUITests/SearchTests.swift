@@ -345,7 +345,9 @@ final class SearchTests: AppTest {
         choose("search-kind", "search-kind-any")
         says("2 messages", "both again")
 
-        // Between two days: today alone has both.
+        // Between two days: today alone has both, and so have yesterday to today. The first
+        // day can be no later than the last, the last no earlier than the first and no later
+        // than today (in the calendars of their date fields, DateField.swift).
         choose("search-when", "search-between")
         let between = app.buttons["search-days-go"]
         XCTAssertTrue(between.waitForExistence(timeout: 30), "the two days to choose")
@@ -353,6 +355,27 @@ final class SearchTests: AppTest {
         between.tap()
         XCTAssertTrue(chip("search-when", says: "Any time").waitForNonExistence(timeout: 30), "the chip says the day")
         says("2 messages", "both were said today")
+        let calendar = Calendar.current
+        let today = Date.now
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today)!
+        let said = { (date: Date) in date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(Locale(identifier: "en"))) }
+        choose("search-when", "search-between")
+        XCTAssertTrue(between.waitForExistence(timeout: 30), "the two days to choose again")
+        if calendar.component(.day, from: today) > 2 {
+            // (Within this month, where the calendars open: not on its first two days.)
+            let before = calendar.date(byAdding: .day, value: -2, to: today)!
+            let after = calendar.date(byAdding: .day, value: 1, to: today)!
+            choosable(in: "search-days-from", [(today, true), (after, false)])
+            chooseDay(yesterday, in: "search-days-from", shown: today)
+            choosable(in: "search-days-to", [(before, false), (yesterday, true), (after, false)])
+            choosable(in: "search-days-from", [(before, true), (today, true)])
+        } else {
+            chooseDay(yesterday, in: "search-days-from", shown: today)
+        }
+        shot("search-days-chosen")
+        between.tap()
+        XCTAssertTrue(chip("search-when", says: "\(said(yesterday)) – \(said(today))").waitForExistence(timeout: 30), "the chip says the two days")
+        says("2 messages", "both were said between yesterday and today")
 
         // A filter alone, without words: the device searches what it holds for it. (With
         // no filter at all, it says that one will do.)
@@ -567,6 +590,23 @@ final class SearchTests: AppTest {
         let tabs = app.segmentedControls["search-tabs"]
         XCTAssertTrue(tabs.waitForExistence(timeout: 30), "the two tabs")
         tabs.buttons[tab].tap()
+    }
+
+    /// Whether each of `days` can be chosen in the calendar the date field `field` opens (in
+    /// the month it shows), and the calendar closed again with a touch beside it.
+    private func choosable(in field: String, _ days: [(Date, Bool)]) {
+        let date = element(field).buttons.firstMatch
+        XCTAssertTrue(date.waitForExistence(timeout: 10), "the date of \(field)")
+        date.tap()
+        let grid = app.datePickers.collectionViews.firstMatch
+        XCTAssertTrue(grid.waitForExistence(timeout: 10), "the calendar of \(field)")
+        for (day, can) in days {
+            let button = calendarDay(day, in: grid)
+            XCTAssertEqual(button.isEnabled, can, "\(button.label) to be chosen in \(field)")
+        }
+        let beside = app.buttons["PopoverDismissRegion"]
+        if beside.waitForExistence(timeout: 5) { beside.tap() }
+        XCTAssertTrue(grid.waitForNonExistence(timeout: 10), "the calendar of \(field), closed")
     }
 
     /// From the choices the chip `chip` opens, `choice`.

@@ -362,7 +362,9 @@ final class LookTests: RoomTest {
     }
 
     /// The same at a large accessibility size of text (AX L), where iOS draws the calendar's
-    /// digits larger: the day chosen, another day and back to today, in each look.
+    /// digits larger: the day chosen, another day and back to today, in each look; and the
+    /// export's last day, whose date stands under its name there and whose calendar comes as
+    /// a sheet.
     func testTheDayChosenInTheCalendarAtALargeTextSize() async throws {
         try await calendarDays(larger: true)
     }
@@ -377,12 +379,10 @@ final class LookTests: RoomTest {
         // For the forms' calendars, a room of its own, encrypted: the search of one is the
         // device's, which always takes days (a server's, only where it says it does).
         let sealed = "Kilns " + Lab.run
-        if !larger {
-            _ = try await lab.call("POST", "/_matrix/client/v3/createRoom", [
-                "name": sealed, "preset": "private_chat",
-                "initial_state": [["type": "m.room.encryption", "state_key": "", "content": ["algorithm": "m.megolm.v1.aes-sha2"]]],
-            ], token: author.token)
-        }
+        _ = try await lab.call("POST", "/_matrix/client/v3/createRoom", [
+            "name": sealed, "preset": "private_chat",
+            "initial_state": [["type": "m.room.encryption", "state_key": "", "content": ["algorithm": "m.megolm.v1.aes-sha2"]]],
+        ], token: author.token)
         if larger {
             app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
         }
@@ -562,45 +562,63 @@ final class LookTests: RoomTest {
         // A form's date field (`picker`, holding `holds`): its calendar opened from the date at
         // its row's end (as the export's test chooses a day), measured as the conversation's
         // is, with today chosen, another day where `another` and today again, and closed with a
-        // touch beside it; the field's date measured closed and open.
+        // touch beside it; the field's date measured closed and open. At the large size the
+        // calendar comes as a sheet over the form, closed with its Done (DateField.swift): the
+        // field's date is measured closed only, the sheet standing over it while it is open.
         func formDate(_ picker: String, holds: Date, another: Bool, _ look: String) throws {
             let row = element(picker)
             XCTAssertTrue(row.waitForExistence(timeout: 10), "the date field \(picker)")
+            reach(row.buttons.firstMatch, "the date of \(picker)")
             field(picker, "\(named)-\(picker)-closed-\(look)")
             row.buttons.firstMatch.tap()
             XCTAssertTrue(days.waitForExistence(timeout: 10), "iOS's calendar of \(picker)")
             shown = holds
-            try measure(picker, chosen: holds, look, popover: true)
-            field(picker, "\(named)-\(picker)-open-\(look)")
+            let popover = !larger
+            try measure(picker, chosen: holds, look, popover: popover)
+            if popover { field(picker, "\(named)-\(picker)-open-\(look)") }
             if another, calendar.isDate(holds, inSameDayAs: today), let past {
                 choose(past)
-                try measure("\(picker)-past", chosen: past, look, popover: true)
+                try measure("\(picker)-past", chosen: past, look, popover: popover)
                 choose(today)
-                try measure("\(picker)-today-again", chosen: today, look, popover: true)
+                try measure("\(picker)-today-again", chosen: today, look, popover: popover)
             }
-            // (Beside it at the screen's foot, where neither the popover nor a row of the form
-            // or the sheet half up stands: in the popover's dismissing region's middle, as
-            // RoomInfoTests touches it, the popover over the sheet half up was touched.)
-            let window = app.windows.firstMatch.frame
-            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: window.midX, dy: window.maxY - 30)).tap()
+            if popover {
+                // (Beside it at the screen's foot, where neither the popover nor a row of the
+                // form or the sheet half up stands: in the popover's dismissing region's middle,
+                // as RoomInfoTests touches it, the popover over the sheet half up was touched.)
+                let window = app.windows.firstMatch.frame
+                app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: window.midX, dy: window.maxY - 30)).tap()
+            } else {
+                let done = app.buttons["\(picker)-done"]
+                XCTAssertTrue(done.exists && done.isHittable, "Done, over the calendar of \(picker)")
+                done.tap()
+            }
             XCTAssertTrue(days.waitForNonExistence(timeout: 10), "iOS's calendar of \(picker), closed")
         }
         // The forms' calendars, in the encrypted room: the export's last day (today) and first
         // day (a month back), then the search's first and last day between two (both today, the
-        // last unable to go past the first).
+        // last unable to go past the first). At the large size the export's last day alone.
         func formCalendars(_ look: String) throws {
             tap(app.buttons["room \(sealed)"], until: element("composer"), "the encrypted room")
             touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
             app.swipeUp()
+            reach(element("export-room"), "the way to export the conversation")
             touch(element("export-room"), until: element("export-go"), "the export's form")
+            reach(element("export-period-some"), "only a period")
             element("export-period-some").tap()
             XCTAssertTrue(element("export-last-day").waitForExistence(timeout: 10), "the first and the last day")
             try formDate("export-last-day", holds: today, another: true, look)
-            let monthAgo = calendar.date(byAdding: .month, value: -1, to: .now) ?? today
-            try formDate("export-first-day", holds: monthAgo, another: false, look)
+            if !larger {
+                let monthAgo = calendar.date(byAdding: .month, value: -1, to: .now) ?? today
+                try formDate("export-first-day", holds: monthAgo, another: false, look)
+            }
             app.navigationBars["Export conversation"].buttons["cancel"].tap()
             XCTAssertTrue(element("export-go").waitForNonExistence(timeout: 10), "the export's form, gone")
             back()
+            if larger {
+                back()
+                return
+            }
             tap(app.buttons["room-search"], until: element("search"), "the search of this conversation")
             let between = app.buttons["search-between"]
             tap(element("search-when"), until: between, "what the search's days offer", timeout: 30)
@@ -661,7 +679,7 @@ final class LookTests: RoomTest {
             try await eventually("the room's first day: its start") { start.exists && start.isHittable }
             XCTAssertFalse(element("toast").exists, "nothing went wrong")
             back()
-            if !larger { try formCalendars(look) }
+            try formCalendars(look)
         }
         XCTAssertTrue(calendar.isDateInToday(today), "midnight crossed during the calendar test")
         XCTAssertTrue(findings.isEmpty, findings.joined(separator: "\n"))

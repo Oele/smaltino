@@ -107,6 +107,44 @@ class AppTest: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: selected, evaluatedWith: menu)], timeout: 10), .completed)
     }
 
+    /// Chooses `day` in the date field the tests know as `field` (DateField.swift, the export's
+    /// and the search's days), in iOS's calendar as a person does: opened from the date in its
+    /// row (its button, which VoiceOver hears as the field's name with the day as its value), a
+    /// month on or back for each between `shown` (the day it holds) and `day`, the day touched,
+    /// and the calendar closed again with a touch beside it; the field then says the day. iOS
+    /// names each day of its calendar with its weekday, month and number ("Wednesday, November
+    /// 25"): found here by the month and the number alone, the number as a word of its own (not
+    /// the 25 of 2025), in whichever order they stand.
+    func chooseDay(_ day: Date, in field: String, shown: Date) {
+        let calendar = Calendar.current
+        let row = element(field)
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the date field \(field)")
+        // (The date stands at the row's end, a button; its name at the start opens nothing.)
+        let date = row.buttons.firstMatch
+        XCTAssertTrue(date.exists, "the date in \(field): \(row.debugDescription)")
+        date.tap()
+        let days = app.datePickers.collectionViews.firstMatch
+        XCTAssertTrue(days.waitForExistence(timeout: 10), "iOS's calendar: \(app.debugDescription)")
+        let month = { (date: Date) in calendar.component(.year, from: date) * 12 + calendar.component(.month, from: date) }
+        let steps = month(day) - month(shown)
+        for _ in 0..<abs(steps) { app.buttons[steps < 0 ? "Previous Month" : "Next Month"].tap() }
+        calendarDay(day, in: days).tap()
+        let beside = app.buttons["PopoverDismissRegion"]
+        if beside.waitForExistence(timeout: 5) { beside.tap() }
+        XCTAssertTrue(days.waitForNonExistence(timeout: 10), "iOS's calendar, closed: \(app.debugDescription)")
+        let said = day.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(Locale(identifier: "en")))
+        XCTAssertEqual(date.value as? String, said, "the day \(field) says")
+    }
+
+    /// The day `day` in iOS's calendar `days` (`chooseDay`), in the month it shows.
+    func calendarDay(_ day: Date, in days: XCUIElement) -> XCUIElement {
+        let name = day.formatted(Date.FormatStyle().month(.wide).locale(Locale(identifier: "en")))
+        let number = Calendar.current.component(.day, from: day)
+        let button = days.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label MATCHES %@", name, "(?s).*\\b\(number)\\b.*")).firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10), "\(name) \(number) in iOS's calendar: \(app.debugDescription)")
+        return button
+    }
+
     /// iOS offers to keep the password in Passwords once the form is gone, in a sheet over
     /// the app that takes every touch until it is answered. It can come a while later (seen
     /// after more than 8 s on Synapse), so `tap(_:until:_:)` looks for it again; this waits

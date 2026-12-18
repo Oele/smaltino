@@ -343,7 +343,15 @@ final class RoomInfoTests: RoomTest {
         let today = Date.now
         let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today)!
         let monthAgo = Calendar.current.date(byAdding: .month, value: -1, to: today)!
-        choose(yesterday, in: "export-last-day", shown: today)
+        // Each day a button, heard as its name with the day as its value (DateField.swift).
+        let said = { (date: Date) in date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(Locale(identifier: "en"))) }
+        for (field, name, day) in [("export-first-day", "First day", monthAgo), ("export-last-day", "Last day", today)] {
+            let date = element(field).buttons.firstMatch
+            XCTAssertTrue(date.exists, "the date of \(field)")
+            XCTAssertEqual(date.label, name, "what VoiceOver hears of \(field)")
+            XCTAssertEqual(date.value as? String, said(day), "the day \(field) holds")
+        }
+        chooseDay(yesterday, in: "export-last-day", shown: today)
         exportWatched()
         let header = NSPredicate(format: "label BEGINSWITH %@", "\(room), exported by Smaltino on 20")
         let asText = expectation(for: header, evaluatedWith: exported)
@@ -354,7 +362,7 @@ final class RoomInfoTests: RoomTest {
         shot("exported-before")
 
         // A first day after the last: said so, and nothing to export.
-        choose(today, in: "export-first-day", shown: monthAgo)
+        chooseDay(today, in: "export-first-day", shown: monthAgo)
         let backwards = element("export-period-problem")
         XCTAssertTrue(backwards.waitForExistence(timeout: 10), "the days the wrong way round, said")
         XCTAssertEqual(backwards.label, "The first day comes after the last.")
@@ -362,7 +370,7 @@ final class RoomInfoTests: RoomTest {
         shot("export-backwards")
 
         // Today alone: all that was said.
-        choose(today, in: "export-last-day", shown: yesterday)
+        chooseDay(today, in: "export-last-day", shown: yesterday)
         XCTAssertTrue(backwards.waitForNonExistence(timeout: 10), "the days the right way round")
         XCTAssertTrue(element("export-go").isEnabled, "to be exported")
         exportWatched()
@@ -372,33 +380,6 @@ final class RoomInfoTests: RoomTest {
         for words in ["zed\(run): cone 6 reached", "zed\(run): [Picture: kiln.png]", "zed\(run): cooling now"] {
             XCTAssertTrue(todays.contains("] " + words), "\(words), today: \(todays)")
         }
-    }
-
-    /// Chooses `day` in the date picker the tests know as `picker`, in iOS's calendar as a
-    /// person does: opened from the date in its row, a month on or back for each between
-    /// `shown` (the day it holds) and `day`, the day touched, and the calendar closed again
-    /// with a touch beside it. iOS names each day of its calendar with its weekday, month and
-    /// number ("Wednesday, November 25"): found here by the month and the number alone, the
-    /// number as a word of its own (not the 25 of 2025), in whichever order they stand.
-    private func choose(_ day: Date, in picker: String, shown: Date) {
-        let calendar = Calendar.current
-        let row = element(picker)
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "the date picker \(picker)")
-        // (The date stands at the row's end; its name at the start opens nothing.)
-        row.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)).tap()
-        let days = app.datePickers.collectionViews.firstMatch
-        XCTAssertTrue(days.waitForExistence(timeout: 10), "iOS's calendar: \(app.debugDescription)")
-        let month = { (date: Date) in calendar.component(.year, from: date) * 12 + calendar.component(.month, from: date) }
-        let steps = month(day) - month(shown)
-        for _ in 0..<abs(steps) { app.buttons[steps < 0 ? "Previous Month" : "Next Month"].tap() }
-        let name = day.formatted(Date.FormatStyle().month(.wide).locale(Locale(identifier: "en")))
-        let number = calendar.component(.day, from: day)
-        let button = days.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label MATCHES %@", name, "(?s).*\\b\(number)\\b.*")).firstMatch
-        XCTAssertTrue(button.waitForExistence(timeout: 10), "\(name) \(number) in iOS's calendar: \(app.debugDescription)")
-        button.tap()
-        let beside = app.buttons["PopoverDismissRegion"]
-        if beside.waitForExistence(timeout: 5) { beside.tap() }
-        XCTAssertTrue(days.waitForNonExistence(timeout: 10), "iOS's calendar, closed: \(app.debugDescription)")
     }
 
     /// Starts the export, and looks at its form as often as XCTest can until it is done: at
