@@ -513,6 +513,9 @@ final class ConversationTests: FurnitureTest {
                 guard item.exists else { return (.null, false) }
                 return (item.frame, item.isHittable)
             }
+            // Edges that touch can differ by a rounding error in the frames XCTest reports
+            // (207.33333333333334 against 207.33333333333326): allow a tenth of a point.
+            func atOrAbove(_ edge: CGFloat, _ next: CGFloat) -> Bool { edge <= next + 0.1 }
             let (bar, pinSeen) = position(pinned)
             let hasJump = jump.exists
             let up = hasJump ? jump.frame : CGRect.null
@@ -528,7 +531,7 @@ final class ConversationTests: FurnitureTest {
             let bounds = [("window", window), ("nav", nav), ("pin", bar), ("jump", up), ("messages", view),
                           ("composer", field), ("last", end), ("before", old), ("line", mark), ("first", new)]
             let common = [("pinSeen", pinSeen), ("hasMessages", hasMessages), ("hasComposer", hasComposer),
-                          ("pinInWindow", window.contains(bar)), ("belowNav", !nav.isNull && bar.minY >= nav.maxY)]
+                          ("pinInWindow", window.contains(bar)), ("belowNav", !nav.isNull && atOrAbove(nav.maxY, bar.minY))]
             if let top {
                 let day = element("day-chip")
                 let hasDay = day.exists
@@ -537,14 +540,14 @@ final class ConversationTests: FurnitureTest {
                               ("beforeSeen", beforeSeen), ("lineSeen", lineSeen), ("firstSeen", firstSeen),
                               ("reclaimed", view.minY <= top + 1),
                               ("inView", view.intersection(window).contains(old.union(mark).union(new))),
-                              ("belowPin", bar.maxY <= old.minY), ("beforeLine", old.maxY <= mark.minY),
+                              ("belowPin", atOrAbove(bar.maxY, old.minY)), ("beforeLine", old.maxY <= mark.minY),
                               ("afterLine", mark.maxY <= new.minY), ("aboveComposer", new.maxY < field.minY)]
                 return Reading(bounds: bounds + [("day", chip)], checks: common + checks, tracked: [bar, view, old, mark, new])
             }
             let checks = [("jumpSeen", hasJump && jump.isHittable), ("enabled", hasJump && jump.isEnabled), ("lastSeen", lastSeen),
                           ("beforeAway", !beforeSeen), ("lineAway", !lineSeen), ("firstAway", !firstSeen),
-                          ("jumpInWindow", window.contains(up)), ("belowPin", up.minY >= bar.maxY),
-                          ("aboveView", up.maxY <= view.minY), ("inView", view.intersection(window).contains(end)),
+                          ("jumpInWindow", window.contains(up)), ("belowPin", atOrAbove(bar.maxY, up.minY)),
+                          ("aboveView", atOrAbove(up.maxY, view.minY)), ("inView", view.intersection(window).contains(end)),
                           ("aboveComposer", end.maxY < field.minY)]
             return Reading(bounds: bounds, checks: common + checks, tracked: [bar, up, view, end])
         }
