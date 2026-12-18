@@ -1609,12 +1609,16 @@ async fn a_new_room_is_encrypted_when_the_server_keeps_its_encryption_back() {
     })
     .await;
     // The server did keep the encryption back: the answer that brought the room came
-    // without it.
-    let stripped = proxy.log(&rooms_sync).await;
-    assert!(
-        stripped.iter().any(|a| a.rule == Some(kept_back)),
-        "no sync answer brought the room's encryption: {stripped:#?}"
-    );
+    // without it. (Waited for: the message can be sent before that answer comes, as the
+    // device knows the room from the request that made it.)
+    proxy
+        .wait_for("the room's encryption kept back", &rooms_sync, |passed| {
+            passed
+                .iter()
+                .any(|a| a.rule == Some(kept_back))
+                .then_some(())
+        })
+        .await;
 
     // What the server holds, which is what anyone running it can read. (Asked again until
     // the message is there, as Synapse may leave one just sent out of `/messages` for a
