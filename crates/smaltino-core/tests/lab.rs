@@ -11953,10 +11953,7 @@ async fn state_takes_fifty_where_the_power_levels_do_not_say() {
 
     // Hessel's call: not in call.member state, which is not his to write.
     let sdk_room = hessel.client().get_room(&room_id).unwrap();
-    let mut sticky = common::has_sticky_events(&lab).await;
-    for flag in ["org.matrix.msc4143.stable", "org.matrix.msc4195.stable"] {
-        sticky &= common::advertises(&lab, flag).await;
-    }
+    let sticky = common::has_sticky_events(&lab).await;
     let (on_call, mut updates) = collecting::<CallUpdate>();
     let joined = hessel.join_call(&room, on_call).await;
     let in_state = || async {

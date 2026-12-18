@@ -163,12 +163,7 @@ async fn stable_room(room: &Room) -> Result<bool> {
         .deserialize_as_unchecked::<Value>()?;
     let encryption = room.latest_encryption_state().await?;
     let versions = server_versions(&room.client()).await?;
-    eligible_room(
-        &slot,
-        &encryption,
-        has_sticky_events(&versions),
-        versions.on("org.matrix.msc4195.stable"),
-    )
+    eligible_room(&slot, &encryption, has_sticky_events(&versions))
 }
 
 /// The first version of the specification with sticky events (MSC4354) and the core of
@@ -296,18 +291,17 @@ pub(crate) async fn server_versions(client: &Client) -> Result<Versions> {
 }
 
 /// Whether a call in a room with this call slot and encryption can be in the stable format,
-/// on a homeserver that keeps sticky events (`stable_members`, [`has_sticky_events`]) and has
-/// the stable `LiveKit` transport (`stable_transport`, `org.matrix.msc4195.stable`).
-fn eligible_room(
-    slot: &Value,
-    encryption: &EncryptionState,
-    stable_members: bool,
-    stable_transport: bool,
-) -> Result<bool> {
+/// on a homeserver that keeps sticky events (`stable_members`, [`has_sticky_events`]).
+///
+/// Whether the homeserver hands out `LiveKit` tokens itself (MSC4195, not in Matrix 1.20)
+/// does not count: that only says where the SFU's token comes from, which Vermiculatum finds
+/// for both kinds of membership alike (the homeserver first, then the token service the
+/// transport or the well-known names). As Vermiculatum decides.
+fn eligible_room(slot: &Value, encryption: &EncryptionState, stable_members: bool) -> Result<bool> {
     if slot["status"] != "open" || slot["application"]["type"] != "m.call" {
         return Err(Error::Call("Calls are disabled in this room.".to_owned()));
     }
-    Ok(matches!(encryption, EncryptionState::NotEncrypted) && stable_members && stable_transport)
+    Ok(matches!(encryption, EncryptionState::NotEncrypted) && stable_members)
 }
 
 fn active_joins(room: &Room, caller: &UserId, now: u64) -> impl Iterator<Item = Join> {
@@ -962,6 +956,12 @@ mod tests {
                 true,
             ),
             (
+                "Matrix 1.20, not even MSC4195's",
+                json!(["v1.11", "v1.20"]),
+                vec![],
+                true,
+            ),
+            (
                 "Matrix 1.20, prefixed form off",
                 json!(["v1.11", "v1.20"]),
                 vec![transport, ("org.matrix.msc4354", false)],
@@ -1014,24 +1014,14 @@ mod tests {
     }
 
     #[test]
-    fn a_stable_answer_requires_an_open_slot_plain_room_and_both_stable_server_features() {
+    fn a_stable_answer_requires_an_open_slot_plain_room_and_sticky_events() {
         let open = json!({"status":"open", "application":{"type":"m.call"}});
-        assert!(eligible_room(&open, &EncryptionState::NotEncrypted, true, true).unwrap());
+        assert!(eligible_room(&open, &EncryptionState::NotEncrypted, true).unwrap());
         for encryption in [EncryptionState::Encrypted, EncryptionState::Unknown] {
-            assert!(!eligible_room(&open, &encryption, true, true).unwrap());
+            assert!(!eligible_room(&open, &encryption, true).unwrap());
         }
-        for capabilities in [(true, false), (false, true), (false, false)] {
-            assert!(
-                !eligible_room(
-                    &open,
-                    &EncryptionState::NotEncrypted,
-                    capabilities.0,
-                    capabilities.1
-                )
-                .unwrap()
-            );
-        }
+        assert!(!eligible_room(&open, &EncryptionState::NotEncrypted, false).unwrap());
         let closed = json!({"status":"closed", "application":{"type":"m.call"}});
-        assert!(eligible_room(&closed, &EncryptionState::NotEncrypted, true, true).is_err());
+        assert!(eligible_room(&closed, &EncryptionState::NotEncrypted, true).is_err());
     }
 }

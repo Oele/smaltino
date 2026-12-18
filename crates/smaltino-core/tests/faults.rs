@@ -8624,7 +8624,8 @@ enum SfuNamed {
     /// A homeserver of Matrix 1.20 that has dropped the flags of what it now has under the
     /// specified names: `v1.20` among its versions, and none of `org.matrix.msc4143`,
     /// `org.matrix.msc4143.stable`, `org.matrix.msc4354` or `org.matrix.msc4354.stable` in
-    /// `/versions` (`org.matrix.msc4195.stable` stays); its SFU as [`Self::AsSpecified`] has it.
+    /// `/versions`, nor `org.matrix.msc4195.stable` (the homeserver's `LiveKit` tokens, not in
+    /// 1.20: its `get_token` still answers, unnamed); its SFU as [`Self::AsSpecified`] has it.
     /// Sticky events are specified in 1.20 too, so the call of the test is in sticky
     /// memberships (`m.rtc.member`, [`Self::sticky`]), sent with the stable
     /// `sticky_duration_ms`.
@@ -8876,6 +8877,7 @@ async fn of_matrix_1_20(proxy: &Proxy) -> serde_json::Value {
         "org.matrix.msc4143.stable",
         "org.matrix.msc4354",
         "org.matrix.msc4354.stable",
+        "org.matrix.msc4195.stable",
     ] {
         features.remove(flag);
     }
