@@ -215,7 +215,8 @@ QR sign-in: 0.21.0 drops `with_msc4388_support()` (which Smaltino never called) 
 variant of a generated code itself (#7420): MSC4388 where the homeserver offers it, MSC4108
 otherwise. It does so only with the feature `unstable-msc4388`, which neither the core nor
 vermiculatum switches on; without it, as on 0.20, a generated code is MSC4108's, and a code of
-MSC4388 is not read (`QrCodeData::from_bytes` refuses it, the core says it is no sign-in code).
+MSC4388 is read but not taken: the core says one shown by a device signed in is no sign-in code,
+and the SDK gives up on one shown by a new device (`UnsupportedQrCodeType`).
 
 ## matrix-sdk-ui 0.21.0 + waiting for the room list page size
 
