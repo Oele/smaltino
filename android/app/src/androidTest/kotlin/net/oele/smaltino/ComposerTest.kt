@@ -23,8 +23,11 @@ import androidx.compose.ui.test.swipe
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.net.URLEncoder
+import java.util.UUID
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -307,5 +310,133 @@ class ComposerTest : AppTest() {
         assertTrue("smaller again: $low lower than $opened, at least 30% of the window", low < opened - 1 && low >= 0.3f * window - 2)
         act("Larger")
         assertEquals("larger: as it opens", opened, pickerHeight(), 2f)
+    }
+
+    private fun token(name: String, password: String): String = JSONObject(
+        post(
+            "/_matrix/client/v3/login",
+            JSONObject().put("type", "m.login.password")
+                .put("identifier", JSONObject().put("type", "m.id.user").put("user", name))
+                .put("password", password),
+        ),
+    ).getString("access_token")
+
+    private fun path(part: String): String = URLEncoder.encode(part, "UTF-8").replace("+", "%20")
+
+    /** Up to where the account has read the room when it last left it, as the server keeps it. */
+    private fun leftAt(token: String, room: String): String? {
+        val me = JSONObject(send("GET", "/_matrix/client/v3/account/whoami", "", token)).getString("user_id")
+        return runCatching {
+            JSONObject(send("GET", "/_matrix/client/v3/user/${path(me)}/rooms/${path(room)}/account_data/m.fully_read", "", token))
+                .getString("event_id")
+        }.getOrNull()
+    }
+
+    /**
+     * Even at the highest stop of the picker under the box, a strip of the messages stays in
+     * sight below the way up to what is new, which floats over their top, with room for the
+     * latest message and the line under it of who has read it (as on the web and iOS: before,
+     * the strip was measured from under the room's bar, and the way up covered all of it);
+     * dragged up from where it opens, the picker keeps the latest in sight above the box; put
+     * away, the latest is back where it was.
+     */
+    @Test
+    fun theTallestPickerLeavesTheLatestMessageInSightBelowTheWayUp() {
+        register("lio$run", "lio-secret-1")
+        val tes = register("tes$run", "tes-secret-1")
+        val lioToken = token("lio$run", "lio-secret-1")
+        val tesToken = token("tes$run", "tes-secret-1")
+        signIn("lio$run", "lio-secret-1")
+        waitFor("an empty list", hasText("No conversations yet."))
+        val name = "Tiles $run"
+        val room = runBlocking { account.everyone().single().createRoom(name, listOf(tes), false, null) }
+        send("POST", "/_matrix/client/v3/join/${path(room)}", JSONObject(), tesToken)
+        fun says(text: String): String = JSONObject(
+            send(
+                "PUT",
+                "/_matrix/client/v3/rooms/${path(room)}/send/m.room.message/${UUID.randomUUID()}",
+                JSONObject().put("msgtype", "m.text").put("body", text),
+                tesToken,
+            ),
+        ).getString("event_id")
+
+        // She reads the first message and goes back to the list; forty come; she opens the
+        // conversation again, at the latest, with the way up to what is new over it.
+        val read = says("The first tiles")
+        waitFor("the room", hasText(name))
+        app.onNodeWithText(name).performClick()
+        waitFor("the first message", hasText("The first tiles"))
+        back()
+        waitFor("the list", hasText(name))
+        waitUntil("where she left, at the server") { leftAt(lioToken, room) == read }
+        for (n in 1..40) says("Tile $n is blue")
+        waitFor("what came, in the list", hasText("Tile 40 is blue", substring = true))
+        app.onNodeWithText(name).performClick()
+        waitFor("the latest", hasText("Tile 40 is blue"))
+        waitFor("the way to what is new", hasTestTag("jump-unread"))
+
+        // Where they all stand: the way up, the latest message, the box, the picker.
+        data class Edges(val jump: Rect?, val latest: Rect?, val box: Rect?, val messages: Rect?, val picker: Rect?)
+        fun edges(): Edges {
+            fun one(matcher: SemanticsMatcher) = app.onAllNodes(matcher).fetchSemanticsNodes().firstOrNull()?.boundsInWindow
+            return Edges(one(hasTestTag("jump-unread")), one(hasText("Tile 40 is blue")), one(hasTestTag("composer-box")), one(hasTestTag("messages")), one(hasTestTag("picker")))
+        }
+        fun resting(): Edges {
+            var last: Edges? = null
+            var now = edges()
+            waitUntil("all at rest") {
+                app.waitForIdle()
+                now = edges()
+                (now == last).also {
+                    last = now
+                    if (!it) Thread.sleep(150)
+                }
+            }
+            return now
+        }
+        // The latest wholly in sight: under the way up (and the 48dp a touch on it takes),
+        // over the box, within the messages.
+        fun inSight(what: String, at: Edges): Float {
+            val jump = at.jump ?: throw AssertionError("$what: the way up gone, $at")
+            val latest = at.latest ?: throw AssertionError("$what: no latest message, $at")
+            val box = at.box ?: throw AssertionError("$what: no box, $at")
+            val messages = at.messages ?: throw AssertionError("$what: no messages, $at")
+            val edge = jump.bottom + maxOf(0f, 48 * dp - jump.height) / 2
+            assertTrue("$what: the latest under the way up, $at", latest.top >= edge - 1)
+            assertTrue("$what: the latest over the box, $at", latest.bottom <= box.top + 1)
+            assertTrue("$what: the latest within the messages, $at", latest.bottom <= messages.bottom + 1)
+            return edge
+        }
+        val before = resting()
+        inSight("before the picker", before)
+
+        touchUntil("the picker", hasContentDescription("Emoji"), hasTestTag("picker-handle"))
+        keyboardSettled()
+        val opened = resting()
+        inSight("as it opens", opened)
+        // Dragged up by its handle, in steps, to its highest stop: the latest in sight at every step.
+        val window = app.activity.window.decorView.height.toFloat()
+        app.onNodeWithTag("picker-handle").performTouchInput { down(center) }
+        for (step in 1..12) {
+            app.onNodeWithTag("picker-handle").performTouchInput { moveBy(Offset(0f, -0.4f * window / 12)) }
+            app.waitForIdle()
+            inSight("dragged, step $step", edges())
+        }
+        Thread.sleep(300)
+        app.onNodeWithTag("picker-handle").performTouchInput { up() }
+        val high = resting()
+        assertTrue("dragged up from where it opened to the highest stop: $opened, $high", opened.picker!!.top - high.picker!!.top > 0.1f * window)
+        val edge = inSight("at the highest", high)
+        // A strip for the messages under the way up: as much as the picker keeps at its
+        // highest (48dp), with the line under the latest of who has read it (24dp) besides.
+        assertTrue("a strip for the messages: $high", high.box!!.top - edge >= (48 + 24) * dp - 1)
+
+        // Put away: the latest back where it was, the box too.
+        back()
+        waitUntil("the picker gone") { app.onAllNodes(hasTestTag("picker")).fetchSemanticsNodes().isEmpty() }
+        val after = resting()
+        inSight("put away", after)
+        assertEquals("the latest back where it was: $before, $after", before.latest!!.top, after.latest!!.top, 1.5f * dp)
+        assertEquals("the box back where it was", before.box!!.top, after.box!!.top, 1f)
     }
 }
