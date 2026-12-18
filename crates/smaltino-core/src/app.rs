@@ -154,6 +154,9 @@ pub struct App {
     pub(crate) pinned_at_server: std::sync::Mutex<
         std::collections::HashMap<matrix_sdk::ruma::OwnedRoomId, crate::pins::Said>,
     >,
+    /// Whose turn it is to change a room's pinned messages: one change at a time in each
+    /// room (`pins.rs`), apart from the turns to send in it.
+    pub(crate) pin_turns: crate::turns::Turns,
     /// The emoji picked on this device before the account's list came back with them
     /// (`recent_emoji.rs`).
     pub(crate) emoji_picked_here: crate::recent_emoji::PickedHere,
@@ -631,6 +634,7 @@ impl App {
             mailings: crate::emails::Mailings::default(),
             searched_to_start: std::sync::Mutex::default(),
             pinned_at_server: std::sync::Mutex::default(),
+            pin_turns: crate::turns::Turns::default(),
             emoji_picked_here: crate::recent_emoji::PickedHere::default(),
             versions_asked_again: std::sync::atomic::AtomicBool::default(),
             pausing,

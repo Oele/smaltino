@@ -139,9 +139,16 @@ impl App {
 
     /// Pins a message of a room, or takes it off the pinned ones. For those who may
     /// change the room's pinned messages; everyone in the room sees the change.
+    ///
+    /// One change of a room's pins at a time, in the order asked for: each reads the list
+    /// from the server and writes it whole, so a change that read it before the one ahead
+    /// of it had written it would write that one away (fast touches in an app, three pins
+    /// asked for at once and one of them kept). A change waits until the one ahead of it is
+    /// answered, or has failed, or was dropped by an app that no longer waits for it.
     pub async fn set_pinned(&self, room_id: &str, event_id: &str, pinned: bool) -> Result<()> {
         let event = <&EventId>::try_from(event_id)?;
         let room = self.room(room_id)?;
+        let _turn = self.pin_turns.of(room.room_id()).hold().await;
         // The list as the server has it, not as this device holds it, which can be older
         // (see `pinned_ids`): a change made to an older list undoes what was changed
         // since, or does nothing at all (an unpin of what this device does not hold as

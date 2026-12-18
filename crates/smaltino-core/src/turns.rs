@@ -100,6 +100,13 @@ impl Turn {
         pausing.over().await;
         turn
     }
+
+    /// Waits until what was begun in the room before this call is done, without waiting for
+    /// a pause to be over: for what goes one at a time in a room apart from what is sent
+    /// there, with turns of its own (`App::pin_turns`).
+    pub(crate) async fn hold(&self) -> OwnedMutexGuard<()> {
+        self.0.clone().lock_owned().await
+    }
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

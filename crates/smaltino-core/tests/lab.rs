@@ -11132,6 +11132,99 @@ async fn messages_are_pinned_and_unpinned() {
     pinned_on_a_fresh_device(&lab, &ilse, &ilse_name, &room, &hot, &rota).await;
 }
 
+/// Pins and unpins asked for at the same moment, as fast touches in an app can ask for
+/// them: each writes the room's whole list of pins, as read from the server first, so one
+/// that read the list before another had written it wrote that other change away (two of
+/// three pins made at once were lost). One change of a room's pins at a time: all of them
+/// hold, and an unpin asked for among pins keeps them.
+#[tokio::test(flavor = "multi_thread")]
+async fn pins_changed_at_the_same_moment_all_hold() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("wietske{}", common::run());
+    register(&lab, &name, "wietske-secret-1").await;
+    let (wietske, _sub, _rooms) = syncing(&store, &lab, &name, "wietske-secret-1").await;
+    let room = wietske
+        .create_room(Some("Glaze shelf"), &[], false, None)
+        .await
+        .unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = wietske.open_timeline(&room, on_items).await.unwrap();
+    let glazes = ["celadon", "tenmoku", "shino", "ash", "tin"];
+    for glaze in glazes {
+        timeline.send_text(glaze).await.unwrap();
+    }
+    let ids = wait_for(&mut items, "the glazes sent", |items| {
+        glazes
+            .iter()
+            .map(|glaze| message_and_thread(items, glaze).map(|(id, _)| id))
+            .collect::<Option<Vec<_>>>()
+    })
+    .await;
+    let [celadon, tenmoku, shino, ash, tin] = <[String; 5]>::try_from(ids).unwrap();
+    // What the server keeps, asked of it directly.
+    let at_server = || async {
+        let state: serde_json::Value = reqwest::Client::new()
+            .get(format!(
+                "{lab}/_matrix/client/v3/rooms/{room}/state/m.room.pinned_events"
+            ))
+            .bearer_auth(token(&wietske))
+            .send()
+            .await
+            .expect("lab server reachable")
+            .json()
+            .await
+            .unwrap();
+        let mut pinned: Vec<String> = (state["pinned"].as_array().unwrap().iter())
+            .map(|id| id.as_str().unwrap().to_owned())
+            .collect();
+        pinned.sort();
+        pinned
+    };
+    let sorted = |mut ids: Vec<&String>| {
+        ids.sort();
+        ids.into_iter().cloned().collect::<Vec<_>>()
+    };
+
+    let (first, second, third) = tokio::join!(
+        wietske.set_pinned(&room, &celadon, true),
+        wietske.set_pinned(&room, &tenmoku, true),
+        wietske.set_pinned(&room, &shino, true),
+    );
+    first.unwrap();
+    second.unwrap();
+    third.unwrap();
+    assert_eq!(
+        at_server().await,
+        sorted(vec![&celadon, &tenmoku, &shino]),
+        "three pins made at once"
+    );
+
+    let (first, second, third) = tokio::join!(
+        wietske.set_pinned(&room, &tenmoku, false),
+        wietske.set_pinned(&room, &ash, true),
+        wietske.set_pinned(&room, &tin, true),
+    );
+    first.unwrap();
+    second.unwrap();
+    third.unwrap();
+    let kept = sorted(vec![&celadon, &shino, &ash, &tin]);
+    assert_eq!(at_server().await, kept, "an unpin among two pins");
+    let listed: Vec<_> = (wietske.pins(&room).await.unwrap().messages)
+        .into_iter()
+        .map(|pinned| pinned.event_id)
+        .collect();
+    assert_eq!(
+        sorted(listed.iter().collect()),
+        kept,
+        "and so in the list: {listed:?}"
+    );
+}
+
 /// A pinned message that its sender corrects is listed as it reads now, marked as
 /// corrected, as the conversation has it: at the sender and at someone else. At the sender as soon as the
 /// conversation shows the correction, while it may still be on its way to the server (the
