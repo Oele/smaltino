@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -9,7 +9,7 @@ use futures_util::{
     stream::{BoxStream, SelectAll},
 };
 use matrix_sdk::{
-    EncryptionState, Room, RoomState,
+    Client, EncryptionState, Room, RoomState,
     deserialized_responses::RawAnySyncOrStrippedState,
     event_cache::{EventCacheDropHandles, EventCacheError, RoomEventCache},
     notification_settings::{NotificationSettings, RoomNotificationMode},
@@ -57,7 +57,7 @@ use matrix_sdk_ui::{
     timeline::{LatestEventValue, RoomExt, TimelineDetails},
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast::error::RecvError, mpsc};
+use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
 
 use crate::{
     App, Callback, Error, Person, Result, Subscription,
@@ -787,8 +787,13 @@ fn key_of(room: &Room) -> RoomOf {
 const ACCEPTED_FOR: u64 = 120_000;
 
 /// The rooms joined through this device a moment ago, and until when (in milliseconds
-/// since the Unix epoch) that counts.
+/// since the Unix epoch) that counts: at the latest until the user is out of the room again.
 static ACCEPTED: Mutex<BTreeMap<RoomOf, u64>> = Mutex::new(BTreeMap::new());
+
+/// Told when a room stops counting as joined through this device a moment ago, which can
+/// change its row (from joined to an invitation) where nothing changes in the SDK: the
+/// room lists are drawn again then.
+static LET_GO: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
 
 /// How long a joined room may count as an invitation before something is done about it.
 const MEND_AFTER: Duration = Duration::from_millis(1500);
@@ -806,6 +811,45 @@ fn note_accepted(room: &Room) {
     let now = now();
     accepted.retain(|_, until| *until > now);
     accepted.insert(key_of(room), now + ACCEPTED_FOR);
+}
+
+/// Notes that the user is out of the room again, by leaving or forgetting it here: an
+/// invitation back to it, however soon, is an invitation.
+pub(crate) fn note_gone(room: &Room) {
+    let_go(&key_of(room));
+}
+
+/// Lets go of the mark that the user joined a room through this device a moment ago, and
+/// has the room lists drawn again if there was one.
+fn let_go(key: &RoomOf) {
+    let had = ACCEPTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(key)
+        .is_some();
+    if had {
+        LET_GO.send_replace(());
+    }
+}
+
+/// Lets go of the marks of the rooms that the user of `client` is no longer in as this
+/// device has it: left on another device, removed or banned, or gone from the device. (The
+/// room lists are about to be drawn: they need not be told.)
+fn let_go_of_rooms_left(client: &Client) {
+    let Some(user) = client.user_id() else {
+        return;
+    };
+    let now = now();
+    ACCEPTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .retain(|(owner, room_id), until| {
+            *until > now
+                && (owner != user
+                    || client.get_room(room_id).is_some_and(|room| {
+                        !matches!(room.state(), RoomState::Left | RoomState::Banned)
+                    }))
+        });
 }
 
 /// Whether the user joined the room through this device a moment ago.
@@ -853,12 +897,9 @@ fn mend(room: &Room) {
                     tracing::warn!(room = %room.room_id(), "could not join it once more: {e}");
                 }
             }
-            Ok(false) => {
-                ACCEPTED
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&key);
-            }
+            // Out of it, and invited back (removed and invited again in one sync answer, as
+            // this device heard of it): an invitation, which the list shows from now on.
+            Ok(false) => let_go(&key),
             Err(e) => {
                 tracing::warn!(room = %room.room_id(), "could not ask whether the user is in it: {e}");
             }
@@ -1280,7 +1321,9 @@ impl App {
         // heard of the leave; before its #125 (da5cf06c2d48) an answer that crossed the
         // decline and the forgetting could bring the invitation back after the SDK forgot
         // it, for good. Both fixed on 2026-12-01.)
-        self.room(room_id)?.leave().await?;
+        let room = self.room(room_id)?;
+        room.leave().await?;
+        note_gone(&room);
         Ok(())
     }
 
@@ -1352,6 +1395,7 @@ impl App {
             // each room too, but changes it without telling the list.)
             let heard = client.notification_settings().await;
             let mut choices = heard.subscribe_to_changes();
+            let mut unmarked = LET_GO.subscribe();
 
             let mut rooms: Vector<RoomListItem> = Vector::new();
             let mut pages = 1;
@@ -1362,6 +1406,8 @@ impl App {
                     () = sticky_calls.changed() => {}
                     // (Missed changes are as good as one: what holds now is read either way.)
                     _ = choices.recv() => {}
+                    // (The sender lives as long as the process.)
+                    _ = unmarked.changed() => {}
                     diffs = updates.next() => {
                         let Some(diffs) = diffs else { break };
                         for diff in diffs {
@@ -1389,6 +1435,7 @@ impl App {
                         None => break,
                     },
                 }
+                let_go_of_rooms_left(&client);
                 let shown = pages * page;
                 let allowed: Vec<&RoomListItem> = {
                     let rules = rules.borrow_and_update();

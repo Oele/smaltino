@@ -1651,6 +1651,96 @@ async fn a_new_room_is_encrypted_when_the_server_keeps_its_encryption_back() {
     assert!(types.iter().any(|t| t == "m.room.encrypted"), "{types:?}");
 }
 
+/// Someone who joined a room on this device, is removed from it and invited back before the
+/// device hears of either, hears of both in one sync answer: the SDK has the room go from
+/// joined to an invitation and never sees it left. The list shows the invitation once the
+/// core has asked the server whether they are in the room (`mend` in src/rooms.rs). Until
+/// 2026-12-18 it went on showing the room as joined: the answer let go of the mark that the
+/// room was joined through this device a moment ago, but nothing changed in the SDK with
+/// it, and the list was not drawn again.
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_and_invited_back_in_one_answer_is_an_invitation() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let (host_name, guest_name) = (format!("evictor{run}"), format!("evicted{run}"));
+    register(&lab, &host_name, "evictor-secret-1").await;
+    let guest_id = register(&lab, &guest_name, "evicted-secret-1").await;
+    let (host, _host_sub, _host_rooms) =
+        syncing(&store, &lab, &host_name, "evictor-secret-1").await;
+    let (guest, _guest_sub, mut guest_rooms) =
+        syncing(&store, proxy.url(), &guest_name, "evicted-secret-1").await;
+    let invite = [guest_id.to_string()];
+    let room = host
+        .create_room(Some("Throwing night"), &invite, false, None)
+        .await
+        .unwrap();
+    // A second room, where a change wakes the guest's waiting sync.
+    let notices = host
+        .create_room(Some("Notices"), &invite, false, None)
+        .await
+        .unwrap();
+    for id in [&room, &notices] {
+        wait_for(&mut guest_rooms, "an invitation", |rooms| {
+            find(rooms, id)
+                .filter(|r| r.membership == Membership::Invited)
+                .map(|_| ())
+        })
+        .await;
+        guest.join_room(id).await.unwrap();
+        wait_for(&mut guest_rooms, "joined", |rooms| {
+            find(rooms, id)
+                .filter(|r| r.membership == Membership::Joined)
+                .map(|_| ())
+        })
+        .await;
+    }
+
+    // The guest's room list sync waits at the proxy from its next request on; the request
+    // that is with the server now ends with a change in the other room.
+    let rooms_sync = json!({ "path": SYNC, "body": ROOM_LIST, "token": token(&guest) });
+    let waiting = proxy
+        .add(&with(&rooms_sync, json!({ "action": "stall" })))
+        .await;
+    host.set_room_topic(&notices, "Doors open at eight")
+        .await
+        .unwrap();
+    proxy
+        .wait_for(
+            "the guest's room list out of reach",
+            &rooms_sync,
+            |requests| {
+                let waiting_here = requests
+                    .iter()
+                    .any(|r| r.state == "held" && r.fault.as_deref() == Some("stall"));
+                let with_the_server = requests.iter().any(|r| r.state == "upstream");
+                (waiting_here && !with_the_server).then_some(())
+            },
+        )
+        .await;
+    host.remove_member(&room, guest_id.as_str()).await.unwrap();
+    host.invite(&room, guest_id.as_str()).await.unwrap();
+    proxy.remove(waiting).await;
+
+    let started = std::time::Instant::now();
+    wait_for(&mut guest_rooms, "invited back, in the list", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    eprintln!("the invitation showed after {:?}", started.elapsed());
+    guest.join_room(&room).await.unwrap();
+    wait_for(&mut guest_rooms, "joined again", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+}
+
 /// Using the recovery key signs the device with the account's identity, and a homeserver
 /// refuses a signature for a device whose keys it does not hold. The SDK neither waits for
 /// its own key upload nor looks at the refusal, so the device would stay unverified without

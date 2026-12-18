@@ -2099,22 +2099,14 @@ async fn asked_back_to_verify_without_the_history() {
                 .then_some(())
         })
         .await;
-    // His device hears of the invitation. (His list is not waited for: he joined through
-    // this device less than two minutes before, so the list goes on showing him joined
-    // (`accepted_lately` in src/rooms.rs) until something else happens in the chat.)
-    let dm_id = <&matrix_sdk::ruma::RoomId>::try_from(dm.as_str()).unwrap();
-    let started = tokio::time::Instant::now();
-    while wout.client().get_room(dm_id).map(|r| r.state()) != Some(matrix_sdk::RoomState::Invited) {
-        assert!(
-            started.elapsed() < TIMEOUT,
-            "wout's device never heard he was asked back"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    eprintln!(
-        "wout asked back in; his list has the chat as {:?}",
-        find(&wout_rooms.borrow(), &dm).map(|r| r.membership)
-    );
+    // His list has the invitation, though he joined through this device less than two
+    // minutes before (`invited_back_moments_after_leaving_is_an_invitation`).
+    wait_for(&mut wout_rooms, "wout asked back in", |rooms| {
+        find(rooms, &dm)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
     // The history goes as a file of keys, uploaded before the invitation: there is none.
     let handed = proxy.log(&uploads).await;
     assert!(
@@ -8193,7 +8185,9 @@ async fn a_room_left_is_listed_and_forgotten() {
     // Invited again: joined, and the conversation there to read.
     xan.invite(&room, yuk_id.as_str()).await.unwrap();
     wait_for(&mut yuk_rooms, "yuki invited again", |rooms| {
-        find(rooms, &room).map(|_| ())
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
     })
     .await;
     yuk.join_room(&room).await.unwrap();
@@ -8207,6 +8201,131 @@ async fn a_room_left_is_listed_and_forgotten() {
     )
     .await;
     drop(yuk_timeline);
+}
+
+/// Someone who joined a room on this device and is out of it again, by leaving, by being
+/// removed or by being banned, and is invited back seconds later has an invitation in the
+/// list, not the room as joined; accepting it joins them again. Until 2026-12-18 the list
+/// went on showing the room as joined, while the SDK had it as an invitation: the mark
+/// that a room was joined through this device a moment ago (`accepted_lately` in
+/// src/rooms.rs), which keeps an older picture of the room as an invitation out of the list,
+/// outlived the leave for two minutes, and the list was not drawn again when the mark was
+/// let go of.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn invited_back_moments_after_leaving_is_an_invitation() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (host_name, guest_name) = (format!("reinviter{run}"), format!("rejoiner{run}"));
+    register(&lab, &host_name, "reinviter-secret-1").await;
+    let guest_id = register(&lab, &guest_name, "rejoiner-secret-1").await;
+    let (host, _host_sub, _host_rooms) =
+        syncing(&store, &lab, &host_name, "reinviter-secret-1").await;
+    let (guest, _guest_sub, mut guest_rooms) =
+        syncing(&store, &lab, &guest_name, "rejoiner-secret-1").await;
+    let invite = [guest_id.to_string()];
+    let mut rooms = Vec::new();
+    for name in ["Kiln rota", "Clay orders", "Glaze tests"] {
+        let room = host
+            .create_room(Some(name), &invite, false, None)
+            .await
+            .unwrap();
+        wait_for(
+            &mut guest_rooms,
+            &format!("the invitation to {name}"),
+            |rooms| {
+                find(rooms, &room)
+                    .filter(|r| r.membership == Membership::Invited)
+                    .map(|_| ())
+            },
+        )
+        .await;
+        guest.join_room(&room).await.unwrap();
+        wait_for(&mut guest_rooms, &format!("{name} joined"), |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.membership == Membership::Joined)
+                .map(|_| ())
+        })
+        .await;
+        rooms.push(room);
+    }
+    let [left, removed, banned] = &rooms[..] else {
+        unreachable!()
+    };
+    let state = |room: &str| {
+        let id = <&matrix_sdk::ruma::RoomId>::try_from(room).unwrap();
+        guest.client().get_room(id).map(|r| r.state())
+    };
+
+    // Out of one by leaving it, and invited back.
+    guest.leave_room(left).await.unwrap();
+    wait_for(&mut guest_rooms, "the room left out of the list", |rooms| {
+        find(rooms, left).is_none().then_some(())
+    })
+    .await;
+    host.invite(left, guest_id.as_str()).await.unwrap();
+    wait_for(&mut guest_rooms, "invited back after leaving", |rooms| {
+        find(rooms, left)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+
+    // Out of the next by being removed, and invited back once that has reached the device.
+    host.remove_member(removed, guest_id.as_str())
+        .await
+        .unwrap();
+    wait_for(
+        &mut guest_rooms,
+        "the room he was removed from out of the list",
+        |rooms| find(rooms, removed).is_none().then_some(()),
+    )
+    .await;
+    host.invite(removed, guest_id.as_str()).await.unwrap();
+    wait_for(
+        &mut guest_rooms,
+        "invited back after being removed",
+        |rooms| {
+            find(rooms, removed)
+                .filter(|r| r.membership == Membership::Invited)
+                .map(|_| ())
+        },
+    )
+    .await;
+
+    // Banned from the last, and let back and invited at once: the device may hear of all
+    // three in one answer, and never see the room as left.
+    host.ban_member(banned, guest_id.as_str(), None)
+        .await
+        .unwrap();
+    host.unban_member(banned, guest_id.as_str()).await.unwrap();
+    host.invite(banned, guest_id.as_str()).await.unwrap();
+    wait_for(&mut guest_rooms, "invited back after a ban", |rooms| {
+        find(rooms, banned)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    for room in &rooms {
+        assert_eq!(state(room), Some(matrix_sdk::RoomState::Invited));
+    }
+
+    // Each invitation accepted: joined again.
+    for room in &rooms {
+        guest.join_room(room).await.unwrap();
+        wait_for(&mut guest_rooms, "joined again", |rooms| {
+            find(rooms, room)
+                .filter(|r| r.membership == Membership::Joined)
+                .map(|_| ())
+        })
+        .await;
+        assert_eq!(state(room), Some(matrix_sdk::RoomState::Joined));
+    }
 }
 
 /// The emoji picked are the account's: picked on one device, offered on the other, the most

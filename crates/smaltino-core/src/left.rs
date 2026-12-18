@@ -131,6 +131,7 @@ impl App {
             return Err(Error::NotLeft);
         }
         room.forget().await?;
+        crate::rooms::note_gone(&room);
         Ok(())
     }
 }
