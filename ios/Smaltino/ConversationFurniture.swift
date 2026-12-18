@@ -477,18 +477,19 @@ private struct UnreadAbove: View {
             let words = t("Jump to first unread")
             let label = Label(words, systemImage: "arrow.up")
             Button(action: go) {
-                // Wrap the words where they fit. In a short space keep the
-                // arrow, with the whole name for VoiceOver and a long press.
-                ViewThatFits(in: .vertical) {
-                    label.lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                    label.labelStyle(.iconOnly).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                }
-                .font(.labelLarge)
-                .foregroundStyle(Theme.primary)
-                .padding(.horizontal, Space.l)
-                .padding(.vertical, fullWidth ? 0 : Space.s)
-                .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: fullWidth ? Touch.least : nil)
-                .touchArea()
+                // Wrap the words where they fit, with the whole name for VoiceOver and a
+                // long press. One view at every size, not a ViewThatFits: that can keep
+                // choosing again by its own size, and the audit finds swapped words cut off
+                // (LargeText.swift).
+                label
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .font(.labelLarge)
+                    .foregroundStyle(Theme.primary)
+                    .padding(.horizontal, Space.l)
+                    .padding(.vertical, fullWidth ? 0 : Space.s)
+                    .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: fullWidth ? Touch.least : nil)
+                    .touchArea()
             }
             .buttonStyle(.pressed)
             .background {
