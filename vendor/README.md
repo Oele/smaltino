@@ -127,7 +127,7 @@ holds the identity's master key.
 fuzz; two of matrix-sdk's (`client/mod.rs`) and two of the crypto crate's (`store/mod.rs`,
 `verification/mod.rs`) went in a few lines further down. Those are the three files that
 0.20.1 changes and our patches change too, each in another function: in `client/mod.rs`
-0.20.1 changes `create_room`, ours the client's fields, `send` and `pause`; in
+0.20.1 changes `create_room`, ours the client's fields, `send_inner` and `pause`; in
 `store/mod.rs` 0.20.1 changes `import_cross_signing_keys`, ours `import_secrets_bundle`
 (the backup key's mark); in `verification/mod.rs` 0.20.1 changes `get_identities`, ours
 `request_missing_secrets` (the same mark). None of our changes overlaps a fix, so none was
