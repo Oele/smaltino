@@ -258,6 +258,92 @@ final class MessageActionTests: RoomTest {
         XCTAssertTrue(bar.waitForNonExistence(timeout: 30), "the bar gone with the last one")
     }
 
+    /// A refusal leaves the same pin in the sheet, ready to try again.
+    func testUnpinFromTheListCanBeTriedAgainAfterARefusal() async throws {
+        let lab = try Lab()
+        let proxy = try XCTUnwrap(labProxy(), "the lab proxy for the refusal")
+        let me = "eve\(Lab.run)"
+        try await lab.register(me, "eve-secret-1")
+        let fay = try await lab.register("fay\(Lab.run)", "fay-secret-1", signedIn: true)
+        let shelf = "Shelf \(Lab.run)"
+        let user = "@\(me):\(fay.server)"
+        let room = try await fay.createRoom(named: shelf, invite: [user])
+        try await fay.promote(user, in: room)
+        let words = "keep the green pots here"
+        let pin = try await fay.send(words, to: room)
+        try await fay.setState("m.room.pinned_events", ["pinned": [pin]], in: room)
+        signIn(Lab(through: proxy), me, "eve-secret-1")
+        accept(shelf, saying: words)
+
+        let bar = app.buttons["pinned-open"]
+        let rows = app.buttons.matching(identifier: "pinned-message")
+        let buttons = app.buttons.matching(identifier: "pinned-unpin")
+        let unpin = buttons.firstMatch
+        func checkRow() {
+            XCTAssertEqual(rows.count, 1)
+            XCTAssertTrue(rows.firstMatch.label.contains(words))
+            XCTAssertEqual(buttons.count, 1)
+            XCTAssertEqual(unpin.label, "Unpin")
+            XCTAssertTrue(unpin.value == nil || unpin.value as? String == "")
+            XCTAssertTrue(unpin.isEnabled && unpin.isHittable)
+        }
+        touch(bar, until: unpin, "the only pin in the sheet")
+        checkRow()
+
+        // The server's own words stay out of the app (MessageWork.pinFailure): it says why in its own.
+        let reason = "This message must stay pinned."
+        let said = "You do not have permission to unpin messages here."
+        // Match this fresh room only. Ruma leaves the ! and : in a room ID in the path.
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~!:+"))
+        let encoded = try XCTUnwrap(room.addingPercentEncoding(withAllowedCharacters: allowed))
+        let path = "/rooms/" + NSRegularExpression.escapedPattern(for: encoded) + #"/state/m\.room\.pinned_events/?(?:\?.*)?$"#
+        let rule = try await askProxy(proxy, "POST", "/_proxy/rules", [
+            "action": "answer", "method": "PUT", "path": path, "body": #""pinned"\s*:\s*\[\s*\]"#,
+            "times": 1, "status": 403, "json": ["errcode": "M_FORBIDDEN", "error": reason],
+        ]) as? [String: Any]
+        let id = try XCTUnwrap(rule?["id"] as? Int)
+        let rulePath = "/_proxy/rules/\(id)"
+        addTeardownBlock { _ = try await askProxy(proxy, "DELETE", rulePath) }
+
+        unpin.tap()
+        try await eventually("the refusal rule matched the attempt to remove this room's last pin") {
+            let rules = try await askProxy(proxy, "GET", "/_proxy/rules") as? [[String: Any]]
+            return rules?.contains {
+                $0["id"] as? Int == id && $0["action"] as? String == "answer" && $0["hits"] as? Int == 1
+            } == true
+        }
+        let refused = Date()
+        let toast = element("pinned-refusal")
+        let present = toast.waitForExistence(timeout: 1.5)
+        let explained = present && toast.label == said && !toast.label.contains(reason)
+        let hittable = present && toast.isHittable
+        let frame = present ? toast.frame : .zero
+        let elapsed = Date().timeIntervalSince(refused)
+        shot("pinned-unpin-refused")
+        note("pinned-unpin-refused after 403 rule hit +\(elapsed)s, toast AX \(present), reason \(explained), "
+             + "hittable \(hittable), frame \(frame). Review the picture for visibility over the open sheet.")
+        checkRow()
+        let kept = try await fay.state("m.room.pinned_events", in: room)
+        XCTAssertEqual(kept?["pinned"] as? [String], [pin])
+        XCTAssertTrue(toast.waitForNonExistence(timeout: 15))
+        checkRow()
+
+        unpin.tap()
+        XCTAssertTrue(showing("Nothing is pinned here any more.").waitForExistence(timeout: 30))
+        XCTAssertEqual(rows.count, 0)
+        XCTAssertEqual(buttons.count, 0)
+        try await eventually("the server returned an empty list of pins") {
+            let now = try await fay.state("m.room.pinned_events", in: room)
+            return now?["pinned"] as? [String] == []
+        }
+        app.buttons["pinned-close"].tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 30))
+        // Check the earlier observation last so that a hidden toast cannot mask the retry.
+        XCTAssertTrue(explained, "expected the refusal in the app's words over the open list, not the server's")
+        // A toast behind the sheet can still expose its accessibility label.
+        XCTAssertTrue(hittable, "the refusal toast must be in front of the pinned list")
+    }
+
     /// Who has read up to where: under the last message each has read; a touch lists them,
     /// and each of them leads to who it is.
     func testWhoHasReadUpToWhereAndWhoTheyAre() async throws {
