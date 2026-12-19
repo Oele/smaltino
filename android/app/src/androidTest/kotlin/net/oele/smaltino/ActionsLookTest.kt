@@ -361,7 +361,7 @@ class ActionsLookTest : AppTest() {
         waitFor("the way to ban her", hasTestTag("person-menu-ban"))
         still("person-menu")
         if (checking) {
-            for (entry in listOf("about", "role-Member", "remove", "ban", "report")) row("the menu's $entry", hasTestTag("person-menu-$entry"), 48)
+            for (entry in listOf("about", "role-${t("Member")}", "remove", "ban", "report")) row("the menu's $entry", hasTestTag("person-menu-$entry"), 48)
             inLine("the menu's words", (listOf(t("About {name}", "name" to "Ada Vermeer")) + listOf("Member", "Moderator", "Remove from room", "Ban from room", "Report").map { t(it) }).map { hasText(it) })
             danger("taking her out, in the menu", hasText(t("Remove from room")))
             danger("banning her, in the menu", hasText(t("Ban from room")))
