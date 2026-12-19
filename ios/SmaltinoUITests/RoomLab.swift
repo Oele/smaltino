@@ -195,6 +195,43 @@ class RoomTest: AppTest {
         XCTAssertEqual(XCTWaiter().wait(for: [selected], timeout: timeout), .completed, what)
     }
 
+    /// Presses who sent the message that holds `text` long, at their picture (at the top of
+    /// the first message of their run, at its start), until `then` shows: their menu. The
+    /// message's own actions never come instead, not even for a moment: looked for every
+    /// fifth of a second until `then` comes (and a moment after), a sheet or a menu of them
+    /// that came and went again fails it as well as one that stays.
+    func holdSender(of text: String, until then: XCUIElement, _ what: String) {
+        let said = message(text)
+        XCTAssertTrue(said.waitForExistence(timeout: 30), "the message \(text)")
+        let wrong = element("action-reply")
+        for _ in 0..<3 where !then.exists {
+            notNowToSavingThePassword(seconds: 0)
+            // (Their picture at the top of the first message of their run: RoomLab's touchSender.)
+            said.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: 16, dy: 18))
+                .press(forDuration: 1.2)
+            let until = Date().addingTimeInterval(8)
+            var came: Date?
+            while Date() < until {
+                // A retry over the message sheet can activate one of its rows.
+                if wrong.exists {
+                    XCTFail("\(what) opened message actions when holding the sender\(came == nil ? "" : ", after their menu")")
+                    return
+                }
+                if then.exists {
+                    if came == nil { came = Date() }
+                    // (Their menu, and a moment more to see that nothing comes after it.)
+                    if Date().timeIntervalSince(came!) > 1 { return }
+                }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            if came != nil {
+                XCTAssertTrue(then.exists, "\(what): their menu came and went again by itself")
+                return
+            }
+        }
+        XCTAssertTrue(then.waitForExistence(timeout: 30), what)
+    }
+
     /// Touches the picture of who sent the message that holds `text`, in the open conversation.
     func touchSender(of text: String) {
         let said = message(text)

@@ -5,24 +5,13 @@ import XCTest
 /// and the web. A long press on the message itself still offers what can
 /// be done with the message. And the trout from their page.
 final class PersonMenuTests: RoomTest {
-    /// Presses who sent the message that holds `text` long, at their picture, until `then`
-    /// shows: their picture stands at the foot of the message's line, at its start.
-    private func holdSender(of text: String, until then: XCUIElement, _ what: String) {
-        let said = message(text)
-        XCTAssertTrue(said.waitForExistence(timeout: 30), "the message \(text)")
-        for _ in 0..<3 where !then.exists {
-            notNowToSavingThePassword(seconds: 0)
-            // (Their picture at the top of the first message of their run: RoomLab's touchSender.)
-            said.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: 16, dy: 18))
-                .press(forDuration: 1.2)
-            if then.waitForExistence(timeout: 8) { return }
-            // A retry over the message sheet can activate one of its rows.
-            if element("action-reply").exists {
-                XCTFail("\(what) opened message actions when holding the sender")
-                return
-            }
+    /// Puts what can be done with a message away again, with a touch above it.
+    private func putAway(_ action: XCUIElement) {
+        for _ in 0..<3 where action.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+            _ = action.waitForNonExistence(timeout: 5)
         }
-        XCTAssertTrue(then.waitForExistence(timeout: 30), what)
+        XCTAssertFalse(action.exists, "what can be done with the message, put away")
     }
 
     /// The trout at the other's, said of them by name, `count` times by now.
@@ -109,5 +98,17 @@ final class PersonMenuTests: RoomTest {
         press(message("the kiln is hot"), until: element("action-reply"), "the message's actions")
         XCTAssertFalse(app.buttons["Slap"].exists, "not Jan's menu")
         shot("message-actions")
+        putAway(element("action-reply"))
+
+        // To VoiceOver the message is one element, which offers both as its actions ("About
+        // jan…", the way to all the menu offers, and "Message actions"): VoiceOver says
+        // there are actions on it. (Its actions themselves are not to be had by a test.)
+        let said = message("the kiln is hot")
+        XCTAssertTrue(said.waitForExistence(timeout: 15), "the message again")
+        XCTAssertTrue(said.label.contains("the kiln is hot"), "the message read as one: \(said.label)")
+        if let heard = voiceOverSays("the message", until: { $0.contains("the kiln is hot") }) {
+            XCTAssertTrue(heard.last?.localizedCaseInsensitiveContains("actions available") == true,
+                          "VoiceOver says there are actions on the message: \(heard)")
+        }
     }
 }

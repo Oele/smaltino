@@ -715,25 +715,6 @@ final class ActionsLookTests: RoomTest {
         XCTAssertTrue(then.exists, what)
     }
 
-    /// Presses who sent the message that holds `text` long, at their picture (at the top of
-    /// the first message of their run, at its start), until `then` shows.
-    private func holdSender(of text: String, until then: XCUIElement, _ what: String) {
-        let said = message(text)
-        XCTAssertTrue(said.waitForExistence(timeout: 30), "the message \(text)")
-        for _ in 0..<3 where !then.exists {
-            notNowToSavingThePassword(seconds: 0)
-            said.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: 16, dy: 18))
-                .press(forDuration: 1.2)
-            if then.waitForExistence(timeout: 8) { return }
-            // A retry over the message sheet can activate one of its rows.
-            if element("action-reply").exists {
-                XCTFail("\(what) opened message actions when holding the sender")
-                return
-            }
-        }
-        XCTAssertTrue(then.waitForExistence(timeout: 30), what)
-    }
-
     /// Puts a menu or a sheet away with a touch above it, until `shown` (something in it) is gone.
     private func putAway(_ shown: XCUIElement) {
         for _ in 0..<3 where shown.exists {
