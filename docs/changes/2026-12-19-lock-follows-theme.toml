@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "The lock screen takes the theme you chose while Smaltino was locked."
+nl = "Het slotscherm neemt het thema over dat je koos terwijl Smaltino op slot zat."
+es = "La pantalla de bloqueo adopta el tema que elegiste mientras Smaltino estaba bloqueado."

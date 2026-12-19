@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "Outlined buttons in the accent colour, such as Verify and Send this place, are easy to read in every theme."
+nl = "Omlijnde knoppen in de accentkleur, zoals Verifiëren en Deze plek versturen, zijn in elk thema goed leesbaar."
+es = "Los botones con borde en el color de acento, como Verificar y Enviar este lugar, se leen bien en todos los temas."
