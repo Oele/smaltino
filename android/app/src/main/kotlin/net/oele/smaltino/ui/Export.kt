@@ -19,6 +19,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -351,12 +352,23 @@ private fun DayField(label: String, day: Long, enabled: Boolean, outOfOrder: Boo
     )
 }
 
-/** Choosing a day of the period in Material's date picker; given as the start of that day, here. */
+/**
+ * Choosing a day of the period in Material's date picker, up to today (as on the web and iOS:
+ * nothing was said after it); given as the start of that day, here.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChooseDayDialog(label: String, day: Long, onDismiss: () -> Unit, onDay: (Long) -> Unit) {
     // (Material's date picker counts in days of UTC.)
-    val picking = rememberDatePickerState(initialSelectedDateMillis = pickerDay(day))
+    val today = pickerDay(System.currentTimeMillis())
+    val picking = rememberDatePickerState(
+        initialSelectedDateMillis = pickerDay(day),
+        selectableDates = object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= today
+
+            override fun isSelectableYear(year: Int) = year <= Calendar.getInstance().get(Calendar.YEAR)
+        },
+    )
     DatePickerDialog(
         onDismissRequest = onDismiss,
         confirmButton = {

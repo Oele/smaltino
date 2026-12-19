@@ -138,9 +138,10 @@ struct ExportView: View {
                     ChoiceRow(label: t("All of it"), chosen: !some, id: "export-period-all") { some = false }
                     ChoiceRow(label: t("Only a period"), chosen: some, id: "export-period-some") { some = true }
                     if some {
-                        // (Any days: the wrong way round is said under them, and stops the export.)
-                        DateField(t("First day"), date: $first, id: "export-first-day")
-                        DateField(t("Last day"), date: $last, id: "export-last-day")
+                        // (Up to today, as on the web and Android: nothing was said after it.
+                        // The wrong way round is said under them, and stops the export.)
+                        DateField(t("First day"), date: $first, in: Date.distantPast...Date.now, id: "export-first-day")
+                        DateField(t("Last day"), date: $last, in: Date.distantPast...Date.now, id: "export-last-day")
                     }
                 } header: {
                     SettingsHeader(t("Period"), id: "period-head")

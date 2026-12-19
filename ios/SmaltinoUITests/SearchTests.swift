@@ -594,22 +594,6 @@ final class SearchTests: AppTest {
         tabs.buttons[tab].tap()
     }
 
-    /// Whether each of `days` can be chosen in the calendar the date field `field` opens (in
-    /// the month it shows), and the calendar closed again with a touch beside it.
-    private func choosable(in field: String, _ days: [(Date, Bool)]) {
-        let date = element(field)
-        XCTAssertTrue(date.waitForExistence(timeout: 10), "the date field \(field)")
-        date.tap()
-        let grid = app.datePickers.collectionViews.firstMatch
-        XCTAssertTrue(grid.waitForExistence(timeout: 10), "the calendar of \(field)")
-        for (day, can) in days {
-            let button = calendarDay(day, in: grid)
-            XCTAssertEqual(button.isEnabled, can, "\(button.label) to be chosen in \(field)")
-        }
-        touchBesidePopover()
-        XCTAssertTrue(grid.waitForNonExistence(timeout: 10), "the calendar of \(field), closed")
-    }
-
     /// From the choices the chip `chip` opens, `choice`.
     private func choose(_ chip: String, _ choice: String) {
         let offered = app.buttons[choice]

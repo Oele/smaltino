@@ -288,10 +288,10 @@ final class RoomInfoTests: RoomTest {
     }
 
     /// A conversation exported as text: a line on top, then what was said and what happened,
-    /// oldest first, each with when and who; and as JSON. Then only a period: the days up to
-    /// yesterday hold nothing of it, today all of it, and a first day after the last is said
-    /// to be wrong and not exported. (What is exported is shown, in place of the system's
-    /// page that saves it: that one is in the test above.)
+    /// oldest first, each with when and who; and as JSON. Then only a period: no day after
+    /// today can be chosen, the days up to yesterday hold nothing of it, today all of it, and a
+    /// first day after the last is said to be wrong and not exported. (What is exported is
+    /// shown, in place of the system's page that saves it: that one is in the test above.)
     func testExportingAConversation() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -357,6 +357,11 @@ final class RoomInfoTests: RoomTest {
             XCTAssertEqual(app.staticTexts.matching(named).count, date.staticTexts.matching(named).count,
                            "\(name) heard once, as the button's name: \(element(field).debugDescription)")
         }
+        // No day after today, as on the web and Android (tomorrow only where the calendar,
+        // which opens on the day the field holds, shows it: not on a month's last day).
+        let after = Calendar.current.date(byAdding: .day, value: 1, to: today)!
+        let tomorrow = Calendar.current.isDate(after, equalTo: today, toGranularity: .month) ? [(after, false)] : []
+        choosable(in: "export-last-day", [(today, true)] + tomorrow)
         chooseDay(yesterday, in: "export-last-day", shown: today)
         exportWatched()
         let header = NSPredicate(format: "label BEGINSWITH %@", "\(room), exported by Smaltino on 20")
@@ -374,6 +379,7 @@ final class RoomInfoTests: RoomTest {
         XCTAssertEqual(backwards.label, "The first day comes after the last.")
         XCTAssertFalse(element("export-go").isEnabled, "no export of days the wrong way round")
         shot("export-backwards")
+        choosable(in: "export-first-day", [(today, true)] + tomorrow)
 
         // Today alone: all that was said.
         chooseDay(today, in: "export-last-day", shown: yesterday)

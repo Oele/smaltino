@@ -1554,6 +1554,13 @@ class ChatTest : AppTest() {
             val yesterday = day(-1)
             val monthAgo = day(0, -1)
             fun named(day: Calendar) = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM, Language.locale).format(day.time)
+            // Material's picker names each day in full, in the device's language ("Today,
+            // Wednesday, November 25, 2026"); a touch on one that can be chosen chooses it.
+            fun full(day: Calendar): String {
+                val pattern = android.text.format.DateFormat.getBestDateTimePattern(Locale.getDefault(), "yMMMMEEEEd")
+                return java.text.SimpleDateFormat(pattern, Locale.getDefault()).format(day.time)
+            }
+            fun inPicker(day: Calendar) = hasText(full(day), substring = true) and hasAnyAncestor(hasTestTag("export-day-picker"))
             /** Chooses `day` in the date picker of the field tagged `field`, which opens at `shown`. */
             fun choose(field: String, shown: Calendar, day: Calendar) {
                 app.onNodeWithTag(field).performScrollTo().performClick()
@@ -1564,17 +1571,31 @@ class ChatTest : AppTest() {
                     app.onAllNodes(hasContentDescription(way) and hasClickAction()).onFirst().performClick()
                     app.waitForIdle()
                 }
-                // Material's picker names each day in full, in the device's language ("Today,
-                // Wednesday, November 25, 2026"); a touch on it chooses it.
-                val pattern = android.text.format.DateFormat.getBestDateTimePattern(Locale.getDefault(), "yMMMMEEEEd")
-                val full = java.text.SimpleDateFormat(pattern, Locale.getDefault()).format(day.time)
-                val target = hasText(full, substring = true) and hasClickAction() and hasAnyAncestor(hasTestTag("export-day-picker"))
-                waitFor("$full in the date picker", target)
+                val target = inPicker(day) and hasClickAction()
+                waitFor("${full(day)} in the date picker", target)
                 app.onNode(target).performClick()
                 shot("export-day-picker")
                 app.onNodeWithTag("export-day-ok").performClick()
                 waitUntil("the date picker gone") { app.onAllNodes(hasTestTag("export-day-picker")).fetchSemanticsNodes().isEmpty() }
                 app.onNodeWithTag(field).assert(hasStateDescription(named(day)))
+            }
+            // No day after today, as on the web and iOS: tomorrow, where the picker (which opens
+            // at the month of the day the field holds) shows it, not on a month's last day.
+            val tomorrow = day(1).takeIf { it.get(Calendar.MONTH) == today.get(Calendar.MONTH) }
+            /**
+             * Whether today and tomorrow can be chosen in the date picker of the field tagged
+             * `field`, which holds today; today chosen again, which leaves the field as it was.
+             */
+            fun upToToday(field: String) {
+                app.onNodeWithTag(field).performScrollTo().performClick()
+                waitFor("the date picker", hasTestTag("export-day-picker"))
+                waitFor("${full(today)} in the date picker", inPicker(today) and hasClickAction())
+                app.onAllNodes(inPicker(today)).onFirst().assertIsEnabled()
+                tomorrow?.let { app.onAllNodes(inPicker(it)).onFirst().assertIsNotEnabled() }
+                app.onNode(inPicker(today) and hasClickAction()).performClick()
+                app.onNodeWithTag("export-day-ok").performClick()
+                waitUntil("the date picker gone") { app.onAllNodes(hasTestTag("export-day-picker")).fetchSemanticsNodes().isEmpty() }
+                app.onNodeWithTag(field).assert(hasStateDescription(named(today)))
             }
             app.onNodeWithTag("export-room").performScrollTo().performClick()
             waitFor("the choice of form", hasTestTag("export"))
@@ -1583,6 +1604,7 @@ class ChatTest : AppTest() {
             waitFor("the first day", hasTestTag("export-first"))
             app.onNodeWithTag("export-first").assert(hasStateDescription(named(monthAgo)))
             app.onNodeWithTag("export-last").assert(hasStateDescription(named(today)))
+            upToToday("export-last")
             // Up to yesterday: none of what was said today.
             choose("export-last", today, yesterday)
             shot("export-period")
@@ -1603,6 +1625,7 @@ class ChatTest : AppTest() {
             waitFor("the days out of order, said", hasTestTag("export-order") and hasText("The first day comes after the last."))
             app.onNodeWithTag("export-go").assertIsNotEnabled()
             shot("export-period-order")
+            upToToday("export-first")
             // Today alone: all of what was said.
             choose("export-last", yesterday, today)
             waitUntil("the order right") { app.onAllNodes(hasTestTag("export-order")).fetchSemanticsNodes().isEmpty() }
