@@ -167,7 +167,7 @@ class RecentPhotosTest : PanelTest() {
         shotInEach("attach-after")
         // Let go of one, and chosen again: still two.
         tiles[1].performClick()
-        waitFor("one", hasTestTag("recent-add") and hasText("Add 1"))
+        waitFor("one", hasTestTag("recent-add") and hasText(t("Add {count}", "count" to 1)))
         tiles[1].performClick()
         waitFor("two again", hasTestTag("recent-add") and hasText(t("Add {count}", "count" to 2)))
 
