@@ -733,12 +733,15 @@ export function SecurityDialog({
   client,
   security,
   verification,
+  at,
   onClose,
   onSignOut,
 }: {
   client: Client;
   security: Security;
   verification: Verification;
+  /** Opened at a setting: when pictures show (from the offer of that choice, MediaOffer.tsx). */
+  at?: "pictures";
   onClose: () => void;
   /** Signs this account out of this browser. */
   onSignOut: () => void;
@@ -798,7 +801,7 @@ export function SecurityDialog({
   // One thing at a time, each under its own tab. The first look is at what asks for
   // attention: at Security while this device is not vouched for or nothing would bring
   // the messages back, else at who is signed in.
-  const [tab, setTab] = useState<(typeof TABS)[number]>(() => (advice(security) ? "security" : "profile"));
+  const [tab, setTab] = useState<(typeof TABS)[number]>(() => (at ? "settings" : advice(security) ? "security" : "profile"));
   let body;
   if (newKey) {
     body = <NewKey recoveryKey={newKey} onSaved={savedKey} />;
@@ -905,7 +908,7 @@ export function SecurityDialog({
           <div className="setting-part">
             <PreviewSwitch />
             <MapSwitch />
-            <PictureChoices client={client} />
+            <PictureChoices client={client} sought={at === "pictures"} />
             <AdultRoomsSwitch client={client} />
             <SmallerSwitch />
           </div>
@@ -1296,9 +1299,20 @@ function PrivacySwitches({ client }: { client: Client }) {
  * pictures and videos in conversations show by themselves, and whether invitations show
  * pictures.
  */
-function PictureChoices({ client }: { client: Client }) {
+function PictureChoices({ client, sought }: { client: Client; sought: boolean }) {
   const rules = useContext(PictureRulesContext);
   const [problem, setProblem] = useState<string>();
+  // Opened at it (`sought`): in sight, and its choice in focus, once. (After the dialog's own
+  // effect has opened it, and given the focus to its first button: effects run inside out.)
+  const part = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!sought) return;
+    const frame = requestAnimationFrame(() => {
+      part.current?.scrollIntoView({ block: "center" });
+      part.current?.querySelector<HTMLElement>('[role="radio"][tabindex="0"]')?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [sought]);
   const act = (what: Promise<unknown>) => {
     setProblem(undefined);
     what.catch((e) => setProblem(e instanceof Error ? e.message : String(e)));
@@ -1310,7 +1324,7 @@ function PictureChoices({ client }: { client: Client }) {
   ];
   return (
     <>
-      <div className="setting-choice pictures-choice">
+      <div className="setting-choice pictures-choice" ref={part}>
         <SectionHeader className="outset" title={t("Show pictures and videos")} tone="primary" />
         <p className="muted small">
           {rules.media === "always"

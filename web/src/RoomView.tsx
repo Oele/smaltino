@@ -19,7 +19,8 @@ import { draftOf, keepDraft, keepLaidReady, keepMentions, keepSelection, type La
 import { LinkCard, OutgoingCard, RoomContext, outgoingChoice, outgoingFrom, useOutgoing, type Outgoing } from "./LinkCard";
 import { LiveLocationCard, LocationDialog, PlaceCard, SharingHere, placeTitle } from "./Places";
 import { marked } from "./formatting";
-import { MediaAskedContext, PictureRulesContext, useMediaHidden } from "./pictures";
+import { MediaAskedContext, PictureRulesContext, useMediaHidden, waitsInMessage } from "./pictures";
+import { MediaOffer, useMediaOffered } from "./MediaOffer";
 import { presenceLine, statusLine, usePresence, useStatus } from "./presence";
 import { AskedToJoin, JoinRequests } from "./Knocking";
 import { Invitation } from "./Invitation";
@@ -2536,6 +2537,17 @@ function Messages({
   const hidden = useMediaHidden(roomId, false);
   const mediaAsked = useContext(MediaAskedContext);
   const [viewing, setViewing] = useState<string>();
+  // The choice of when pictures show, offered once by the latest message drawn of which
+  // something waits to be asked for, until it is made (MediaOffer.tsx). (In the reading view,
+  // a picture or video: it has no link previews.)
+  const offered = useMediaOffered();
+  const offerBy =
+    offered && hidden
+      ? visible.slice(first).findLast(
+          (i): i is EventItem =>
+            i.kind === "event" && waitsInMessage(i, mediaAsked.asked) && (!reading || (i.body.type === "media" && narration(i.body, "") === undefined)),
+        )?.id
+      : undefined;
   const media = useMemo(() => ({
     hidden: (item: EventItem) => hidden && !item.is_own && !(item.body.type === "media" && mediaAsked.asked.has(item.body.source)),
     reveal: (item: EventItem) => {
@@ -2768,36 +2780,46 @@ function Messages({
                   {t("This is the beginning of the conversation.")}
                 </li>
               );
-            case "event":
+            case "event": {
+              const offer = item.id === offerBy && (
+                <li key={`${item.id}-offer`} className="media-offer-row">
+                  <MediaOffer client={client} focusAfter={() => list.current?.querySelector<HTMLElement>(`:scope > [data-item="${CSS.escape(item.id)}"]`)} />
+                </li>
+              );
               if (reading) {
                 // Lines of narration (who joined, what changed) are not part of the read.
                 if (narration(item.body, "") !== undefined) return null;
                 const said = visible.slice(0, index).findLast((i): i is EventItem => i.kind === "event" && narration(i.body, "") === undefined);
                 return (
-                  <ReaderRow
-                    key={item.id}
-                    client={client}
-                    item={item}
-                    previous={said}
-                    found={item.event_id !== null && item.event_id === shown}
-                    onPerson={onPerson}
-                  />
+                  <Fragment key={item.id}>
+                    <ReaderRow
+                      client={client}
+                      item={item}
+                      previous={said}
+                      found={item.event_id !== null && item.event_id === shown}
+                      onPerson={onPerson}
+                    />
+                    {offer}
+                  </Fragment>
                 );
               }
               return (
-                <EventRow
-                  key={item.id}
-                  client={client}
-                  timeline={timeline}
-                  item={item}
-                  previous={visible[index - 1]}
-                  latest={item.id === latestWithServer}
-                  found={item.event_id !== null && item.event_id === shown}
-                  onReply={rowWays.reply}
-                  onEdit={rowWays.edit}
-                  onPerson={rowWays.person}
-                />
+                <Fragment key={item.id}>
+                  <EventRow
+                    client={client}
+                    timeline={timeline}
+                    item={item}
+                    previous={visible[index - 1]}
+                    latest={item.id === latestWithServer}
+                    found={item.event_id !== null && item.event_id === shown}
+                    onReply={rowWays.reply}
+                    onEdit={rowWays.edit}
+                    onPerson={rowWays.person}
+                  />
+                  {offer}
+                </Fragment>
               );
+            }
           }
         })}
         </RoomMedia.Provider>

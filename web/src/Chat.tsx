@@ -15,7 +15,7 @@ import { MatrixLinks } from "./MessageText";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { ShortcutsDialog, withMod } from "./Shortcuts";
-import { MediaAskedList, NOTHING_CHOSEN, PictureRulesContext } from "./pictures";
+import { MediaAskedList, NOT_KNOWN_YET, PictureRulesContext, PictureSettingOpener } from "./pictures";
 import { showTheme } from "./appearance";
 import { localpart } from "./format";
 import { ListRow } from "./ListRow";
@@ -151,7 +151,7 @@ export function Chat({
   const [spaceAsked, setSpaceAsked] = useState(0);
   const [askingAgain, setAskingAgain] = useState(false);
   // How the user wants pictures, kept with the account: known to every screen.
-  const [pictureRules, setPictureRules] = useState<PictureRules>(NOTHING_CHOSEN);
+  const [pictureRules, setPictureRules] = useState<PictureRules>(NOT_KNOWN_YET);
   useEffect(() => client.onPictureRules(setPictureRules), [client]);
   // The theme is the account's: shown as it is kept, and as it changes on another device.
   useEffect(() => client.onThemeChoice(showTheme), [client]);
@@ -374,6 +374,13 @@ export function Chat({
   const [starting, setStarting] = useState<Starting>();
   const [security, setSecurity] = useState<Security>();
   const [showingSecurity, setShowingSecurity] = useState(false);
+  // Where the account's dialog opens: at the setting of when pictures show, from the offer of
+  // that choice by a picture that waits (MediaOffer.tsx); else where it would.
+  const [securityAt, setSecurityAt] = useState<"pictures">();
+  const openPictureSetting = useCallback(() => {
+    setSecurityAt("pictures");
+    setShowingSecurity(true);
+  }, []);
   // A link the page was opened with (or given since, in its address): a room, a message or a
   // person, from another site or app (outsideLink.ts). Followed here, once, also where a
   // sign-in came between; whatever lay over the conversations gives way to it. (A room the
@@ -386,6 +393,7 @@ export function Chat({
       setSearch(undefined);
       setStarting(undefined);
       setShowingSecurity(false);
+      setSecurityAt(undefined);
       follow(link, true);
     };
     take();
@@ -606,6 +614,7 @@ export function Chat({
     <PictureRulesContext.Provider value={pictureRules}>
     {/* Others' pictures and videos asked for one by one: one list for the account (pictures.ts). */}
     <MediaAskedList>
+    <PictureSettingOpener.Provider value={openPictureSetting}>
     <CallsContext.Provider value={calls}>
     <div
       className="chat"
@@ -1016,7 +1025,11 @@ export function Chat({
           client={client}
           security={security}
           verification={person ? { stage: "idle" } : verification}
-          onClose={() => setShowingSecurity(false)}
+          at={securityAt}
+          onClose={() => {
+            setShowingSecurity(false);
+            setSecurityAt(undefined);
+          }}
           onSignOut={() => {
             forgetOpenRoom();
             onSignOut();
@@ -1051,6 +1064,7 @@ export function Chat({
       )}
     </div>
     </CallsContext.Provider>
+    </PictureSettingOpener.Provider>
     </MediaAskedList>
     </PictureRulesContext.Provider>
     </AccountStateContext.Provider>

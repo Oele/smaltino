@@ -1,15 +1,27 @@
 import { createContext, createElement, type ReactNode, useCallback, useContext, useMemo, useState } from "react";
-import type { PictureRules } from "./core";
+import type { PictureRules, TimelineItem } from "./core";
 import { KnownRooms } from "./known-rooms";
 
 // Hiding pictures from strangers, as the account keeps it (MSC4278, as Element X lets one):
 // whether pictures and videos in conversations show by themselves, and whether invitations
 // show pictures. Known to every screen; kept up to date by the chat (Chat.tsx).
 
-/** Nothing kept (and until the account's rules are known): pictures shown by themselves in private rooms only, as the core has it (pictures.rs). */
-export const NOTHING_CHOSEN: PictureRules = { media: "private_rooms", invite_pictures: true };
+/** Nothing kept: pictures shown by themselves in private rooms only, as the core has it (pictures.rs). */
+export const NOTHING_CHOSEN: PictureRules = { media: "private_rooms", invite_pictures: true, media_chosen: false };
 
-export const PictureRulesContext = createContext<PictureRules>(NOTHING_CHOSEN);
+/**
+ * Until the account's rules are known: as nothing kept, but without the offer of the choice
+ * (MediaOffer.tsx), which the account may well have made.
+ */
+export const NOT_KNOWN_YET: PictureRules = { ...NOTHING_CHOSEN, media_chosen: true };
+
+export const PictureRulesContext = createContext<PictureRules>(NOT_KNOWN_YET);
+
+/**
+ * The way to the setting of when pictures and videos show (the account's dialog, at it),
+ * given by the chat (Chat.tsx); none outside one.
+ */
+export const PictureSettingOpener = createContext<(() => void) | undefined>(undefined);
 
 /** The pictures and videos the user asked for one by one (`asked`, by their `source`), and the way to ask for one. */
 export type MediaAsked = { asked: ReadonlySet<string>; ask: (source: string) => void };
@@ -45,4 +57,17 @@ export function useMediaHidden(roomId: string | undefined, own: boolean): boolea
   const isPublic = useContext(KnownRooms).find((room) => room.id === roomId)?.is_public ?? true;
   if (own) return false;
   return rules.media === "never" || (rules.media === "private_rooms" && isPublic);
+}
+
+/**
+ * Whether a message of someone else's has something that waits to be asked for, where the
+ * room hides others' pictures: its picture or video, or the picture of the link's preview it
+ * brought along (LinkCard.tsx), not asked for yet (`asked`).
+ */
+export function waitsInMessage(item: Extract<TimelineItem, { kind: "event" }>, asked: ReadonlySet<string>): boolean {
+  if (item.is_own) return false;
+  const body = item.body;
+  if (body.type === "media") return (body.media === "image" || body.media === "video") && !asked.has(body.source);
+  const bundled = item.link_preview;
+  return bundled.type === "given" && !!bundled.preview.image && !asked.has(bundled.preview.image);
 }

@@ -7392,6 +7392,136 @@ test("pictures wait to be asked for, as the settings say", async ({ browser }) =
   await expect(messages(a).getByRole("button", { name: /Show the picture/ })).toHaveCount(0);
 });
 
+/** What the card that offers the choice of when pictures show says (MediaOffer.tsx). */
+const MEDIA_OFFER = "Pictures and videos from others in public rooms wait until you tap them, for your privacy.";
+
+/**
+ * A public room of `sender`'s, joined by each of `readers`, with a picture of the sender's in
+ * it for each name in `pictures`. Returns its ID.
+ */
+async function publicRoomWithPictures(sender: User, name: string, alias: string, readers: User[], pictures: string[]): Promise<string> {
+  const token = await apiToken(sender);
+  const roomId = await createPublicRoom(token, name, alias, "pictures");
+  for (const reader of readers) await joinRoom(await apiToken(reader), roomId);
+  const bytes = readFileSync(PICTURE);
+  for (const picture of pictures) {
+    const url = await uploadPng(token, bytes);
+    await sendRaw(token, roomId, { msgtype: "m.image", body: picture, url, info: { mimetype: "image/png", size: bytes.length, w: 64, h: 48 } });
+  }
+  return roomId;
+}
+
+// Where nobody chose when pictures show, the choice is offered once, as a card by the latest
+// picture that waits (in a public room: there others' pictures wait as an account comes): in
+// the conversation and among the room's files. "More choices" opens the setting; "Always
+// show" shows what waits at once, is kept with the account under both names of the config,
+// and no device of the account offers it again.
+test("the choice of when pictures show is offered once, by the latest that waits", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`adao${run}`);
+  const bea = await register(`beao${run}`);
+  await publicRoomWithPictures(bea, `Open kiln ${run}`, `openkiln${run}`, [ada], ["first.png", "second.png"]);
+  const a = await openPage(browser);
+  await signIn(a, ada);
+  await openRow(a, `Open kiln ${run}`);
+  const waiting = messages(a).getByRole("button", { name: /Show the picture/ });
+  await expect(waiting).toHaveCount(2);
+  // One card, by the latest that waits, read as one group with its actions; nothing in it is
+  // said by itself as it comes.
+  const offer = a.getByRole("group", { name: MEDIA_OFFER });
+  await expect(offer).toHaveCount(1);
+  await expect(messages(a).getByRole("listitem").filter({ has: offer }).locator("xpath=preceding-sibling::li[1]")).toContainText("second.png");
+  await expect(offer.getByRole("button")).toHaveText(["More choices", "Always show", "Keep as is"]);
+  await expect(offer.locator("[role=status], [role=alert], [aria-live]")).toHaveCount(0);
+  await themedShots(a, "media-offer");
+  // Among the room's files too, by the latest.
+  const files = await roomInfo(a, "Files");
+  const list = files.getByRole("list", { name: "Files" });
+  await expect(list.getByRole("group", { name: MEDIA_OFFER })).toHaveCount(1);
+  await expect(list.getByRole("listitem").filter({ has: a.getByRole("group", { name: MEDIA_OFFER }) }).locator("xpath=preceding-sibling::li[1]")).toContainText("second.png");
+  await files.getByRole("button", { name: "Close" }).click();
+  await expect(files).toBeHidden();
+
+  // "More choices": the setting, its choice in focus. Nothing is chosen by looking.
+  await offer.getByRole("button", { name: "More choices" }).click();
+  const account = a.getByRole("dialog", { name: "Account" });
+  await expect(account.getByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true");
+  const choice = account.getByRole("radiogroup", { name: "Show pictures and videos" });
+  await expect(choice).toBeInViewport();
+  await expect(choice.getByRole("radio", { name: "In private rooms" })).toBeFocused();
+  await account.getByRole("button", { name: "Close" }).click();
+  await expect(offer).toHaveCount(1);
+
+  // "Always show": what waited shows, the card goes, and focus stays by what waited.
+  await offer.getByRole("button", { name: "Always show" }).click();
+  await expect(waiting).toHaveCount(0);
+  await expect(messages(a).getByRole("button", { name: /Show picture/ })).toHaveCount(2);
+  await expect(offer).toHaveCount(0);
+  await expect(messages(a).locator("li:focus, li :focus")).toHaveCount(1);
+  // Kept with the account under both names, the same.
+  const token = await apiToken(ada);
+  expect(await accountData(token, ada.userId, "m.media_preview_config")).toEqual({ media_previews: "on" });
+  expect(await accountData(token, ada.userId, "io.element.msc4278.media_preview_config")).toEqual({ media_previews: "on" });
+  // Not offered again: after a restart, nor on another device of the account.
+  await a.reload();
+  await openRow(a, `Open kiln ${run}`);
+  await expect(messages(a).getByRole("button", { name: /Show picture/ })).toHaveCount(2);
+  const other = await openPage(browser);
+  await signIn(other, ada);
+  await openRow(other, `Open kiln ${run}`);
+  await expect(messages(other).getByRole("button", { name: /Show picture/ })).toHaveCount(2);
+  await expect(messages(other).getByRole("button", { name: /Show the picture/ })).toHaveCount(0);
+  await expect(other.getByRole("group", { name: MEDIA_OFFER })).toHaveCount(0);
+  await expect(a.getByRole("group", { name: MEDIA_OFFER })).toHaveCount(0);
+});
+
+// "Keep as is" writes the default out: pictures keep waiting, and the choice is not offered
+// again. A choice another client made counts as well: written by a newer client under Matrix
+// 1.20's name before signing in, it is never offered; written by an older one under the
+// proposal's name while the card is there, the card goes.
+test("keeping pictures waiting, or a choice made elsewhere, and the choice is not offered", async ({ browser }) => {
+  const run = runId();
+  const cara = await register(`carao${run}`);
+  const dan = await register(`dano${run}`);
+  const eve = await register(`eveo${run}`);
+  const bea = await register(`beap${run}`);
+  await publicRoomWithPictures(bea, `Glaze tests ${run}`, `glazetests${run}`, [cara, dan, eve], ["tile.png"]);
+  const danToken = await apiToken(dan);
+  await setAccountData(danToken, dan.userId, "m.media_preview_config", { media_previews: "private" });
+
+  const c = await openPage(browser);
+  await signIn(c, cara);
+  await openRow(c, `Glaze tests ${run}`);
+  const offer = c.getByRole("group", { name: MEDIA_OFFER });
+  await offer.getByRole("button", { name: "Keep as is" }).click();
+  await expect(offer).toHaveCount(0);
+  await expect(messages(c).getByRole("button", { name: /Show the picture/ })).toHaveCount(1);
+  const caraToken = await apiToken(cara);
+  expect(await accountData(caraToken, cara.userId, "m.media_preview_config")).toEqual({ media_previews: "private" });
+  expect(await accountData(caraToken, cara.userId, "io.element.msc4278.media_preview_config")).toEqual({ media_previews: "private" });
+  await c.reload();
+  await openRow(c, `Glaze tests ${run}`);
+  await expect(messages(c).getByRole("button", { name: /Show the picture/ })).toHaveCount(1);
+
+  const d = await openPage(browser);
+  await signIn(d, dan);
+  await openRow(d, `Glaze tests ${run}`);
+  await expect(messages(d).getByRole("button", { name: /Show the picture/ })).toHaveCount(1);
+
+  const e = await openPage(browser);
+  await signIn(e, eve);
+  await openRow(e, `Glaze tests ${run}`);
+  await expect(e.getByRole("group", { name: MEDIA_OFFER })).toHaveCount(1);
+  await setAccountData(await apiToken(eve), eve.userId, "io.element.msc4278.media_preview_config", { media_previews: "off" });
+  await expect(e.getByRole("group", { name: MEDIA_OFFER })).toHaveCount(0);
+  await expect(messages(e).getByRole("button", { name: /Show the picture/ })).toHaveCount(1);
+
+  // (Looked at last, the card had all the time the others took to come, had it been coming.)
+  await expect(messages(c).getByRole("button", { name: /Show the picture/ })).toHaveCount(1);
+  await expect(c.getByRole("group", { name: MEDIA_OFFER })).toHaveCount(0);
+  await expect(d.getByRole("group", { name: MEDIA_OFFER })).toHaveCount(0);
+});
+
 // Keyboard shortcuts, as Element Web's: the list of them; finding a conversation; the
 // conversation below and above; arrow up in an empty box to change one's latest message; a
 // mark from the keys.

@@ -445,6 +445,21 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
   border: 1px dashed var(--line); border-radius: var(--radius-m); background: var(--hover); color: var(--fg); text-align: left; cursor: pointer;
 }
 .media-hidden .icon { width: 1.5rem; height: 1.5rem; }
+/* The offer of the choice of when pictures show (MediaOffer.tsx): an outlined card under what
+   waits, where a message's ground starts (in the room's files, where a row's words start), its
+   drawing beside its words and its actions at its end, under them. */
+.media-offer {
+  display: grid; grid-template-columns: auto 1fr; column-gap: var(--space-m); row-gap: var(--space-xs); align-items: start;
+  width: min(28rem, 100%); padding: var(--space-m) var(--space-s) var(--space-xs) var(--space-l); margin: var(--space-xs) 0;
+  border: 1px solid var(--md-sys-color-outline-variant); border-radius: var(--radius-m); background: var(--md-sys-color-surface); color: var(--md-sys-color-on-surface);
+}
+.media-offer > .icon { width: 1.5rem; height: 1.5rem; color: var(--md-sys-color-on-surface-variant); }
+.media-offer > p { margin: 0; padding-inline-end: var(--space-s); font: var(--md-sys-typescale-body-medium); }
+.media-offer-actions, .media-offer > .error-text { grid-column: 1 / -1; }
+.media-offer-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 var(--space-xs); }
+.media-offer-actions .media-offer-more { margin-inline-end: auto; }
+.messages li.media-offer-row { margin-left: calc(var(--gutter) - var(--halo-across)); max-width: var(--widest); }
+.room-files li.media-offer-row { padding: 0 var(--space-l); }
 /* The keyboard shortcuts: each key, then what it does. */
 .shortcuts { display: grid; gap: var(--space-s); margin: 0; }
 .shortcuts > div { display: grid; grid-template-columns: minmax(9rem, auto) 1fr; gap: var(--space-m); align-items: baseline; }

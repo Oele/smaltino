@@ -15,6 +15,7 @@ import { download, fileSize, readFile, useMedia } from "./media";
 import { SectionHeader } from "./SectionHeader";
 import { Gallery, type GalleryItem } from "./Viewer";
 import { MediaAskedContext, useMediaHidden } from "./pictures";
+import { MediaOffer, useMediaOffered } from "./MediaOffer";
 import { useListMotion } from "./motion";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
@@ -856,6 +857,9 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
   const hideOthers = useMediaHidden(room.id, false);
   const hidden = (file: RoomFile) =>
     hideOthers && file.sender.user_id !== client.userId && !asked.has((file.body as MediaBody).source);
+  // The choice of when pictures show, offered once by the latest picture or video listed that
+  // waits, until it is made (MediaOffer.tsx), as in the conversation.
+  const offered = useMediaOffered();
   const [files, setFiles] = useState<RoomFile[]>();
   const [more, setMore] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -907,6 +911,12 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
     }
     gallery.reverse();
   }
+  const offerBy = offered
+    ? files?.find((file) => {
+        const media = (file.body as MediaBody).media;
+        return (media === "image" || media === "video") && hidden(file);
+      })?.event_id
+    : undefined;
   const name = room.name || t("Unnamed room");
   // What is found further back comes in under what was there (motion.ts).
   const listed = useRef<HTMLUListElement>(null);
@@ -928,18 +938,25 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
         // (Reaching over the panel's padding, as the people's list does.)
         <ul className="room-files outset" aria-label={t("Files")} ref={listed}>
           {files.map((file) => (
-            <li key={file.event_id} data-flip={file.event_id}>
-              <FileEntry
-                client={client}
-                file={file}
-                hidden={hidden(file)}
-                onView={() => {
-                  if (hidden(file)) ask((file.body as MediaBody).source);
-                  setViewing(file.event_id);
-                }}
-                onJump={onJump}
-              />
-            </li>
+            <Fragment key={file.event_id}>
+              <li data-flip={file.event_id}>
+                <FileEntry
+                  client={client}
+                  file={file}
+                  hidden={hidden(file)}
+                  onView={() => {
+                    if (hidden(file)) ask((file.body as MediaBody).source);
+                    setViewing(file.event_id);
+                  }}
+                  onJump={onJump}
+                />
+              </li>
+              {file.event_id === offerBy && (
+                <li className="media-offer-row">
+                  <MediaOffer client={client} focusAfter={() => listed.current?.querySelector<HTMLElement>(`:scope > [data-flip="${CSS.escape(file.event_id)}"] .list-row`)} />
+                </li>
+              )}
+            </Fragment>
           ))}
         </ul>
       )}
