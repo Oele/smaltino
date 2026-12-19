@@ -316,6 +316,11 @@ other files of the change have moved on there, and the patch still applies to th
 `verification/mod.rs`, where 2ca597a72 (2026-12-02) asks for the dehydration key's secret in
 `request_missing_secrets` right below the backup key, the lines this change edits; and
 `store/mod.rs` (the dehydration key in secret export and import).
+Looked at again on 0.21.0 (2026-12-19): its `request_missing_secrets` still asks for the
+backup's key only where none is held. With the change taken out,
+`a_backup_replaced_by_another_client` failed on both lab servers (the recovery of the device
+that held the old key stays incomplete after the emoji); with it, it passes. #7493 is still
+open, with no pull request.
 
 ## matrix-sdk-crypto 0.21.0 + a done that arrives before the MAC it follows
 
@@ -604,7 +609,14 @@ version is `Stable` ([#7571](https://github.com/matrix-org/matrix-rust-sdk/pull/
 request, the unstable form, whatever the version. Both touch `sliding_sync/mod.rs` and
 `sliding_sync/client.rs`; our patch still applies to `main` (a dry run), but the next move needs
 care here. In 0.21.0 both are released, and the sync itself still sends ruma's `msc4186` request
-whatever the version; our patch applied to it as it was (2026-12-18).
+whatever the version; our patch applied to it as it was (2026-12-18). Looked at again on
+2026-12-19: 0.21.0's `SlidingSync::send_sync_request` sends that request with `client.send`, so
+no part of this change is done by the release. Two small things can go when the patch is next
+made anew: `sliding_sync_is_v4`, which nothing asks, and the merging of a list's ranges in
+`v4.rs`, as a list has one range since #7522. Upstream,
+[#7578](https://github.com/matrix-org/matrix-rust-sdk/pull/7578) (open) would have the SDK take
+in answers as the accepted form's types, but still sends and reads the unstable form on the
+wire (a step of [#7465](https://github.com/matrix-org/matrix-rust-sdk/issues/7465)).
 
 ## matrix-sdk and matrix-sdk-ui 0.21.0 + a focused timeline that shows answers in threads when asked
 
