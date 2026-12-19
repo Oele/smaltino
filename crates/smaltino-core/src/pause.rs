@@ -21,7 +21,11 @@
 //! this order:
 //!
 //! 1. Syncing stops, and with it the sync for keys, which held the lock on the key store.
-//!    (Not in the moment it was started: see [`App::stop_syncing`].)
+//!    (Not in the moment it was started: see [`App::stop_syncing`].) The answer the sync of
+//!    the rooms got last is taken in to the end: the SDK does that in a task of its own,
+//!    which stopping does not end, and closed under it the event cache held that answer's
+//!    events twice once the server sent it again. (The wait for that task is a change of
+//!    ours to the SDK, `vendor/README.md`.)
 //! 2. Messages that are on their way out get the time to go ([`SENDING_MAY_TAKE`]). One
 //!    that is cut off all the same is not lost and has not failed: it stays queued, shows
 //!    as being sent, and goes out after the resume.
@@ -58,7 +62,8 @@
 //!    key store waits, so the pause reads it last before closing. (That leaves an answer
 //!    whose taking in begins in the last milliseconds, which only one that got no time
 //!    at all since syncing stopped can do. The lock under which the SDK takes in a whole
-//!    answer would close the gap; the SDK does not hand it out.)
+//!    answer would close the gap; for the sync of the rooms a change of ours hands it out
+//!    (see 1), not for the sync for keys.)
 //!
 //!    A key that came is tried on the messages that waited for it, a moment later, and
 //!    what it opens is written to the event cache one message at a time, and only then
@@ -639,6 +644,20 @@ impl App {
     /// that has taken too long: messages being sent, and the event cache writing down what
     /// sync brought.
     async fn quiet(&self) {
+        // The answer the sync got last is still being taken in, by a task that stopping the
+        // sync does not end: closed under it, the stores failed what it still wrote, the
+        // server sent the answer again, and the event cache held its events twice (the
+        // conversation showed them twice; in 12 of 1217 runs of a test that pauses six times
+        // in a row, beside the whole lab program, and none of 1175 with this wait, 2026-12-19).
+        // The SDK hands out the wait for it by a change of ours (`vendor/README.md`).
+        let rooms = self.sync.room_list_service();
+        let taken_in = rooms.wait_until_answer_taken_in();
+        if tokio::time::timeout(TAKEN_IN_WITHIN, taken_in)
+            .await
+            .is_err()
+        {
+            tracing::warn!("paused while the sync's last answer was still being taken in");
+        }
         let began = Instant::now();
         let mut sent_something = false;
         while self.sending().await {

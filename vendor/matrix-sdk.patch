@@ -3298,7 +3298,7 @@ diff -ruN a/src/sliding_sync/client.rs b/src/sliding_sync/client.rs
 diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
 --- a/src/sliding_sync/mod.rs
 +++ b/src/sliding_sync/mod.rs
-@@ -12,6 +12,12 @@
+@@ -12,6 +12,15 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for that specific language governing permissions and
  // limitations under the License.
@@ -3308,10 +3308,13 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
 +// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 +
 +// The sync request start is passed to notification handlers. See vendor/README.md.
++
++// Changed for smaltino on 2026-12-19: `wait_until_answer_taken_in`, for a client that closes
++// its stores after stopping the sync. See vendor/README.md.
  
  #![doc = include_str!("README.md")]
  
-@@ -20,6 +26,7 @@
+@@ -20,6 +29,7 @@
  mod client;
  mod error;
  mod list;
@@ -3319,7 +3322,7 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
  
  use std::{
      collections::{BTreeMap, btree_map::Entry},
-@@ -310,13 +317,30 @@
+@@ -310,13 +320,30 @@
          self.add_list(list_builder).await
      }
  
@@ -3351,7 +3354,7 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
      ) -> Result<UpdateSummary, crate::Error> {
          let pos = Some(sliding_sync_response.pos.clone());
  
-@@ -387,7 +411,7 @@
+@@ -387,7 +414,7 @@
              };
  
              // Release the lock before calling event handlers
@@ -3360,7 +3363,7 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
          };
  
          debug!("Sliding Sync response has been handled by the client");
-@@ -606,10 +630,13 @@
+@@ -606,10 +633,13 @@
          mut position_guard: OwnedMutexGuard<SlidingSyncPositionMarkers>,
      ) -> Result<UpdateSummary> {
          debug!("Sending request");
@@ -3375,7 +3378,7 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
  
          // Send the request and get a response with end-to-end encryption
          // support.
-@@ -698,9 +725,18 @@
+@@ -698,9 +728,18 @@
              // responses are handled one at a time. At this point we still own
              // `position_guard`, so we're fine.
  
@@ -3395,7 +3398,7 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
                  .await?;
  
              this.cache_to_storage(&position_guard).await?;
-@@ -709,6 +745,8 @@
+@@ -709,6 +748,8 @@
              // can be generated and then handled later.
              drop(position_guard);
  
@@ -3404,6 +3407,29 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
              // Handling the response can queue new E2EE requests (e.g. SAS
              // verification replies). Send them now, as `Client::sync_once`
              // does: the next request may long-poll for a while.
+@@ -864,6 +905,22 @@
+         Ok(self.inner.internal_channel_send(SlidingSyncInternalMessage::SyncLoopStop)?)
+     }
+ 
++    /// (smaltino) Returns once no answer of the server is being taken in.
++    ///
++    /// An answer is taken in by a task of its own, so that nothing cuts it
++    /// short, and that task goes on after the sync loop was stopped. It holds
++    /// the position in the stream until it is done (as does a request under
++    /// way, which a stopped loop no longer has). Stores closed under it
++    /// (`Client::pause`) fail what it still writes, and the position does not
++    /// move on: the server sends the same answer again, and the event cache,
++    /// which had taken its events in, holds them twice.
++    ///
++    /// For a sync loop that was stopped: one that runs holds the position
++    /// while it waits for the server.
++    pub async fn wait_until_answer_taken_in(&self) {
++        drop(self.inner.position.lock().await);
++    }
++
+     /// Expire the current Sliding Sync session on the client-side.
+     ///
+     /// Expiring a Sliding Sync session means: resetting `pos`.
 diff -ruN a/src/sliding_sync/v4.rs b/src/sliding_sync/v4.rs
 --- a/src/sliding_sync/v4.rs
 +++ b/src/sliding_sync/v4.rs

@@ -673,6 +673,31 @@ When it can go: when a release of the SDK gives a lock's lease back by the time
 the stores without giving the lease back first, and `cross_process_lock.rs` is as in 0.20.0; no
 issue or pull request about it found on 2026-12-04).
 
+## matrix-sdk and matrix-sdk-ui 0.21.0 + a pause waits for the sync's last answer
+
+Ours, added on 2026-12-19, in `src/sliding_sync/mod.rs` of `matrix-sdk/` and
+`src/room_list_service/mod.rs` of `matrix-sdk-ui/` (each says so at its top):
+`SlidingSync::wait_until_answer_taken_in` takes the lock on the sync's position and lets go
+of it, and `RoomListService::wait_until_answer_taken_in` calls it for the room list's sync.
+About twenty lines, in `matrix-sdk.patch` and `matrix-sdk-ui.patch`. The core's pause waits on
+it, once syncing has stopped, before it closes the stores (`crates/smaltino-core/src/pause.rs`).
+
+Why it is needed: a sliding sync answer is taken in by a task of its own, which goes on after
+the sync loop was stopped and holds the position lock until it is done; nothing outside the
+crate could wait for it (matrix-org/matrix-rust-sdk#7302). A pause that closed the stores
+under that task failed its writes; the position did not move on, the server sent the answer
+again after the resume, and the event cache, which had taken the answer's events into memory
+the first time, held them twice (`pausing_and_resuming_twice_and_out_of_order`: an event twice
+in the conversation, or seven rounds where six were written). Eight copies of that test at a
+time, again and again beside the whole lab program on both servers, against asaroton: 12 of
+1217 runs failed so without the change (all in one stretch of heavy load), none of 1175 with
+it. With the event cache made to wait 300 ms between taking an answer's events into memory
+and writing them down (a build for that alone), 6 of 8 runs failed so without the change and
+none of 8 with it.
+
+When it can go: when a release of the SDK has `SyncService::stop` or `Client::pause` wait for
+the answer being taken in, as #7302 proposes (open on 2026-12-19, `main` 9d1a09c has neither).
+
 ## matrix-sdk 0.21.0 + a room that did not open at an event can be opened there again
 
 Ours, added on 2026-11-27, in `src/event_cache/caches/mod.rs` and `src/event_cache/states/mod.rs`

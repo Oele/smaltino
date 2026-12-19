@@ -17,6 +17,7 @@ then the medium ones: `msc-search-filters.md`, `sdk-gap-right-before-another-pag
 `sdk-invite-member-reload-mark-lost.md` (added 2026-12-19),
 `sdk-limited-answer-that-goes-on-is-taken-for-a-gap.md`,
 `sdk-null-forwarding-chain-and-wedged-sender.md` (comments on #7629 and #7631),
+`sdk-pause-under-an-answer-holds-events-twice.md` (a comment on #7302; added 2026-12-19),
 `sdk-send-queue-copy-has-no-transaction-id.md`,
 `sdk-thread-history-gaps-and-start.md` (comments on #7036 and on #7625 or its pull request #7633);
 low: `sdk-add-recent-emoji-without-a-list.md`, `sdk-limited-answer-lets-go-of-the-open-room.md`,

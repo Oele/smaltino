@@ -14,6 +14,8 @@
 //
 // Smaltino requests MatrixRTC room-call slots in cold room lists and subscriptions.
 // See vendor/README.md.
+//
+// Changed for smaltino on 2026-12-19: `wait_until_answer_taken_in`. See vendor/README.md.
 
 //! `RoomListService` API.
 //!
@@ -390,6 +392,13 @@ impl RoomListService {
     #[doc(hidden)]
     pub fn stop_sync(&self) -> Result<(), Error> {
         self.sliding_sync.stop_sync().map_err(Error::SlidingSync)
+    }
+
+    /// (smaltino) Returns once no answer of the room list's sync is being
+    /// taken in. For a sync that was stopped: see
+    /// [`SlidingSync::wait_until_answer_taken_in`].
+    pub async fn wait_until_answer_taken_in(&self) {
+        self.sliding_sync.wait_until_answer_taken_in().await;
     }
 
     /// Force the sliding sync session to expire.

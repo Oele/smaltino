@@ -19,6 +19,9 @@
 
 // The sync request start is passed to notification handlers. See vendor/README.md.
 
+// Changed for smaltino on 2026-12-19: `wait_until_answer_taken_in`, for a client that closes
+// its stores after stopping the sync. See vendor/README.md.
+
 #![doc = include_str!("README.md")]
 
 mod builder;
@@ -900,6 +903,22 @@ impl SlidingSync {
     /// stops gracefully and as soon as it returns.
     pub fn stop_sync(&self) -> Result<()> {
         Ok(self.inner.internal_channel_send(SlidingSyncInternalMessage::SyncLoopStop)?)
+    }
+
+    /// (smaltino) Returns once no answer of the server is being taken in.
+    ///
+    /// An answer is taken in by a task of its own, so that nothing cuts it
+    /// short, and that task goes on after the sync loop was stopped. It holds
+    /// the position in the stream until it is done (as does a request under
+    /// way, which a stopped loop no longer has). Stores closed under it
+    /// (`Client::pause`) fail what it still writes, and the position does not
+    /// move on: the server sends the same answer again, and the event cache,
+    /// which had taken its events in, holds them twice.
+    ///
+    /// For a sync loop that was stopped: one that runs holds the position
+    /// while it waits for the server.
+    pub async fn wait_until_answer_taken_in(&self) {
+        drop(self.inner.position.lock().await);
     }
 
     /// Expire the current Sliding Sync session on the client-side.

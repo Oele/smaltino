@@ -77,17 +77,19 @@ diff -ruN a/src/notification_client.rs b/src/notification_client.rs
 diff -ruN a/src/room_list_service/mod.rs b/src/room_list_service/mod.rs
 --- a/src/room_list_service/mod.rs
 +++ b/src/room_list_service/mod.rs
-@@ -11,6 +11,9 @@
+@@ -11,6 +11,11 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for that specific language governing permissions and
  // limitations under the License.
 +//
 +// Smaltino requests MatrixRTC room-call slots in cold room lists and subscriptions.
 +// See vendor/README.md.
++//
++// Changed for smaltino on 2026-12-19: `wait_until_answer_taken_in`. See vendor/README.md.
  
  //! `RoomListService` API.
  //!
-@@ -112,6 +115,19 @@
+@@ -112,6 +117,19 @@
  const DEFAULT_ROOM_SUBSCRIPTION_EXTRA_REQUIRED_STATE: &[(StateEventType, &str)] =
      &[(StateEventType::RoomPinnedEvents, "")];
  
@@ -107,7 +109,7 @@ diff -ruN a/src/room_list_service/mod.rs b/src/room_list_service/mod.rs
  /// The default Sliding Sync connection ID for the room list service.
  pub(crate) const DEFAULT_CONNECTION_ID: &str = "room-list";
  
-@@ -234,12 +250,7 @@
+@@ -234,12 +252,7 @@
                          SlidingSyncMode::new_selective().range(ALL_ROOMS_DEFAULT_SELECTIVE_RANGE),
                      )
                      .timeline_limit(timeline_limit)
@@ -121,7 +123,21 @@ diff -ruN a/src/room_list_service/mod.rs b/src/room_list_service/mod.rs
                      .filters(Some(assign!(http::request::ListFilters::default(), {
                          // As defined in the [SlidingSync MSC] If unset, both
                          // invited and joined rooms are returned. If false, no
-@@ -560,15 +571,11 @@
+@@ -381,6 +394,13 @@
+         self.sliding_sync.stop_sync().map_err(Error::SlidingSync)
+     }
+ 
++    /// (smaltino) Returns once no answer of the room list's sync is being
++    /// taken in. For a sync that was stopped: see
++    /// [`SlidingSync::wait_until_answer_taken_in`].
++    pub async fn wait_until_answer_taken_in(&self) {
++        self.sliding_sync.wait_until_answer_taken_in().await;
++    }
++
+     /// Force the sliding sync session to expire.
+     ///
+     /// This is used by [`SyncService`](crate::sync_service::SyncService).
+@@ -560,15 +580,11 @@
  
  fn room_subscription_settings() -> http::request::RoomSubscription {
      assign!(http::request::RoomSubscription::default(), {
