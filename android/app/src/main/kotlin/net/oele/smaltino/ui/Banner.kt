@@ -7,7 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -107,7 +107,9 @@ fun bannerColours(tone: Tone): BannerColours {
  * under the words (ErrorText's block).
  *
  * The words and the actions share a line where the words fit on one line beside them, 56 dp
- * high; else the actions take a line of their own under the words, at the end. One node to
+ * high; else the actions take a line of their own under the words, at the end, and where
+ * they do not fit on one line either (three in Dutch at a large size of text), as many to a
+ * line as fit whole, the main one last, each line at the end. One node to
  * a screen reader, its actions apart, heard as it comes and as its words change (politely:
  * a lost connection is no reason to interrupt). [modifier] is the banner's own, for its tag.
  */
@@ -181,7 +183,10 @@ fun Banner(
                 null
             } else {
                 {
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
                         val text = ButtonDefaults.textButtonColors(contentColor = inkOfActions)
                         onDismiss?.let { TextButton(onClick = it, enabled = !busy, colors = text) { Text(dismissLabel) } }
                         for (action in actions.sortedBy { it.main }) {

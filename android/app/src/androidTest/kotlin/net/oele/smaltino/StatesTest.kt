@@ -2,10 +2,13 @@ package net.oele.smaltino
 
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
@@ -20,6 +23,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -139,6 +143,53 @@ class StatesTest {
         // Without actions, as high as its words and 8 above and under: a drawing of none.
         val plain = compose.onNodeWithTag("plain").getUnclippedBoundsInRoot()
         assertTrue("a banner of words only, ${plain.height} high", plain.height < 56.dp && plain.height >= 36.dp)
+    }
+
+    /**
+     * Actions that do not fit on one line under the words (the new version's three in Dutch,
+     * at twice the size of text) go onto as many lines as they need, each whole: none squeezed
+     * to a word broken in two or past the banner's side, every line at the end, the main one
+     * last. Where they fit, on one line as before.
+     */
+    @Test
+    fun aBannersActionsThatDoNotFitOnOneLineGoWholeOntoMore() {
+        val labels = listOf("Later", "Wat is er nieuw", "Installeren")
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    Column(Modifier.width(380.dp)) {
+                        Banner(
+                            Tone.Info,
+                            "Smaltino 1966 (ca2b606f) is beschikbaar.",
+                            Modifier.testTag("three"),
+                            icon = Drawing.Download,
+                            actions = listOf(
+                                BannerAction(labels[1], {}, tag = "three-whats-new"),
+                                BannerAction(labels[2], {}, main = true, tag = "three-install"),
+                            ),
+                            onDismiss = {},
+                            dismissLabel = labels[0],
+                            placement = Placement.Floating,
+                        )
+                    }
+                }
+            }
+        }
+        val banner = compose.onNodeWithTag("three").getUnclippedBoundsInRoot()
+        for (label in labels) {
+            val laid = mutableListOf<TextLayoutResult>()
+            compose.onNode(hasText(label), useUnmergedTree = true).fetchSemanticsNode()
+                .config[SemanticsActions.GetTextLayoutResult].action?.invoke(laid)
+            assertEquals("“$label” on one line", 1, laid.first().lineCount)
+            val action = compose.onNode(hasText(label) and hasClickAction()).getUnclippedBoundsInRoot()
+            assertTrue("“$label” within the banner: $action of $banner", action.left >= banner.left && action.right <= banner.right + 0.5.dp)
+        }
+        val whatsNew = compose.onNodeWithTag("three-whats-new").getUnclippedBoundsInRoot()
+        val install = compose.onNodeWithTag("three-install").getUnclippedBoundsInRoot()
+        assertTrue("the main one on a line of its own under the others: $install, $whatsNew", install.top >= whatsNew.bottom)
+        near(banner.right - 8.dp, install.right, "the main action at the end")
+        near(banner.right - 8.dp, whatsNew.right, "the line above it at the end too")
+        if (shots) shot("states-banner-three-actions-large")
     }
 
     @Test
