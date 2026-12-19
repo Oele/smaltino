@@ -103,7 +103,7 @@ class ActionsLookTest : AppTest() {
         assertTrue("$what: its words at $found dp, not $at", abs(found - at) < 1f)
     }
 
-    private fun words(what: String, text: String, at: Float, edge: SemanticsMatcher? = null) = words(what, hasText(text), at, edge)
+    private fun words(what: String, text: String, at: Float, edge: SemanticsMatcher? = null) = words(what, hasText(t(text)), at, edge)
 
     /** That the words of each of `texts` begin where those of the first do. */
     private fun inLine(what: String, texts: List<SemanticsMatcher>) {
@@ -205,7 +205,7 @@ class ActionsLookTest : AppTest() {
             adas.setAvatar("image/png", square(0, 71, 171))
         }
         signIn("pia$run", "pia-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         // Hers, with ada in it, whom she may take out and ban; and one to forward to.
         val kiln = runBlocking { mine.createRoom("Kiln club", listOf(ada), false, null) }
@@ -241,18 +241,18 @@ class ActionsLookTest : AppTest() {
         waitFor("the room", hasText("Kiln club"))
         // (Notifications not asked about now: the question would stand above the list in each
         // picture. A band: folded away before the pictures begin.)
-        if (app.onAllNodes(hasText("Not now")).fetchSemanticsNodes().isNotEmpty()) {
-            app.onNodeWithText("Not now").performClick()
+        if (app.onAllNodes(hasText(t("Not now"))).fetchSemanticsNodes().isNotEmpty()) {
+            app.onNodeWithText(t("Not now")).performClick()
             waitUntil("the offer put away") { app.onAllNodes(hasTestTag("notify-offer")).fetchSemanticsNodes().isEmpty() }
         }
 
         // The room's sheet, from the list: its head, what can be done, how much is heard of it.
         waitFor("what ada said last", hasText("Ada Vermeer: The kiln is at 1200 degrees"))
         app.onNode(hasText("Kiln club")).performTouchInput { longClick() }
-        waitFor("what can be done about the room", hasText("Notifications"))
-        waitFor("how much is heard of it", hasText("All messages"))
+        waitFor("what can be done about the room", hasText(t("Notifications")))
+        waitFor("how much is heard of it", hasText(t("All messages")))
         // (Marked once the room has said it: for the picture, not a check.)
-        val marked = isSelected() and (hasText("All messages") or hasText("Mentions only") or hasText("Mute"))
+        val marked = isSelected() and (hasText(t("All messages")) or hasText(t("Mentions only")) or hasText(t("Mute")))
         try {
             app.waitUntil(10_000) { app.onAllNodes(marked).fetchSemanticsNodes().isNotEmpty() }
         } catch (_: ComposeTimeoutException) {
@@ -266,18 +266,18 @@ class ActionsLookTest : AppTest() {
             row("the sheet's head", hasTestTag("room-menu-head"), 56)
             words("the sheet's head", hasText("Kiln club") and hasAnyAncestor(hasTestTag("room-menu-head")), 72f)
             for (action in listOf("Add to favourites", "Mark as low priority", "Mark as read", "All messages", "Mute", "Leave room")) {
-                row(action, hasText(action), 56)
+                row(action, hasText(t(action)), 56)
                 words(action, action, 56f)
             }
             words("the header over the choices", "Notifications", 16f)
-            danger("leaving", hasText("Leave room"))
-            plain("a favourite", hasText("Add to favourites"))
+            danger("leaving", hasText(t("Leave room")))
+            plain("a favourite", hasText(t("Add to favourites")))
         }
         closeSheet()
-        waitUntil("the room's sheet gone") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("the room's sheet gone") { app.onAllNodes(hasText(t("Notifications"))).fetchSemanticsNodes().isEmpty() }
 
         // What the "+" starts.
-        app.onNodeWithContentDescription("New chat, room or space").performClick()
+        app.onNodeWithContentDescription(t("New chat, room or space")).performClick()
         waitFor("what the + starts", hasTestTag("start-person"))
         expandSheet()
         still("new")
@@ -294,28 +294,28 @@ class ActionsLookTest : AppTest() {
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("what ada said", hasText("The kiln is at 1200 degrees"))
         app.onNode(hasText("The kiln is at 1200 degrees")).performTouchInput { longClick() }
-        waitFor("what can be done with it", hasText("Reply"))
-        waitFor("to the end of it", hasText("Delete"))
+        waitFor("what can be done with it", hasText(t("Reply")))
+        waitFor("to the end of it", hasText(t("Delete")))
         expandSheet()
         still("message-actions")
         if (checking) {
             for (action in listOf("Reply", "Copy text", "Reply in thread", "Forward", "Report", "Delete")) {
-                row(action, hasText(action), 56)
+                row(action, hasText(t(action)), 56)
                 words(action, action, 56f)
             }
-            danger("deleting", hasText("Delete"))
-            danger("reporting", hasText("Report"))
+            danger("deleting", hasText(t("Delete")))
+            danger("reporting", hasText(t("Report")))
             // More reactions: a cell as the emoji have, with the drawing of more in it.
             noGlyph("more reactions", "⋯")
-            val more = app.onNode(hasContentDescription("More reactions")).fetchSemanticsNode()
+            val more = app.onNode(hasContentDescription(t("More reactions"))).fetchSemanticsNode()
             assertTrue("more reactions written as text", more.config.getOrNull(SemanticsProperties.Text).isNullOrEmpty())
             drawn("more reactions", "more-reactions-drawing", 24f)
         }
         closeSheet()
-        waitUntil("what can be done with it gone") { app.onAllNodes(hasText("Delete")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("what can be done with it gone") { app.onAllNodes(hasText(t("Delete"))).fetchSemanticsNodes().isEmpty() }
 
         // The search's filters, each a chip with the drawing of what it opens at its end.
-        app.onNodeWithContentDescription("Search").performClick()
+        app.onNodeWithContentDescription(t("Search")).performClick()
         waitFor("the search's filters", hasTestTag("search-from"))
         still("search-filters")
         if (checking) {
@@ -328,7 +328,7 @@ class ActionsLookTest : AppTest() {
                 assertTrue("the chip $chip: its drawing ${bounds.width / dp} dp, not 18", abs(bounds.width / dp - 18f) < 1f)
             }
         }
-        app.onNodeWithContentDescription("Back").performClick()
+        app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the conversation again", hasTestTag("composer"))
 
         // Her stickers: the pack in every room with a tick before the words, a plus over "Add".
@@ -342,9 +342,9 @@ class ActionsLookTest : AppTest() {
         if (checking) {
             noGlyph("the sticker pack", "✓")
             noGlyph("the sticker pack", "+ ")
-            assertTrue("in every room", app.onAllNodes(hasTestTag("pack-everywhere") and hasText("In every room")).fetchSemanticsNodes().isNotEmpty())
+            assertTrue("in every room", app.onAllNodes(hasTestTag("pack-everywhere") and hasText(t("In every room"))).fetchSemanticsNodes().isNotEmpty())
             drawn("in every room", "pack-everywhere-drawing", 18f)
-            assertTrue("adding one", app.onAllNodes(hasTestTag("sticker-add") and hasText("Add")).fetchSemanticsNodes().isNotEmpty())
+            assertTrue("adding one", app.onAllNodes(hasTestTag("sticker-add") and hasText(t("Add"))).fetchSemanticsNodes().isNotEmpty())
             drawn("adding one", "sticker-add-drawing", 24f)
             look.assertText("in every room", hasTestTag("pack-everywhere"))
         }
@@ -357,27 +357,27 @@ class ActionsLookTest : AppTest() {
         // Ada's menu, by her name over what she said: Material's menu, its words in line,
         // also those of her roles, and taking her out and banning her in the error colour.
         holdUntilMenu("ada's menu", hasText("Ada Vermeer"))
-        waitFor("her roles", hasTestTag("person-menu-role-Member"))
+        waitFor("her roles", hasTestTag("person-menu-role-${t("Member")}"))
         waitFor("the way to ban her", hasTestTag("person-menu-ban"))
         still("person-menu")
         if (checking) {
             for (entry in listOf("about", "role-Member", "remove", "ban", "report")) row("the menu's $entry", hasTestTag("person-menu-$entry"), 48)
-            inLine("the menu's words", listOf("About Ada Vermeer", "Member", "Moderator", "Remove from room", "Ban from room", "Report").map { hasText(it) })
-            danger("taking her out, in the menu", hasText("Remove from room"))
-            danger("banning her, in the menu", hasText("Ban from room"))
-            danger("reporting her, in the menu", hasText("Report"))
+            inLine("the menu's words", (listOf(t("About {name}", "name" to "Ada Vermeer")) + listOf("Member", "Moderator", "Remove from room", "Ban from room", "Report").map { t(it) }).map { hasText(it) })
+            danger("taking her out, in the menu", hasText(t("Remove from room")))
+            danger("banning her, in the menu", hasText(t("Ban from room")))
+            danger("reporting her, in the menu", hasText(t("Report")))
         }
         back()
         waitUntil("her menu gone") { !menuShown() }
 
         // The room's info: the ways to its pages, and what can be done with it.
         app.onNodeWithTag("room-title").performClick()
-        waitFor("the room's info", hasText("Room info"))
-        waitFor("its people", hasText("People (2)"))
+        waitFor("the room's info", hasText(t("Room info")))
+        waitFor("its people", hasText(t("People ({size})", "size" to 2)))
         still("room-info")
         if (checking) {
             for (page in listOf("people-row", "polls-row", "files-row", "threads-row", "room-settings", "room-roles")) row("the way to $page", hasTestTag(page), 56)
-            words("the way to its people", "People (2)", 56f)
+            words("the way to its people", t("People ({size})", "size" to 2), 56f)
             words("the way to its files", "Files", 56f)
         }
         // (All of it on one screen of a device such as the emulator; scrolled to the end where not.)
@@ -387,8 +387,8 @@ class ActionsLookTest : AppTest() {
             words("keeping it among the favourites", "Favourite", 56f)
             words("exporting", "Export conversation", 56f)
             words("leaving", "Leave room", 56f)
-            danger("leaving, on the page as in the sheet", hasText("Leave room"))
-            plain("exporting", hasText("Export conversation"))
+            danger("leaving, on the page as in the sheet", hasText(t("Leave room")))
+            plain("exporting", hasText(t("Export conversation")))
         }
 
         // Its files: each a row with its picture, and the way to its message under its words.
@@ -400,7 +400,7 @@ class ActionsLookTest : AppTest() {
             words("a file", "glaze.png", 88f)
             words("the way to its message", "Show in conversation", 88f)
         }
-        app.onNodeWithContentDescription("Back").performClick()
+        app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the room's info again", hasTestTag("threads-row"))
 
         // Its threads: each by who began it, what they said and how many answered.
@@ -412,66 +412,66 @@ class ActionsLookTest : AppTest() {
             row("a thread", hasTestTag("room-thread"), 84)
             words("a thread", hasText("Ada Vermeer") and hasAnyAncestor(hasTestTag("room-thread")), 72f)
         }
-        app.onNodeWithContentDescription("Back").performClick()
+        app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the room's info again", hasTestTag("people-row"))
 
         // A closer look at ada, from the people: what can be done about her, as in her menu.
         app.onNodeWithTag("people-row").performScrollTo().performClick()
         waitFor("ada among the people", hasText("Ada Vermeer") and hasText(ada))
         app.onNode(hasText("Ada Vermeer") and hasText(ada)).performClick()
-        waitFor("what can be done about her", hasText("Remove from room"))
-        waitFor("to the end of it", hasText("Ban from room"))
+        waitFor("what can be done about her", hasText(t("Remove from room")))
+        waitFor("to the end of it", hasText(t("Ban from room")))
         still("person")
         val inDialog = hasAnyAncestor(isDialog())
         if (checking) {
             for (action in listOf("Slap", "Remove from room", "Ban from room", "Ignore", "Report")) {
-                row(action, hasText(action) and inDialog, 56)
+                row(action, hasText(t(action)) and inDialog, 56)
                 // The drawing where the dialog's padding ends (the row reaches out over it), the words 16 after.
-                words(action, hasText(action) and inDialog, 64f, isDialog())
+                words(action, hasText(t(action)) and inDialog, 64f, isDialog())
             }
-            danger("taking her out, on the page as in the menu", hasText("Remove from room"))
-            danger("banning her, on the page as in the menu", hasText("Ban from room"))
-            danger("reporting her", hasText("Report") and inDialog)
+            danger("taking her out, on the page as in the menu", hasText(t("Remove from room")))
+            danger("banning her, on the page as in the menu", hasText(t("Ban from room")))
+            danger("reporting her", hasText(t("Report")) and inDialog)
         }
         // A dialog's corners (28), and its one answer, Close, at its end: in from the card's
         // edge by the card's padding (24).
-        val card = SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "About Ada Vermeer")
+        val card = SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, t("About {name}", "name" to "Ada Vermeer"))
         val lineEnd = { look.end(card) - 24f }
         if (checking) {
             look.assertDialogCorners("the closer look", card)
             val close = look.end(hasTestTag("person-close"))
             assertTrue("Close ends at $close dp, not at the dialog's end, ${lineEnd()}", abs(close - lineEnd()) < 1f)
-            look.assertText("Close", hasText("Close") and inDialog)
+            look.assertText("Close", hasText(t("Close")) and inDialog)
         }
 
         // Each question it asks in place: Cancel first, the answer last at the line's end, in
         // red words and not a red button.
         for ((name, row, answer) in listOf(
             Triple("report", hasTestTag("report-person"), "report-person-confirm"),
-            Triple("remove", hasText("Remove from room"), "remove-person-confirm"),
-            Triple("ban", hasText("Ban from room"), "ban-person-confirm"),
+            Triple("remove", hasText(t("Remove from room")), "remove-person-confirm"),
+            Triple("ban", hasText(t("Ban from room")), "ban-person-confirm"),
         )) {
             app.onNode(row and inDialog).performScrollTo().performClick()
-            waitFor("the question to $name her", hasText("Cancel") and inDialog)
+            waitFor("the question to $name her", hasText(t("Cancel")) and inDialog)
             still("person-$name")
             if (checking) {
                 val answered = hasTestTag(answer)
-                look.assertAnswers("the question to $name her", hasText("Cancel") and inDialog, answered, lineEnd())
+                look.assertAnswers("the question to $name her", hasText(t("Cancel")) and inDialog, answered, lineEnd())
                 danger("the answer to $name her", hasAnyAncestor(answered) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text))
                 look.assertText("the answer to $name her", answered)
             }
-            app.onNode(hasText("Cancel") and inDialog).performClick()
-            waitUntil("the question to $name her gone") { app.onAllNodes(hasText("Cancel") and inDialog).fetchSemanticsNodes().isEmpty() }
+            app.onNode(hasText(t("Cancel")) and inDialog).performClick()
+            waitUntil("the question to $name her gone") { app.onAllNodes(hasText(t("Cancel")) and inDialog).fetchSemanticsNodes().isEmpty() }
         }
-        app.onNodeWithText("Close").performClick()
-        waitUntil("the closer look gone") { app.onAllNodes(hasText("Remove from room")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText(t("Close")).performClick()
+        waitUntil("the closer look gone") { app.onAllNodes(hasText(t("Remove from room"))).fetchSemanticsNodes().isEmpty() }
 
         // Back to the list; forty messages of ada's come while she is away, and the way up to
         // the first of them floats over the conversation as she opens it again.
         repeat(5) {
-            if (app.onAllNodes(hasContentDescription("New chat, room or space")).fetchSemanticsNodes().isEmpty()) back()
+            if (app.onAllNodes(hasContentDescription(t("New chat, room or space"))).fetchSemanticsNodes().isEmpty()) back()
         }
-        waitFor("the room list", hasContentDescription("New chat, room or space"))
+        waitFor("the room list", hasContentDescription(t("New chat, room or space")))
         for (n in 1..40) say(adaToken, kiln, "Firing log $n")
         waitFor("what came, in the list", hasText("Ada Vermeer: Firing log 40"))
         app.onNodeWithText("Kiln club").performClick()
@@ -479,7 +479,7 @@ class ActionsLookTest : AppTest() {
         still("jump-unread")
         if (checking) {
             noGlyph("jumping to the first unread", "↑")
-            assertTrue("its words", app.onAllNodes(hasTestTag("jump-unread") and hasText("Jump to first unread")).fetchSemanticsNodes().isNotEmpty())
+            assertTrue("its words", app.onAllNodes(hasTestTag("jump-unread") and hasText(t("Jump to first unread"))).fetchSemanticsNodes().isNotEmpty())
             drawn("jumping to the first unread", "jump-unread-drawing", 18f)
         }
         talk.close()

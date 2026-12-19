@@ -85,27 +85,27 @@ class SettingsExtrasTest : AppTest() {
         app.onNodeWithTag("username").performTextReplacement(name)
         app.onNodeWithTag("password").performTextReplacement("eye-secret-1")
         checkSecret("password", "eye-secret-1", hidden = true)
-        app.onNodeWithContentDescription("Show password").performClick()
-        waitFor("the eye that hides it again", hasContentDescription("Hide password"))
+        app.onNodeWithContentDescription(t("Show password")).performClick()
+        waitFor("the eye that hides it again", hasContentDescription(t("Hide password")))
         checkSecret("password", "eye-secret-1", hidden = false)
-        app.onNodeWithContentDescription("Hide password").performClick()
-        waitFor("the eye that shows it", hasContentDescription("Show password"))
+        app.onNodeWithContentDescription(t("Hide password")).performClick()
+        waitFor("the eye that shows it", hasContentDescription(t("Show password")))
         checkSecret("password", "eye-secret-1", hidden = true)
-        app.onNodeWithText("Sign in").performClick()
+        app.onNodeWithText(t("Sign in")).performClick()
 
-        waitFor("word that this device is not verified", hasText("Confirm it is you to read your message history on this device."))
-        app.onNodeWithText("Verify").performClick()
+        waitFor("word that this device is not verified", hasText(t("Confirm it is you to read your message history on this device.")))
+        app.onNodeWithText(t("Verify")).performClick()
         waitFor("the field for the recovery key", hasTestTag("recovery-key-entry"))
         app.onNodeWithTag("recovery-key-entry").performTextReplacement(key)
         checkSecret("recovery-key-entry", key, hidden = true)
-        app.onNodeWithContentDescription("Show recovery key").performClick()
-        waitFor("the eye that hides the key again", hasContentDescription("Hide recovery key"))
+        app.onNodeWithContentDescription(t("Show recovery key")).performClick()
+        waitFor("the eye that hides the key again", hasContentDescription(t("Hide recovery key")))
         checkSecret("recovery-key-entry", key, hidden = false)
-        app.onNodeWithContentDescription("Hide recovery key").performClick()
-        waitFor("the eye that shows the key", hasContentDescription("Show recovery key"))
+        app.onNodeWithContentDescription(t("Hide recovery key")).performClick()
+        waitFor("the eye that shows the key", hasContentDescription(t("Show recovery key")))
         checkSecret("recovery-key-entry", key, hidden = true)
-        app.onNodeWithText("Verify this device").performScrollTo().performClick()
-        waitFor("this device verified", hasText("This device is verified", substring = true))
+        app.onNodeWithText(t("Verify this device")).performScrollTo().performClick()
+        waitFor("this device verified", hasText(t("This device is verified.").removeSuffix("."), substring = true))
     }
 
     /** What the peers are told, for as long as the test runs. */
@@ -118,7 +118,7 @@ class SettingsExtrasTest : AppTest() {
         register("tyben$run", "tyben-secret-1")
         val ben = peer("tyben$run", "tyben-secret-1")
         signIn("tyann$run", "tyann-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { ben.createRoom("Quiet keys", listOf(ann), false, null) }
         val typing = AtomicReference<List<Person>>(emptyList())
         kept += ben.subscribeTyping(
@@ -129,8 +129,8 @@ class SettingsExtrasTest : AppTest() {
         )
         waitFor("the invitation", hasText("Quiet keys"))
         app.onNodeWithText("Quiet keys").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasText(t("Accept")))
+        app.onNodeWithText(t("Accept")).performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         // On at first: Ben sees Ann typing.
@@ -140,20 +140,20 @@ class SettingsExtrasTest : AppTest() {
         waitUntil("ann no longer typing") { typing.get().isEmpty() }
 
         // Off: nothing reaches him.
-        app.onNodeWithContentDescription("Back to rooms").performClick()
-        app.onNodeWithContentDescription("Account").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        app.onNodeWithContentDescription(t("Account")).performClick()
         accountTab("settings")
         waitFor("the typing switch, on", hasTestTag("typing-notices-off"))
         app.onNodeWithTag("typing-notices-off").performScrollTo()
-        waitFor("what it means, on", hasText("On: others in a room see when you are typing."))
+        waitFor("what it means, on", hasText(t("On: others in a room see when you are typing.")))
         app.onNodeWithTag("typing-notices-off").performClick()
         waitFor("the typing switch, off", hasTestTag("typing-notices-on"))
-        waitFor("what it means, off", hasText("Off: others do not see when you are typing. You still see when they are."))
+        waitFor("what it means, off", hasText(t("Off: others do not see when you are typing. You still see when they are.")))
         val token = token("tyann$run", "tyann-secret-1")
         waitUntil("the choice kept with the account") {
             runCatching { !accountData(ann, token, "net.oele.smaltino.privacy").getBoolean("typing_notices") }.getOrDefault(false)
         }
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         app.onNodeWithText("Quiet keys").performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         for (letter in "hello") {
@@ -167,9 +167,9 @@ class SettingsExtrasTest : AppTest() {
         // After a new start, still off.
         startAgain()
         waitFor("the reopened conversation", hasTestTag("composer"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the rooms", hasTestTag("me"))
-        app.onNodeWithContentDescription("Account").performClick()
+        app.onNodeWithContentDescription(t("Account")).performClick()
         accountTab("settings")
         waitFor("the typing switch, still off", hasTestTag("typing-notices-on"))
     }
@@ -191,12 +191,12 @@ class SettingsExtrasTest : AppTest() {
         )
         signIn("igida$run", "igida-secret-1")
         waitFor("the rooms", hasTestTag("me"))
-        app.onNodeWithContentDescription("Account").performClick()
+        app.onNodeWithContentDescription(t("Account")).performClick()
         accountTab("settings")
         waitFor("the way to the ignored", hasTestTag("ignored-people"))
         app.onNodeWithTag("ignored-people").performScrollTo().performClick()
         waitFor("the page", hasTestTag("ignored-page"))
-        waitFor("what it means", hasText("You do not see what the people you ignore write, and they cannot invite you. They are not told."))
+        waitFor("what it means", hasText(t("You do not see what the people you ignore write, and they cannot invite you. They are not told.")))
         waitFor("ben, by his Matrix ID", hasTestTag("ignored $ben") and hasText(ben))
         waitFor("carl, by his name over his ID", hasTestTag("ignored $carl") and hasText("Zeno Kiln") and hasText(carl))
         // In the order of their names.
@@ -204,10 +204,10 @@ class SettingsExtrasTest : AppTest() {
         assertTrue("ben (igben…) above Zeno Kiln", top("ignored $ben") < top("ignored $carl"))
         shot("ignored-people")
 
-        app.onNodeWithContentDescription("Stop ignoring $ben").performClick()
+        app.onNodeWithContentDescription(t("Stop ignoring {name}", "name" to ben)).performClick()
         waitUntil("ben let go") { none("ignored $ben") }
-        app.onNodeWithContentDescription("Stop ignoring Zeno Kiln").performClick()
-        waitFor("nobody ignored", hasTestTag("ignored-none") and hasText("You are not ignoring anyone."))
+        app.onNodeWithContentDescription(t("Stop ignoring {name}", "name" to "Zeno Kiln")).performClick()
+        waitFor("nobody ignored", hasTestTag("ignored-none") and hasText(t("You are not ignoring anyone.")))
         waitUntil("nobody on the account's list") {
             accountData(ida, token, "m.ignored_user_list").optJSONObject("ignored_users")?.length() == 0
         }
@@ -222,12 +222,12 @@ class SettingsExtrasTest : AppTest() {
         app.onNodeWithTag("me").performClick()
         accountTab("profile")
         app.onNodeWithTag("about-privacy").performScrollTo()
-        waitFor("the privacy policy", hasTestTag("about-privacy") and hasText("Privacy policy") and hasText("smaltino.org/privacy"))
+        waitFor("the privacy policy", hasTestTag("about-privacy") and hasText(t("Privacy policy")) and hasText("smaltino.org/privacy"))
         app.onNodeWithTag("about-licences").performScrollTo().performClick()
         waitFor("the licences", hasTestTag("licences-page"))
         waitFor(
             "what they are",
-            hasText("Smaltino is open source, under the Apache License 2.0.", substring = true),
+            hasText(t("Smaltino is open source, under the Apache License 2.0. It is built with the work of others: what the app holds of it is listed here, each part with the licence it comes under. Their full texts come with the source code."), substring = true),
         )
         waitFor("the way to the source", hasTestTag("licences-source") and hasText("github.com/Oele/smaltino"))
         shot("licences")

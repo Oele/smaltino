@@ -104,9 +104,9 @@ class RecentPhotosTest : PanelTest() {
         touchThePlus()
         waitUntil("the panel to ask for photos") { RecentMedia.asked(context) }
         refuse(device)
-        waitFor("the tile that asks", hasTestTag("recent-allow") and hasText("Show recent photos here"))
+        waitFor("the tile that asks", hasTestTag("recent-allow") and hasText(t("Show recent photos here")))
         // The camera before it, as before the photos.
-        waitFor("the camera's tile", hasTestTag("recent-camera") and hasContentDescription("Take a photo"))
+        waitFor("the camera's tile", hasTestTag("recent-camera") and hasContentDescription(t("Take a photo")))
         shotInEach("attach-denied") {
             if (app.onAllNodes(hasTestTag("attach-panel")).fetchSemanticsNodes().isEmpty()) openPanel()
         }
@@ -131,7 +131,7 @@ class RecentPhotosTest : PanelTest() {
         inARoom("Kiln")
         openPanel()
         waitFor("the strip", hasTestTag("recent-strip"))
-        waitFor("the tile to choose more", hasTestTag("recent-more") and hasText("Choose more"))
+        waitFor("the tile to choose more", hasTestTag("recent-more") and hasText(t("Choose more")))
         assertTrue("no tile that asks for all", app.onAllNodes(hasTestTag("recent-allow")).fetchSemanticsNodes().isEmpty())
     }
 
@@ -153,9 +153,9 @@ class RecentPhotosTest : PanelTest() {
         waitFor("the strip", hasTestTag("recent-strip"))
         waitUntil("the three newest in it") { app.onAllNodes(hasTestTag("recent-tile")).fetchSemanticsNodes().size >= 3 }
         val tiles = app.onAllNodes(hasTestTag("recent-tile"))
-        tiles[0].assert(hasContentDescription("Photo"))
-        tiles[1].assert(hasContentDescription("Photo"))
-        tiles[2].assert(hasContentDescription("Video, 0:01"))
+        tiles[0].assert(hasContentDescription(t("Photo")))
+        tiles[1].assert(hasContentDescription(t("Photo")))
+        tiles[2].assert(hasContentDescription(t("Video, {length}", "length" to "0:01")))
         assertTrue("no tile that asks", app.onAllNodes(hasTestTag("recent-allow")).fetchSemanticsNodes().isEmpty())
 
         tiles[0].performClick()
@@ -163,13 +163,13 @@ class RecentPhotosTest : PanelTest() {
         tiles[0].assert(chosen(true))
         tiles[1].assert(chosen(true))
         tiles[2].assert(chosen(false))
-        waitFor("the way to add them", hasTestTag("recent-add") and hasText("Add 2"))
+        waitFor("the way to add them", hasTestTag("recent-add") and hasText(t("Add {count}", "count" to 2)))
         shotInEach("attach-after")
         // Let go of one, and chosen again: still two.
         tiles[1].performClick()
         waitFor("one", hasTestTag("recent-add") and hasText("Add 1"))
         tiles[1].performClick()
-        waitFor("two again", hasTestTag("recent-add") and hasText("Add 2"))
+        waitFor("two again", hasTestTag("recent-add") and hasText(t("Add {count}", "count" to 2)))
 
         // Drawn up, a grid, with the two still chosen.
         app.onNodeWithTag("recent-strip").performTouchInput { swipeUp(startY = bottom, endY = top - 800f) }

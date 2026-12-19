@@ -128,7 +128,7 @@ class SettingsLookTest : AppTest() {
         assertTrue("$what: its words at $found dp, not $at", abs(found - at) < 1f)
     }
 
-    private fun words(what: String, text: String, at: Float) = words(what, hasText(text), at)
+    private fun words(what: String, text: String, at: Float) = words(what, hasText(t(text)), at)
 
     /** The colour the words `text` are written in, as laid out. */
     private fun colourOf(text: SemanticsMatcher): Color {
@@ -147,7 +147,7 @@ class SettingsLookTest : AppTest() {
     private fun header(title: String, at: Float) {
         // (Its words, as they are drawn inside the heading; the last such, after the top bar's
         // title, which may be a heading too: "Account".)
-        val said = hasText(title) and hasAnyAncestor(isHeading())
+        val said = hasText(t(title)) and hasAnyAncestor(isHeading())
         val found = app.onAllNodes(said, useUnmergedTree = true)
         val count = found.fetchSemanticsNodes().size
         assertTrue("$title is a heading", count > 0)
@@ -187,14 +187,17 @@ class SettingsLookTest : AppTest() {
      * touched over 48, the first `at` dp from the edge, `chosen` the one selected (or one of them).
      */
     private fun chips(group: String, each: List<String>, at: Float, chosen: String? = null) {
-        val selected = each.filter { words ->
+        // (Found in the app's language: what is given is the English.)
+        val shown = each.map { t(it) }
+        val picked = chosen?.let { t(it) }
+        val selected = shown.filter { words ->
             val chip = node(hasText(words) and hasAnyAncestor(hasTestTag(group)))
             touched("the chip $words", hasText(words) and hasAnyAncestor(hasTestTag(group)), 32)
             assertTrue("the chip $words is a radio button", chip.config.getOrNull(SemanticsProperties.Role) == Role.RadioButton)
             chip.config.getOrNull(SemanticsProperties.Selected) == true
         }
-        assertTrue("$group: one chosen, not $selected", selected.size == 1 && (chosen == null || selected.single() == chosen))
-        val first = bounds(hasText(each.first()) and hasAnyAncestor(hasTestTag(group))).left.value
+        assertTrue("$group: one chosen, not $selected", selected.size == 1 && (picked == null || selected.single() == picked))
+        val first = bounds(hasText(shown.first()) and hasAnyAncestor(hasTestTag(group))).left.value
         assertTrue("$group: the first chip at $first dp, not $at", abs(first - at) < 1f)
     }
 
@@ -241,7 +244,7 @@ class SettingsLookTest : AppTest() {
 
     /** "Not now" to notifications, which stands above the list and would be in the pictures. */
     private fun notNow() {
-        if (app.onAllNodes(hasText("Not now")).fetchSemanticsNodes().isNotEmpty()) app.onNodeWithText("Not now").performClick()
+        if (app.onAllNodes(hasText(t("Not now"))).fetchSemanticsNodes().isNotEmpty()) app.onNodeWithText(t("Not now")).performClick()
     }
 
     /**
@@ -297,28 +300,28 @@ class SettingsLookTest : AppTest() {
 
         // Signed in on the app as a second device: told it is not verified, and taken there.
         signIn("pia$run", "pia-secret-1")
-        waitFor("word that this device is not verified", hasText("Confirm it is you to read your message history on this device."))
-        app.onNodeWithText("Verify").performClick()
-        waitFor("the account", hasText("This device is not verified yet.", substring = true))
+        waitFor("word that this device is not verified", hasText(t("Confirm it is you to read your message history on this device.")))
+        app.onNodeWithText(t("Verify")).performClick()
+        waitFor("the account", hasText(t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it."), substring = true))
         waitFor("the way to start over", hasTestTag("reset-identity"))
         still("security-unverified")
         checks {
             for (action in listOf("Verify with another device", "Start over with a new identity")) {
-                row(action, hasText(action), 56)
+                row(action, hasText(t(action)), 56)
                 words(action, action, afterDrawing)
             }
-            danger("starting over", hasText("Start over with a new identity"))
+            danger("starting over", hasText(t("Start over with a new identity")))
         }
 
         // Verified with the recovery key: what is offered then, and the lock over the app.
         app.onNodeWithTag("recovery-key-entry").performTextReplacement(key)
         closeSoftKeyboard()
-        app.onNodeWithText("Verify this device").performScrollTo().performClick()
-        waitFor("this device verified", hasText("This device is verified", substring = true))
+        app.onNodeWithText(t("Verify this device")).performScrollTo().performClick()
+        waitFor("this device verified", hasText(t("This device is verified.").removeSuffix("."), substring = true))
         waitFor("the lock's switch", switchTagged("app-lock"))
         still("security")
         checks {
-            row("a new recovery key", hasText("Create a new recovery key"), 56)
+            row("a new recovery key", hasText(t("Create a new recovery key")), 56)
             words("a new recovery key", "Create a new recovery key", afterDrawing)
             switchRow("the app's lock", "app-lock", inCard)
         }
@@ -347,8 +350,8 @@ class SettingsLookTest : AppTest() {
         checks {
             header("About", inCard)
             for (fact in listOf("This device", "Version")) {
-                row(fact, hasText(fact) and hasAnyAncestor(hasTestTag("about")), 72)
-                words(fact, hasText(fact) and hasAnyAncestor(hasTestTag("about")), inCard)
+                row(fact, hasText(t(fact)) and hasAnyAncestor(hasTestTag("about")), 72)
+                words(fact, hasText(t(fact)) and hasAnyAncestor(hasTestTag("about")), inCard)
             }
             header("Accounts", inCard)
             row("adding an account", hasTestTag("add-account"), 56)
@@ -362,7 +365,7 @@ class SettingsLookTest : AppTest() {
                 row(action, hasTestTag(tag), 56)
                 words(action, action, afterDrawing)
             }
-            danger("deleting the account", hasText("Delete account"))
+            danger("deleting the account", hasText(t("Delete account")))
             if (app.onAllNodes(hasTestTag("add-email")).fetchSemanticsNodes().isNotEmpty()) {
                 app.onNodeWithTag("add-email").performScrollTo()
                 header("Email addresses", inCard)
@@ -375,12 +378,12 @@ class SettingsLookTest : AppTest() {
         waitFor("the question", hasTestTag("delete-password"))
         still("delete-account")
         checks {
-            val forget = hasText("Also ask the server to forget what you sent")
-            val title = begins(hasText("Delete your account?"))
+            val forget = hasText(t("Also ask the server to forget what you sent"))
+            val title = begins(hasText(t("Delete your account?")))
             words("forgetting what was sent", forget and hasAnyAncestor(isDialog()), title + 40f)
             assertTrue("the whole row is the box", node(forget and hasAnyAncestor(isDialog())).config.getOrNull(SemanticsProperties.Role) == Role.Checkbox)
         }
-        app.onNodeWithText("Cancel").performClick()
+        app.onNodeWithText(t("Cancel")).performClick()
         waitUntil("the question gone") { app.onAllNodes(hasTestTag("delete-password")).fetchSemanticsNodes().isEmpty() }
 
         // The settings, a screen at a time.
@@ -422,7 +425,9 @@ class SettingsLookTest : AppTest() {
             segments("appearance", listOf("system", "light", "dark", "black"), "system")
             segments("text-size", listOf("normal", "larger", "largest"), "normal")
             segments("show-media", listOf("always", "private_rooms", "never"), "private_rooms")
-            chips("language", listOf("As the device has it", "English", "Nederlands"), inCard, chosen = "As the device has it")
+            // (The one the app was started in, where a test run chose one: `-e smaltinoLanguage nl`.)
+            val language = Language.ALL.firstOrNull { it.first == Language.chosen(instrumentation.targetContext) }?.second
+            chips("language", listOf("As the device has it", "English", "Nederlands"), inCard, chosen = language ?: "As the device has it")
             for (tag in listOf("font-interface", "font-chat")) select(tag, inCard)
         }
         // Parental control, once it has a code: the switch, what is allowed, the code.
@@ -453,7 +458,7 @@ class SettingsLookTest : AppTest() {
             header("Parental control", inCard)
             switchRow("parental control", "parental", inCard)
             row("what is allowed", hasTestTag("parental-choose"), 56)
-            words("what is allowed", hasText("Allowed") and hasAnyAncestor(hasTestTag("parental")), inCard)
+            words("what is allowed", hasText(t("Allowed")) and hasAnyAncestor(hasTestTag("parental")), inCard)
             row("changing the code", hasTestTag("parental-change-code"), 56)
             words("changing the code", "Change the code", afterDrawing)
         }
@@ -467,14 +472,14 @@ class SettingsLookTest : AppTest() {
             more.all { app.onAllNodes(hasTestTag("device ${it.deviceId()}")).fetchSemanticsNodes().isNotEmpty() }
         }
         app.onNodeWithTag("select all").performScrollTo().performClick()
-        waitFor("both chosen", hasText("2 devices selected"))
+        waitFor("both chosen", hasText(t("{n} devices selected", "n" to 2)))
         app.onNodeWithTag("link-device-open").performScrollTo()
         still("devices")
         checks {
             words("linking a device", "Link a new device", inCard)
             header("This device", inCard)
-            header("Verified (1)", inCard)
-            header("Not verified (2)", inCard)
+            header("${t("Verified")} (1)", inCard)
+            header("${t("Not verified")} (2)", inCard)
             // This one, without a box; the others after theirs; each with its mark of trust.
             words("this device", hasText(account.everyone().single().deviceId(), substring = true) and hasAnyAncestor(hasTestTag("devices current")), inCard)
             words("the first device", hasText("test peer") and hasAnyAncestor(hasTestTag("devices verified")), afterDrawing)
@@ -495,7 +500,7 @@ class SettingsLookTest : AppTest() {
         Thread.sleep(500)
         still("devices-sign-out")
         checks { dangerAnswer("signing out, answered", hasTestTag("sign out confirm")) }
-        app.onNodeWithText("Cancel").performClick()
+        app.onNodeWithText(t("Cancel")).performClick()
         waitUntil("the question gone") { app.onAllNodes(hasTestTag("sign-out password")).fetchSemanticsNodes().isEmpty() }
     }
 
@@ -505,7 +510,7 @@ class SettingsLookTest : AppTest() {
         val adas = peer("ada$run", "ada-secret-1")
         register("pia$run", "pia-secret-1")
         signIn("pia$run", "pia-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         // Hers, with ada in it, not encrypted (so that it can be); and a space to put rooms in.
         val kiln = runBlocking { mine.createRoom("Kiln club", listOf(ada), false, null) }
@@ -523,15 +528,15 @@ class SettingsLookTest : AppTest() {
         waitFor("the way to its settings", hasTestTag("room-settings"))
         app.onNodeWithTag("room-settings").performScrollTo().performClick()
         waitFor("its settings", hasTestTag("room-address"))
-        waitFor("whether it is listed", hasText("Listed in the server's room directory"))
+        waitFor("whether it is listed", hasText(t("Listed in the server's room directory")))
         still("room")
         checks {
             val field = begins(hasTestTag("room-address"))
-            val listed = hasText("Listed in the server's room directory")
+            val listed = hasText(t("Listed in the server's room directory"))
             row("being listed", listed, 56)
             words("being listed", listed, field + 40f)
             assertTrue("the whole row is the box", node(listed).config.getOrNull(SemanticsProperties.Role) == Role.Checkbox)
-            row("switching encryption on", hasText("Switch encryption on…"), 56)
+            row("switching encryption on", hasText(t("Switch encryption on…")), 56)
             words("switching encryption on", "Switch encryption on…", field + 40f)
             header("Who may join", field)
             header("Who may read what was said before", field)
@@ -543,19 +548,19 @@ class SettingsLookTest : AppTest() {
             assertTrue("as the room was made: invited only", node(hasTestTag("joining-invited")).config.getOrNull(SemanticsProperties.Selected) == true)
             assertTrue("the others not chosen", node(hasTestTag("joining-anyone")).config.getOrNull(SemanticsProperties.Selected) == false)
         }
-        app.onNodeWithText("Switch encryption on…").performScrollTo().performClick()
-        waitFor("the question", hasText("Switch on"))
+        app.onNodeWithText(t("Switch encryption on…")).performScrollTo().performClick()
+        waitFor("the question", hasText(t("Switch on")))
         still("room-encryption")
         checks {
-            assertTrue("asked in a dialog", app.onAllNodes(hasText("Switch on") and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty())
+            assertTrue("asked in a dialog", app.onAllNodes(hasText(t("Switch on")) and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty())
             plainAnswer("switching encryption on", hasTestTag("encrypt-confirm"))
         }
-        app.onNodeWithText("Cancel").performClick()
-        waitUntil("the question gone") { app.onAllNodes(hasText("Switch on")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the question gone") { app.onAllNodes(hasText(t("Switch on"))).fetchSemanticsNodes().isEmpty() }
         // (Where the fields begin on a page of settings, for the roles' page, which has no address.)
         val fieldAt = begins(hasTestTag("room-address"))
         // What it takes to do each thing: a page of its own, as Element X has it.
-        app.onNodeWithContentDescription("Back").performClick()
+        app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the way to its roles", hasTestTag("room-roles"))
         app.onNodeWithTag("room-roles").performScrollTo().performClick()
         waitFor("who may do what", hasTestTag("level-settings"))
@@ -564,7 +569,7 @@ class SettingsLookTest : AppTest() {
             header("Who may…", fieldAt)
             for (what in listOf("say", "invite", "remove", "ban", "delete", "describe", "settings")) select("level-$what", fieldAt)
         }
-        app.onNodeWithContentDescription("Back").performClick()
+        app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the room's info again", hasTestTag("export-room"))
 
         // Exporting it: as what, and of when.
@@ -572,18 +577,18 @@ class SettingsLookTest : AppTest() {
         waitFor("the choices", hasTestTag("export-all"))
         still("export")
         checks {
-            val title = begins(hasText("Export conversation") and hasAnyAncestor(isDialog()))
+            val title = begins(hasText(t("Export conversation")) and hasAnyAncestor(isDialog()))
             for (tag in listOf("export-text", "export-json", "export-all", "export-period")) row(tag, hasTestTag(tag), 48)
             words("text", "Text, to read", title + 40f)
-            words("the period's header", hasText("Period"), title)
+            words("the period's header", hasText(t("Period")), title)
         }
-        app.onNodeWithText("Cancel").performClick()
+        app.onNodeWithText(t("Cancel")).performClick()
         waitUntil("the choices gone") { app.onAllNodes(hasTestTag("export-all")).fetchSemanticsNodes().isEmpty() }
         back()
         waitFor("the conversation again", hasTestTag("composer"))
 
         // A poll: whether several answers may be chosen, and when the results show.
-        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNode(hasContentDescription(t("Attach"))).performClick()
         app.onNodeWithTag("attach-poll").performClick()
         waitFor("the poll's form", hasTestTag("poll-question"))
         // (Nothing typed, no keyboard to put away: Espresso's way of doing so waits for the
@@ -593,12 +598,12 @@ class SettingsLookTest : AppTest() {
         checks {
             val title = begins(hasTestTag("poll-question"))
             for (choice in listOf("Several answers may be chosen", "Results only when the poll has ended")) {
-                rowAtLeast(choice, hasText(choice), 48)
+                rowAtLeast(choice, hasText(t(choice)), 48)
                 words(choice, choice, title + 40f)
-                assertTrue("$choice: the whole row is the box", node(hasText(choice)).config.getOrNull(SemanticsProperties.Role) == Role.Checkbox)
+                assertTrue("$choice: the whole row is the box", node(hasText(t(choice))).config.getOrNull(SemanticsProperties.Role) == Role.Checkbox)
             }
         }
-        app.onNodeWithText("Cancel").performClick()
+        app.onNodeWithText(t("Cancel")).performClick()
         waitUntil("the poll's form gone") { app.onAllNodes(hasTestTag("poll-question")).fetchSemanticsNodes().isEmpty() }
 
         // An emoji of one's own: for whom, and as what.
@@ -614,19 +619,19 @@ class SettingsLookTest : AppTest() {
         }
         still("add-emoji")
         checks {
-            val title = begins(hasText("Add emoji") and hasAnyAncestor(isDialog()))
+            val title = begins(hasText(t("Add emoji")) and hasAnyAncestor(isDialog()))
             for (tag in listOf("emoji-mine", "emoji-room", "emoji-only", "emoji-both")) rowAtLeast(tag, hasTestTag(tag), 48)
             words("for me", "Me, in every room", title + 40f)
             header("For whom", title)
             header("As", title)
         }
-        app.onNodeWithText("Cancel").performClick()
+        app.onNodeWithText(t("Cancel")).performClick()
         waitUntil("the question gone") { app.onAllNodes(hasTestTag("emoji-mine")).fetchSemanticsNodes().isEmpty() }
         back()
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // A new room: in which space, and whether it is encrypted.
-        app.onNodeWithContentDescription("New chat, room or space").performClick()
+        app.onNodeWithContentDescription(t("New chat, room or space")).performClick()
         waitFor("what the + starts", hasTestTag("start-room"))
         app.onNodeWithTag("start-room").performClick()
         waitFor("the room's name", hasTestTag("room-name"))
@@ -635,17 +640,17 @@ class SettingsLookTest : AppTest() {
         still("new-room")
         checks {
             val field = begins(hasTestTag("room-name"))
-            val sealed = hasText("End-to-end encrypted")
+            val sealed = hasText(t("End-to-end encrypted"))
             rowAtLeast("encrypted", sealed, 72)
             words("encrypted", sealed, field + 40f)
             assertTrue("the whole row is the box", node(sealed).config.getOrNull(SemanticsProperties.Role) == Role.Checkbox)
             select("in-space", field)
-            assertTrue("in no space, to begin with", node(hasTestTag("in-space")).config.getOrNull(SemanticsProperties.EditableText)?.text == "None")
+            assertTrue("in no space, to begin with", node(hasTestTag("in-space")).config.getOrNull(SemanticsProperties.EditableText)?.text == t("None"))
         }
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // What parental control allows: the room and ada, each with a box at its end.
-        app.onNodeWithContentDescription("Account").performClick()
+        app.onNodeWithContentDescription(t("Account")).performClick()
         accountTab("settings")
         app.onNodeWithTag("parental-setup").performScrollTo().performClick()
         fun type(tag: String, code: String) {
@@ -672,7 +677,7 @@ class SettingsLookTest : AppTest() {
         checks {
             // The bar of a dialog that fills the screen: the cross that leaves it, the title, and
             // Save as words at the bar's end.
-            assertTrue("the cross", app.onAllNodes(hasContentDescription("Cancel")).fetchSemanticsNodes().isNotEmpty())
+            assertTrue("the cross", app.onAllNodes(hasContentDescription(t("Cancel"))).fetchSemanticsNodes().isNotEmpty())
             plainAnswer("saving what is allowed", hasTestTag("parental-save"))
             val width = instrumentation.targetContext.resources.displayMetrics.let { it.widthPixels / it.density }
             val saved = look.end(hasTestTag("parental-save"))
@@ -681,7 +686,7 @@ class SettingsLookTest : AppTest() {
             words("the room", hasText("Kiln club") and hasAnyAncestor(hasTestTag("allow $kiln")), 72f)
             assertTrue("the whole row is the box", node(hasTestTag("allow $kiln")).config.getOrNull(SemanticsProperties.Role) == Role.Checkbox)
         }
-        app.onNodeWithContentDescription("Cancel").performClick()
+        app.onNodeWithContentDescription(t("Cancel")).performClick()
         waitUntil("the list gone") { app.onAllNodes(hasTestTag("parental-allowed")).fetchSemanticsNodes().isEmpty() }
     }
 

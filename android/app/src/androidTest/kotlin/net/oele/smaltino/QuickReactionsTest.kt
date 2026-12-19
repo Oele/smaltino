@@ -38,7 +38,7 @@ class QuickReactionsTest : AppTest() {
         val elsewhere = token("ria$run", "ria-secret-1")
         val sol = token("sol$run", "sol-secret-1")
         signIn("ria$run", "ria-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = JSONObject(
             send(
                 "POST",
@@ -53,7 +53,7 @@ class QuickReactionsTest : AppTest() {
             JSONObject().put("msgtype", "m.text").put("body", "the celadon came out well"),
             sol,
         )
-        waitFor("the invitation in the list", hasText("Invitation from sol$run"))
+        waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "sol$run")))
         app.onNodeWithText("Glazes").performClick()
         waitFor("the offer to join", hasTestTag("accept"))
         app.onNodeWithTag("accept").performClick()
@@ -103,7 +103,7 @@ class QuickReactionsTest : AppTest() {
         // second time (which takes the reaction back), as often as the fox now and later, so
         // first.
         open()
-        app.onNode(hasContentDescription("React with ❤️")).performClick()
+        app.onNode(hasContentDescription(t("React with {key}", "key" to "❤️"))).performClick()
         waitUntil("the heart taken back") { app.onAllNodes(hasText("❤️ 1")).fetchSemanticsNodes().isEmpty() }
         open()
         offering(listOf("❤️", "🦊", "🚀", "👍", "😂", "🎉"), "the heart picked twice, and last, first")
@@ -175,7 +175,7 @@ class QuickReactionsTest : AppTest() {
         // (What the account keeps comes a moment after the row is there: it stays.)
         Thread.sleep(2000)
         offering(usual, "ben's: the usual ones")
-        app.onNode(hasContentDescription("More reactions")).performClick()
+        app.onNode(hasContentDescription(t("More reactions"))).performClick()
         waitFor("the picker with its emoji", hasContentDescription("grinning face"))
         check(app.onAllNodes(hasContentDescription(Emojis.MOST_OFTEN)).fetchSemanticsNodes().isEmpty()) {
             "no emoji picked most often among ben's"
@@ -203,7 +203,7 @@ class QuickReactionsTest : AppTest() {
     /** From the conversation back to the list of rooms. */
     private fun toTheList() {
         keyboardSettled()
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list", hasTestTag("me"))
     }
 
@@ -220,13 +220,16 @@ class QuickReactionsTest : AppTest() {
     /** Opens what can be done with the message, with its reactions one touch away. */
     private fun open() {
         app.onNode(hasText("the celadon came out well")).performTouchInput { longClick() }
-        waitFor("the reactions one touch away", hasContentDescription("React with ", substring = true))
+        waitFor("the reactions one touch away", hasContentDescription(reactWith, substring = true))
     }
+
+    /** What a reaction one touch away is called before its emoji, in the app's language. */
+    private val reactWith = t("React with {key}", "key" to "")
 
     /** The reactions one touch away, as they stand now, in order. */
     private fun offered(): List<String> =
-        app.onAllNodes(hasContentDescription("React with ", substring = true)).fetchSemanticsNodes().map { node ->
-            node.config[SemanticsProperties.ContentDescription].single().removePrefix("React with ")
+        app.onAllNodes(hasContentDescription(reactWith, substring = true)).fetchSemanticsNodes().map { node ->
+            node.config[SemanticsProperties.ContentDescription].single().removePrefix(reactWith)
         }
 
     /** Waits until the reactions one touch away are `keys`. */
@@ -245,7 +248,7 @@ class QuickReactionsTest : AppTest() {
      */
     private fun pick(name: String, crossFirst: Boolean = false) {
         open()
-        app.onNode(hasContentDescription("More reactions")).performClick()
+        app.onNode(hasContentDescription(t("More reactions"))).performClick()
         waitFor("the picker with its emoji", hasContentDescription("grinning face"))
         if (crossFirst) {
             assertTrue("no cross while the search is empty", app.onAllNodes(hasTestTag("emoji-search-clear")).fetchSemanticsNodes().isEmpty())

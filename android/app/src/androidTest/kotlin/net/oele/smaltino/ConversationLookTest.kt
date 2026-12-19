@@ -159,7 +159,7 @@ class ConversationLookTest : AppTest() {
             ),
         ).getInt("id")
         signIn("rik$run", "rik-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { sem.createRoom("Glaze notes", listOf(rik) + others, false, null) }
         val semToken = token("sem$run", "sem-secret-1")
         val tokens = readers.map { token("$it$run", "$it-secret-1") }
@@ -222,8 +222,8 @@ class ConversationLookTest : AppTest() {
         }
         waitFor("the reactions", hasText("🔥 1"))
         waitFor("the thread under the message", hasTestTag("thread-under"))
-        waitFor("read by four", hasContentDescription("Read by", substring = true) and hasContentDescription("cy$run", substring = true))
-        waitFor("the pinned one in the bar", hasContentDescription("1 pinned message"))
+        waitFor("read by four", hasContentDescription(t("Read by"), substring = true) and hasContentDescription("cy$run", substring = true))
+        waitFor("the pinned one in the bar", hasContentDescription(t("1 pinned message")))
         still("conversation")
 
         // Reactions 8 apart.
@@ -234,7 +234,7 @@ class ConversationLookTest : AppTest() {
         // The thread under a message: its words 8 in and 4 down from its edge.
         measuring("the thread under a message") {
             val under = app.onNodeWithTag("thread-under").fetchSemanticsNode().boundsInWindow
-            val replies = at(hasText("1 reply") and hasAnyAncestor(hasTestTag("thread-under")))
+            val replies = at(hasText(t("1 reply")) and hasAnyAncestor(hasTestTag("thread-under")))
             measure("the thread's words in from its edge", replies.left - under.left, 8f)
             measure("the thread's words down from its edge", replies.top - under.top, 4f)
         }
@@ -247,16 +247,16 @@ class ConversationLookTest : AppTest() {
 
         // Up to the beginning: the day, and the lines of who joined.
         repeat(6) {
-            if (app.onAllNodes(hasText("This is the beginning of the conversation.")).fetchSemanticsNodes().isEmpty()) {
+            if (app.onAllNodes(hasText(t("This is the beginning of the conversation."))).fetchSemanticsNodes().isEmpty()) {
                 app.onNodeWithTag("messages").performTouchInput { swipeDown() }
                 app.waitForIdle()
             }
         }
-        waitFor("the beginning", hasText("This is the beginning of the conversation."))
+        waitFor("the beginning", hasText(t("This is the beginning of the conversation.")))
         // A line of narration: its picture (14) 4 from its words, 4 in its edge.
         measuring("a line of narration") {
-            waitForInside("a line of who joined", hasText("joined", substring = true))
-            val line = app.onAllNodes(hasText("joined", substring = true), useUnmergedTree = true).fetchSemanticsNodes()
+            waitForInside("a line of who joined", hasText(t("{who} joined", "who" to "").trim(), substring = true))
+            val line = app.onAllNodes(hasText(t("{who} joined", "who" to "").trim(), substring = true), useUnmergedTree = true).fetchSemanticsNodes()
                 .first { it.config.contains(SemanticsProperties.Text) }
             val words = line.config[SemanticsProperties.Text].joinToString("")
             val row = at(hasContentDescription(words) and hasClickAction())
@@ -266,7 +266,7 @@ class ConversationLookTest : AppTest() {
 
         // Further up: someone types, and says more; the button down counts it.
         runBlocking { sem.setTyping(room, true) }
-        waitFor("sem typing", hasText("sem$run is typing"))
+        waitFor("sem typing", hasText(t("{name} is typing", "name" to "sem$run")))
         runBlocking {
             sems.sendText("One more thing.")
             sems.sendText("And another.")
@@ -279,7 +279,7 @@ class ConversationLookTest : AppTest() {
         waitUntil("the way down gone") { app.onAllNodes(hasTestTag("jump-latest")).fetchSemanticsNodes().isEmpty() }
 
         // What is pinned, listed: each 8 down in its row.
-        app.onNode(hasContentDescription("1 pinned message")).performClick()
+        app.onNode(hasContentDescription(t("1 pinned message"))).performClick()
         waitFor("the pinned message, listed", hasTestTag("pinned-message"))
         measuring("a pinned message") {
             val pinned = app.onNodeWithTag("pinned-message").fetchSemanticsNode().boundsInWindow
@@ -296,13 +296,13 @@ class ConversationLookTest : AppTest() {
 
         // Reporting a message: its dialog.
         app.onNode(hasText("And another.")).performTouchInput { longClick() }
-        waitFor("what can be done with it", hasText("Report"))
+        waitFor("what can be done with it", hasText(t("Report")))
         expandSheet()
-        app.onNodeWithText("Report").performClick()
-        waitFor("the dialog", hasText("Report this message?"))
+        app.onNodeWithText(t("Report")).performClick()
+        waitFor("the dialog", hasText(t("Report this message?")))
         still("report")
         back()
-        waitUntil("the dialog gone") { app.onAllNodes(hasText("Report this message?")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("the dialog gone") { app.onAllNodes(hasText(t("Report this message?"))).fetchSemanticsNodes().isEmpty() }
 
         // The commands, listed.
         app.onNodeWithTag("composer").performTextReplacement("/help")
@@ -332,10 +332,10 @@ class ConversationLookTest : AppTest() {
         runBlocking {
             sems.sendFile(Attachment("voice.wav", "audio/wav", tone(), null, null, 1000uL, null, null, listOf(0.2f, 0.8f, 0.4f)))
         }
-        waitFor("the voice message", hasContentDescription("Voice message, 0:01"))
+        waitFor("the voice message", hasContentDescription(t("Voice message") + ", 0:01"))
         val film = instrumentation.context.assets.open("second.mp4").use { it.readBytes() }
         runBlocking { sems.sendFile(Attachment("second.mp4", "video/mp4", film, 64u, 48u, 1000uL, null, null, null)) }
-        waitFor("the video, shown", hasContentDescription("Play video: second.mp4, 0:01"))
+        waitFor("the video, shown", hasContentDescription(t("Play video: {name}", "name" to "second.mp4") + ", 0:01"))
         app.waitForIdle()
         measuring("a video's length") {
             val video = at(hasTestTag("video"))
@@ -355,9 +355,9 @@ class ConversationLookTest : AppTest() {
 
         // The location dialog: the map's buttons 8 from its edge, the parts under it 8 apart.
         Whereabouts.forTests = Here(52.3702, 4.8952, 12.0)
-        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNode(hasContentDescription(t("Attach"))).performClick()
         app.onNodeWithTag("attach-location").performClick()
-        waitFor("the map, where the device is", hasTestTag("map") and hasContentDescription("Map", substring = true))
+        waitFor("the map, where the device is", hasTestTag("map") and hasContentDescription(t("Map: the pin in its middle is the place that is sent"), substring = true))
         waitFor("its buttons", hasTestTag("map-zoom-in"))
         app.waitForIdle()
         measuring("the location dialog") {
@@ -366,7 +366,7 @@ class ConversationLookTest : AppTest() {
             // (From the middle of the button, 40 across.)
             measure("the map's buttons from its top", zoom.center.y - map.top - 20 * dp, 8f)
             measure("the map's buttons from its side", map.right - zoom.center.x - 20 * dp, 8f)
-            val about = at(hasText("The map comes from OpenStreetMap", substring = true))
+            val about = at(hasText(t("The map comes from OpenStreetMap, which sees the part of it you look at."), substring = true))
             measure("the map to what is under it", about.top - map.bottom, 8f)
         }
         still("location")
@@ -377,8 +377,8 @@ class ConversationLookTest : AppTest() {
         runBlocking { sems.sendText("Shall we fire again on Monday?") }
         waitFor("sem's question", hasText("Shall we fire again on Monday?"))
         app.onNode(hasText("Shall we fire again on Monday?")).performTouchInput { longClick() }
-        waitFor("what can be done with it", hasText("Reply"))
-        app.onNodeWithText("Reply").performClick()
+        waitFor("what can be done with it", hasText(t("Reply")))
+        app.onNodeWithText(t("Reply")).performClick()
         waitForInside("the card that says what is answered", hasTestTag("draft-card"))
         still("box")
         app.onNodeWithTag("composer").performTextReplacement("Lovely.")
@@ -401,7 +401,7 @@ class ConversationLookTest : AppTest() {
         register("sem$run", "sem-secret-1")
         val sem = peer("sem$run", "sem-secret-1")
         signIn("rik$run", "rik-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { sem.createRoom("Kiln log", listOf(rik), false, null) }
         waitFor("the invitation in the list", hasText("Kiln log"))
         app.onNodeWithText("Kiln log").performClick()
@@ -438,7 +438,7 @@ class ConversationLookTest : AppTest() {
         val before = latestAt()
         val lowestBefore = lowest()
         runBlocking { sem.setTyping(room, true) }
-        waitFor("sem typing", hasText("sem$run is typing"))
+        waitFor("sem typing", hasText(t("{name} is typing", "name" to "sem$run")))
         app.waitForIdle()
         Thread.sleep(800)
         val typing = at(hasTestTag("typing"))
@@ -448,7 +448,7 @@ class ConversationLookTest : AppTest() {
         val now = latestAt()
         assertTrue("the latest moved as sem began to type: from $before to $now", abs(now.top - before.top) <= 1f && abs(now.bottom - before.bottom) <= 1f)
         runBlocking { sem.setTyping(room, false) }
-        waitUntil("sem's typing gone") { app.onAllNodes(hasText("sem$run is typing")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("sem's typing gone") { app.onAllNodes(hasText(t("{name} is typing", "name" to "sem$run"))).fetchSemanticsNodes().isEmpty() }
 
         // Scrolled up: the list reaches down to the box's row, with no band of its own over it.
         app.onNodeWithTag("messages").performTouchInput { swipeDown(startY = centerY, endY = centerY + height / 6f) }

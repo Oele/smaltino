@@ -126,7 +126,7 @@ class PictureFeedbackTest : AppTest() {
             clipData = ClipData.newRawUri(files.first().first, uris.first()).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
         }
         intending(hasAction(Intent.ACTION_GET_CONTENT)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, chosen))
-        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNode(hasContentDescription(t("Attach"))).performClick()
         app.onNodeWithTag("attach-files").performClick()
         for ((name, _) in files) waitFor("$name, picked", hasText(name, substring = true))
     }
@@ -184,7 +184,7 @@ class PictureFeedbackTest : AppTest() {
         register("lea$run", "lea-secret-1")
         val lea = peer("lea$run", "lea-secret-1")
         signIn("kai$run", "kai-secret-1", server = proxy!!)
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { lea.createRoom("Two attachments", listOf(kai), false, null) }
         waitFor("the invitation in the list", hasText("Two attachments"))
         app.onNodeWithText("Two attachments").performClick()
@@ -212,21 +212,21 @@ class PictureFeedbackTest : AppTest() {
         waitUntil("the first picture in the conversation") { picturesIn(seen) == listOf("first.png") }
 
         val pending = hasTestTag("pending-picture")
-        waitFor("the second, said to be on its way", pending and hasAnyDescendant(hasText("Sending…")))
+        waitFor("the second, said to be on its way", pending and hasAnyDescendant(hasText(t("Sending…"))))
         // After a while, that it still is.
-        waitFor("the second, said to be still on its way", pending and hasAnyDescendant(hasText("Still sending. Check your connection.")))
+        waitFor("the second, said to be still on its way", pending and hasAnyDescendant(hasText(t("Still sending. Check your connection."))))
         // Under the second picture, the latest.
-        waitFor("the second picture, shown while it is on its way", hasContentDescription("Picture: second.png"))
-        val second = app.onNode(hasContentDescription("Picture: second.png")).fetchSemanticsNode().boundsInWindow
+        waitFor("the second picture, shown while it is on its way", hasContentDescription(t("Picture: {name}", "name" to "second.png")))
+        val second = app.onNode(hasContentDescription(t("Picture: {name}", "name" to "second.png"))).fetchSemanticsNode().boundsInWindow
         assertTrue("the standing under the second picture", bounds(pending).top >= second.bottom - 1)
         shot("picture-pending")
         // Stopping it is asked first; not stopped, it goes on.
         app.onNodeWithTag("stop-sending").performClick()
-        waitFor("the question", hasText("Stop sending this attachment?"))
-        waitFor("what it means", hasText("If it was already sent, Smaltino will ask the server to remove it from the conversation."))
+        waitFor("the question", hasText(t("Stop sending this attachment?")))
+        waitFor("what it means", hasText(t("If it was already sent, Smaltino will ask the server to remove it from the conversation.")))
         shot("picture-pending-stop-asked")
-        app.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
-        waitUntil("the question gone") { app.onAllNodes(hasText("Stop sending this attachment?")).fetchSemanticsNodes().isEmpty() }
+        app.onNode(hasText(t("Cancel")) and hasAnyAncestor(isDialog())).performClick()
+        waitUntil("the question gone") { app.onAllNodes(hasText(t("Stop sending this attachment?"))).fetchSemanticsNodes().isEmpty() }
         assertTrue("still on its way", app.onAllNodes(pending).fetchSemanticsNodes().isNotEmpty())
 
         // Refused: not sent, and sent again by itself.
@@ -234,18 +234,18 @@ class PictureFeedbackTest : AppTest() {
         waitFor("the second, not sent", hasTestTag("send-again"))
         app.onNodeWithTag("send-again").performClick()
         waitUntil("the second picture in the conversation, the first once") { picturesIn(seen) == listOf("first.png", "second.png") }
-        val sent = hasTestTag("receipt") and hasText("Sent")
+        val sent = hasTestTag("receipt") and hasText(t("Sent"))
         waitFor("the latest, a picture of kai's, said to be sent", sent)
         assertTrue(
             "said under the second picture",
             // (Its words are its own merged into it: as a screen reader has it.)
             app.onNode(sent).fetchSemanticsNode().boundsInWindow.top >=
-                app.onNode(hasContentDescription("Picture: second.png")).fetchSemanticsNode().boundsInWindow.bottom - 1,
+                app.onNode(hasContentDescription(t("Picture: {name}", "name" to "second.png"))).fetchSemanticsNode().boundsInWindow.bottom - 1,
         )
         shot("picture-sent")
         // Read by lea, it says who read it instead.
         runBlocking { leas.markAsRead() }
-        waitFor("lea among those who read it", hasContentDescription("Read by lea$run", substring = true))
+        waitFor("lea among those who read it", hasContentDescription(t("Read by {names}", "names" to "lea$run"), substring = true))
         waitUntil("no longer said to be sent") { app.onAllNodes(sent).fetchSemanticsNodes().isEmpty() }
 
         // A third, stopped on its way: never in the conversation, and what comes after it goes.
@@ -258,7 +258,7 @@ class PictureFeedbackTest : AppTest() {
         app.onNodeWithTag("stop-sending-confirm").performClick()
         release(cut)
         waitUntil("the third gone from the conversation") {
-            app.onAllNodes(hasContentDescription("Picture: third.png")).fetchSemanticsNodes().isEmpty() &&
+            app.onAllNodes(hasContentDescription(t("Picture: {name}", "name" to "third.png"))).fetchSemanticsNodes().isEmpty() &&
                 app.onAllNodes(pending).fetchSemanticsNodes().isEmpty()
         }
         app.onNodeWithTag("composer").performTextReplacement("after stopping the upload")
@@ -308,21 +308,21 @@ class PictureFeedbackTest : AppTest() {
 
         signIn("kai$run", "kai-secret-1", server = proxy!!)
         opened("Two pictures")
-        waitFor("the first picture", hasContentDescription("Picture: first.png"))
-        val sent = hasTestTag("receipt") and hasText("Sent")
+        waitFor("the first picture", hasContentDescription(t("Picture: {name}", "name" to "first.png")))
+        val sent = hasTestTag("receipt") and hasText(t("Sent"))
         waitFor("the latest, a picture of kai's, said to be sent", sent)
-        waitFor("the second, said to be loading", hasText("Loading picture…"))
-        waitFor("the second, said to be slow", hasText("This picture is taking longer to load."))
+        waitFor("the second, said to be loading", hasText(t("Loading picture…")))
+        waitFor("the second, said to be slow", hasText(t("This picture is taking longer to load.")))
         // What it says and its buttons stand inside its place.
         val place = bounds(hasTestTag("picture-problem"))
-        for (part in listOf(hasText("This picture is taking longer to load."), hasTestTag("picture-try-again"))) {
+        for (part in listOf(hasText(t("This picture is taking longer to load.")), hasTestTag("picture-try-again"))) {
             assertTrue("$part inside the picture's place $place", inside(bounds(part), place))
         }
         assertTrue("no original to open: it is the original", app.onAllNodes(hasTestTag("picture-open-original")).fetchSemanticsNodes().isEmpty())
         shot("picture-slow")
 
         val again = hasTestTag("picture-try-again")
-        val failed = hasText("This picture could not be loaded.")
+        val failed = hasText(t("This picture could not be loaded."))
         app.onNode(again).performClick()
         waitFor("not found", failed)
         shot("picture-failed")
@@ -330,7 +330,7 @@ class PictureFeedbackTest : AppTest() {
         waitUntil("the third download") { asked(download) == 3 }
         waitFor("what came is no picture", failed and hasAnyAncestor(hasTestTag("picture-problem")))
         app.onNode(again).performClick()
-        waitFor("the second picture, there", hasContentDescription("Picture: second.png"))
+        waitFor("the second picture, there", hasContentDescription(t("Picture: {name}", "name" to "second.png")))
         fun shownAsSent() {
             val shown = Pictures.mediaAtHand(source)!!.asAndroidBitmap()
             assertEquals(400, shown.width)
@@ -346,17 +346,17 @@ class PictureFeedbackTest : AppTest() {
         release(late)
         waitUntil("the first download let go of") { holding(late) == 0 }
         app.waitForIdle()
-        waitFor("the second picture, still there", hasContentDescription("Picture: second.png"))
+        waitFor("the second picture, still there", hasContentDescription(t("Picture: {name}", "name" to "second.png")))
         shownAsSent()
         assertTrue("nothing to try again", app.onAllNodes(again).fetchSemanticsNodes().isEmpty())
         waitFor("still said to be sent", sent)
         shot("picture-restored")
         // Shown anew, from what the device keeps, and not asked of the server again.
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitUntil("the conversation left") { app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isEmpty() }
         Pictures.forget()
         opened("Two pictures")
-        waitFor("the second picture, shown anew", hasContentDescription("Picture: second.png"))
+        waitFor("the second picture, shown anew", hasContentDescription(t("Picture: {name}", "name" to "second.png")))
         shownAsSent()
         assertEquals("downloads of the second picture", 4, asked(download))
         assertEquals(listOf("first.png", "second.png"), picturesIn(seen))
@@ -386,14 +386,14 @@ class PictureFeedbackTest : AppTest() {
         )
         signIn("kai$run", "kai-secret-1", server = proxy!!)
         opened("Missing thumbnail")
-        waitFor("said not to be had", hasText("This picture could not be loaded."))
-        waitFor("its original offered", hasTestTag("picture-open-original") and hasText("Open original"))
+        waitFor("said not to be had", hasText(t("This picture could not be loaded.")))
+        waitFor("its original offered", hasTestTag("picture-open-original") and hasText(t("Open original")))
         shot("picture-thumbnail-failed")
         app.onNodeWithTag("picture-open-original").performClick()
-        waitFor("the original by itself", hasContentDescription("drawing.png, full size"))
+        waitFor("the original by itself", hasContentDescription(t("{name}, full size", "name" to "drawing.png")))
         assertEquals(64, Pictures.mediaAtHand(drawing.source)!!.width)
-        app.onNodeWithContentDescription("Back to Missing thumbnail").performClick()
-        waitUntil("the picture by itself gone") { app.onAllNodes(hasContentDescription("drawing.png, full size")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithContentDescription(t("Back to {room}", "room" to "Missing thumbnail")).performClick()
+        waitUntil("the picture by itself gone") { app.onAllNodes(hasContentDescription(t("{name}, full size", "name" to "drawing.png"))).fetchSemanticsNodes().isEmpty() }
         waitFor("still a way to try again", hasTestTag("picture-try-again"))
         assertEquals(listOf("drawing.png"), picturesIn(seen))
         timeline.close()
@@ -438,7 +438,7 @@ class PictureFeedbackTest : AppTest() {
         val dp = instrumentation.targetContext.resources.displayMetrics.density
         val screen = app.onRoot().fetchSemanticsNode().boundsInWindow
         for (name in listOf("edges.png", "unsized.png")) {
-            val tile = hasContentDescription("Picture: $name")
+            val tile = hasContentDescription(t("Picture: {name}", "name" to name))
             app.onNodeWithTag("messages").performScrollToNode(tile)
             waitFor("$name, shown", tile)
             app.waitForIdle()
@@ -461,7 +461,7 @@ class PictureFeedbackTest : AppTest() {
         }
         shot("picture-panoramic")
         // A picture of a usual shape has its time on it, as before.
-        val normal = hasContentDescription("Picture: normal.png")
+        val normal = hasContentDescription(t("Picture: {name}", "name" to "normal.png"))
         app.onNodeWithTag("messages").performScrollToNode(normal)
         waitFor("the usual picture, shown", normal)
         val photo = app.onNode(normal).fetchSemanticsNode().boundsInWindow
@@ -474,7 +474,7 @@ class PictureFeedbackTest : AppTest() {
         app.onNodeWithTag("composer").performTextReplacement(caption)
         send()
         waitFor("the words", hasText(caption))
-        waitFor("the picture with them", hasContentDescription("Picture: $caption"))
+        waitFor("the picture with them", hasContentDescription(t("Picture: {name}", "name" to caption)))
         shot("picture-panoramic-caption")
         timeline.close()
     }

@@ -87,7 +87,7 @@ class SteadyTest : AppTest() {
 
     /** What else stands in the conversation, and where: for a message when something moved. */
     private fun around(): String =
-        app.onAllNodes(hasContentDescription("Read by", substring = true) or hasContentDescription("Sent") or hasTestTag("reaction") or hasTestTag("link-card"))
+        app.onAllNodes(hasContentDescription(t("Read by"), substring = true) or hasContentDescription(t("Sent")) or hasTestTag("reaction") or hasTestTag("link-card"))
             .fetchSemanticsNodes()
             .joinToString("; ") { node ->
                 val said = node.config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString() ?: node.config.getOrNull(SemanticsProperties.TestTag)
@@ -130,7 +130,7 @@ class SteadyTest : AppTest() {
             ),
         ).getInt("id")
         signIn("rik$run", "rik-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         // A second room, to send a message on to: that is said for a moment.
         runBlocking { account.everyone().single().createRoom("Notes", emptyList(), true, null) }
         val room = runBlocking { sem.createRoom("Glaze notes", listOf(rik), false, null) }
@@ -180,13 +180,13 @@ class SteadyTest : AppTest() {
         // Something done, said for a moment: here a message sent on to the other room.
         fun forward(words: String) {
             app.onNode(hasText(words)).performTouchInput { longClick() }
-            waitFor("the way to send it on", hasText("Forward"))
+            waitFor("the way to send it on", hasText(t("Forward")))
             expandSheet()
-            app.onNodeWithText("Forward").performClick()
-            waitFor("where to", hasText("Forward to"))
+            app.onNodeWithText(t("Forward")).performClick()
+            waitFor("where to", hasText(t("Forward to")))
             app.onNodeWithText("Notes").performClick()
             app.onNodeWithTag("send-to").performClick()
-            waitFor("said so", hasText("Forwarded to Notes."))
+            waitFor("said so", hasText(t("Forwarded to {room}.", "room" to "Notes")))
             app.waitForIdle()
         }
 
@@ -199,7 +199,7 @@ class SteadyTest : AppTest() {
             val before = still(asked)
             val was = around()
             runBlocking { sem.setTyping(room, true) }
-            waitFor("sem typing", hasText("sem$run is typing"))
+            waitFor("sem typing", hasText(t("{name} is typing", "name" to "sem$run")))
             app.waitForIdle()
             at(asked).let { if (!same(before, it)) moved += "$name: as sem began to type, from $before to $it (before: $was; now: ${around()})" }
             forward(first)
@@ -213,8 +213,8 @@ class SteadyTest : AppTest() {
             }.onFailure { moved += "$name: no toast ($it)" }
             shotNow("steady-$name")
             runBlocking { sem.setTyping(room, false) }
-            waitUntil("sem's typing gone") { app.onAllNodes(hasText("sem$run is typing")).fetchSemanticsNodes().isEmpty() }
-            waitUntil("the toast gone") { app.onAllNodes(hasText("Forwarded to Notes.")).fetchSemanticsNodes().isEmpty() }
+            waitUntil("sem's typing gone") { app.onAllNodes(hasText(t("{name} is typing", "name" to "sem$run"))).fetchSemanticsNodes().isEmpty() }
+            waitUntil("the toast gone") { app.onAllNodes(hasText(t("Forwarded to {room}.", "room" to "Notes"))).fetchSemanticsNodes().isEmpty() }
             app.waitForIdle()
             at(asked).let { if (!same(before, it)) moved += "$name: once both had gone, from $before to $it (before: $was; now: ${around()})" }
         }
@@ -230,10 +230,10 @@ class SteadyTest : AppTest() {
         still(hasTestTag("people-row"))
         val page = rows()
         app.onNodeWithTag("copy-link").performClick()
-        waitFor("word that it was copied", hasText("Link copied.") and hasAnyAncestor(hasTestTag("toast")))
+        waitFor("word that it was copied", hasText(t("Link copied.")) and hasAnyAncestor(hasTestTag("toast")))
         app.waitForIdle()
         rows().let { if (!same(page, it)) moved += "room info: as the link was copied, its rows from $page to $it" }
-        waitUntil("that toast gone") { app.onAllNodes(hasText("Link copied.")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("that toast gone") { app.onAllNodes(hasText(t("Link copied."))).fetchSemanticsNodes().isEmpty() }
         app.waitForIdle()
         rows().let { if (!same(page, it)) moved += "room info: once the toast had gone, its rows from $page to $it" }
         assertTrue("the conversation moved:\n" + moved.joinToString("\n"), moved.isEmpty())

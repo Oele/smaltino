@@ -46,7 +46,7 @@ class SourcesTest : AppTest() {
 
     /** Touches the cross of the dialog that fills the screen known as [tag], and waits until it is gone. */
     private fun closeDialog(tag: String) {
-        app.onNode(hasContentDescription("Close") and hasAnyAncestor(hasTestTag(tag))).performClick()
+        app.onNode(hasContentDescription(t("Close")) and hasAnyAncestor(hasTestTag(tag))).performClick()
         waitUntil("$tag closed") { app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty() }
     }
 
@@ -102,9 +102,9 @@ class SourcesTest : AppTest() {
         )
         val jon = peer("jon$run", "jon-secret-1")
         signIn("ivy$run", "ivy-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { jon.createRoom("Sources", listOf(ivy), true, null) }
-        waitFor("the invitation in the list", hasText("Invitation from jon$run"))
+        waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "jon$run")))
         app.onNodeWithText("Sources").performClick()
         waitFor("the offer to join", hasTestTag("accept"))
         app.onNodeWithTag("accept").performClick()
@@ -120,15 +120,15 @@ class SourcesTest : AppTest() {
 
         // Not offered until developer mode is on.
         app.onNode(hasText(words)).performTouchInput { longClick() }
-        waitFor("what can be done with the message", hasText("Copy link to message"))
-        assertEquals("no View source yet", 0, app.onAllNodes(hasText("View source")).fetchSemanticsNodes().size)
+        waitFor("what can be done with the message", hasText(t("Copy link to message")))
+        assertEquals("no View source yet", 0, app.onAllNodes(hasText(t("View source"))).fetchSemanticsNodes().size)
         back()
         app.onNodeWithTag("room-title").performClick()
-        waitFor("the room's info", hasText("Room info"))
+        waitFor("the room's info", hasText(t("Room info")))
         assertEquals("no Developer tools yet", 0, app.onAllNodes(hasTestTag("developer-row")).fetchSemanticsNodes().size)
         back()
         waitFor("the conversation again", hasTestTag("composer"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list", hasTestTag("me"))
         app.onNodeWithTag("me").performClick()
         accountTab("settings")
@@ -166,7 +166,7 @@ class SourcesTest : AppTest() {
         waitFor("the room's state", hasTestTag("state-m.room.encryption"))
         waitFor("its creator", hasText(jonId))
         waitFor("its ID", hasText(room))
-        waitFor("two members", hasTestTag("state-m.room.member") and hasText("2 events"))
+        waitFor("two members", hasTestTag("state-m.room.member") and hasText(t("{n} events", "n" to 2)))
         for (kind in listOf("m.room.create", "m.room.name", "m.room.power_levels")) waitFor(kind, hasTestTag("state-$kind"))
         shotInEach("devtools-room")
         // A kind of one event opens its JSON at once; one of several, their state keys first.
@@ -183,7 +183,7 @@ class SourcesTest : AppTest() {
         shotInEach("devtools-json")
         closeDialog("source-opened")
         waitFor("the state keys again", hasTestTag("state-keys"))
-        app.onNodeWithText("Close").performClick()
+        app.onNodeWithText(t("Close")).performClick()
         // The account data: what the server had before, as sync brought it.
         app.onNodeWithTag("developer-tools").performScrollToNode(hasTestTag("account-data-net.oele.test.android"))
         app.onNodeWithTag("account-data-net.oele.test.android").performClick()
@@ -201,7 +201,7 @@ class SourcesTest : AppTest() {
         openSource(words)
         waitFor("the source", hasTestTag("source-decrypted-copy"))
         app.onNodeWithTag("source-decrypted-copy").performScrollTo().performClick()
-        waitFor("word that it was copied", hasText("Copied"))
+        waitFor("word that it was copied", hasText(t("Copied")))
         waitUntil("the decrypted event copied") { runCatching { JSONObject(copied()).getJSONObject("content").getString("body") == words }.getOrDefault(false) }
         closeDialog("event-source")
         app.onNodeWithTag("room-title").performClick()
@@ -211,7 +211,7 @@ class SourcesTest : AppTest() {
         app.onNodeWithTag("state-m.room.encryption").performClick()
         waitFor("its JSON", hasTestTag("source-json-copy"))
         app.onNodeWithTag("source-json-copy").performClick()
-        waitFor("word that it was copied", hasText("Copied"))
+        waitFor("word that it was copied", hasText(t("Copied")))
         waitUntil("the state event copied") { runCatching { JSONObject(copied()).getString("type") == "m.room.encryption" }.getOrDefault(false) }
         closeDialog("source-opened")
     }

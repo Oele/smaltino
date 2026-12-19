@@ -32,7 +32,7 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class ForwardedTest : AppTest() {
-    private val linked = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Linked message")
+    private val linked = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, t("Linked message"))
 
     @Test
     fun aForwardedMessageSaysWhoWroteItAndLeadsToTheOriginal() {
@@ -104,7 +104,7 @@ class ForwardedTest : AppTest() {
         val from = hasTestTag("forwarded")
         waitFor("where it was first written", from)
         val said = app.onNode(from, useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
-        assertTrue("from Ada: $said", said.startsWith("Forwarded from Ada $run, "))
+        assertTrue("from Ada: $said", said.startsWith(t("Forwarded from {name}, {date}", "name" to "Ada $run", "date" to "")))
         assertTrue("with the year: $said", year in said)
         assertTrue("a button", app.onNode(from, useUnmergedTree = true).fetchSemanticsNode().config.contains(SemanticsProperties.Role))
         waitFor("under Bob's name", hasText("bob$run"))
@@ -137,7 +137,7 @@ class ForwardedTest : AppTest() {
             adaToken,
         )
         waitFor("the other app's forward", hasText("passed on from elsewhere"))
-        val elsewhere = hasContentDescription("Forwarded from @dora$run:$server, ", substring = true)
+        val elsewhere = hasContentDescription(t("Forwarded from {name}, {date}", "name" to "@dora$run:$server", "date" to ""), substring = true)
         waitFor("where that one was first written", elsewhere)
         val node = app.onNode(elsewhere, useUnmergedTree = true).fetchSemanticsNode()
         assertTrue("its year", "2025" in node.config[SemanticsProperties.ContentDescription].single())

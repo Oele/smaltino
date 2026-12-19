@@ -45,7 +45,7 @@ class SignInTest : AppTest() {
 
         // One with its own page: no name and password here, and a button that says where.
         app.onNodeWithTag("server").performTextReplacement(mas!!)
-        waitFor("the way in through the server's page", hasText("Sign in at $mas"))
+        waitFor("the way in through the server's page", hasText(t("Sign in at {server}", "server" to mas)))
         assertTrue("no password is asked for here", app.onAllNodes(hasTestTag("password")).fetchSemanticsNodes().isEmpty())
 
         // Begun, the app has the address of the server's page, which says where to come
