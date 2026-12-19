@@ -942,6 +942,10 @@ private fun PersonDialog(
     // Whether the user ignores them, as last heard or as just chosen here.
     var ignoredNow by remember(standing) { mutableStateOf(standing?.ignored) }
     val scope = rememberCoroutineScope()
+    // Both answers read here, not in the dialog's own composition, made anew as its window
+    // comes: one that landed just then was missed there (as in EventSourceDialog, Sources.kt).
+    val stood = standing
+    val givesRoles = mayGiveRoles
     Dialog(onDismissRequest = onDismiss) {
         // A dialog's corners, as Material's AlertDialog has them.
         Surface(
@@ -955,7 +959,7 @@ private fun PersonDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(Space.s),
             ) {
-                OwnPicture(client, member.userId, member.avatarUrl ?: standing?.avatarUrl, name)
+                OwnPicture(client, member.userId, member.avatarUrl ?: stood?.avatarUrl, name)
                 Text(name, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
                 // Their Matrix ID, which a long press selects to copy: as the account's own
                 // facts are (Account.kt), and as the web and iOS have it. In a container of
@@ -981,7 +985,7 @@ private fun PersonDialog(
                     Text(
                         when {
                             !banned -> t("Not in this room.")
-                            standing?.reason != null -> t("Banned from this room. Reason: {reason}", "reason" to (standing?.reason))
+                            stood?.reason != null -> t("Banned from this room. Reason: {reason}", "reason" to (stood?.reason))
                             else -> t("Banned from this room.")
                         },
                         textAlign = TextAlign.Center,
@@ -990,7 +994,7 @@ private fun PersonDialog(
                     )
                 }
                 // Their role, for those who may give roles: not one's own, and not the creator's.
-                if (mayGiveRoles && !member.isOwn && !invited && !absent && member.role != Role.CREATOR) {
+                if (givesRoles && !member.isOwn && !invited && !absent && member.role != Role.CREATOR) {
                     var role by remember(member.role) { mutableStateOf(member.role) }
                     // Why a role could not be given, as the web says it.
                     var roleRefused by remember(member.role) { mutableStateOf<String?>(null) }
@@ -1051,10 +1055,10 @@ private fun PersonDialog(
                             PersonAction(Drawing.Leave, removal, danger = true) { confirming = "remove" }
                         }
                         // Also for someone who has left: banned, they cannot come back.
-                        if (standing?.canBan == true) {
+                        if (stood?.canBan == true) {
                             PersonAction(Drawing.Lock, t("Ban from room"), danger = true) { confirming = "ban" }
                         }
-                        if (standing?.canUnban == true) {
+                        if (stood?.canUnban == true) {
                             PersonAction(Drawing.Lock, t("Unban"), onClick = onUnban)
                         }
                         // Nothing they write is shown any more, in any room; they are not told.

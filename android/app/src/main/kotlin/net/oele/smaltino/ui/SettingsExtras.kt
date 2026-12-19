@@ -93,6 +93,10 @@ private fun IgnoredPeoplePage(client: Client, onClose: () -> Unit) {
             }
         }
     }
+    // Read here, not in the page's own composition, made anew as its window comes: an answer
+    // that landed just then was missed there (as in EventSourceDialog, Sources.kt).
+    val known = people
+    val failed = problem
     Page(t("Ignored people"), "ignored-page", onClose) {
         item {
             Text(
@@ -102,10 +106,9 @@ private fun IgnoredPeoplePage(client: Client, onClose: () -> Unit) {
                 modifier = Modifier.padding(horizontal = Space.l, vertical = Space.s),
             )
         }
-        problem?.let { item { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) } }
-        val known = people
+        failed?.let { item { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) } }
         when {
-            known == null -> if (problem == null) item { LoadingRows(RowShape.TwoLine, 2, t("Loading people…")) }
+            known == null -> if (failed == null) item { LoadingRows(RowShape.TwoLine, 2, t("Loading people…")) }
             known.isEmpty() -> item { EmptyState(t("You are not ignoring anyone."), Modifier.padding(horizontal = Space.l).testTag("ignored-none")) }
             else -> items(known, key = { it.userId }) { person ->
                 val name = person.displayName ?: person.userId
@@ -181,6 +184,9 @@ private fun LicencesPage(onClose: () -> Unit) {
         }
     }
     val titles = mapOf("core" to t("The core (Rust)"), "libraries" to t("Libraries of the app"), "material" to t("Fonts, emoji and pictures"))
+    // Read here, not in the page's own composition (see IgnoredPeoplePage).
+    val listed = groups
+    val failed = problem
     Page(t("Open-source licences"), "licences-page", onClose) {
         item {
             Column(Modifier.padding(horizontal = Space.l)) {
@@ -193,8 +199,8 @@ private fun LicencesPage(onClose: () -> Unit) {
                 LinkFact(Drawing.Code, t("Source code"), "github.com/Oele/smaltino", SOURCE_PAGE, "licences-source")
             }
         }
-        problem?.let { item { ErrorText(it, Modifier.padding(horizontal = Space.l)) } }
-        for ((group, parts) in groups.orEmpty()) {
+        failed?.let { item { ErrorText(it, Modifier.padding(horizontal = Space.l)) } }
+        for ((group, parts) in listed.orEmpty()) {
             item(key = "header $group") {
                 SectionHeader(titles.getValue(group), Modifier.padding(horizontal = Space.l), count = parts.size, tone = HeaderTone.Primary)
             }

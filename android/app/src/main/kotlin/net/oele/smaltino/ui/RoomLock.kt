@@ -144,6 +144,9 @@ private fun LockSheet(client: Client, room: RoomSummary, title: String, onDismis
             false
         }
     }
+    // Read here, not in the sheet's own composition, made anew as its window comes: an answer
+    // that landed just then was missed there (as in EventSourceDialog, Sources.kt).
+    val settingsOffered = mayEncrypt && !locked
     ListSheet(title, onDismiss) {
         Column(Modifier.padding(bottom = Space.l)) {
             Text(
@@ -169,7 +172,7 @@ private fun LockSheet(client: Client, room: RoomSummary, title: String, onDismis
                     onClickLabel = t("Show the people"),
                     onClick = onPeople,
                 )
-            } else if (mayEncrypt && !locked) {
+            } else if (settingsOffered) {
                 ListRow(
                     t("Security & privacy"),
                     Modifier.testTag("lock-settings"),

@@ -125,6 +125,10 @@ fun PersonMenu(client: Client, roomId: String, userId: String, name: String, exp
     val isOwn = userId == client.userId()
     val invited = member?.membership == Membership.INVITED
     val label = t("Actions for {name}", "name" to name)
+    // Read here, not in the menu's own composition, made anew as its window comes: an answer
+    // that landed just then (where the menu no longer waited for it) was missed there (as in
+    // EventSourceDialog, Sources.kt).
+    val givesRoles = mayGiveRoles == true
     // Each thing chosen puts the menu away first.
     val entry: @Composable (String, String, Drawing?, Boolean, Boolean?, () -> Unit) -> Unit = { text, tag, drawing, danger, chosen, onClick ->
         PersonEntry(text, tag, drawing, danger, chosen) {
@@ -159,7 +163,7 @@ fun PersonMenu(client: Client, roomId: String, userId: String, name: String, exp
             entry(t("Slap"), "slap", Drawing.Emoji, false, null) { ways.run { client.slap(roomId, userId) } }
         }
         // Their role, for those who may give roles: not one's own, and not the creator's.
-        if (member != null && !isOwn && !invited && member.role != Role.CREATOR && mayGiveRoles == true) {
+        if (member != null && !isOwn && !invited && member.role != Role.CREATOR && givesRoles) {
             HorizontalDivider()
             for ((role, word) in listOf(Role.MEMBER to t("Member"), Role.MODERATOR to t("Moderator"), Role.ADMIN to t("Admin"))) {
                 entry(word, "role-$word", null, false, member.role == role) {
