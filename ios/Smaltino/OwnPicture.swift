@@ -426,6 +426,10 @@ struct PictureAlone: View {
         } else if failed {
             VStack(spacing: Space.s) {
                 Text(file == nil ? t("This video could not be loaded.") : t("This video could not be played here."))
+                // iOS's own bordered button, on purpose: on the viewer's black, outside the
+                // theme as the picture is, its words white on the accent's faint tint (12.7:1
+                // or more in every theme, ThemesTests), where `.borderedPrimary`'s grey of the
+                // theme would stand out as a light pill by day.
                 Button(t("Try again")) { attempt += 1 }.buttonStyle(.bordered)
             }
             .foregroundStyle(.white)

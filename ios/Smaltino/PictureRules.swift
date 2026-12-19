@@ -117,7 +117,7 @@ struct MediaWaiting: View {
                 Text(filename).font(.bodySmall).foregroundStyle(InChat.onSurfaceVariant).lineLimit(2)
             }
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.borderedPrimary(on: .message))
         .accessibilityIdentifier("media-hidden")
     }
 }

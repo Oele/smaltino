@@ -41,6 +41,9 @@
  "ios/Smaltino/MessageWords.swift": {
   "type": 1
  },
+ "ios/Smaltino/OwnPicture.swift": {
+  "colour": 1
+ },
  "ios/Smaltino/Parental.swift": {
   "type": 1
  },

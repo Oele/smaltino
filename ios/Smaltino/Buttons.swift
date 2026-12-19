@@ -8,8 +8,11 @@ import SwiftUI
 //                        answers, nor in a sheet's bar.
 //   .filledPrimary       the same button with the theme's label colour for Sign in, Let in,
 //                        Scan a code, They match, I have saved it and Link.
-//   .bordered            what matters beside or under the main thing, or what a page offers
-//                        that is not why one is there (Verify a device, Send this place).
+//   .borderedPrimary     what matters beside or under the main thing, or what a page offers
+//                        that is not why one is there (Verify a device, Send this place):
+//                        iOS's bordered button, the accent's words on a quiet ground of the
+//                        theme's (`BorderedPrimary`); iOS's own `.bordered` only on the
+//                        viewer's black, outside the theme (a video's Try again).
 //   a plain Button       the way out (Cancel, Not now, Decline, Back), every answer of an
 //                        alert or a sheet's bar, the small actions in rows, cards and bars,
 //                        and the ways to more: `.borderless` outside a form, as it is in one.
@@ -51,6 +54,65 @@ struct FilledPrimary: PrimitiveButtonStyle {
 
 extension PrimitiveButtonStyle where Self == FilledPrimary {
     static var filledPrimary: FilledPrimary { FilledPrimary() }
+}
+
+/// iOS's bordered button with the accent's words, on a quiet grey of the theme's own that each
+/// theme holds the accent to at 4.5:1 or more (scripts/theme/pairs.json): what matters beside
+/// or under the main thing. iOS's own `.bordered` tints its ground with the accent, faintly,
+/// over whatever lies under it, which left the accent's words 4.0 to 4.5:1 in dark themes;
+/// here the ground is solid, as iOS's quieter buttons have theirs, and the same wherever the
+/// button stands. Which grey goes by where it stands (`Place`), so that the button keeps an
+/// edge against what lies around it. Out of reach, iOS's own look, as `.filledPrimary`'s.
+struct BorderedPrimary: PrimitiveButtonStyle {
+    /// Where the button stands, which gives its ground.
+    enum Place {
+        /// A page, a sheet, a row of a list, a card, the viewer's black: the theme's
+        /// surface-container-high.
+        case page
+        /// The conversation's own ground (a conversation that does not open): its
+        /// surface-container-high (`InChat`).
+        case conversation
+        /// A message, on its ground (someone's, one's own): the conversation's own ground.
+        case message
+    }
+
+    let place: Place
+
+    @Environment(\.isEnabled) private var enabled
+
+    init(place: Place = .page) {
+        self.place = place
+    }
+
+    private var ground: Color {
+        switch place {
+        case .page: Theme.surfaceContainerHigh
+        case .conversation: InChat.surfaceContainerHigh
+        case .message: InChat.surface
+        }
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        Button(role: configuration.role) {
+            configuration.trigger()
+        } label: {
+            if enabled {
+                configuration.label.foregroundStyle(Theme.primary)
+            } else {
+                configuration.label
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(ground)
+    }
+}
+
+extension PrimitiveButtonStyle where Self == BorderedPrimary {
+    /// Bordered, on a page, a sheet, a row or a card (`BorderedPrimary`).
+    static var borderedPrimary: BorderedPrimary { BorderedPrimary() }
+
+    /// Bordered, where it stands: in the conversation, or on a message (`BorderedPrimary`).
+    static func borderedPrimary(on place: BorderedPrimary.Place) -> BorderedPrimary { BorderedPrimary(place: place) }
 }
 
 /// The words of an action that cannot be undone (`role: .destructive`) where the app draws

@@ -188,7 +188,7 @@ private struct ResetIdentityView: View {
                 Button(t("Open the server's page")) {
                     if let page = URL(string: url) { openURL(page) }
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.borderedPrimary)
                 confirm(withPassword: false)
             } else {
                 Text(t("Your server asks for your password to allow this."))

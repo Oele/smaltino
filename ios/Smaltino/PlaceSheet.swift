@@ -59,7 +59,7 @@ struct PlaceSheet: View {
                     HStack(spacing: Space.s) {
                         Spacer(minLength: 0)
                         Button(t("Send this place")) { send(middle.latitude, middle.longitude, nil, whereIAm: false) }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.borderedPrimary)
                             .disabled(busy)
                             .accessibilityIdentifier("send-place")
                         Button(t("Send my location")) {
@@ -83,7 +83,7 @@ struct PlaceSheet: View {
                         HStack {
                             Spacer(minLength: 0)
                             Button(t("Share live location"), action: share)
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.borderedPrimary)
                                 .disabled(busy || here == nil)
                                 .accessibilityIdentifier("share-live")
                         }

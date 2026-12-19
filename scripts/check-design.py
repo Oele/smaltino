@@ -28,7 +28,10 @@ And on iOS, as a count of its own beside those (design step 9), in the same base
   colour   iOS's system colours: `.primary`, `.secondary`, `.tertiary`, `.red`, `.green` and
            the other named ones (as a style, or `Color.…`), `Color(.…)` (`Color(uiColor: .…)`)
            and `UIColor.system…`, `.label` and the like: where the theme's roles
-           (Theme.swift) or the conversation's (`InChat`, Palette.swift) are to be.
+           (Theme.swift) or the conversation's (`InChat`, Palette.swift) are to be; and
+           iOS's own bordered button, `.buttonStyle(.bordered)`, which tints its ground with
+           the accent over what lies under it: where `.borderedPrimary` (Buttons.swift) is to
+           be, the accent on a ground the theme holds it to.
   type     iOS's text styles in `.font(…)` (`.body`, `.caption`, `.title3`, …, also
            in `.system(…)`), and a size of its own there (`.system(size:)`, `.custom(…)`):
            where Material's type roles (Typefaces.swift, `.bodyLarge` …) are to be.
@@ -201,6 +204,8 @@ SWIFT_COLOUR = re.compile(
     r"|\bColor\(\s*(?:uiColor:\s*)?\.(?!sRGB|displayP3|clear\b|white\b|black\b)\w+"
     r"|\bUIColor\.(?:system\w+|\w*System(?:Grouped)?(?:Background|Fill)|(?:secondary|tertiary|quaternary)?[lL]abel|(?:opaque)?[sS]eparator|link|placeholderText|lightText|darkText)\b"
 )
+# iOS's own bordered button: its ground the accent, faint, over what lies under it.
+SWIFT_BORDERED = re.compile(r"\.buttonStyle\(\s*\.bordered\s*\)")
 TEXT_STYLE = re.compile(
     r"(?:\bFont|(?<![\w)\]?!]))\.(?:largeTitle|title|title2|title3|headline|subheadline|body|callout|footnote|caption|caption2)\b"
     r"|\.system\(\s*size:|\.custom\("
@@ -249,6 +254,8 @@ def swift_roles(text: str):
     text = without_comments(text)
     for m in SWIFT_COLOUR.finditer(text):
         yield "colour", text.count("\n", 0, m.start()) + 1, m.group(0).lstrip("(")
+    for m in SWIFT_BORDERED.finditer(text):
+        yield "colour", text.count("\n", 0, m.start()) + 1, ".buttonStyle(.bordered)"
     for _, start, args in calls(text, r"font"):
         for m in TEXT_STYLE.finditer(args):
             yield "type", text.count("\n", 0, start + m.start()) + 1, f"font: {m.group(0)}"
@@ -306,7 +313,7 @@ KINDS = ("spacing", "radius", "colour", "type")
 SAID = {
     "spacing": ("spacing literals off the scale", "a token (web/src/tokens.css; the same names on Android and iOS) or a size on the scale"),
     "radius": ("radius literals off the scale", "a token (web/src/tokens.css; the same names on Android and iOS) or a size on the scale"),
-    "colour": ("of iOS's system colours", "the theme's role (Theme.swift), the conversation's (InChat, Palette.swift) or Palette's own"),
+    "colour": ("of iOS's system colours", "the theme's role (Theme.swift), the conversation's (InChat, Palette.swift) or Palette's own; for a bordered button `.borderedPrimary` (Buttons.swift)"),
     "type": ("of iOS's text styles or sizes in .font(…)", "Material's type role (Typefaces.swift: .bodyLarge, .labelSmall, …)"),
 }
 

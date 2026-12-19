@@ -642,7 +642,7 @@ struct QrSignInScreen: View {
                 // (What failed, and the way to do it again: the code asked for anew, or scanned
                 // anew. Bordered: a failure is not what the screen is for.)
                 ErrorText(problem, id: "qr-problem", centred: true)
-                Button(t("Try again"), action: again).buttonStyle(.bordered).accessibilityIdentifier("qr-again")
+                Button(t("Try again"), action: again).buttonStyle(.borderedPrimary).accessibilityIdentifier("qr-again")
             } else if let login = flow.login, let step = flow.step {
                 QrStepView(step: step, login: login, newDevice: true)
             } else if flow.login != nil {
@@ -655,7 +655,7 @@ struct QrSignInScreen: View {
                     .accessibilityIdentifier("qr-scan")
                 if let server, !server.isEmpty {
                     Button(t("Show a code instead")) { begin(nil) }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.borderedPrimary)
                         .accessibilityIdentifier("qr-show")
                 }
             }
@@ -694,7 +694,7 @@ struct LinkDeviceScreen: View {
                 // (What failed, and the way to do it again: the code asked for anew, or scanned
                 // anew. Bordered: a failure is not what the screen is for.)
                 ErrorText(problem, id: "qr-problem", centred: true)
-                Button(t("Try again"), action: again).buttonStyle(.bordered).accessibilityIdentifier("qr-again")
+                Button(t("Try again"), action: again).buttonStyle(.borderedPrimary).accessibilityIdentifier("qr-again")
             } else if let login = flow.login, let step = flow.step {
                 QrStepView(step: step, login: login, newDevice: false)
             } else if flow.login != nil {
@@ -706,7 +706,7 @@ struct LinkDeviceScreen: View {
                     .buttonStyle(.filledPrimary)
                     .accessibilityIdentifier("link-scan")
                 Button(t("Show a code")) { begin(nil) }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderedPrimary)
                     .accessibilityIdentifier("link-show")
             }
         }

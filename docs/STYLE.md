@@ -43,6 +43,20 @@ search's) is a field of the app's own (`DateField`) that opens that calendar: it
 stay in the words' colour, where iOS's compact date picker wrote them in the calendar's
 accent while it was open.
 
+iOS's bordered buttons (what matters beside or under the main thing: Verify, Send this
+place, Try again) are `.borderedPrimary` ([Buttons.swift](../ios/Smaltino/Buttons.swift)):
+the accent's words on a solid, quiet grey of the theme's own that every theme holds the
+accent to at 4.5:1 or more. On a page, a sheet or a card that grey is surface-container-high;
+on the conversation's ground, the conversation's surface-container-high; on a message, the
+conversation's own ground. iOS's own `.bordered` tinted its ground with the accent over
+whatever lay under it, which left the words at 3.0 to 4.4:1, by night and by day (a voice
+message's speed, a picture that waits, Verify, Use Face ID; ThemesTests measures each in
+every look). It stays only on the viewer's black, outside the theme as the picture is, where
+its words are white (a video's Try again, 12.7:1 or more). Android's outlined buttons
+(Material's, their words in on-surface-variant, a picture that waits on a message too) and
+the web's (the accent's words) have no ground of their own, and the grounds they stand on
+hold their words.
+
 Use short sentences and the same words for the same action across the three apps.
 Label buttons with the action in sentence case, such as “Set up recovery”. End
 feedback such as “Link copied.” with a full stop. Use “device” when the same text

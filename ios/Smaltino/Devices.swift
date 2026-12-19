@@ -181,7 +181,7 @@ private struct DeviceRow: View {
             }
         }
         // (Outlined: what matters beside the row's own words, as on Android and the web.)
-        .buttonStyle(.bordered)
+        .buttonStyle(.borderedPrimary)
         .accessibilityIdentifier("verify \(device.id)")
         let verifiable = !device.isCurrent && mayVerify && device.trust == .unverified
         // (This device has no box: it is not signed out from here.)

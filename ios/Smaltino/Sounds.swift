@@ -263,7 +263,7 @@ struct SoundView: View {
                     }
                     Button(speedText(sounds.speed)) { sounds.nextSpeed() }
                         .font(.labelMedium.monospacedDigit())
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.borderedPrimary(on: .message))
                         .accessibilityLabel(t("Playback speed: {speed}", ["speed": speedText(sounds.speed)]))
                         .accessibilityIdentifier("voice-speed")
                 } else {

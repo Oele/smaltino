@@ -476,7 +476,7 @@ private final class LockCover {
             if covered, windows[id] == nil, let account {
                 let window = UIWindow(windowScene: scene)
                 window.windowLevel = .alert + 1
-                let page = UIHostingController(rootView: LockCovering().environment(account).tint(Theme.primary))
+                let page = UIHostingController(rootView: LockCovering().environment(account))
                 window.rootViewController = page
                 window.isHidden = false
                 windows[id] = window
@@ -507,7 +507,9 @@ private final class LockCover {
     }
 }
 
-/// What the cover shows: the lock, or, while the app is only out of sight, its name.
+/// What the cover shows: the lock, or, while the app is only out of sight, its name. In the
+/// theme's accent, here where a change of theme is seen (as `Chosen` has it): one chosen on
+/// another device while the app is locked comes to the lock's words too.
 private struct LockCovering: View {
     var body: some View {
         ZStack {
@@ -521,6 +523,7 @@ private struct LockCovering: View {
                     .foregroundStyle(Theme.primary)
             }
         }
+        .tint(Theme.primary)
     }
 }
 
@@ -548,7 +551,7 @@ struct LockScreen: View {
                 .frame(maxWidth: 280)
             if let biometry {
                 Button(t("Use {biometry}", ["biometry": biometry])) { lock.askBiometry() }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderedPrimary)
                     .accessibilityIdentifier("lock-biometry")
             }
             Button(t("Forgot the code?")) { forgetting = true }
