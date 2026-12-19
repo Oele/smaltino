@@ -317,14 +317,10 @@ struct ErrorView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } actions: {
                     if let retry {
-                        // Bordered as Buttons.swift has it, in the conversation's quiet grey
-                        // under the accent's words, as iOS's own quieter buttons are: iOS's
-                        // `.bordered` tints its ground with the accent, which left the words
-                        // 4.0 to 4.5:1 in five dark themes. Each theme holds the accent at 4.5:1
-                        // or more on this grey (scripts/theme/pairs.json).
-                        Button(action: retry) { Text(t("Try again")).foregroundStyle(Theme.primary) }
-                            .buttonStyle(.borderedProminent)
-                            .tint(InChat.surfaceContainerHigh)
+                        // Bordered as the other quieter buttons are (Buttons.swift), in the
+                        // conversation's quiet grey under the accent's words.
+                        Button(t("Try again"), action: retry)
+                            .buttonStyle(.borderedPrimary(on: .conversation))
                             .accessibilityIdentifier("try-again")
                     }
                 }
