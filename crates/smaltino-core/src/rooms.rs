@@ -1334,7 +1334,8 @@ impl App {
     /// Leaves a room; for a room one is only invited to, this declines the invitation, and
     /// for one asked to join, it withdraws the request. A declined invitation is forgotten
     /// too, as the SDK and Element do it: it is not listed among the rooms left, and a new
-    /// invitation to the same room comes as any other.
+    /// invitation to the same room comes as any other. It is forgotten once sync has brought
+    /// the decline, which this waits for (see [`crate::left::decline`]).
     pub async fn leave_room(&self, room_id: &str) -> Result<()> {
         // (From 2026-11-06 to 2026-12-01 an invitation was declined with a plain `/leave`,
         // not forgotten: before matrix-org/matrix-rust-sdk#7511, in matrix-sdk 0.21, the SDK
@@ -1345,7 +1346,11 @@ impl App {
         // decline and the forgetting could bring the invitation back after the SDK forgot
         // it, for good. Both fixed on 2026-12-01.)
         let room = self.room(room_id)?;
-        room.leave().await?;
+        if room.state() == RoomState::Invited {
+            crate::left::decline(&room).await?;
+        } else {
+            room.leave().await?;
+        }
         note_gone(&room);
         Ok(())
     }

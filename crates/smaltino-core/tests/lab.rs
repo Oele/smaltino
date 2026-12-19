@@ -8229,6 +8229,72 @@ async fn a_room_left_is_listed_and_forgotten() {
     drop(yuk_timeline);
 }
 
+/// An invitation declined is gone from the device, and does not come back among the rooms
+/// left once sync brings the decline. Invited again, the user has an invitation as any
+/// other, and joins.
+///
+/// The SDK forgets an invitation it declines as soon as the server has taken the decline,
+/// before sync brings it; the answer that brought it set the room up again, as left (a room
+/// left and forgotten at once came back the same way: `a_room_left_is_listed_and_forgotten`).
+/// Back among the rooms left in 6 runs of 6 of this test against each lab server, before
+/// the core declined and forgot an invitation itself (2026-12-19).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declined_invitation_stays_out_of_the_rooms_left() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (host_name, guest_name) = (format!("nayeli{run}"), format!("oskar{run}"));
+    register(&lab, &host_name, "nayeli-secret-1").await;
+    let guest_id = register(&lab, &guest_name, "oskar-secret-1").await;
+    let (host, _host_sub, _host_rooms) = syncing(&store, &lab, &host_name, "nayeli-secret-1").await;
+    let (guest, _guest_sub, mut guest_rooms) =
+        syncing(&store, &lab, &guest_name, "oskar-secret-1").await;
+    let room = host
+        .create_room(Some("Raku firing"), &[guest_id.to_string()], true, None)
+        .await
+        .unwrap();
+    let invited = |rooms: &Vec<RoomSummary>| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    };
+    wait_for(&mut guest_rooms, "oskar's invitation", invited).await;
+
+    let started = std::time::Instant::now();
+    guest.leave_room(&room).await.unwrap();
+    eprintln!("{:>6} ms  declined", started.elapsed().as_millis());
+    let id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
+    for _ in 0..20 {
+        let back = guest.client().get_room(&id).map(|r| r.state());
+        assert!(back.is_none(), "the declined invitation is back, {back:?}");
+        let left = guest.left_rooms().await.unwrap();
+        assert!(
+            !left.iter().any(|r| r.room_id == room),
+            "the declined invitation among the rooms left: {left:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    wait_for(&mut guest_rooms, "the declined invitation gone", |rooms| {
+        find(rooms, &room).is_none().then_some(())
+    })
+    .await;
+
+    // Invited again: an invitation as any other, and joined.
+    host.invite(&room, guest_id.as_str()).await.unwrap();
+    wait_for(&mut guest_rooms, "oskar invited again", invited).await;
+    guest.join_room(&room).await.unwrap();
+    wait_for(&mut guest_rooms, "oskar in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+}
+
 /// Someone who joined a room on this device and is out of it again, by leaving, by being
 /// removed or by being banned, and is invited back seconds later has an invitation in the
 /// list, not the room as joined; accepting it joins them again. Until 2026-12-18 the list

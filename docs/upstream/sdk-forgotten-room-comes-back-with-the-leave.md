@@ -28,21 +28,32 @@ it left when the room info is saved at the end of the answer.
   every 100 ms for two seconds after: back on the device, as left, in 4 runs of 4 against
   Synapse and in 3 of 4 against asaroton (in one run against each, it was seen as joined first).
 - An invitation declined with `Room::leave`: back as left within 100 ms in 3 runs of 3 against
-  Synapse and 1 of 3 against asaroton.
+  Synapse and 1 of 3 against asaroton; in a test of its own
+  (`a_declined_invitation_stays_out_of_the_rooms_left`, the room looked at every 100 ms for
+  two seconds after `Room::leave` returned), back as left in 6 runs of 6 against each.
 - With the whole lab test program running beside it, a second forgetting of the same room
   (expected to find no room; Smaltino looks at `Room::state` before it calls `Room::forget`)
   came while the answer was being taken in and found the room joined.
 Waiting, before forgetting, until sync has brought the own leave: back in none of 8 runs
-alone (4 against each server).
+alone (4 against each server). Declining by sending the leave without `Room::leave`, and
+forgetting the room once sync has brought the leave: back in none of 12 runs alone (6 against
+each server), nor in 221 runs beside the whole lab program on both servers (88 against Synapse,
+133 against asaroton). Sync brought the decline 150 to 250 ms after it was sent against
+Synapse and 500 to 600 ms against asaroton alone; beside the whole lab program, 0.2 to 4.5 s
+(half of them within 1.6 s) against Synapse, 0.1 to 2.1 s (0.3 s) against asaroton.
 
 **Suggested fix.** Either do not let an answer set up again a room the client forgot unless the
 answer brings the user back into it (the base client remembers the rooms forgotten during the
 session, and drops updates for them whose own membership is leave or ban), or have
-`Room::forget` wait for the leave as below. Separately, the processor could read the own
+`Room::forget` wait for the leave as below; and `Room::leave` forget a declined invitation only
+once sync has brought the decline. Separately, the processor could read the own
 membership from `required_state` before it puts a new room into the map, so that no reader
 ever sees a room it was never in as joined.
 
 **In Smaltino.** The vendored SDK is not changed: the core's `forget_room`
 ([left.rs](../../crates/smaltino-core/src/left.rs)) waits up to ten seconds until the own leave
-has come through sync before it forgets the room. Declining an invitation still goes through
-`Room::leave`, so a declined invitation can still come back among the rooms left.
+has come through sync before it forgets the room. Since 2026-12-19 an invitation is declined
+there too (`decline`), not with `Room::leave`: the core sends the leave itself, leaves the room
+as it is until sync has brought the decline (up to ten seconds), and forgets it then. Where the
+server refuses the leave, or sync is later than that, it falls back to `Room::leave`, which can
+still bring the room back.

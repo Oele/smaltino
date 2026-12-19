@@ -11,7 +11,11 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use matrix_sdk::{Room, RoomState, ruma::events::room::member::MembershipState, sleep::sleep};
+use matrix_sdk::{
+    Room, RoomState,
+    ruma::{api::client::membership::leave_room, events::room::member::MembershipState},
+    sleep::sleep,
+};
 use matrix_sdk_ui::room_list_service::State;
 use serde::Serialize;
 
@@ -168,4 +172,57 @@ async fn told_of_the_leave(room: &Room) {
         room = %room.room_id(),
         "sync has not told of the leave after ten seconds; forgotten all the same"
     );
+}
+
+/// Declines the invitation to `room`, and forgets the room once sync has brought the decline.
+///
+/// The SDK's `Room::leave` forgets an invitation it declines as soon as the server has taken
+/// the decline, before sync brings it, and the sync answer that brings it sets the room up on
+/// the device again, as for a room forgotten right after leaving it ([`told_of_the_leave`]):
+/// the declined invitation was back among the rooms left, after 6 declines in 6 against
+/// Synapse and 6 in 6 against asaroton (2026-12-19). So the decline is sent here, the room
+/// stays as it is until sync has brought the decline, and is forgotten then
+/// (`docs/upstream/sdk-forgotten-room-comes-back-with-the-leave.md`).
+///
+/// Where the server refuses the decline, or sync has not brought it within ten seconds, the
+/// SDK declines as it does: it knows which refusals mean that the user is out already, and
+/// it marks the room left and forgets it at once.
+pub(crate) async fn decline(room: &Room) -> Result<()> {
+    let request = leave_room::v3::Request::new(room.room_id().to_owned());
+    if let Err(error) = room.client().send(request).await {
+        tracing::debug!(room = %room.room_id(), %error, "the decline refused; the SDK's own");
+        room.leave().await?;
+        return Ok(());
+    }
+    // As the SDK's leave does: the rooms this one replaced are left too.
+    if let Some(earlier) = room
+        .predecessor_room()
+        .and_then(|earlier| room.client().get_room(&earlier.room_id))
+        && let Err(error) = earlier.leave().await
+    {
+        tracing::warn!(room = %earlier.room_id(), %error, "could not leave a room replaced");
+    }
+    for _ in 0..LEAVE_CHECKS {
+        match room.state() {
+            RoomState::Invited => sleep(LEAVE_CHECK_INTERVAL).await,
+            RoomState::Left | RoomState::Banned => {
+                // Declined all the same where the server does not forget it now; as the
+                // SDK's own decline has it.
+                if let Err(error) = room.forget().await {
+                    tracing::warn!(room = %room.room_id(), %error, "a decline not forgotten");
+                }
+                return Ok(());
+            }
+            // In again (accepted on another device meanwhile): nothing to forget.
+            RoomState::Joined | RoomState::Knocked => return Ok(()),
+        }
+    }
+    tracing::warn!(
+        room = %room.room_id(),
+        "sync has not told of the decline after ten seconds; forgotten all the same"
+    );
+    if let Err(error) = room.leave().await {
+        tracing::warn!(room = %room.room_id(), %error, "a decline not forgotten");
+    }
+    Ok(())
 }
