@@ -89,9 +89,10 @@ class Apple:
         self.token: str | None = None
         self.made = 0.0
 
-    def bearer(self) -> str:
-        # altool's tokens last twenty minutes.
-        if self.token is None or time.time() - self.made > 600:
+    def bearer(self, fresh: bool = False) -> str:
+        # altool's tokens can run out after five minutes (a run in the release script was refused
+        # with 401 seven minutes in), so make one anew after four, and at once when Apple refuses one.
+        if fresh or self.token is None or time.time() - self.made > 240:
             result = subprocess.run(
                 ["xcrun", "altool", "--generate-jwt", "--apiKey", self.key, "--apiIssuer", self.issuer],
                 capture_output=True, text=True, timeout=45,
@@ -103,8 +104,16 @@ class Apple:
         return self.token
 
     def call(self, method: str, route: str, params: dict | None = None, body: dict | None = None) -> dict:
+        try:
+            return self.once(method, route, params, body, fresh=False)
+        except Refused as refused:
+            if " returned HTTP 401" not in str(refused):
+                raise
+            return self.once(method, route, params, body, fresh=True)
+
+    def once(self, method: str, route: str, params: dict | None, body: dict | None, fresh: bool) -> dict:
         url = API + route + ("?" + urllib.parse.urlencode(params) if params else "")
-        headers = {"Authorization": "Bearer " + self.bearer()}
+        headers = {"Authorization": "Bearer " + self.bearer(fresh)}
         data = None
         if body is not None:
             data = json.dumps(body).encode()
