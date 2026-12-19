@@ -59,6 +59,19 @@ class MediaOfferTest : AppTest() {
     private fun accountData(userId: String, token: String, type: String): JSONObject =
         JSONObject(send("GET", "/_matrix/client/v3/user/${path(userId)}/account_data/$type", JSONObject(), token))
 
+    /**
+     * Waits until the account keeps `media_previews: choice` under both names of the config, as
+     * another device of its own reads them. The core writes the stable name first and the
+     * proposal's a moment later, so a read right after the first may not see the second yet.
+     */
+    private fun waitUntilKept(userId: String, token: String, choice: String) {
+        waitUntil("kept as $choice under both names") {
+            listOf("m.media_preview_config", "io.element.msc4278.media_preview_config").all { type ->
+                runCatching { accountData(userId, token, type).optString("media_previews") }.getOrNull() == choice
+            }
+        }
+    }
+
     /** Has the account keep `content` under `type`, as another client of its own would. */
     private fun setAccountData(userId: String, token: String, type: String, content: JSONObject) {
         send("PUT", "/_matrix/client/v3/user/${path(userId)}/account_data/$type", content, token)
@@ -163,12 +176,9 @@ class MediaOfferTest : AppTest() {
         app.onNodeWithTag("media-offer-always").performClick()
         waitFor("the latest picture, shown", hasContentDescription("Picture: second.png"))
         waitUntil("nothing waits, and no offer") { count(hasTestTag("media-hidden")) == 0 && count(offer) == 0 }
-        // Kept with the account under both names, the same.
-        asAnotherClient("adao$run", "adao-secret-1") { token ->
-            for (type in listOf("m.media_preview_config", "io.element.msc4278.media_preview_config")) {
-                assertEquals(type, "on", accountData(ada, token, type).getString("media_previews"))
-            }
-        }
+        // Kept with the account under both names, the same (under the stable name first, then
+        // the other: the second comes a moment later, so both are waited for).
+        asAnotherClient("adao$run", "adao-secret-1") { token -> waitUntilKept(ada, token, "on") }
         // Not offered again: after a restart, nor on another device of the account.
         startAgain()
         open(room)
@@ -191,11 +201,7 @@ class MediaOfferTest : AppTest() {
         app.onNodeWithTag("media-offer-keep").performClick()
         waitUntil("no offer") { count(offer) == 0 }
         waitFor("the picture, still waiting", waiting("tile.png"))
-        asAnotherClient("carao$run", "carao-secret-1") { token ->
-            for (type in listOf("m.media_preview_config", "io.element.msc4278.media_preview_config")) {
-                assertEquals(type, "private", accountData(cara, token, type).getString("media_previews"))
-            }
-        }
+        asAnotherClient("carao$run", "carao-secret-1") { token -> waitUntilKept(cara, token, "private") }
         startAgain()
         open(room)
         waitFor("the picture, still waiting", waiting("tile.png"))
@@ -220,13 +226,7 @@ class MediaOfferTest : AppTest() {
         waitFor("the default, shown chosen", privateRooms and isSelected())
         waitUntil("the choice, in sight") { runCatching { app.onNode(privateRooms).assertIsDisplayed() }.isSuccess }
         app.onNode(privateRooms).performClick()
-        asAnotherClient("fayo$run", "fayo-secret-1") { token ->
-            waitUntil("kept under both names") {
-                listOf("m.media_preview_config", "io.element.msc4278.media_preview_config").all { type ->
-                    runCatching { accountData(fay, token, type).optString("media_previews") }.getOrNull() == "private"
-                }
-            }
-        }
+        asAnotherClient("fayo$run", "fayo-secret-1") { token -> waitUntilKept(fay, token, "private") }
         waitFor("still shown chosen", privateRooms and isSelected())
         app.onNodeWithContentDescription("Back to rooms").performClick()
         waitFor("the conversation again", hasTestTag("composer"))
