@@ -18198,7 +18198,14 @@ async fn own_identity(app: &App) -> matrix_sdk::encryption::identities::UserIden
 /// first hands the newcomer the keys to what was said before (MSC4268), which it does only
 /// from a verified device, and when that failed it sent no invitation at all: "Encryption
 /// failed because your device is not verified". The invitation goes out all the same.
+///
+/// And the next message reaches the newcomer, though it is sent before the sync brings the
+/// invitation, while others talk in the room: the member list is read again first. Until
+/// 2026-12-19 the core marked that without the state store's lock, and one of the SDK's own
+/// writers of the room's info (a sync, the latest event, the read receipts) that was under
+/// way then could undo the mark (`docs/upstream/sdk-invite-member-reload-mark-lost.md`).
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
 async fn someone_is_asked_in_from_a_device_not_verified_yet() {
     let Some(lab) = lab_url() else { return };
     let dir = tempfile::tempdir().unwrap();
@@ -18219,7 +18226,7 @@ async fn someone_is_asked_in_from_a_device_not_verified_yet() {
     let (second, _second_sub, _second_rooms) =
         syncing(&store, &lab, &fenna_name, "fenna-secret-1").await;
     assert!(!own_identity(&second).await.is_verified());
-    let (_otje, _otje_sub, mut otje_rooms) =
+    let (otje, _otje_sub, mut otje_rooms) =
         syncing(&store, &lab, &otje_name, "otje-secret-1").await;
 
     // Something said before, so that there are keys to hand over.
@@ -18235,13 +18242,95 @@ async fn someone_is_asked_in_from_a_device_not_verified_yet() {
     })
     .await;
 
+    // The first device talks in the room while otje is asked in, so that the second one's
+    // sync, and what the SDK keeps of the room's latest event and read receipts, write the
+    // room's info all the while.
+    let said = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let talking = tokio::spawn(talk(lab.clone(), token(&first), room.clone(), said.clone()));
+    wait_for(&mut items, "the first device's talk, heard", |items| {
+        has_text(items, "talk 2")
+    })
+    .await;
+    let (asked, said_before) = (
+        std::time::Instant::now(),
+        said.load(std::sync::atomic::Ordering::Relaxed),
+    );
     second.invite(&room, otje_id.as_str()).await.unwrap();
+    let (asked, said) = (
+        asked.elapsed().as_millis(),
+        said.load(std::sync::atomic::Ordering::Relaxed) - said_before,
+    );
+    // A writer of the room's info that was under way as the invitation went out holds the
+    // store's lock until it is done; with the lock taken here after it, what it set back is
+    // there to see. Either the members are to be read again before the next message, or the
+    // second device knows already that otje is invited: else the next message would not be
+    // encrypted for him.
+    let room_id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
+    let at_second = second.client().get_room(&room_id).unwrap();
+    at_second
+        .update_room_info(|info| (info, matrix_sdk_base::RoomInfoNotableUpdateReasons::empty()))
+        .await;
+    let to_read_again = !at_second.are_members_synced();
+    let known = at_second
+        .members_no_sync(matrix_sdk::RoomMemberships::INVITE)
+        .await
+        .unwrap()
+        .iter()
+        .any(|m| m.user_id().as_str() == otje_id.as_str());
+    eprintln!(
+        "asked in after {asked} ms, {said} said meanwhile; then members to be read again: {to_read_again}, otje known: {known}"
+    );
+    assert!(
+        to_read_again || known,
+        "the members are not read again before the next message, which otje would not read"
+    );
+    timeline.send_text("after otje").await.unwrap();
+    talking.abort();
+
     wait_for(&mut otje_rooms, "otje's invitation", |rooms| {
         find(rooms, &room)
             .filter(|r| r.membership == Membership::Invited)
             .map(|_| ())
     })
     .await;
+    otje.join_room(&room).await.unwrap();
+    let (on_his, mut his) = channel::<Vec<TimelineItem>>();
+    let _his_timeline = otje.open_timeline(&room, on_his).await.unwrap();
+    wait_for(
+        &mut his,
+        "the message sent right after the invitation, read",
+        |items| has_text(items, "after otje"),
+    )
+    .await;
+}
+
+/// Says one thing after another in `room` over the plain API, as the device of `token`,
+/// until the task is stopped; counts in `said` what the server took.
+async fn talk(
+    lab: String,
+    token: String,
+    room: String,
+    said: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let http = reqwest::Client::new();
+    let mut n = 0_u32;
+    loop {
+        let text = format!("talk {n}");
+        n += 1;
+        let sent = http
+            .put(format!(
+                "{lab}/_matrix/client/v3/rooms/{room}/send/m.room.message/{}",
+                uuid_like(&text)
+            ))
+            .bearer_auth(&token)
+            .json(&serde_json::json!({ "msgtype": "m.text", "body": text }))
+            .send()
+            .await;
+        if sent.is_ok_and(|r| r.status().is_success()) {
+            said.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// Asked into an encrypted room whose members read all of its history, a newcomer reads

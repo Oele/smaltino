@@ -114,6 +114,9 @@ impl App {
         let user: OwnedUserId = <&UserId>::try_from(user_id)?.to_owned();
         if let_in {
             room.invite_user_by_id(&user).await?;
+            // The members read again before the next message, so that it is encrypted for
+            // them too: marked under the store's lock, where nothing undoes it.
+            crate::rooms::mark_members_missing(&room).await;
         } else {
             let reason = reason
                 .map(|r| r.trim().to_owned())

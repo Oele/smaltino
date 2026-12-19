@@ -45,6 +45,7 @@ use matrix_sdk::{
     },
     sleep::sleep,
 };
+use matrix_sdk_base::RoomInfoNotableUpdateReasons;
 use matrix_sdk_ui::{
     eyeball_im::Vector,
     room_list_service::{
@@ -813,6 +814,27 @@ fn note_accepted(room: &Room) {
     accepted.insert(key_of(room), now + ACCEPTED_FOR);
 }
 
+/// After someone was invited to `room` (by `App::invite`, by letting in who asked, by an
+/// upgrade): its members are read again from the server before the next message, which is
+/// then encrypted for the newcomer too, even before the sync brings their invitation.
+///
+/// The SDK marks this itself, in `Room::invite_user_by_id`, with `Room::mark_members_missing`.
+/// But that changes the room's info without the state store's lock, and the SDK's own writers
+/// of that info (a sync, the room's latest event, its read receipts) take a copy of it under
+/// that lock and set the copy back once they have saved it: a mark made while one of them is
+/// under way is undone by it, and the next message, sent before the sync has brought the
+/// invitation, is not encrypted for the newcomer. In a room where others talked, beside the
+/// whole lab program, that happened in about one invitation in ten against asaroton
+/// (2026-12-19, `docs/upstream/sdk-invite-member-reload-mark-lost.md`). Marked under the
+/// lock, the mark waits for those writers and stays.
+pub(crate) async fn mark_members_missing(room: &Room) {
+    room.update_room_info(|mut info| {
+        info.mark_members_missing();
+        (info, RoomInfoNotableUpdateReasons::empty())
+    })
+    .await;
+}
+
 /// Notes that the user is out of the room again, by leaving or forgetting it here: an
 /// invitation back to it, however soon, is an invitation.
 pub(crate) fn note_gone(room: &Room) {
@@ -1295,10 +1317,11 @@ impl App {
             self.client
                 .send(InviteUserRequest::new(room.room_id().to_owned(), recipient))
                 .await?;
-            // As the SDK does after an invitation: the members are read again before the
-            // next message, which is then encrypted for the newcomer too.
-            room.mark_members_missing();
         }
+        // Either way the members are read again before the next message, which is then
+        // encrypted for the newcomer too: as the SDK marks it after its invitation, but under
+        // the store's lock, where nothing undoes it.
+        mark_members_missing(&room).await;
         Ok(())
     }
 

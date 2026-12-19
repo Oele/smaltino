@@ -20,6 +20,10 @@ futures-util = "0.3"
 # `qrlogin.rs`.)
 matrix-sdk = { workspace = true, features = ["e2e-encryption", "experimental-element-recent-emojis", "unstable-msc4354", "unstable-msc4388"] }
 matrix-sdk-ui = { workspace = true, features = ["unstable-msc4354"] }
+# For what matrix-sdk does not pass on of it: the reasons of a change to a room's info,
+# when the core changes it under the store's lock (`rooms.rs`, `mark_members_missing`;
+# the tests do the same).
+matrix-sdk-base = { version = "0.21.0", default-features = false }
 # For what matrix-sdk does not pass on of it: how an identity stands (`identities.rs`).
 matrix-sdk-crypto = { version = "0.21.0", default-features = false }
 mime = "0.3"
@@ -68,8 +72,6 @@ matrix-sdk = { workspace = true, features = ["sqlite", "bundled-sqlite", "rustls
 reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls"] }
 
 [dev-dependencies]
-# For what of the SDK's base the tests need by name, and matrix-sdk does not pass on.
-matrix-sdk-base = { version = "0.21.0", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["json", "cookies", "form"] }
 tempfile = "3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

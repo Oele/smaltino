@@ -67,6 +67,10 @@ impl App {
                     tracing::warn!("{} not invited to the upgraded room: {e}", member.user_id());
                 }
             }
+            // The members read again before the first message there, so that it is
+            // encrypted for those invited too: marked under the store's lock, where nothing
+            // undoes it.
+            crate::rooms::mark_members_missing(&new).await;
         }
         Ok(answer.replacement_room.to_string())
     }
