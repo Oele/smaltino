@@ -172,9 +172,18 @@ final class Conversation {
         self.roomId = roomId
         opened = (at, thread)
         await openTimeline(session, at: at, thread: thread)
-        typingHeard = try? session.client.subscribeTyping(roomId: roomId, listener: TypingHeard { [weak self] people in
-            onMain { self?.typists = people }
-        })
+        // Who is typing, heard from a task of normal priority: the SDK registers the listener
+        // under a lock that sync holds while it hands out events, which the screen's thread
+        // is not to wait for.
+        let client = session.client
+        let heard = TypingHeard { [weak self] people in onMain { self?.typists = people } }
+        let listening = await Task.detached(priority: .medium) { try? client.subscribeTyping(roomId: roomId, listener: heard) }.value
+        // (Another room opened here meanwhile: that one's are heard.)
+        guard self.session === session, self.roomId == roomId else {
+            listening?.cancel()
+            return
+        }
+        typingHeard = listening
         notice = TypingNotice { typing in
             Task { try? await session.client.setTyping(roomId: roomId, typing: typing) }
         }
