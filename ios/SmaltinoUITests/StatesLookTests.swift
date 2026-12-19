@@ -1001,7 +1001,8 @@ final class StatesLookTests: RoomTest {
 
     /// Lists wait in placeholder rows of the height of the rows that come in their place, as
     /// on Android (StatesLookTest): a room's threads, its files and the account's devices,
-    /// each held back at the lab proxy; a room's people while the full list is fetched. And
+    /// each held back at the lab proxy; a room's people while the full list is fetched, on the
+    /// first visit to the room, and once it has come. And
     /// what has nothing says so: a new account's room list, and a room without threads or
     /// files, each a page (`ContentUnavailableView`) with the words other tests wait for.
     func testListsWaitInRowsOfTheirHeightAndEmptyPagesSaySo() async throws {
@@ -1034,39 +1035,41 @@ final class StatesLookTests: RoomTest {
         try await pim.sendFile(Data("top: glazes".utf8), named: "shelves.txt", mime: "text/plain", as: "m.file", to: shelfId)
         let bareId = try await pim.createRoom(named: bare, invite: [ivo.userId])
         try await pim.send("bare walls", to: bareId)
-        accept(shelf, saying: "Which shelf for the glazes?")
-        back()
-        accept(bare, saying: "bare walls")
-        back()
 
-        // The people, while the full list is fetched from the server (the first look at the
-        // room's info): placeholder rows, or the rows that are known with the rest said to be
-        // on its way at their end.
-        touch(app.buttons["room \(shelf)"], until: message("Which shelf for the glazes?"), "the conversation of \(shelf)")
+        // The people on the first visit to the room, while its full list is fetched from the
+        // server: the people known so far (from the sync), with the rest said to be on its way
+        // at their end. The conversation asks for the list as soon as it opens, so it is held
+        // back from before the room is first opened: on a later visit the list is known whole
+        // and the page has no loader, as once the list has come (pictured after it).
         var held = try await rule(proxy, ["action": "hold", "path": "/members"])
+        accept(shelf, saying: "Which shelf for the glazes?")
         touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
         reach(element("people-row"), "the way to the people")
-        element("people-row").tap()
+        touch(element("people-row"), until: element("people-search"), "the room's people")
         let people = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'member '"))
-        let waiting = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier == 'loading-rows' OR identifier == 'loading-inline'")).firstMatch
-        _ = waiting.waitForExistence(timeout: 10)
+        let fetching = element("loading-inline")
+        try await eventually("the people known so far, the rest said to be fetched, in sight", seconds: 30) {
+            fetching.exists && fetching.label.contains("Fetching the full list…") && !fetching.frame.isEmpty
+                && self.app.windows.firstMatch.frame.contains(fetching.frame) && people.count > 0
+        }
+        try await eventually("the list held back", seconds: 10) { try await self.holding(proxy, held) }
         settle()
         shot("step7b-people-loading-light")
-        // (A room this small is known whole from the sync, on both lab servers: the request
-        // held is then the core's own look at who is in it, which the page does not wait for,
-        // and the page has no loader. Where it has one, it goes when the request is let go.)
         let stillHeld = try await holding(proxy, held)
         note("the people, while /members is held (\(stillHeld ? "held" : "not held")): "
-             + (waiting.exists ? "a loader" : "no loader") + ", \(people.count) rows")
+             + (fetching.exists ? "a loader" : "no loader") + ", \(people.count) rows")
+        holds(stillHeld && fetching.exists, "the full list held back and said to be fetched, throughout the picture")
         for index in 0..<people.count {
             let person = people.element(boundBy: index)
             note("a person's row: \(person.frame.height) high")
             holds(abs(person.frame.height - 72) <= 1, "a person's row, as high as a placeholder row")
         }
         try await noMore(proxy, held)
-        holds(waiting.waitForNonExistence(timeout: 30), "the full list, without a loader")
-        XCTAssertTrue(people.firstMatch.waitForExistence(timeout: 30), "the people")
+        holds(fetching.waitForNonExistence(timeout: 30), "the full list, without a loader")
+        let everyone = [element("member pim\(run)"), element("member ivo\(run)")]
+        try await eventually("both people, in place", seconds: 30) { everyone.allSatisfy { $0.exists && $0.isHittable } }
+        settle()
+        shot("step7b-people-ready-light")
         back()
 
         // The threads: rows of three lines while they come; then the one thread there is.
@@ -1084,6 +1087,8 @@ final class StatesLookTests: RoomTest {
         // (To the room's info, the conversation, the list.)
         back()
         back()
+        back()
+        accept(bare, saying: "bare walls")
         back()
 
         // A room with neither: each page says so, as a page.
