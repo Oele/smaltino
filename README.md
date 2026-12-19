@@ -57,6 +57,7 @@ Run individual checks from the repository root.
 
 ```sh
 scripts/check.sh            # format, lint, type check, then all tests against both servers
+                            # (a failed test runs once more alone: "flaky" if it passes then)
 scripts/loop.sh             # all tests many times over against asaroton, on a frozen copy
 scripts/soak.sh             # the same at night's length against both servers; report in .lab/soak/
 scripts/build-bindings.sh   # Kotlin bindings of the core into target/bindings/kotlin

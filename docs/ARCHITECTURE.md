@@ -66,6 +66,15 @@ The browser suite drives the same flows through the web UI. The
 running an individual suite and running `scripts/check.sh` against both. Known
 homeserver-specific exceptions are listed by `scripts/lab.sh issues`.
 
+`scripts/check.sh` runs every core test program against every server, even after one of
+them fails, and writes each program's output to `target/check/core-SERVER/PROGRAM.log`.
+When a server's run is over, each failed test runs once more, alone, against the same
+server: a core test as `PROGRAM TEST --exact`, the browser tests with Playwright's
+`--last-failed`, one at a time. A test that passes then is listed in the summary as
+"flaky (passed on retry)"; only a test that fails twice fails the check, and the summary
+names it with its program. A program that hangs or dies, or more than ten failures in one
+program or browser run, is not run again.
+
 Use `scripts/loop.sh` for repeated runs of a frozen build. For an overnight
 comparison, `scripts/soak.sh` writes its report under `.lab/soak/`. Tests wait for
 observable events, such as a join appearing in sync or an incoming message reaching
