@@ -486,17 +486,9 @@ impl App {
     /// which the app says, pointing to reporting one of their messages instead, which every
     /// server takes.
     pub async fn report_person(&self, user_id: &str, reason: &str) -> Result<bool> {
-        let user = <&UserId>::try_from(user_id)?.to_owned();
-        let sent = self
-            .client
-            .send(
-                matrix_sdk::ruma::api::client::reporting::report_user::v3::Request::new(
-                    user,
-                    reason.trim().to_owned(),
-                ),
-            )
-            .await;
-        match sent {
+        let user = <&UserId>::try_from(user_id)?;
+        let reason = reason.trim().to_owned();
+        match self.client.report_user(user, reason).await {
             Ok(_) => Ok(true),
             Err(e) if not_offered(&e) => Ok(false),
             Err(e) => Err(e.into()),
@@ -552,7 +544,7 @@ impl App {
 /// Whether the server answered that it does not know the request at all: `M_UNRECOGNIZED`,
 /// as the specification has a server say of an endpoint it lacks; or a plain 404 or 405
 /// without a Matrix error, as something in front of an older server may say.
-fn not_offered(e: &matrix_sdk::HttpError) -> bool {
+fn not_offered(e: &matrix_sdk::Error) -> bool {
     let Some(error) = e.as_client_api_error() else {
         return false;
     };
