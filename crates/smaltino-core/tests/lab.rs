@@ -3894,7 +3894,16 @@ async fn asking_to_join_is_let_in_refused_or_withdrawn() {
     // even if nobody knocks again while the member list is being recovered.
     let room_id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
     let host_room = host.client().get_room(&room_id).unwrap();
-    host_room.mark_members_missing();
+    // Marked under the store's lock, as a gappy sync marks it. The SDK's own writers of the
+    // room's info (a sync, its latest event, its read receipts) hold that lock from taking
+    // a copy of the info to setting it again; a mark made beside one was put back by it, no
+    // refresh was due, and this waited in vain (once in a full check, 2026-12-19).
+    host_room
+        .update_room_info(|mut info| {
+            info.mark_members_missing();
+            (info, matrix_sdk_base::RoomInfoNotableUpdateReasons::empty())
+        })
+        .await;
     guest.set_typing(&room, true).await.unwrap();
     wait_for(
         &mut requests,

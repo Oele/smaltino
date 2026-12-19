@@ -4297,6 +4297,7 @@ dependencies = [
  "image",
  "js-sys",
  "matrix-sdk",
+ "matrix-sdk-base",
  "matrix-sdk-crypto",
  "matrix-sdk-indexeddb",
  "matrix-sdk-ui",

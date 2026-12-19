@@ -68,6 +68,8 @@ matrix-sdk = { workspace = true, features = ["sqlite", "bundled-sqlite", "rustls
 reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls"] }
 
 [dev-dependencies]
+# For what of the SDK's base the tests need by name, and matrix-sdk does not pass on.
+matrix-sdk-base = { version = "0.21.0", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["json", "cookies", "form"] }
 tempfile = "3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
