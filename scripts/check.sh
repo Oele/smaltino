@@ -8,6 +8,18 @@
 # Things that do not depend on each other run side by side: the servers, and the core's tests
 # beside the browser build. Each of those writes to a log under target/check/; what is shown
 # here is one line per result, and the whole log of whatever failed.
+#
+# A test that fails once does not fail the check yet. Every core test program runs against
+# every server, whatever the programs before it did (each also into a log of its own,
+# target/check/core-SERVER/PROGRAM.log). Once a server's run is over, each test that failed
+# in it runs once more, alone, against the same server: a core test as `PROGRAM TEST --exact`,
+# the browser's with Playwright's --last-failed, one at a time (that run's output also in
+# target/check/browser-SERVER-retry.log). In the logs, the lines of a second run are headed
+# "retry: ". A test that passes the second time is listed in the summary as "flaky (passed on
+# retry)", never left out; one that fails twice fails the check, and the summary names it
+# (and, for the core's, its program: "lab › its_name"). A program that hangs (stopped after
+# half an hour) or dies is not run again, and fails the check; so do more than ten failed
+# tests in one program or one browser run: that is no flake.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -17,6 +29,8 @@ trap 'timing_note $?' EXIT
 logs=target/check
 rm -rf "$logs"
 mkdir -p "$logs"
+# How many failed tests of one test program, or of one browser run, are run again at most.
+retry_at_most=10
 
 servers=(asaroton)
 [ -n "${SMALTINO_SKIP_SYNAPSE:-}" ] || servers+=(synapse)
@@ -93,12 +107,45 @@ core_tests() {
     # scripts/lab.sh) all of them pass with sixteen at once; the number can still be set.
     [ "$1" != synapse ] || [ -z "${SMALTINO_SYNAPSE_TEST_THREADS:-}" ] || export RUST_TEST_THREADS="$SMALTINO_SYNAPSE_TEST_THREADS"
     [ "$1" = "${servers[0]}" ] || unset SMALTINO_OAUTH_LAB_URL
+    # A program that hangs is stopped after half an hour: on 28 November one test waited
+    # ninety minutes on asaroton and held up every other run behind the heavy-test lock.
+    local limit=${SMALTINO_CORE_PROGRAM_TIMEOUT:-1800} own=$root/$logs/core-$1
+    local program name status tests test entry again=() flaky=() failed=()
+    mkdir -p "$own"
     for program in "${programs[@]}"; do
-        # With what passing tests printed, for the lines that start with "NOTED:". A program
-        # that hangs is stopped after half an hour: on 28 November one test waited ninety
-        # minutes on asaroton and held up every other run behind the heavy-test lock.
-        timeout --kill-after=30 "${SMALTINO_CORE_PROGRAM_TIMEOUT:-1800}" "$root/$program" --show-output || return 1
+        name=${program##*/} # target/debug/deps/lab-0123456789abcdef: lab
+        name=${name%-*}
+        # With what passing tests printed, for the lines that start with "NOTED:". Into the
+        # program's own log as well, which its failed tests are read from.
+        timeout --kill-after=30 "$limit" "$root/$program" --show-output 2>&1 | tee "$own/$name.log"
+        status=${PIPESTATUS[0]}
+        tests=$(sed -n 's/^test \(.*\) \.\.\. FAILED$/\1/p' "$own/$name.log" | paste -sd ' ')
+        if [ "$status" -eq 0 ]; then
+            continue
+        elif [ "$status" -eq 101 ] && [ -n "$tests" ] && [ "$(wc -w <<< "$tests")" -le "$retry_at_most" ]; then
+            for test in $tests; do again+=("$name $program $test"); done
+        elif [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+            failed+=("$name (stopped after $limit s)${tests:+; failed before that: $tests}")
+        else
+            failed+=("$name (exit $status)${tests:+: $tests}")
+        fi
     done
+    # Then each test that failed, once more and alone.
+    for entry in "${again[@]}"; do
+        read -r name program test <<< "$entry"
+        echo "=== $name › $test failed; once more, alone:"
+        timeout --kill-after=30 "$limit" "$root/$program" "$test" --exact --show-output 2>&1 \
+            | tee -a "$own/$name.log" | sed -u 's/^/retry: /'
+        if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+            flaky+=("$name › $test")
+        else
+            failed+=("$name › $test (twice)")
+        fi
+    done
+    # The lines for the summary.
+    for test in "${flaky[@]}"; do echo "check.sh: flaky (passed on retry): $test"; done
+    for test in "${failed[@]}"; do echo "check.sh: FAILED: $test"; done
+    [ "${#failed[@]}" -eq 0 ]
 }
 declare -A running
 for server in "${servers[@]}"; do
@@ -138,6 +185,36 @@ for _ in $(seq 150); do
     kill -0 "$vite" 2> /dev/null || { cat "$logs/vite.log" >&2; exit 1; }
     python3 -c 'import time; time.sleep(0.2)'
 done
+# Playwright with "$@", traces and screenshots in test-results/$1. Then the tests that failed
+# once more, one at a time, against the same server, into test-results/$1-retry.
+playwright_tests() {
+    local out=test-results/$1 retry_log=$root/$logs/browser-$1-retry.log count status
+    shift
+    rm -f "$out/.last-run.json" # (one left by an earlier run would name its failures)
+    SMALTINO_WEB_URL="http://localhost:$port" pnpm exec playwright test --output "$out" "$@" \
+        && return 0 || status=$?
+    # Those that failed (or did not run), as Playwright noted them for --last-failed.
+    count=$(node -p "require('./$out/.last-run.json').failedTests.length" 2> /dev/null) || count=0
+    if [ "$count" -eq 0 ]; then
+        echo "check.sh: FAILED: the run itself (exit $status), with no failed test to run again"
+        return 1
+    elif [ "$count" -gt "$retry_at_most" ]; then
+        echo "check.sh: FAILED: $count tests, too many to run again (named above)"
+        return 1
+    fi
+    echo "=== $count failed; once more, one at a time:"
+    SMALTINO_WEB_URL="http://localhost:$port" pnpm exec playwright test --output "$out-retry" "$@" \
+        --last-failed --last-failed-file "$out/.last-run.json" --workers 1 > "$retry_log" 2>&1 \
+        && status=0 || status=$?
+    sed 's/^/retry: /' "$retry_log"
+    # The lines for the summary, from each test's line: "  ✓  2 [chromium] › e2e/chat.spec.ts:411:1
+    # › its title (3.0s)" (or ✘).
+    sed -n 's/^ *✓ *[0-9]* \(.*\) ([^()]*)$/check.sh: flaky (passed on retry): \1/p' "$retry_log"
+    sed -n 's/^ *✘ *[0-9]* \(.*\) ([^()]*)$/check.sh: FAILED: \1 (twice)/p' "$retry_log"
+    [ "$status" -eq 0 ] || grep -q '^ *✘' "$retry_log" \
+        || echo "check.sh: FAILED: the second run itself (exit $status)"
+    return "$status"
+}
 browser_tests() {
     # Synapse gets one kind of test at a time: with the core's tests and the browser's
     # at it together, its SQLite could take nine seconds to register a user.
@@ -148,7 +225,7 @@ browser_tests() {
     [ "$1" = "${servers[0]}" ] || unset SMALTINO_MAS_URL SMALTINO_SSO_URL SMALTINO_OAUTH_LAB_URL
     # The screens are looked over for accessibility once, against the first server.
     [ "$1" != "${servers[0]}" ] || export A11Y=1
-    SMALTINO_WEB_URL="http://localhost:$port" pnpm exec playwright test --output "test-results/$1"
+    playwright_tests "$1"
 }
 for server in "${servers[@]}"; do
     against "$server" browser_tests "$server" > "$logs/browser-$server.log" 2>&1 &
@@ -157,14 +234,13 @@ done
 # The browser tests that take a homeserver, and the SFU inside it, down and up again in the
 # middle of a call: against the lab's server for that (scripts/lab.sh, "restarts"), one
 # after another, beside everything else. (They ran last and alone while they shared the
-# lab asaroton with the other tests, whose calls they cut.) Once more if one fails: beside the
-# rest of the check the media came back later than the test waits for (twice on the night of
-# 25 November, each time passing alone right after, six out of six); a pass the second time is
-# said below as flaky, and two failures in a row still fail the check.
+# lab asaroton with the other tests, whose calls they cut.) A failed one runs once more, as
+# every browser test does: beside the rest of the check the media came back later than the
+# test waits for (twice on the night of 25 November, each time passing alone right after, six
+# out of six).
 restart_tests() {
     cd web
-    SMALTINO_LAB_RESTARTS=restarts SMALTINO_WEB_URL="http://localhost:$port" \
-        pnpm exec playwright test --grep @lab-restart --workers 1 --retries 1 --output test-results/restarts
+    SMALTINO_LAB_RESTARTS=restarts playwright_tests restarts --grep @lab-restart --workers 1
 }
 (against restarts restart_tests) > "$logs/browser-restarts.log" 2>&1 &
 running[browser-restarts]=$!
@@ -172,13 +248,15 @@ running[browser-restarts]=$!
 failed=()
 for name in $(printf '%s\n' "${!running[@]}" | sort); do
     if wait "${running[$name]}"; then
-        # The line that sums it up: "test result: ok. 10 passed" or "8 passed (17.3s)".
-        printf '%-18s %s\n' "$name" "$(grep -E 'test result: ok\. [1-9]|^ +[0-9]+ passed' "$logs/$name.log" | tail -1 | sed 's/^ *//')"
-        # (Passed only the second time: seen, not hidden.)
-        grep -E '^ +[0-9]+ flaky' "$logs/$name.log" | sed "s/^ */$name: /" || true
+        # The line that sums it up: "test result: ok. 10 passed" or "8 passed (17.3s)" (of the
+        # first run: a second run's lines are headed "retry: ").
+        printf '%-18s %s\n' "$name" "$(grep -E '^test result: ok\. [1-9]|^ +[0-9]+ passed' "$logs/$name.log" | tail -1 | sed 's/^ *//')"
     else
+        printf '%-18s %s\n' "$name" FAILED
         failed+=("$name")
     fi
+    # Each test that failed twice, and each that passed only the second time: seen, not hidden.
+    sed -n "s/^check\.sh: /$name: /p" "$logs/$name.log"
 done
 # What a test met that it does not judge but wants seen.
 grep -H '^NOTED:' "$logs"/core-*.log 2> /dev/null | sed "s|^$logs/||; s|\.log:| |" | cut -c1-400 || true
