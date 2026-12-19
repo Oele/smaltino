@@ -394,9 +394,9 @@ final class ActionsLookTests: RoomTest {
             XCTAssertTrue(bar.waitForExistence(timeout: 60), "\(look): the bar of what is pinned")
             settle()
             shot("step9c-pinned-bar-\(look)")
-            // (Its chevron alone: the 24 points that end 12 before its end, in the 14 that end 10
-            // over its foot; over them, the search in the bar above it.)
-            quietWords(in: CGRect(x: bar.frame.maxX - 36, y: bar.frame.maxY - 24, width: 24, height: 14),
+            // (Its chevron alone: the 24 points that end 12 before its end, in the 14 about its
+            // middle, where the chevron stands at any height of the bar.)
+            quietWords(in: CGRect(x: bar.frame.maxX - 36, y: bar.frame.midY - 7, width: 24, height: 14),
                        look, "\(look): the chevron of the bar of what is pinned")
             tap(bar, until: app.buttons["pinned-message"], "\(look): what is pinned")
             settle()

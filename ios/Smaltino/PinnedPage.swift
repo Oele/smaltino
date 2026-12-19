@@ -23,6 +23,9 @@ struct PinnedBar: View {
             }
             .padding(.horizontal, Space.l)
             .padding(.vertical, Space.s)
+            // Its whole touch area within the bar: one reaching past it would take the top of
+            // the way up to what is new under it (ConversationFurniture.swift, `UnreadAbove`).
+            .frame(minHeight: Touch.least)
             .touchArea()
         }
         .buttonStyle(.lit())

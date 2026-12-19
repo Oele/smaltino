@@ -439,6 +439,50 @@ final class ConversationTests: FurnitureTest {
         XCTAssertFalse(jump.exists, "no way down at the end")
     }
 
+    /// Touches the bar of what is pinned and the way up to what is new near the edges where
+    /// they meet: a touch in the middle of either would miss their touch areas overlapping.
+    /// Each is touched over 44 points however small it is drawn (`touchArea()`, half of what
+    /// it lacks above and below its frame), and those areas are apart. The pinned list opens
+    /// and closes again without moving either or the conversation; then the way up is touched.
+    private func openPinThenJump(_ pin: XCUIElement, _ jump: XCUIElement, latest: XCUIElement,
+                                 expecting text: String, shotName: String) async throws {
+        try await eventually("both ways and the latest message in sight") {
+            inSight(pin) && pin.isEnabled && inSight(jump) && jump.isEnabled && inSight(latest)
+        }
+        still(latest)
+        let bar = pin.frame, up = jump.frame, end = latest.frame
+        let window = app.windows.firstMatch.frame
+        let below = max(0, 44 - bar.height) / 2
+        let above = max(0, 44 - up.height) / 2
+        let gap = up.minY - above - (bar.maxY + below)
+        note("\(shotName) pin=\(bar) unread=\(up) gap=\(gap) latest=\(end)")
+        XCTAssertTrue(window.contains(bar) && window.contains(up))
+        XCTAssertGreaterThanOrEqual(bar.height, 44, "the pinned bar as high as its touch area")
+        XCTAssertGreaterThanOrEqual(gap, -0.1, "the two touch areas apart")
+        XCTAssertEqual(pin.label, "1 pinned message")
+        XCTAssertEqual(jump.label, "Jump to first unread")
+
+        // A point inside the foot of the bar's touch area.
+        under(pin, by: bar.height / 2 + below - 1).tap()
+        let list = app.buttons.matching(identifier: "pinned-message")
+        let close = app.buttons["pinned-close"]
+        try await eventually("the pinned message and a way to close the list") {
+            list.count == 1 && inSight(list.firstMatch) && list.firstMatch.label.contains(text) && inSight(close)
+        }
+        shot(shotName)
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10), "the list closed")
+        try await eventually("the same conversation after closing the list") {
+            inSight(pin) && pin.isEnabled && inSight(jump) && jump.isEnabled && inSight(latest)
+        }
+        still(latest)
+        standsStill(pin, at: bar, "the pinned bar stayed in place")
+        standsStill(jump, at: up, "the way up stayed in place")
+        standsStill(latest, at: end, "opening the pins did not scroll the conversation")
+        // A point inside the top of the way up's touch area.
+        under(jump, by: 1 - above - up.height / 2).tap()
+    }
+
     /// At AX2 the way up has its own row below the pinned bar. A touch must give
     /// that space back to the conversation and leave the right messages in sight.
     func testAtAX2TheUnreadButtonBelowThePinLeadsToTheFirstNewMessage() async throws {
@@ -585,7 +629,7 @@ final class ConversationTests: FurnitureTest {
         XCTAssertEqual(jump.label, "Jump to first unread")
         let top = jump.frame.minY
         shot("jump-ax2-ready")
-        jump.tap()
+        try await openPinThenJump(pinned, jump, latest: last, expecting: "Kiln times", shotName: "jump-ax2-pinned")
         guard let landed = try await settled(top: top) else {
             note(ready.report("ready"))
             return XCTFail("not within 30 s: the read marker between Ida's last read and first new messages, clear of the pin")
@@ -674,9 +718,11 @@ final class ConversationTests: FurnitureTest {
         // Its arrow a drawing before the words, not a glyph in them.
         looks(jump.label == "Jump to first unread", "the way to what is new, in words without a glyph: \(jump.label)")
 
-        // The button opens the room where she left: the line stands under the last message
-        // she saw, with the first new one under it.
-        tap(jump, until: element("to-latest"), "the room, opened where she left")
+        // The pinned bar and the button, each touched near the edge where they meet. The
+        // button opens the room where she left: the line stands under the last message she
+        // saw, with the first new one under it.
+        try await openPinThenJump(pinned, jump, latest: latest, expecting: "read up to here", shotName: "jump-unread-pinned")
+        XCTAssertTrue(element("to-latest").waitForExistence(timeout: 60), "the room, opened where she left")
         try await eventually("where she left, in sight") { inSight(message("and one thing more")) }
         try await eventually("the line above what is new") { inSight(line) }
         XCTAssertTrue(inSight(message("news 1 of a hundred")), "the first new message under it")
@@ -1320,7 +1366,9 @@ final class ConversationTests: FurnitureTest {
                 XCTAssertTrue(inSight(handle) && window.contains(grip))
                 XCTAssertLessThanOrEqual(field.maxY, panel.minY + 1, "the box over the picker")
                 if let raisedFrom {
-                    XCTAssertGreaterThan(raisedFrom - panel.minY, window.height * 0.1, "dragged from open to high")
+                    // (Some 84 points on an iPhone 18 Pro, under a pinned bar of 44 points: high
+                    // leaves the strip of messages under the pin and the way up, wherever they end.)
+                    XCTAssertGreaterThan(raisedFrom - panel.minY, window.height * 0.08, "dragged from open to high")
                 } else {
                     XCTAssertGreaterThanOrEqual(window.maxY - panel.minY, window.height * 0.45 - 2)
                 }
