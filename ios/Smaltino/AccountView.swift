@@ -12,6 +12,8 @@ struct AccountView: View {
     @Environment(Account.self) private var account
     @Environment(\.dismiss) private var dismiss
     let session: Session
+    /// Whether to open at once at the settings' choice of when pictures show (MediaOffer.swift).
+    var atPictures = false
 
     /// The user's own name and picture, as the server has them.
     @State private var me: Person?
@@ -24,6 +26,8 @@ struct AccountView: View {
     @State private var leaving = false
     /// The page behind this one that is open.
     @State private var page: AccountPage?
+    /// Whether the settings were opened at once, as `atPictures` asks.
+    @State private var openedAt = false
     /// What signing out would cost, once asked: a question in an alert, or, whether the
     /// user has the recovery key, on a sheet where the key can be checked.
     @State private var question: SignOutRisk?
@@ -86,7 +90,7 @@ struct AccountView: View {
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(item: $page) { page in
                 switch page {
-                case .settings: SettingsView(session: session)
+                case .settings: SettingsView(session: session, sought: atPictures)
                 case .devices: DevicesView(session: session)
                 case .licences: LicencesView()
                 }
@@ -98,6 +102,14 @@ struct AccountView: View {
             }
             .task { me = try? await session.client.profile() }
             .task { await facts.ask(session.client) }
+            // (Opened at the choice of pictures: at the settings at once, which back leads from.)
+            .onAppear {
+                guard atPictures, !openedAt else { return }
+                openedAt = true
+                var at = Transaction()
+                at.disablesAnimations = true
+                withTransaction(at) { page = .settings }
+            }
             .sheet(isPresented: $naming) {
                 NameSheet(name: me?.displayName ?? "") { name in
                     naming = false

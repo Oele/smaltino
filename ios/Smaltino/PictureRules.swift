@@ -11,11 +11,12 @@ import SwiftUI
 final class Shown {
     static let shared = Shown()
 
-    /// Nothing kept (and until the account's rules are known): pictures shown by themselves in
-    /// private rooms only, as the core has it (pictures.rs).
-    static let nothingChosen = PictureRules(media: .privateRooms, invitePictures: true)
+    /// Until the account's rules are known: as with nothing kept, pictures shown by themselves
+    /// in private rooms only, as the core has it (pictures.rs); but without the offer of the
+    /// choice (MediaOffer.swift), which the account may well have made.
+    static let notKnownYet = PictureRules(media: .privateRooms, invitePictures: true, mediaChosen: true)
 
-    private(set) var rules = Shown.nothingChosen
+    private(set) var rules = Shown.notKnownYet
     /// The pictures and videos the user asked for, by where they are kept: one asked for
     /// stays shown for as long as the app runs.
     private(set) var asked: Set<String> = []
@@ -31,7 +32,7 @@ final class Shown {
         heard?.cancel()
         heard = nil
         self.session = session
-        rules = Shown.nothingChosen
+        rules = Shown.notKnownYet
         asked = []
         turn += 1
         guard let session else { return }

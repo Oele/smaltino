@@ -1523,11 +1523,13 @@ private struct ConversationRows: View {
     /// at hand, followed with the keyboard up, led back down to the latest as the message was
     /// reached: MessageActionTests' links, 10 times in 12, 3 December 2026.)
     let act: (Message) -> Void
+    @Environment(\.roomIsPublic) private var roomIsPublic
 
     var body: some View {
         let items = conversation.items
         let said = reading ? saidBefore(items) : [:]
         let latestSent = latestWithServer(items)
+        let offerBy = offerBy(items)
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             Group {
                 if reading, let message = item.message {
@@ -1549,6 +1551,13 @@ private struct ConversationRows: View {
                         .found(marked != nil && item.message?.eventId == marked, onItsGround: true) { marked = nil }
                         .worked(item, session: session, by: work, latest: item.id == latestSent)
                 }
+                // The choice of when pictures show, by the latest that waits (MediaOffer.swift).
+                if item.id == offerBy {
+                    MediaOffer(session: session)
+                        .padding(.leading, MessageMeasure.gutter - MessageMeasure.across)
+                        .padding(.vertical, Space.xs)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .modifier(Arrives(now: conversation.justCame(item.id)))
         }
@@ -1559,6 +1568,18 @@ private struct ConversationRows: View {
         // The conversation or thread these rows belong to. Read its items only when
         // opening a picture, so receipts do not make every thumbnail render again.
         .environment(\.mediaConversation, conversation)
+    }
+
+    /// The item the choice of when pictures show is offered by, while it is offered: the
+    /// latest message with a picture or a video that waits (in the reading view one that is
+    /// read there). As on Android and the web.
+    private func offerBy(_ items: [TimelineItem]) -> String? {
+        guard mediaOffered(), mediaHidden(Shown.shared.rules, roomIsPublic: roomIsPublic, own: false) else { return nil }
+        return items.last { item in
+            guard let message = item.message else { return false }
+            if reading && narration(message.body, sender: message.who) != nil { return false }
+            return waitsInMessage(message, roomIsPublic: roomIsPublic, reading: reading)
+        }?.id
     }
 
     /// For the reading view: what was said before each message, lines of narration aside.

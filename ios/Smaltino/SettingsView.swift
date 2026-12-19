@@ -76,6 +76,9 @@ final class HearingKept {
 /// the server is the same on every device of the account, the rest is this device's.
 struct SettingsView: View {
     let session: Session
+    /// Whether it was opened for the choice of when pictures show (MediaOffer.swift): that is
+    /// brought into sight.
+    var sought = false
 
     @State private var hearing = HearingKept()
     /// The keyword being written.
@@ -174,6 +177,12 @@ struct SettingsView: View {
                 .raised()
             }
             .surfaces()
+            // (Opened for the choice of pictures: that in the middle of the page.)
+            .task {
+                guard sought else { return }
+                try? await Task.sleep(for: .milliseconds(350))
+                page.scrollTo(Self.showMedia, anchor: .center)
+            }
             // Another size of text makes all of the page above the choice longer or shorter,
             // and the choice would be gone from under the finger: it is kept in sight.
             .onChange(of: Look.shared.textSize) {
@@ -194,6 +203,8 @@ struct SettingsView: View {
 
     /// What the row with the sizes of text is known by, to keep it in sight.
     private static let sizes = "text-size"
+    /// What the choice of when pictures show is known by, to bring it into sight.
+    private static let showMedia = "show-media-choice"
 
     /// Whether new messages are announced while the app is not on screen, and whether the
     /// homeserver can wake this device for them.
@@ -420,6 +431,7 @@ struct SettingsView: View {
                 }
             }
             .padding(.vertical, Space.xxs)
+            .id(Self.showMedia)
             Setting(t("Pictures in invitations"),
                     rules.invitePictures ? t("On: an invitation shows the picture of the room and of who invited you.")
                         : t("Off: an invitation shows initials, not pictures, which someone you do not know could choose."),

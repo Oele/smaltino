@@ -38,6 +38,8 @@ struct RoomsView: View {
     @State private var securing = false
     /// Whether the account's screen is open (AccountView.swift).
     @State private var accounting = false
+    /// Whether it opened at the choice of when pictures show (MediaOffer.swift).
+    @State private var accountAtPictures = false
     /// What is being started from the "+", while its form is open.
     @State private var starting: Starting?
     /// A room that a link from outside leads to and the user is not in, while joining it is
@@ -118,6 +120,12 @@ struct RoomsView: View {
         .onChange(of: width) {
             if !wide && searching && !stack.contains(.search) { stack.append(.search) }
         }
+        // "More choices" of the offer of when pictures show: the account's settings, at that
+        // choice (MediaOffer.swift).
+        .environment(\.pictureSetting) {
+            accountAtPictures = true
+            accounting = true
+        }
         // What lies over either: it stays where a large iPhone is turned, from one to the other.
         // The call with the whole screen, over whatever else is open (CallScreen.swift).
         .fullScreenCover(isPresented: callScreen) {
@@ -125,7 +133,9 @@ struct RoomsView: View {
         }
         // (Behind parental control's code, while that holds: Parental.swift.)
         .sheet(isPresented: $securing) { ParentalGate(session: session) { SecurityView(session: session) } }
-        .sheet(isPresented: $accounting) { ParentalGate(session: session) { AccountView(session: session) } }
+        .sheet(isPresented: $accounting, onDismiss: { accountAtPictures = false }) {
+            ParentalGate(session: session) { AccountView(session: session, atPictures: accountAtPictures) }
+        }
         .sheet(item: $starting) { kind in
             NewChatView(session: session, kind: kind) { roomId in path.wrappedValue = [roomId] }
         }

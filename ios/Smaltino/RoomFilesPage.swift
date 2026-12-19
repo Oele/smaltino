@@ -95,9 +95,18 @@ struct RoomFilesPage: View {
                 if files == nil && problem == nil {
                     LoadingRows(shape: .thumbnail, words: t("Looking for files…")).stateRow()
                 }
+                let offeredBy = offerBy
                 ForEach(files ?? [], id: \.eventId) { file in
                     if let shared = Shared(file.body) {
                         row(file, shared)
+                        // The choice of when pictures show, by the latest that waits (MediaOffer.swift).
+                        if file.eventId == offeredBy {
+                            MediaOffer(session: session)
+                                .padding(.horizontal, Space.l)
+                                .padding(.vertical, Space.xs)
+                                .listRowInsets(EdgeInsets())
+                                .listRowSeparator(.hidden)
+                        }
                     }
                 }
                 if let files, !files.isEmpty, let more {
@@ -185,6 +194,17 @@ struct RoomFilesPage: View {
     }
 
     private var isPublic: Bool { session.watch(roomId).room?.isPublic ?? true }
+
+    /// The file the choice of when pictures show is offered by, while it is offered: the
+    /// latest picture or video that waits (files are listed newest first). As on Android and
+    /// the web.
+    private var offerBy: String? {
+        guard mediaOffered() else { return nil }
+        return files?.first { file in
+            guard case let .media(kind, _, _, _, _, _, _, _, _, _, _, _, _) = file.body, kind == .image || kind == .video else { return false }
+            return MediaWaiting(file.body, own: file.sender.userId == session.userId, roomIsPublic: isPublic) != nil
+        }?.eventId
+    }
 
     /// Files are listed newest first. Show only those already listed. A tap requests
     /// that file, without also revealing any other picture that waits to be asked for.
