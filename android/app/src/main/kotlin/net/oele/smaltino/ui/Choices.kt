@@ -152,6 +152,9 @@ private val DOWN = 24.dp
  * letter or two of a segment's words a line ("Syst" over "em"), and a chip that does not fit
  * goes whole to the next line, its words whole. The same choices, tags and name, radio buttons
  * still.
+ *
+ * The chosen one touched again does nothing, unless [again]: where the one shown chosen is
+ * only a default that nothing has kept yet, and touching it keeps it ([onChoose]).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -164,6 +167,7 @@ fun <T> Segmented(
     tag: ((T) -> String)? = null,
     enabled: Boolean = true,
     fill: Boolean = true,
+    again: Boolean = false,
 ) {
     val named = if (label != null) Modifier.semantics { contentDescription = label } else Modifier
     if (largeText) {
@@ -171,7 +175,7 @@ fun <T> Segmented(
             for ((option, words) in options) {
                 Chip(
                     words,
-                    onClick = { if (option != value) onChoose(option) },
+                    onClick = { if (option != value || again) onChoose(option) },
                     modifier = tag?.let { Modifier.testTag(it(option)) } ?: Modifier,
                     chosen = option == value,
                     radio = true,
@@ -190,7 +194,7 @@ fun <T> Segmented(
         options.forEachIndexed { index, (option, words) ->
             SegmentedButton(
                 selected = option == value,
-                onClick = { if (option != value) onChoose(option) },
+                onClick = { if (option != value || again) onChoose(option) },
                 shape = SegmentedButtonDefaults.itemShape(index, options.size),
                 modifier = tag?.let { Modifier.testTag(it(option)) } ?: Modifier,
                 enabled = enabled,

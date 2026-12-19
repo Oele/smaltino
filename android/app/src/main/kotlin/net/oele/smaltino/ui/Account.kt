@@ -1974,7 +1974,16 @@ private fun PictureChoices(client: Client, sought: Boolean = false) {
                 ShowMedia.NEVER -> t("Others' pictures and videos show when you ask, each by itself.")
             },
         )
-        Segmented(rules.media, choices, { act { client.setMediaShown(it) } }, Modifier.testTag("show-media"), tag = { "show-media-${it.name.lowercase()}" })
+        // (While nothing is kept, the one shown chosen is the default: touched again, it is
+        // kept, and the offer of the choice goes: MediaOffer.kt.)
+        Segmented(
+            rules.media,
+            choices,
+            { act { client.setMediaShown(it) } },
+            Modifier.testTag("show-media"),
+            tag = { "show-media-${it.name.lowercase()}" },
+            again = !rules.mediaChosen,
+        )
     }
     Setting(
         t("Pictures in invitations"),

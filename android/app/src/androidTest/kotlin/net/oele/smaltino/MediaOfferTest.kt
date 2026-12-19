@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
@@ -199,6 +200,54 @@ class MediaOfferTest : AppTest() {
         open(room)
         waitFor("the picture, still waiting", waiting("tile.png"))
         assertEquals("no offer", 0, count(offer))
+    }
+
+    /**
+     * Through "More choices", the default ("In private rooms"), shown chosen, touched again is
+     * kept as a choice, and the card goes; once a choice is kept, touching the chosen one again
+     * writes nothing (what another client kept beside it stays).
+     */
+    @Test
+    fun theDefaultChosenAgainInTheSettingsIsKept() {
+        val fay = register("fayo$run", "fayo-secret-1")
+        val room = "Kiln shelf $run"
+        publicRoomWithPictures(room, listOf("fayo$run" to "fayo-secret-1"), listOf("shelf.png"))
+        signIn("fayo$run", "fayo-secret-1")
+        open(room)
+        waitFor("the offer", offer)
+        app.onNode(hasText("More choices") and hasAnyAncestor(offer)).performClick()
+        val privateRooms = hasTestTag("show-media-private_rooms")
+        waitFor("the default, shown chosen", privateRooms and isSelected())
+        waitUntil("the choice, in sight") { runCatching { app.onNode(privateRooms).assertIsDisplayed() }.isSuccess }
+        app.onNode(privateRooms).performClick()
+        asAnotherClient("fayo$run", "fayo-secret-1") { token ->
+            waitUntil("kept under both names") {
+                listOf("m.media_preview_config", "io.element.msc4278.media_preview_config").all { type ->
+                    runCatching { accountData(fay, token, type).optString("media_previews") }.getOrNull() == "private"
+                }
+            }
+        }
+        waitFor("still shown chosen", privateRooms and isSelected())
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        waitUntil("no offer") { count(offer) == 0 }
+        waitFor("the picture, still waiting", waiting("shelf.png"))
+
+        // A choice kept: the chosen one touched again writes nothing.
+        asAnotherClient("fayo$run", "fayo-secret-1") { token ->
+            setAccountData(fay, token, "m.media_preview_config", JSONObject().put("media_previews", "private").put("net.oele.test", "kept"))
+        }
+        back()
+        waitFor("the rooms", hasTestTag("me"))
+        app.onNodeWithTag("me").performClick()
+        waitFor("the account's tabs", hasTestTag("tab-settings"))
+        app.onNodeWithTag("tab-settings").performClick()
+        app.onNode(privateRooms).performScrollTo()
+        app.onNode(privateRooms).performClick()
+        Thread.sleep(2000)
+        asAnotherClient("fayo$run", "fayo-secret-1") { token ->
+            assertEquals("nothing written", "kept", accountData(fay, token, "m.media_preview_config").optString("net.oele.test"))
+        }
     }
 
     /** Chosen by a newer client, under Matrix 1.20's name, before this one signed in: never offered. */
