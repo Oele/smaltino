@@ -305,7 +305,8 @@ struct LinkFact: View {
 /// A question asked on a sheet of its own: a form under a title, with a way out of it at its
 /// bar's start, and its answer (`answer`, where it has one there) at its end, as iOS's own
 /// sheets have them (Buttons.swift). An answer that cannot be undone stays a red row at the
-/// form's end, in `content`.
+/// form's end, in `content`. Its rows are solid (`solidRows`), also where the sheet stands at
+/// half height, which iOS draws as glass.
 struct Asked<Content: View>: View {
     let title: String
     let cancel: () -> Void
@@ -315,7 +316,7 @@ struct Asked<Content: View>: View {
     var body: some View {
         NavigationStack {
             Form {
-                Group { content }.raised()
+                Group { content }.solidRows()
             }
             .surfaces()
             .navigationTitle(title)
@@ -341,10 +342,11 @@ private struct NameSheet: View {
     var body: some View {
         Asked(title: t("Your name"), cancel: { done(nil) },
               answer: SheetAnswer(title: t("Save"), id: "own-name-save", enabled: !name.trimmed.isEmpty) { done(name.trimmed) }) {
-            TextField(t("Name"), text: $name)
+            TextField(t("Name"), text: $name, prompt: .quiet(t("Name")))
                 .autocorrectionDisabled()
                 .focused($naming)
                 .focusedAtOnce($naming)
+                .accessibilityLabel(t("Name"))
                 .accessibilityIdentifier("own-name")
         }
         .presentationDetents([.medium])

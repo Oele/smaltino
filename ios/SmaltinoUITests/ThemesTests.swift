@@ -172,19 +172,21 @@ final class ThemesTests: RoomTest {
         }
     }
 
-    /// The empty field for an email address to add (AccountPages.swift, `AddEmail`) says
-    /// what goes in it in the quiet role (on-surface-variant), 4.5:1 or more on its row, in
-    /// every theme and in light, dark and black: not in iOS's own grey for what an empty
-    /// field shows, which was 1.7:1 to 2.4:1 there. Measured in the picture (the lower of
-    /// four, a moment apart: the cursor blinks at the field's start, and the words are read
-    /// from just after it), on the row's ground, which is the theme's own where it has one.
-    /// VoiceOver hears the field by the same words. Each kept as `email-<theme>`.
-    func testTheEmptyEmailAddressReadsInEveryTheme() async throws {
+    /// The empty fields of adding an email address (AccountPages.swift, `AddEmail`) say what
+    /// goes in them in the quiet role (on-surface-variant, `Text.quiet`), 4.5:1 or more on their
+    /// row, in every theme and in light, dark and black: not in iOS's own grey for what an empty
+    /// field shows, which was 1.7:1 to 2.4:1 there. The address first; then, once the lab
+    /// server has mailed the code (the lab asaroton; the lab Synapse sends none, and there the
+    /// address alone is measured), the code from the mail and the password. VoiceOver hears
+    /// each by the same words. Each kept as `email-<theme>` and `email-code-<theme>`.
+    func testTheEmptyFieldsOfAddingAnEmailAddressReadInEveryTheme() async throws {
         // (Every theme measured, even where one before it was not as it should be.)
         continueAfterFailure = true
         let lab = try Lab()
         let name = "eve\(Lab.run)"
         let me = try await lab.register(name, "eve-secret-1", signedIn: true)
+        let mails = try await lab.sendsMail()
+        if !mails { note("this lab server sends no mail: the address alone is measured") }
         signIn(lab, name, "eve-secret-1")
         // Each theme in each brightness it has, with its rows' ground where it has its own
         // (surfaceContainer, Theme.swift); smaltino's own on iOS's greys (or black's).
@@ -220,27 +222,133 @@ final class ThemesTests: RoomTest {
             tap(add, until: element("email-address"), "\(look): the sheet to add an email address")
             let field = app.textFields["email-address"]
             XCTAssertTrue(field.waitForExistence(timeout: 10), "\(look): the field")
-            // Its row in the theme's ground: the theme has arrived.
-            var measured: (ground: UInt32, ink: UInt32, ratio: Double)?
-            try await eventually("\(look): the field's row in the theme's ground") {
-                measured = prompt(in: field)
-                guard let seen = measured?.ground else { return false }
-                return ground.map { near(seen, $0) } ?? neutral(seen)
+            try await promptReads(field, "Email address", look: look, ground: ground, shot: "email-\(look)")
+            if mails {
+                // The lab server mails the code: its field, and the password's, come in its place.
+                let address = "\(name)-\(look)@example.org"
+                field.typeText(address)
+                app.buttons["email-send"].tap()
+                let code = app.textFields["email-code"]
+                XCTAssertTrue(code.waitForExistence(timeout: 30), "\(look): the field for the code from the mail")
+                let mail = try await lab.mail(to: address)
+                XCTAssertNotNil(mail.firstMatch(of: #/The code is: (\d+)/#), "\(look): the code in the mail")
+                try await promptReads(code, "Code from the mail", look: look, ground: ground, shot: "email-code-\(look)")
+                try await promptReads(app.secureTextFields["email-password"], "Password", look: look, ground: ground)
             }
-            // The lower of four pictures a moment apart.
-            for _ in 0..<3 {
-                Thread.sleep(forTimeInterval: 0.35)
-                if let again = prompt(in: field), again.ratio < measured?.ratio ?? .infinity { measured = again }
-            }
-            shot("email-\(look)")
-            let said = measured.map { String(format: "%.2f:1, #%06X on #%06X", $0.ratio, $0.ink, $0.ground) } ?? "nothing measured"
-            note("\(look): the empty email address, \(said); field \(field.frame), label \(field.label.debugDescription), placeholder \(String(describing: field.placeholderValue))")
-            XCTAssertGreaterThanOrEqual(measured?.ratio ?? 0, 4.5, "\(look): the empty email address readable, \(said)")
-            XCTAssertEqual(field.label, "Email address", "\(look): what VoiceOver hears the field by")
-            XCTAssertEqual(field.placeholderValue, "Email address", "\(look): what the empty field shows")
             app.buttons["cancel"].tap()
             XCTAssertTrue(field.waitForNonExistence(timeout: 10), "\(look): the sheet, gone")
             closeAccount()
+        }
+    }
+
+    /// The other fields that show what goes in them while they are empty, each in the quiet
+    /// role (`Text.quiet`), 4.5:1 or more on its row, by day, by night and in black, and heard
+    /// by VoiceOver by its name: rows of a form drawn by `Field` (a password, the status's
+    /// words), the fields of the system's own drawing (one's name, a keyword of one's own, a
+    /// new room's name, the room sought to join, a poll's question and its first answer). iOS
+    /// shows a field's title, where it has no prompt of its own, in its own grey (1.7:1 to 2.4:1
+    /// on the row); a prompt given without a colour of its own was the same grey. One's name is
+    /// asked on a sheet at half height, which iOS draws as glass: on the row iOS gave it there
+    /// the prompt was 4.50:1 in dark (#C6C6C6 on #535354, iPhone 18 Pro); on a solid one
+    /// (`solidRows`) it is not left to what lies under the sheet. Each kept as
+    /// `prompt-<look>-<field>`.
+    func testEmptyFieldsSayWhatGoesInThemReadably() async throws {
+        continueAfterFailure = true
+        let lab = try Lab()
+        let name = "fay\(Lab.run)"
+        let me = try await lab.register(name, "fay-secret-1", signedIn: true)
+        let room = "Glaze shelf \(Lab.run)"
+        _ = try await me.createRoom(named: room, invite: [])
+        signIn(lab, name, "fay-secret-1")
+        XCTAssertTrue(app.buttons["room \(room)"].waitForExistence(timeout: 60), "the room, in the list")
+        for look in ["light", "dark", "black"] {
+            startAgain(in: look)
+            func measured(_ field: XCUIElement, _ id: String, says prompt: String, named label: String? = nil) async throws {
+                XCTAssertTrue(field.waitForExistence(timeout: 15), "\(look): the field \(id)")
+                try await promptReads(field, prompt, named: label ?? prompt, look: "smaltino-\(look)", ground: nil, shot: "prompt-\(look)-\(id)")
+            }
+
+            // The account's: one's name emptied, the status's words, a password's three.
+            openAccount()
+            tap(element("change-name"), until: app.textFields["own-name"], "\(look): the field for one's name")
+            let own = app.textFields["own-name"]
+            own.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
+            try await measured(own, "own-name", says: "Name")
+            app.buttons["cancel"].tap()
+            XCTAssertTrue(own.waitForNonExistence(timeout: 10), "\(look): the sheet for one's name, gone")
+            tap(element("own-status"), until: app.textFields["status-text"], "\(look): the status")
+            try await measured(app.textFields["status-text"], "status-text", says: "What are you up to?", named: "Status")
+            app.buttons["cancel"].tap()
+            XCTAssertTrue(app.textFields["status-text"].waitForNonExistence(timeout: 10), "\(look): the status, gone")
+            reach(element("change-password"), "\(look): the way to another password")
+            tap(element("change-password"), until: app.secureTextFields["password-old"], "\(look): the passwords")
+            for (id, words) in [("password-old", "Current password"), ("password-new", "New password"), ("password-again", "New password again")] {
+                try await measured(app.secureTextFields[id], id, says: words)
+            }
+            app.buttons["cancel"].tap()
+            XCTAssertTrue(app.secureTextFields["password-old"].waitForNonExistence(timeout: 10), "\(look): the passwords, gone")
+            closeAccount()
+
+            // A keyword of one's own, in the settings.
+            openSettings()
+            let keyword = app.textFields["keyword-entry"]
+            reach(keyword, "\(look): the keywords")
+            try await measured(keyword, "keyword-entry", says: "A word of your own", named: "New keyword")
+            closeAccount()
+
+            // A new room's name, and the room sought to join, from the +.
+            for (kind, id, words, label) in [("room", "room-name", "For example: Weekend plans", "Room name"),
+                                             ("join", "join-sought", "pottery, or #pottery:example.org", "Room name or address")] {
+                let plus = app.buttons["start"]
+                XCTAssertTrue(plus.waitForExistence(timeout: 30), "\(look): the + over the rooms")
+                tap(plus, until: app.buttons["start-\(kind)"], "\(look): what the + starts")
+                app.buttons["start-\(kind)"].tap()
+                try await measured(app.textFields[id], id, says: words, named: label)
+                app.buttons["cancel"].tap()
+                XCTAssertTrue(app.textFields[id].waitForNonExistence(timeout: 10), "\(look): \(kind), gone")
+            }
+
+            // A poll's question and its first answer.
+            tap(app.buttons["room \(room)"], until: element("attach"), "\(look): the room")
+            tap(element("attach"), until: element("attach-poll"), "\(look): what can be attached")
+            element("attach-poll").tap()
+            // (A field of several lines: its kind is iOS's to say.)
+            try await measured(element("poll-question"), "poll-question", says: "Question")
+            try await measured(app.textFields["poll-answer-0"], "poll-answer-0", says: "Answer 1")
+            app.buttons["Cancel"].tap()
+            XCTAssertTrue(element("poll-question").waitForNonExistence(timeout: 10), "\(look): the poll's form, gone")
+            back()
+        }
+    }
+
+    /// That the empty field `field` shows `prompt` in words of 4.5:1 or more on its row, the
+    /// theme's (`ground`, where it has its own: waited for, the theme has then arrived) or a
+    /// grey of no tint (iOS's own grounds, black's), and that VoiceOver hears it by `named`
+    /// (the prompt itself where nil). Measured in the picture (the lower of four, a moment
+    /// apart: a cursor blinks at the start of the field that has the keyboard, and the words are
+    /// read from just after it); kept as `shot` where one is named.
+    private func promptReads(_ field: XCUIElement, _ prompt: String, named: String? = nil, look: String, ground: UInt32?,
+                             shot picture: String? = nil) async throws {
+        let what = "\(look), \(field.identifier)"
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "\(what): the field")
+        var measured: (ground: UInt32, ink: UInt32, ratio: Double)?
+        try await eventually("\(what): the field's row in the theme's ground") {
+            measured = self.prompt(in: field)
+            guard let seen = measured?.ground else { return false }
+            return ground.map { near(seen, $0) } ?? neutral(seen)
+        }
+        for _ in 0..<3 {
+            Thread.sleep(forTimeInterval: 0.35)
+            if let again = self.prompt(in: field), again.ratio < measured?.ratio ?? .infinity { measured = again }
+        }
+        if let picture { shot(picture) }
+        let said = measured.map { String(format: "%.2f:1, #%06X on #%06X", $0.ratio, $0.ink, $0.ground) } ?? "nothing measured"
+        note("\(what): empty, \(said); field \(field.frame), label \(field.label.debugDescription), placeholder \(String(describing: field.placeholderValue))")
+        XCTAssertGreaterThanOrEqual(measured?.ratio ?? 0, 4.5, "\(what): what the empty field shows, readable, \(said)")
+        XCTAssertEqual(field.label, named ?? prompt, "\(what): what VoiceOver hears the field by")
+        // (A field of several lines says nothing of what it shows while empty to XCTest.)
+        if field.elementType != .textView || field.placeholderValue != nil {
+            XCTAssertEqual(field.placeholderValue, prompt, "\(what): what the empty field shows")
         }
     }
 

@@ -279,6 +279,16 @@ extension View {
         listRowBackground(Look.shared.cards == nil ? nil : RowGround())
     }
 
+    /// For the rows of a form in a sheet (`Asked`): as `raised`, and solid in smaltino's own
+    /// theme too, iOS's own row's colour (`Palette.formRow`). At half height iOS draws the sheet
+    /// as glass, and the rows it gives the form there let through what lies under the sheet:
+    /// the quiet words of an empty field (`Text.quiet`) were 4.5:1 in dark on such a row,
+    /// #C6C6C6 on #535354 over the account's screen (ThemesTests), where black's rows and a
+    /// known scheme's, the app's own, kept 11:1.
+    func solidRows() -> some View {
+        listRowBackground(FormRowGround())
+    }
+
     /// For the rows of a flat list of the app's own (no cards: the rooms, people, files): on
     /// the page's own ground where the app draws it (black, a known scheme), iOS's otherwise.
     func flat() -> some View {
@@ -297,4 +307,9 @@ struct PageGround: View {
 /// `PageGround`.
 struct RowGround: View {
     var body: some View { Look.shared.cards ?? Color.clear }
+}
+
+/// The ground of a form's rows in a sheet (`Palette.formRow`), drawn by itself, as `PageGround`.
+struct FormRowGround: View {
+    var body: some View { Palette.formRow }
 }

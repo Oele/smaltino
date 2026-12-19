@@ -91,7 +91,8 @@ struct LinkJoining: View {
                 }
                 if asking {
                     Section {
-                        TextField(t("Why you ask (optional)"), text: $reason)
+                        TextField(t("Why you ask (optional)"), text: $reason, prompt: .quiet(t("Why you ask (optional)")))
+                            .accessibilityLabel(t("Why you ask (optional)"))
                             .accessibilityIdentifier("knock-reason")
                     }
                     .raised()

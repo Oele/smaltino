@@ -192,11 +192,12 @@ struct PeoplePicker: View {
 
     var body: some View {
         Section {
-            TextField(label, text: $query, prompt: Text(t("Name or @user:server")))
+            TextField(label, text: $query, prompt: .quiet(t("Name or @user:server")))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .focused($typing)
                 .focusedAtOnce($typing, atOnce)
+                .accessibilityLabel(label)
                 .accessibilityIdentifier("people")
             // What came of the search: still asked, nobody, or a failure (whose words say to
             // try again: typing again asks again).
@@ -301,8 +302,9 @@ private struct NewRoom: View {
 
     var body: some View {
         Section {
-            TextField(t("Room name"), text: $form.name, prompt: Text(t("For example: Weekend plans")))
+            TextField(t("Room name"), text: $form.name, prompt: .quiet(t("For example: Weekend plans")))
                 .focused($naming)
+                .accessibilityLabel(t("Room name"))
                 .accessibilityIdentifier("room-name")
                 // Made from the sheet's bar, at its end (Buttons.swift). (On the one row that
                 // is always there: on a view of several sections it would be on each.)
@@ -435,8 +437,9 @@ private struct NewSpace: View {
 
     var body: some View {
         Section {
-            TextField(t("Space name"), text: $name, prompt: Text(t("For example: Pottery club")))
+            TextField(t("Space name"), text: $name, prompt: .quiet(t("For example: Pottery club")))
                 .focused($naming)
+                .accessibilityLabel(t("Space name"))
                 .accessibilityIdentifier("space-name")
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
@@ -553,18 +556,19 @@ private struct JoinRoom: View {
 
     var body: some View {
         Section {
-            TextField(t("Room name or address"), text: $sought, prompt: Text(t("pottery, or #pottery:example.org")))
+            TextField(t("Room name or address"), text: $sought, prompt: .quiet(t("pottery, or #pottery:example.org")))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .focused($seeking)
                 .focusedAtOnce($seeking)
+                .accessibilityLabel(t("Room name or address"))
                 .accessibilityIdentifier("join-sought")
                 // The public rooms, asked a moment after the typing stops; an older question is
                 // given up for the newer. (On the field, which stays: on the section of the
                 // rooms, each of its rows asked again as it came, the rooms that came among
                 // them, and so on without end, the list never standing.)
                 .task(id: [typed, server.trimmed]) { if address == nil { await look() } }
-            TextField(t("On another server (optional)"), text: $server, prompt: Text(verbatim: "example.org"))
+            TextField(t("On another server (optional)"), text: $server, prompt: .quiet(verbatim: "example.org"))
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .keyboardType(.URL)
@@ -578,7 +582,8 @@ private struct JoinRoom: View {
             Section {
                 RoomPreviewCard(session: session, address: address) { asking = $0?.access == .asking }
                 if asking {
-                    TextField(t("Why you ask (optional)"), text: $reason)
+                    TextField(t("Why you ask (optional)"), text: $reason, prompt: .quiet(t("Why you ask (optional)")))
+                        .accessibilityLabel(t("Why you ask (optional)"))
                         .accessibilityIdentifier("knock-reason")
                     Button(t("Ask to join")) { ask(address, reason.trimmed.isEmpty ? nil : reason.trimmed) }
                         .accessibilityIdentifier("ask-to-join")

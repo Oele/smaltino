@@ -20,6 +20,16 @@ own colours for the conversation. Pair each text or icon colour with its intende
 background. Use the user's chosen typeface and text size. Tabular figures keep a
 timestamp or count steady as its digits change.
 
+What an empty field shows of what goes in it is in on-surface-variant on all three apps,
+4.5:1 or more on its ground. On iOS a field is given it as its prompt (`Text.quiet`,
+[Fields.swift](../ios/Smaltino/Fields.swift)), and named for VoiceOver by its label, which a
+field with a prompt does not say of itself: iOS's own grey for it, in which a field without
+a prompt shows its title, was 1.7:1 to 2.4:1 on a form's row. A system alert's field keeps
+iOS's own. The rows of a form on a sheet of its own (`Asked`) are solid in smaltino's own
+theme too, iOS's row colour (`solidRows`, Looks.swift): at half height iOS draws the sheet
+as glass, and its rows there let through what lies under it, the prompt 4.5:1 in dark over
+the account's screen.
+
 Destructive actions use the theme's error colour on all three apps. On iOS that
 includes `role: .destructive` buttons the app draws (`DangerWords`); iOS's own red
 remains only in system alerts and menus. Text on iOS's glass bar buttons uses

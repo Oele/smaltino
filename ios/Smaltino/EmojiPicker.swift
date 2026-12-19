@@ -481,9 +481,10 @@ struct AddEmoji: View {
                 Section {
                     Button(picture?.filename ?? t("Picture")) { choosing = true }
                         .accessibilityIdentifier("emoji-picture-pick")
-                    TextField(t("Name"), text: $name)
+                    TextField(t("Name"), text: $name, prompt: .quiet(t("Name")))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .accessibilityLabel(t("Name"))
                         .accessibilityIdentifier("emoji-name")
                 } footer: {
                     if !written.isEmpty {

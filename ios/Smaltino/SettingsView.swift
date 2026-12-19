@@ -327,7 +327,7 @@ struct SettingsView: View {
                 }
                 .padding(.vertical, Space.xxs)
                 HStack {
-                    TextField(t("A word of your own"), text: $word)
+                    TextField(t("A word of your own"), text: $word, prompt: .quiet(t("A word of your own")))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityLabel(t("New keyword"))

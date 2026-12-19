@@ -111,10 +111,11 @@ struct RoomSettingsPage: View {
                 .disabled(busy || !now.maySetHistory)
                 .raised()
                 Section {
-                    TextField(t("Address"), text: $address, prompt: Text(verbatim: "#name:your.server"))
+                    TextField(t("Address"), text: $address, prompt: .quiet(verbatim: "#name:your.server"))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                        .accessibilityLabel(t("Address"))
                         .accessibilityIdentifier("room-address")
                     let typed = address.trimmed
                     if now.maySetAddress && typed != (now.address ?? "") {

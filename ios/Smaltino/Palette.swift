@@ -17,6 +17,10 @@ enum Palette {
     /// chosen, or a known scheme's surface container: who ask to join, over the conversation;
     /// the security screen's card that starts over, and a recovery key shown.
     static var others: Color { Look.shared.cards ?? Color(.secondarySystemBackground) }
+    /// A form's row in a sheet (`Asked`, Looks.swift's `solidRows`): iOS's own row, solid,
+    /// in smaltino's own theme, where at half height iOS would draw it on glass; black's
+    /// raised surface or a known scheme's surface container otherwise (`Look.cards`).
+    static var formRow: Color { Look.shared.cards ?? Color(.secondarySystemGroupedBackground) }
     /// A raised surface where black was chosen (Looks.swift): only just lighter than the
     /// black it lies on, as on Android (Theme.kt, `BlackColors`) and the web.
     static let raised = Color(red: 0x11 / 255, green: 0x11 / 255, blue: 0x11 / 255)

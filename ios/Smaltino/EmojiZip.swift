@@ -50,8 +50,9 @@ struct EmojiZipImport: View {
                     .raised()
             } else if let preview {
                 Section {
-                    TextField(t("Pack name"), text: $name)
+                    TextField(t("Pack name"), text: $name, prompt: .quiet(t("Pack name")))
                         .autocorrectionDisabled()
+                        .accessibilityLabel(t("Pack name"))
                         .accessibilityIdentifier("emoji-zip-name")
                     if tooLong {
                         ErrorText(t("Use up to 80 characters."), kind: .field)

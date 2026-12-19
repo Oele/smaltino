@@ -180,7 +180,8 @@ struct PollSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField(t("Question"), text: $question, axis: .vertical)
+                    TextField(t("Question"), text: $question, prompt: .quiet(t("Question")), axis: .vertical)
+                        .accessibilityLabel(t("Question"))
                         .focused($asking)
                         .focusedAtOnce($asking)
                         .accessibilityIdentifier("poll-question")
@@ -196,7 +197,8 @@ struct PollSheet: View {
                                     answers[n] = now
                                     // One more field once the last is written in, up to twenty.
                                     if n == answers.count - 1 && !now.trimmed.isEmpty && answers.count < 20 { answers.append("") }
-                                }))
+                                }), prompt: .quiet(t("Answer {n}", ["n": n + 1])))
+                                .accessibilityLabel(t("Answer {n}", ["n": n + 1]))
                                 .accessibilityIdentifier("poll-answer-\(n)")
                             if answers.count > 2 {
                                 Button { answers.remove(at: n) } label: {

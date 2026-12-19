@@ -74,6 +74,22 @@ enum FieldKind: Equatable {
     }
 }
 
+extension Text {
+    /// What an empty field shows of what goes in it, in the quiet role (on-surface-variant), as
+    /// every field of the app shows it: iOS's own grey for it, which a field without a prompt
+    /// of its own shows its title in, was 1.7:1 to 2.4:1 on a form's row (ThemesTests), less
+    /// than the 4.5:1 that words are to be read at. A field given a prompt has no name of its
+    /// own for VoiceOver: it is named with `.accessibilityLabel` too.
+    static func quiet(_ words: String) -> Text {
+        Text(words).foregroundStyle(Theme.onSurfaceVariant)
+    }
+
+    /// The same, for words that are no text of the app's (an example address).
+    static func quiet(verbatim words: String) -> Text {
+        Text(verbatim: words).foregroundStyle(Theme.onSurfaceVariant)
+    }
+}
+
 /// A field that is written in. Its `label` stands above it, always; `prompt` is an example of
 /// what goes in ("example.org"), never the label again. Under it, `supporting` words of help,
 /// or in their place what is `error` (step 7's `ErrorText`, the edge in the error's colour and
@@ -170,8 +186,10 @@ struct Field: View {
 
     /// The text field itself, by its kind.
     @ViewBuilder private var field: some View {
-        // (Outside a form, an example or nothing: never the label again, which stands above.)
-        let shown: Text? = row ? prompt.map { Text($0) } : Text(prompt ?? "").foregroundStyle(Theme.onSurfaceVariant)
+        // (Outside a form, an example or nothing: never the label again, which stands above.
+        // In a form's row, its prompt or else its label, which stand nowhere else; in the quiet
+        // role either way, not in iOS's own grey.)
+        let shown: Text = .quiet(row ? prompt ?? label : prompt ?? "")
         switch kind {
         case .password:
             // Removing a filled SecureField makes iOS offer to save the password,
@@ -457,7 +475,7 @@ struct SearchField: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(Theme.onSurfaceVariant)
                 .accessibilityHidden(true)
-            TextField(placeholder, text: $text, prompt: Text(placeholder).foregroundStyle(Theme.onSurfaceVariant))
+            TextField(placeholder, text: $text, prompt: .quiet(placeholder))
                 .font(.bodyLarge)
                 .foregroundStyle(Theme.onSurface)
                 .textInputAutocapitalization(.never)

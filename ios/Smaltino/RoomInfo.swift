@@ -877,7 +877,8 @@ private struct EditRoom: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField(t("Room name"), text: $name)
+                    TextField(t("Room name"), text: $name, prompt: .quiet(t("Room name")))
+                        .accessibilityLabel(t("Room name"))
                         .disabled(!details.canRename)
                         .focused($naming)
                         .focusedAtOnce($naming, details.canRename)
@@ -887,8 +888,9 @@ private struct EditRoom: View {
                 }
                 .raised()
                 Section {
-                    TextField(t("Topic"), text: $topic, axis: .vertical)
+                    TextField(t("Topic"), text: $topic, prompt: .quiet(t("Topic")), axis: .vertical)
                         .lineLimit(1...4)
+                        .accessibilityLabel(t("Topic"))
                         .disabled(!details.canChangeTopic)
                         .accessibilityIdentifier("edit-topic")
                 } header: {
