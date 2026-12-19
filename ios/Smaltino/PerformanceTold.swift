@@ -96,10 +96,11 @@ private struct RuntimeIssues: Sendable {
         else { return (found, until) }
         for case let entry as OSLogEntryLog in entries where entry.date > after {
             until = max(until, entry.date)
-            if entry.category.contains("Hang Risk") || entry.composedMessage.contains("UI unresponsiveness") {
-                found.hangRisk += 1
-            } else if entry.composedMessage.contains("priority inversion") {
+            // (A priority inversion comes in the category "Hang Risk" too: told apart first.)
+            if entry.composedMessage.contains("priority inversion") {
                 found.priority += 1
+            } else if entry.category.contains("Hang Risk") || entry.composedMessage.contains("UI unresponsiveness") {
+                found.hangRisk += 1
             } else {
                 found.other += 1
             }
