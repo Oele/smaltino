@@ -404,6 +404,11 @@ final class StatesLookTests: RoomTest {
                     heights.append(field.height)
                 }
                 if phase == "initial" {
+                    // The search's hint, cut short in the field at XXXL in this typeface (a field
+                    // of one line), whole to VoiceOver: as the field's name, or as its hint.
+                    let hint = "Buscar a alguien en esta sala"
+                    XCTAssertTrue(search.label == hint || search.placeholderValue == hint,
+                                  "\(size): the search's hint whole to VoiceOver: \(search.label), \(search.placeholderValue ?? "-")")
                     XCTAssertTrue(creator.label.contains(owner.userId) && !creator.label.contains(marks))
                     XCTAssertLessThanOrEqual(creator.frame.maxY, heading.minY + 0.1)
                     write(filter, in: "people-search")
@@ -522,6 +527,103 @@ final class StatesLookTests: RoomTest {
             }
         }
         XCTAssertGreaterThan(heights[1], heights[0], "the same body text grew from XXXL to AX5")
+    }
+
+    /// A long name in the People list is whole, on as many lines as it takes, as the address
+    /// under it is: at XXXL it was cut to one line beside the marks (the creator's too). Left to
+    /// right and right to left, at XXXL, and on an iPhone SE where the list is run through
+    /// (SMALTINO_IOS_DEVICE="iPhone SE (3rd generation)"). Measured by two people with no
+    /// marks whose addresses are of the same letters: the one with the long name higher than
+    /// the one with a short name, by half a line or more. The list scrolled to its last row, which is
+    /// whole within the screen; VoiceOver hears each name, address and marks whole
+    /// (`step7b-longname-<direction>-…`).
+    func testALongNameInThePeopleListIsWholeEitherWay() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let password = UUID().uuidString.lowercased()
+        let me = try await lab.register("wwwwww\(run)", password, signedIn: true)
+        let creator = "Wilhelmina Johanna van Rijnsburg-Oosterhout"
+        let long = "Zebedeus Bartholomeus van der Westhuizen-Oudshoorn"
+        // (Of the same letters, so their addresses take the same room: the names alone differ.)
+        let longOne = try await lab.register("memab\(run)", UUID().uuidString.lowercased(), signedIn: true)
+        let shortOne = try await lab.register("memba\(run)", UUID().uuidString.lowercased(), signedIn: true)
+        var others = [longOne, shortOne]
+        for n in 1...4 { others.append(try await lab.register("fill\(n)x\(run)", UUID().uuidString.lowercased(), signedIn: true)) }
+        // (Their names their own, before they join: the lab's asaroton gives a member event of
+        // one's own the name of one's profile, whatever name it was sent with.)
+        for (someone, named) in [(me, creator), (longOne, long), (shortOne, "Bo")] {
+            let user = try XCTUnwrap(someone.userId.addingPercentEncoding(withAllowedCharacters: .alphanumerics))
+            _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(user)/displayname",
+                                   ["displayname": named], token: someone.token)
+        }
+        let title = "Kiln rota \(run)"
+        let room = try await me.createRoom(named: title, invite: others.map(\.userId))
+        for other in others { try await other.join(room) }
+        try await eventually("all seven joined, named") {
+            let joined = try await me.joined(in: room)
+            let named = try await me.state("m.room.member", key: longOne.userId, in: room)?["displayname"] as? String
+            return joined.count == 7 && named == long
+        }
+        try await me.send("Ochre", to: room)
+        signIn(lab, "wwwwww\(run)", password)
+        let entry = app.buttons["room \(title)"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 60))
+        let initial = app.launchArguments.filter { $0 != "--forget-everything" }
+        for (direction, mirrored) in [("ltr", false), ("rtl", true)] {
+            app.terminate()
+            app.launchArguments = initial + (mirrored ? ["-AppleTextDirection", "YES", "-NSForceRightToLeftWritingDirection", "YES"] : [])
+                + ["-UIPreferredContentSizeCategoryName", UIContentSizeCategory.extraExtraExtraLarge.rawValue]
+            app.launch()
+            XCTAssertTrue(entry.waitForExistence(timeout: 60))
+            reach(entry, "\(direction): the room")
+            touch(entry, until: message("Ochre"), "\(direction): the conversation")
+            touch(app.buttons["room-title"], until: element("people-row"), "\(direction): the room's info")
+            reach(element("people-row"), "\(direction): the way to the people")
+            touch(element("people-row"), until: element("people-search"), "\(direction): the room's people")
+            let mine = app.buttons["member \(creator)"]
+            try await eventually("\(direction): the full list") {
+                mine.exists && !self.element("loading-inline").exists && !self.element("loading-rows").exists
+            }
+            settle()
+            let window = app.windows.firstMatch.frame
+            XCTAssertTrue(shot("step7b-longname-\(direction)-top-light"))
+            XCTAssertTrue(mine.label.contains(creator) && mine.label.contains(me.userId) && mine.label.contains("You · Creator"),
+                          "\(direction): the creator heard whole: \(mine.label)")
+            // Down the list, each of the two in sight, whole: the long name a line or more higher.
+            var heights: [String: CGFloat] = [:]
+            for (name, someone) in [("Bo", shortOne), (long, longOne)] {
+                let row = app.buttons["member \(name)"]
+                // (Further down, or back up where the list's order put it before the other.)
+                for _ in 0..<12 where !(row.exists && row.isHittable && window.contains(row.frame)) {
+                    if row.exists && row.frame.minY < window.midY {
+                        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+                            .press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65)))
+                    } else {
+                        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+                            .press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
+                    }
+                    settle()
+                }
+                settle()
+                let frame = row.frame
+                note("long names \(direction): \(name) at \(frame) in \(window)")
+                XCTAssertTrue(row.isHittable && window.contains(frame), "\(direction): \(name), whole within the screen")
+                XCTAssertTrue(row.label.contains(name) && row.label.contains(someone.userId), "\(direction): \(name) heard whole: \(row.label)")
+                heights[name] = frame.height
+            }
+            XCTAssertTrue(shot("step7b-longname-\(direction)-end-light"))
+            let line = UIFont.preferredFont(forTextStyle: .body, compatibleWith: UITraitCollection(preferredContentSizeCategory: .extraExtraExtraLarge)).lineHeight
+            // (Half a line or more: the row's least height takes up some of the line the name
+            // has more. Cut to one line, the two were as high, 72 points each.)
+            XCTAssertGreaterThanOrEqual(heights[long] ?? 0, (heights["Bo"] ?? .infinity) + line * 0.5,
+                                        "\(direction): the long name on more lines than the short one: \(heights), a line \(line)")
+            back()
+            XCTAssertTrue(element("people-row").waitForExistence(timeout: 30))
+            back()
+            XCTAssertTrue(app.buttons["room-title"].waitForExistence(timeout: 30))
+            back()
+            XCTAssertTrue(entry.waitForExistence(timeout: 30))
+        }
     }
 
     /// A joined person with no marks, alongside a creator with two. Check the visible

@@ -411,17 +411,33 @@ struct ListRow: View {
     }
 
     /// Keep all the marks together. A translated role and invitation can take more
-    /// than two lines even before the marks move below the address at AX1.
+    /// than two lines even before the marks move below the address at AX1. Beside the words
+    /// the marks are never narrower than their longest word, which would break inside it:
+    /// "Administrado", "r" at XXXL in Spanish (its words one by one, hidden and of no height,
+    /// hold them that wide; under the words, at an accessibility size, of no width either).
     private func wordsWithMemberRole(_ role: String) -> some View {
         wordsThenMeta {
             words
-            Text(role)
-                .font(.labelSmall.monospacedDigit())
-                .foregroundStyle(Theme.onSurfaceVariant)
-                .lineLimit(nil)
-                .fixedSize(horizontal: false, vertical: true)
-                .multilineTextAlignment(large ? .leading : .trailing)
+            ZStack(alignment: large ? .leading : .trailing) {
+                HiddenWords(text: role, font: .labelSmall.monospacedDigit())
+                    .frame(maxWidth: large ? 0 : nil, maxHeight: 0)
+                Text(role)
+                    .font(.labelSmall.monospacedDigit())
+                    .foregroundStyle(Theme.onSurfaceVariant)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(large ? .leading : .trailing)
+            }
         }
+    }
+
+    /// Whether the headline is whole on as many lines as it takes at every size of text, as
+    /// a room member's name is beside their address, which is whole too (`supportingLayout`):
+    /// at XXXL a long name was cut to one line beside the marks. Other rows keep one line
+    /// below the accessibility sizes.
+    private var wholeHeadline: Bool {
+        if case .memberRole = trailing { return true }
+        return wrap || large
     }
 
     /// Show the full address for every room member. Even two lines can hide the server
@@ -440,8 +456,8 @@ struct ListRow: View {
             Text(headline)
                 .font(.bodyLarge.weight(emphasized ? .semibold : .regular))
                 .foregroundStyle(danger ? Theme.error : selected ? Theme.onSecondaryContainer : Theme.onSurface)
-                .lineLimit(wrap || large ? nil : 1)
-                .fixedSize(horizontal: false, vertical: wrap || large)
+                .lineLimit(wholeHeadline ? nil : 1)
+                .fixedSize(horizontal: false, vertical: wholeHeadline)
             if let mark {
                 HStack(spacing: Space.xs) {
                     // (A drawing, not words: kept outside the type roles, in its frame of 16.)
