@@ -627,6 +627,8 @@
   "Later": "Más tarde",
   "Install": "Instalar",
   "Install now": "Instalar ahora",
+  "What's new": "Novedades",
+  "Version {number}, {date}": "Versión {number}, {date}",
   "Smaltino {name} has been downloaded.": "Se ha descargado Smaltino {name}.",
   "Vote": "Votar",
   "Choose up to {n}.": "Elige hasta {n}.",

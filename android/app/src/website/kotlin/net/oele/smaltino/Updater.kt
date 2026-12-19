@@ -50,8 +50,10 @@ import org.json.JSONObject
  * The app is not in a store. A build that was told an address ([BuildConfig.UPDATES])
  * looks there for `version.json` when it starts, whenever it comes on screen, every
  * twenty seconds while it is on screen and every five minutes while it is not: the newest
- * version's number, the name of its file and that file's SHA-256. When the number is
- * higher than its own, the user is offered it ([offer]).
+ * version's number, the name of its file and that file's SHA-256, and what changed in the
+ * versions before it ([changes], WhatsNew.kt). When the number is higher than its own, the
+ * user is offered it ([offer]). Asked again, the site answers "as before" (304) where the file
+ * has not changed since: its changes make it some kilobytes, and it is asked for often.
  *
  * The file is fetched ahead, unasked, while the device's network costs nothing (Wi-Fi,
  * Ethernet), checked against the sum and kept, so that "Install" hands it to Android at
@@ -98,6 +100,20 @@ object Updater : Updates {
 
     val offer = MutableStateFlow<Offer?>(null)
     val progress = MutableStateFlow<Progress>(Progress.Idle)
+
+    /** What changed in the versions the site knows of, as its version.json said last (WhatsNew.kt). */
+    val changes = MutableStateFlow<List<WhatsNew.Change>>(emptyList())
+
+    /** The version installed, as far as offers and what changed since are concerned. */
+    val installed: Int get() = installedForTests ?: BuildConfig.VERSION_CODE
+
+    /** For the tests: the version that counts as installed, in place of the build's own (1). */
+    @VisibleForTesting @Volatile var installedForTests: Int? = null
+
+    /** The site's version.json as it was last sent, with what tells whether it changed since. */
+    private class Heard(val tag: String?, val modified: String?, val body: String)
+
+    @Volatile private var heard: Heard? = null
 
     @Volatile private var base = BuildConfig.UPDATES.trimEnd('/')
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -158,6 +174,7 @@ object Updater : Updates {
     @VisibleForTesting
     fun site(address: String) {
         base = address.trimEnd('/')
+        heard = null
     }
 
     /** Looks now and from time to time, for as long as the app runs. */
@@ -199,11 +216,12 @@ object Updater : Updates {
     suspend fun look(): Boolean = withContext(Dispatchers.IO) {
         if (!enabled) return@withContext false
         try {
-            val said = JSONObject(fetch("$base/version.json").decodeToString())
+            val said = JSONObject(versionJson())
             val newest = Offer(said.getInt("code"), said.getString("name"), said.getString("file"), said.getString("sha256"))
             // A file's name and nothing else: the site does not get to send the app elsewhere.
             if (!Regex("[A-Za-z0-9._-]+\\.apk").matches(newest.file)) throw IOException("an odd file name")
-            offered(newest.takeIf { it.code > BuildConfig.VERSION_CODE })
+            changes.value = WhatsNew.read(said)
+            offered(newest.takeIf { it.code > installed })
             true
         } catch (e: IOException) {
             Log.w(TAG, "could not look for a newer version: $e")
@@ -558,7 +576,10 @@ object Updater : Updates {
             offer.value = null
             progress.value = Progress.Idle
             folder()?.listFiles()?.forEach { it.delete() }
+            changes.value = emptyList()
+            heard = null
         }
+        installedForTests = null
         unmeteredForTests = null
         installForTests = null
         thereForTests = null
@@ -574,11 +595,24 @@ object Updater : Updates {
             useCaches = false
         }
 
-    private fun fetch(address: String): ByteArray {
-        val connection = open(address)
+    /**
+     * The site's version.json: asked for with what it said last time ([heard]: its ETag and
+     * Last-Modified), so that, unchanged, the site answers 304 and sends nothing again.
+     */
+    private fun versionJson(): String {
+        val connection = open("$base/version.json")
+        val before = heard
+        before?.tag?.let { connection.setRequestProperty("If-None-Match", it) }
+        before?.modified?.let { connection.setRequestProperty("If-Modified-Since", it) }
         try {
-            if (connection.responseCode != 200) throw IOException("the site answered ${connection.responseCode}")
-            return connection.inputStream.use { it.readBytes() }
+            val answer = connection.responseCode
+            if (answer == HttpURLConnection.HTTP_NOT_MODIFIED && before != null) return before.body
+            if (answer != 200) throw IOException("the site answered $answer")
+            val body = connection.inputStream.use { it.readBytes() }.decodeToString()
+            val tag = connection.getHeaderField("ETag")
+            val modified = connection.getHeaderField("Last-Modified")
+            heard = if (tag != null || modified != null) Heard(tag, modified, body) else null
+            return body
         } finally {
             connection.disconnect()
         }

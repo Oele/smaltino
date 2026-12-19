@@ -124,8 +124,11 @@ abstract class AppTest {
         )
     }
 
+    /** Whether a finding is one that this test's class leaves out of account, besides those of [passedOver]. */
+    protected open fun passedOverHere(check: String, item: ViewHierarchyElement): Boolean = false
+
     /** Whether a finding is one of those left out of account: see [looking]. */
-    private fun passedOver(check: String, item: ViewHierarchyElement): Boolean = when (check) {
+    private fun passedOver(check: String, item: ViewHierarchyElement): Boolean = passedOverHere(check, item) || when (check) {
         "TouchTargetSizeCheck" -> generateSequence(item) { it.parentView }.any { it.testTag?.toString() == "messages" } ||
             // The account's tabs are Material's, 48dp high and never scrolled; content scrolled
             // under them keeps its full bounds to the checks, which then count a tab as covered
