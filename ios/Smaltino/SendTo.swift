@@ -107,12 +107,14 @@ struct ChooseRooms: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            // Before a conversation is chosen, out of reach: in the quiet role on the highest
-            // surface (4.5:1 or more in every theme), no longer in the primary, and not touched.
-            // Not `disabled`: iOS fades a disabled filled button's words to its own grey
-            // whatever colour they are given (1.1:1 on white). To VoiceOver and the tests it is
-            // one all the same ("Forward, dimmed, button"), and the same size as when it is ready.
-            .tint(ready ? Theme.primary : Theme.surfaceContainerHighest)
+            // Before a conversation is chosen, out of reach: in the quiet role on a container's
+            // surface, no longer in the primary, and not touched. That surface holds the quiet
+            // words at 5.6:1 or more in every theme; on the highest one some had 4.5:1 and no
+            // more, which an iPhone SE's coarser pixels drew at 4.45:1. Not `disabled`: iOS
+            // fades a disabled filled button's words to its own grey whatever colour they are
+            // given (1.1:1 on white). To VoiceOver and the tests it is one all the same
+            // ("Forward, dimmed, button"), and the same size as when it is ready.
+            .tint(ready ? Theme.primary : Theme.surfaceContainer)
             .controlSize(.large)
             .allowsHitTesting(ready)
             .accessibilityRepresentation {

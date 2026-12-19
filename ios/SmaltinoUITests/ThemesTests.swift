@@ -385,7 +385,7 @@ final class ThemesTests: RoomTest {
             ("smaltino-dark", "dark", "smaltino"), ("smaltino-black", "black", "smaltino"),
         ]
         let answer = app.buttons["send-to"]
-        // The ground of the answer (the theme's highest surface), as the picture has it now.
+        // The ground of the answer (a container's surface of the theme), as the picture has it now.
         func ground() -> UInt32? {
             guard answer.exists else { return nil }
             let frame = answer.frame
