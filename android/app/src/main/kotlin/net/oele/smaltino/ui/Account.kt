@@ -10,8 +10,6 @@ import net.oele.smaltino.t
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Tab
-import androidx.compose.material3.PrimaryScrollableTabRow
-import androidx.compose.material3.PrimaryTabRow
 import android.Manifest
 import android.os.Build
 import androidx.core.app.ActivityCompat
@@ -233,27 +231,9 @@ fun AccountScreen(
         val tab = chosen ?: PROFILE
         Column(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner)) {
             if (quiet) {
-                val tabs: @Composable () -> Unit = {
-                    TABS.forEachIndexed { index, name ->
-                        Tab(
-                            selected = tab == index,
-                            onClick = {
-                                chosen = index
-                                settingUp = false
-                            },
-                            text = { Text(name, maxLines = 1) },
-                            // (Known to tests by what it is, not by what it is called in a language.)
-                            modifier = Modifier.testTag("tab-${TAB_KEYS[index]}"),
-                        )
-                    }
-                }
-                // Sharing the width; at an accessibility size of text, where a word no longer
-                // fits a quarter of it, each as wide as its name and scrolling sideways, as the
-                // web's do (LargeText.kt).
-                if (largeText) {
-                    PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = Space.s) { tabs() }
-                } else {
-                    PrimaryTabRow(selectedTabIndex = tab) { tabs() }
+                AccountTabs(tab) { index ->
+                    chosen = index
+                    settingUp = false
                 }
             }
             // (The keyboard takes room from what is under the tabs, never from the tabs.)
@@ -756,8 +736,29 @@ private fun DeleteAccount(client: Client, onCancel: () -> Unit) {
     )
 }
 
+/**
+ * The tabs of the account's screen, [selected] the one that is open; [onChoose] is told the one
+ * touched. Sharing the width while every name fits a quarter of it whole; else each as wide as
+ * its name, scrolling sideways, as the web's do ([TabsThatFit]): at the accessibility sizes of
+ * text, and in Dutch or Spanish already at the usual size on a device's screen.
+ */
+@Composable
+internal fun AccountTabs(selected: Int, onChoose: (Int) -> Unit) {
+    TabsThatFit(selected, TABS) {
+        TABS.forEachIndexed { index, name ->
+            Tab(
+                selected = selected == index,
+                onClick = { onChoose(index) },
+                text = { Text(name, maxLines = 1) },
+                // (Known to tests by what it is, not by what it is called in a language.)
+                modifier = Modifier.testTag("tab-${TAB_KEYS[index]}"),
+            )
+        }
+    }
+}
+
 /** The tabs of the account's screen, in their order. */
-private val TAB_KEYS = listOf("profile", "settings", "security", "devices")
+internal val TAB_KEYS = listOf("profile", "settings", "security", "devices")
 
 /** The setting of when pictures and videos show, as a place the account's screen opens at. */
 const val PICTURES_SETTING = "pictures"

@@ -12,8 +12,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryScrollableTabRow
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -87,8 +85,9 @@ fun ReactionsList(client: Client, roomId: String, reactions: List<Reaction>, onP
     // Half up where there are many, as high as it needs where there are few.
     ListSheet(t("Reactions"), onDismiss) {
         val all = reactions.sumOf { it.by.size }
+        val allWords = "${t("All")} $all"
         val tabs: @Composable () -> Unit = {
-            ReactionTab("${t("All")} $all", shown == null, { open = null }) { Text("${t("All")} $all", maxLines = 1) }
+            ReactionTab(allWords, shown == null, { open = null }) { Text(allWords, maxLines = 1) }
             for (reaction in reactions) {
                 val count = reaction.by.size
                 // (An emoji by itself, as it reads; a picture by its name.)
@@ -102,13 +101,16 @@ fun ReactionsList(client: Client, roomId: String, reactions: List<Reaction>, onP
             }
         }
         val selected = if (shown == null) 0 else reactions.indexOf(shown) + 1
-        // Sharing the width while they fit, as the account's tabs do; scrolling sideways where
-        // there are more.
-        if (reactions.size <= FIXED_TABS) {
-            PrimaryTabRow(selectedTabIndex = selected, containerColor = Color.Transparent) { tabs() }
-        } else {
-            PrimaryScrollableTabRow(selectedTabIndex = selected, containerColor = Color.Transparent, edgePadding = Space.s) { tabs() }
-        }
+        // Sharing the width while there are few and each fits its share whole, as the account's
+        // tabs do; scrolling sideways where there are more, or where one would be cut short (in
+        // Dutch "Alles 128" in a third of a 280 dp screen, from 1.15 times the usual size of text).
+        TabsThatFit(
+            selected,
+            listOf(allWords) + reactions.map { "${it.by.size}" },
+            beside = listOf(0.dp) + reactions.map { ON_TAB + Space.s },
+            containerColor = Color.Transparent,
+            share = reactions.size <= FIXED_TABS,
+        ) { tabs() }
         val held = with(LocalDensity.current) { allHigh.toDp() }
         LazyColumn(
             Modifier.fillMaxWidth()

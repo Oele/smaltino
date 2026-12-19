@@ -2,6 +2,8 @@
 // typing notifications kept to oneself, the people one ignores (each to be let go again), and
 // under About the privacy policy and the open-source licences. As on Android (SettingsExtrasTest)
 // and iOS (SettingsExtrasTests).
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import { accountData, apiToken, createPlainRoom, joinRoom, LAB, register, runId, setAccountData, type User } from "./lab";
 
@@ -265,6 +267,78 @@ test("Effects' commands keep their slash where its words wrap", async ({ browser
   expect(measured).toBe(42);
   expect(cut, "commands cut where a line ends").toEqual([]);
 });
+
+// No tab of the account's dialog is cut short, in any language, width or size of text: each
+// name on one line, whole, within its tab, and every tab there to be scrolled to. On Android
+// the Dutch "Instellingen" was cut to "Instellinge" in a quarter of a device's screen (TabsTest
+// there); here the tabs share a narrow dialog's width only as far as their names let them, and
+// the row scrolls sideways where they do not fit (styles.css, `.tabs`).
+for (const [code, locale] of [
+  ["en", "en-US"],
+  ["nl", "nl-NL"],
+  ["es", "es-ES"],
+] as const) {
+  test(`no tab of the account is cut short in ${code}, at any width or size of text`, async ({ browser }) => {
+    test.setTimeout(120_000);
+    const words = code === "en" ? {} : (JSON.parse(readFileSync(resolve(import.meta.dirname, `../src/i18n/${code}.json`), "utf8")) as Record<string, string>);
+    const L = (english: string) => words[english] ?? english;
+    const tia = await register(`tabtia${run()}`);
+    const context = await browser.newContext({ locale, reducedMotion: "reduce" });
+    const a = await context.newPage();
+    a.on("pageerror", (error) => pageErrors.push(error.message));
+    opened.push(a);
+    await a.goto("/");
+    await a.getByLabel(L("Server")).waitFor({ timeout: 15_000 }).catch(() => a.reload());
+    await a.getByLabel(L("Server")).fill(LAB);
+    await a.getByLabel(L("Username")).fill(tia.name);
+    await a.getByLabel(L("Password")).fill(tia.password);
+    await a.getByRole("button", { name: L("Sign in") }).click();
+    await expect(a.getByRole("navigation", { name: L("Rooms") })).toBeVisible();
+    await a.getByTitle(L("Account"), { exact: true }).click();
+    const tabs = a.getByRole("dialog").getByRole("tablist");
+    await expect(tabs.getByRole("tab")).toHaveText(["Profile", "Settings", "Security", "Devices"].map(L));
+    const cut: string[] = [];
+    let measured = 0;
+    for (const size of ["100%", "125%", "150%", "200%"]) {
+      await a.evaluate((size) => document.documentElement.style.setProperty("font-size", size), size);
+      for (const width of [280, 320, 360, 393, 412, 480, 600, 1024]) {
+        await a.setViewportSize({ width, height: 800 });
+        const found = await tabs.evaluate((row) => {
+          const faults: string[] = [];
+          const range = document.createRange();
+          for (const tab of row.querySelectorAll<HTMLElement>('[role="tab"]')) {
+            const name = tab.textContent ?? "";
+            range.selectNodeContents(tab);
+            const drawn = range.getBoundingClientRect();
+            const box = tab.getBoundingClientRect();
+            const lines = new Set([...range.getClientRects()].map((line) => Math.round(line.top))).size;
+            if (lines !== 1) faults.push(`${name}: on ${lines} lines`);
+            if (drawn.left < box.left - 0.5 || drawn.right > box.right + 0.5) faults.push(`${name}: beyond its tab (${drawn.left}-${drawn.right} in ${box.left}-${box.right})`);
+            if (tab.scrollWidth > tab.clientWidth + 1) faults.push(`${name}: wider than its tab (${tab.scrollWidth} in ${tab.clientWidth})`);
+          }
+          // Every tab there to be scrolled to: the row as wide as all of them together. (Its
+          // right edge from the row's start, as the row's own scrolling counts it.)
+          const last = row.lastElementChild as HTMLElement | null;
+          if (last) {
+            const reach = last.getBoundingClientRect().right - row.getBoundingClientRect().left - row.clientLeft + row.scrollLeft;
+            if (reach > row.scrollWidth + 1) faults.push(`the last tab beyond what the row scrolls to (${reach} of ${row.scrollWidth})`);
+          }
+          return faults;
+        });
+        measured++;
+        cut.push(...found.map((fault) => `${size}, ${width} px: ${fault}`));
+      }
+    }
+    expect(measured).toBe(32);
+    expect(cut, `tabs cut short in ${code}`).toEqual([]);
+    // At the narrowest and largest, the last tab scrolled into sight whole, and chosen.
+    const devices = tabs.getByRole("tab", { name: L("Devices") });
+    await devices.scrollIntoViewIfNeeded();
+    await expect(devices).toBeInViewport({ ratio: 1 });
+    await devices.click();
+    await expect(devices).toHaveAttribute("aria-selected", "true");
+  });
+}
 
 /** A suffix of names, new with every test. */
 function run(): string {

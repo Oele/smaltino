@@ -114,7 +114,13 @@ At those sizes:
   band that then stood under the bar, a name of two lines over its message left 27 points of the box's words
   in sight (the card's × under its words, 5), and now 54 are.
 - Tabs that share the width scroll sideways instead, each as wide as its name (the
-  account's on Android, as the web's already do; the web's groups of emoji too).
+  account's on Android, as the web's already do; the web's groups of emoji too). On
+  Android this holds at every size of text, wherever a name would not fit its share whole
+  (`TabsThatFit`, Tabs.kt, as Material's tab layout does in its "auto" mode): in Dutch the
+  account's “Instellingen” was cut to “Instellinge” in a quarter of a 411 dp screen at the
+  usual size, and the reactions' three (“Alles 128”) from 1.15 times that size on a 280 dp
+  one. The web's share a narrow dialog only as far as their names let them, and scroll
+  beyond that.
   Segmented choices become chips, one for each choice, the chosen one ticked, that go whole
   to the next line where they do not fit.
   A segment's share of the width broke their words on Android, iOS cut them short (“Lar…”
