@@ -362,12 +362,14 @@ final class SearchTests: AppTest {
         choose("search-when", "search-between")
         XCTAssertTrue(between.waitForExistence(timeout: 30), "the two days to choose again")
         if calendar.component(.day, from: today) > 2 {
-            // (Within this month, where the calendars open: not on its first two days.)
+            // (Within this month, where the calendars open: not on its first two days, and
+            // tomorrow only if it is in it too.)
             let before = calendar.date(byAdding: .day, value: -2, to: today)!
             let after = calendar.date(byAdding: .day, value: 1, to: today)!
-            choosable(in: "search-days-from", [(today, true), (after, false)])
+            let tomorrow = calendar.isDate(after, equalTo: today, toGranularity: .month) ? [(after, false)] : []
+            choosable(in: "search-days-from", [(today, true)] + tomorrow)
             chooseDay(yesterday, in: "search-days-from", shown: today)
-            choosable(in: "search-days-to", [(before, false), (yesterday, true), (after, false)])
+            choosable(in: "search-days-to", [(before, false), (yesterday, true)] + tomorrow)
             choosable(in: "search-days-from", [(before, true), (today, true)])
         } else {
             chooseDay(yesterday, in: "search-days-from", shown: today)
