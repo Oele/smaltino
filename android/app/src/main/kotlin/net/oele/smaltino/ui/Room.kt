@@ -13,6 +13,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.draw.drawBehind
@@ -1965,13 +1966,19 @@ private fun Messages(
             }
         }
     }
+    // How high what floats over the top of the messages is, for the day under it: the word that
+    // a message is looked for, or the way up to what is new (the place a touch on it takes, and
+    // its words), in pixels.
+    var lookingHigh by remember { mutableIntStateOf(0) }
+    var wayUpPlace by remember { mutableIntStateOf(0) }
+    var wayUpWords by remember { mutableIntStateOf(0) }
     if (looking) {
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.secondaryContainer,
             shadowElevation = Elevation.raised,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = Space.s).zIndex(1f).testTag("looking")
-                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = Space.s).zIndex(1f).onSizeChanged { lookingHigh = it.height }
+                .testTag("looking").semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1997,21 +2004,41 @@ private fun Messages(
             // (Around the button a touch is the button's, not the conversation's under it.)
             // The picker under the box keeps a strip of the messages under it (PickerSize.kt).
             modifier = Modifier.align(Alignment.TopCenter).padding(top = Space.s).zIndex(1f).keepsTouches()
-                .onGloballyPositioned { pickerRoom?.wayUpFoot = it.boundsInRoot().bottom }.testTag("jump-unread"),
-            contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                .onGloballyPositioned { pickerRoom?.wayUpFoot = it.boundsInRoot().bottom }.onSizeChanged { wayUpPlace = it.height }
+                .testTag("jump-unread"),
+            contentPadding = WAY_UP_PADDING,
         ) {
             // Up, as a drawing before the words (an arrow among them before).
             Icon(Drawing.Upgrade.image, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize).testTag("jump-unread-drawing"))
             Spacer(Modifier.size(ButtonDefaults.IconSpacing))
-            Text(t("Jump to first unread"))
+            Text(t("Jump to first unread"), Modifier.onSizeChanged { wayUpWords = it.height })
+        }
+    }
+    // The day stands 8 under what floats over the top of the messages, however tall that is (as
+    // on the web): under the way up to what is new, which a large size of text makes taller
+    // than its 40 (the day stood at a fixed 56 from the top, and lay over it then), and under the
+    // word that a message is looked for; 8 from the top where neither is there.
+    val dayTop = with(LocalDensity.current) {
+        when {
+            looking -> Space.s + lookingHigh.toDp() + Space.s
+            unreadAbove -> {
+                // The button as Material draws it: as high as its words and the padding over and
+                // under them, 40 at the least, in the middle of the place a touch on it takes
+                // (48 at the least).
+                val drawn = maxOf(
+                    ButtonDefaults.MinHeight,
+                    wayUpWords.toDp() + WAY_UP_PADDING.calculateTopPadding() + WAY_UP_PADDING.calculateBottomPadding(),
+                )
+                Space.s + (maxOf(wayUpPlace.toDp(), drawn) + drawn) / 2 + Space.s
+            }
+            else -> Space.s
         }
     }
     AnimatedVisibility(
         dayShown,
         enter = fadeIn(),
         exit = fadeOut(),
-        // Under the button to what is new, when that is there.
-        modifier = Modifier.align(Alignment.TopCenter).padding(top = if (unreadAbove) UNDER_UNREAD_BUTTON else Space.s).zIndex(1f),
+        modifier = Modifier.align(Alignment.TopCenter).padding(top = dayTop).zIndex(1f),
     ) {
         topDay?.let { day ->
             Surface(
@@ -2372,11 +2399,8 @@ private val TYPING_CLEAR = 64.dp
 /** The day's chip over the conversation: as high as Material's chips, its words in the middle. */
 private val DAY_CHIP = 32.dp
 
-/**
- * How far down the day's chip stands while the button to the first unread message is there:
- * under that button (8 from the top, 40 high) and 8 more.
- */
-private val UNDER_UNREAD_BUTTON = 56.dp
+/** Around the words and the drawing of the way up to what is new: Material's for a button with an icon. */
+private val WAY_UP_PADDING = ButtonDefaults.ButtonWithIconContentPadding
 
 /**
  * The ground of every message that is not highlighted: a little off the conversation's own,
