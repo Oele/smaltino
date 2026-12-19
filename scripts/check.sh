@@ -249,8 +249,10 @@ failed=()
 for name in $(printf '%s\n' "${!running[@]}" | sort); do
     if wait "${running[$name]}"; then
         # The line that sums it up: "test result: ok. 10 passed" or "8 passed (17.3s)" (of the
-        # first run: a second run's lines are headed "retry: ").
-        printf '%-18s %s\n' "$name" "$(grep -E '^test result: ok\. [1-9]|^ +[0-9]+ passed' "$logs/$name.log" | tail -1 | sed 's/^ *//')"
+        # first run: a second run's lines are headed "retry: "). None when every test of the
+        # first run failed, as the restarts suite's one can: then they all passed the second time.
+        summary=$(grep -E '^test result: ok\. [1-9]|^ +[0-9]+ passed' "$logs/$name.log" | tail -1 | sed 's/^ *//' || true)
+        printf '%-18s %s\n' "$name" "${summary:-passed on retry}"
     else
         printf '%-18s %s\n' "$name" FAILED
         failed+=("$name")
