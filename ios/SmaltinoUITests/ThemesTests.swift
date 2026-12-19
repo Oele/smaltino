@@ -171,4 +171,96 @@ final class ThemesTests: RoomTest {
             XCTAssertTrue(app.buttons["room \(room)"].waitForExistence(timeout: 15), "the list again")
         }
     }
+
+    /// The empty field for an email address to add (AccountPages.swift, `AddEmail`) says
+    /// what goes in it in the quiet role (on-surface-variant), 4.5:1 or more on its row, in
+    /// every theme and in light, dark and black: not in iOS's own grey for what an empty
+    /// field shows, which was 1.7:1 to 2.4:1 there. Measured in the picture (the lower of
+    /// four, a moment apart: the cursor blinks at the field's start, and the words are read
+    /// from just after it), on the row's ground, which is the theme's own where it has one.
+    /// VoiceOver hears the field by the same words. Each kept as `email-<theme>`.
+    func testTheEmptyEmailAddressReadsInEveryTheme() async throws {
+        // (Every theme measured, even where one before it was not as it should be.)
+        continueAfterFailure = true
+        let lab = try Lab()
+        let name = "eve\(Lab.run)"
+        let me = try await lab.register(name, "eve-secret-1", signedIn: true)
+        signIn(lab, name, "eve-secret-1")
+        // Each theme in each brightness it has, with its rows' ground where it has its own
+        // (surfaceContainer, Theme.swift); smaltino's own on iOS's greys (or black's).
+        let looks: [(look: String, brightness: String, theme: String, ground: UInt32?)] = [
+            ("smaltino-light", "light", "smaltino", nil),
+            ("solarized-light", "light", "solarized", 0xF3EDDA),
+            ("gruvbox-light", "light", "gruvbox", 0xF2E5BC),
+            ("catppuccin-light", "light", "catppuccin", 0xE6E9EF),
+            ("catppuccin-dark", "dark", "catppuccin", 0x2B2B3D),
+            ("gruvbox-dark", "dark", "gruvbox", 0x32302F),
+            ("solarized-dark", "dark", "solarized", 0x05323E),
+            ("nord", "dark", "nord", 0x3B4252),
+            ("dracula", "dark", "dracula", 0x343746),
+            ("one-dark", "dark", "one-dark", 0x353B46),
+            ("tokyo-night", "dark", "tokyo-night", 0x24283B),
+            ("smaltino-dark", "dark", "smaltino", nil),
+            ("smaltino-black", "black", "smaltino", nil),
+        ]
+        var brightness = ""
+        for (look, wanted, theme, ground) in looks {
+            if wanted != brightness {
+                brightness = wanted
+                startAgain(in: wanted)
+            }
+            // Chosen for the account, as another device of it would; shown as it arrives.
+            _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(me.userId)/account_data/net.oele.smaltino.theme",
+                                   ["theme": theme, "accent": "gold"], token: me.token)
+            try await Task.sleep(for: .seconds(2))
+            openAccount()
+            // (Drawn up to it: on an iPhone SE it is below the screen, and not there until then.)
+            let add = element("add-email")
+            reach(add, "\(look): the way to add an email address")
+            tap(add, until: element("email-address"), "\(look): the sheet to add an email address")
+            let field = app.textFields["email-address"]
+            XCTAssertTrue(field.waitForExistence(timeout: 10), "\(look): the field")
+            // Its row in the theme's ground: the theme has arrived.
+            var measured: (ground: UInt32, ink: UInt32, ratio: Double)?
+            try await eventually("\(look): the field's row in the theme's ground") {
+                measured = prompt(in: field)
+                guard let seen = measured?.ground else { return false }
+                return ground.map { near(seen, $0) } ?? neutral(seen)
+            }
+            // The lower of four pictures a moment apart.
+            for _ in 0..<3 {
+                Thread.sleep(forTimeInterval: 0.35)
+                if let again = prompt(in: field), again.ratio < measured?.ratio ?? .infinity { measured = again }
+            }
+            shot("email-\(look)")
+            let said = measured.map { String(format: "%.2f:1, #%06X on #%06X", $0.ratio, $0.ink, $0.ground) } ?? "nothing measured"
+            note("\(look): the empty email address, \(said); field \(field.frame), label \(field.label.debugDescription), placeholder \(String(describing: field.placeholderValue))")
+            XCTAssertGreaterThanOrEqual(measured?.ratio ?? 0, 4.5, "\(look): the empty email address readable, \(said)")
+            XCTAssertEqual(field.label, "Email address", "\(look): what VoiceOver hears the field by")
+            XCTAssertEqual(field.placeholderValue, "Email address", "\(look): what the empty field shows")
+            app.buttons["cancel"].tap()
+            XCTAssertTrue(field.waitForNonExistence(timeout: 10), "\(look): the sheet, gone")
+            closeAccount()
+        }
+    }
+
+    /// The ground and the words in an empty field (in the picture as it is now): from 6
+    /// points after its start, where the cursor stands, over half its width.
+    private func prompt(in field: XCUIElement) -> (ground: UInt32, ink: UInt32, ratio: Double)? {
+        let frame = field.frame
+        guard frame.width > 40, frame.height > 8 else { return nil }
+        let words = CGRect(x: frame.minX + 6, y: frame.minY, width: min(frame.width * 0.5, 160), height: frame.height)
+        return AuditScene(app, XCUIScreen.main.screenshot()).colours(in: words, minimumPixels: 24)
+    }
+
+    /// Whether two colours 0xRRGGBB are the same, give or take what a picture makes of them.
+    private func near(_ seen: UInt32, _ wanted: UInt32, by: Int = 8) -> Bool {
+        [16, 8, 0].allSatisfy { abs(Int((seen >> $0) & 0xFF) - Int((wanted >> $0) & 0xFF)) <= by }
+    }
+
+    /// Whether a colour 0xRRGGBB is a grey of no tint: iOS's own grounds, and black's.
+    private func neutral(_ seen: UInt32) -> Bool {
+        let (red, green, blue) = (Int((seen >> 16) & 0xFF), Int((seen >> 8) & 0xFF), Int(seen & 0xFF))
+        return max(red, green, blue) - min(red, green, blue) <= 4
+    }
 }

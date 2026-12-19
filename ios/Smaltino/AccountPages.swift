@@ -303,12 +303,17 @@ private struct AddEmail: View {
         Asked(title: "", cancel: { done(nil) }, answer: answer) {
             Section {
                 if !mailed {
-                    TextField(t("Email address"), text: $address)
+                    // What it shows while empty in the quiet role, as SearchField's: iOS's own
+                    // grey for it was 1.7:1 to 2.4:1 on the row (ThemesTests). Named for
+                    // VoiceOver too: given a prompt, iOS's field has no name of its own.
+                    let label = t("Email address")
+                    TextField(label, text: $address, prompt: Text(label).foregroundStyle(Theme.onSurfaceVariant))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.emailAddress)
                         .focused($typingAddress)
                         .focusedAtOnce($typingAddress)
+                        .accessibilityLabel(label)
                         .accessibilityIdentifier("email-address")
                 } else {
                     Text(t("A mail is on its way to {address}. Give the code from it here, or open the link in it and leave the code empty.", ["address": address.trimmed]))
