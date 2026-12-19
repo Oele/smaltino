@@ -455,7 +455,7 @@ struct ListRow: View {
             }
             if let supporting {
                 let layout = supportingLayout
-                selectableIf(Text(supporting)
+                selectableIf(Text(drawn(supporting))
                     .font(.bodyMedium)
                     .foregroundStyle(Theme.onSurfaceVariant)
                     .lineLimit(layout.limit)
@@ -480,6 +480,17 @@ struct ListRow: View {
 
     /// How much of a row out of reach shows: Material's 38%.
     static let outOfReach: Double = 0.38
+
+    /// The words under the headline as they are drawn. In a switch's row, which VoiceOver hears
+    /// as one switch saying `spoken` (the words as they are written), and whose words cannot
+    /// be chosen, a command named in them ("/confetti", after a space) keeps its slash: a line
+    /// may end before it (a zero-width space) and not between the slash and its name (a word
+    /// joiner). Text otherwise ends a line after a slash, which left it alone at a line's end
+    /// at large sizes of text (EffectsWordsTests). Never where the words are copied or heard.
+    private func drawn(_ words: String) -> String {
+        guard case .toggle = trailing, !selectable else { return words }
+        return words.replacingOccurrences(of: #"(?<=\s)/(?=\p{L})"#, with: "\u{200B}/\u{2060}", options: .regularExpression)
+    }
 
     /// The line under the headline, to be chosen and copied where it is `selectable`.
     @ViewBuilder private func selectableIf(_ text: some View) -> some View {

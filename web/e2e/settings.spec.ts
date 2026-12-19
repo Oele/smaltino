@@ -208,6 +208,64 @@ test("About has the privacy policy and the open-source licences of what the clie
   expect(await core.getByRole("listitem").count()).toBeGreaterThan(100);
 });
 
+// Effects' words name six commands, /confetti to /bubbles. Where they wrap, in a narrow window
+// at a large size of text, a line ends before a command, never between its slash and its name
+// nor inside it: Firefox ended lines after the slash (SMALTINO_E2E_BROWSER=firefox), which then
+// stood alone. Their text and the switch's description (what a screen reader hears) are the
+// words as they are written. As on Android (LargeTextTest) and iOS (EffectsWordsTests).
+test("Effects' commands keep their slash where its words wrap", async ({ browser }) => {
+  const ola = await register(`slashola${run()}`);
+  const a = await openPage(browser);
+  await a.setViewportSize({ width: 360, height: 780 });
+  await signIn(a, ola);
+  const settings = await account(a, "Settings");
+  const words =
+    "A message with 🎉, 🎆, ❄️, 💝, 🎈 or 🫧 plays confetti, fireworks, snow, hearts, balloons or bubbles over the conversation as it arrives. Also with /confetti, /fireworks, /snow, /hearts, /balloons and /bubbles. Never where the device asks for less motion.";
+  const effects = settings.getByRole("switch", { name: "Effects", exact: true });
+  await effects.scrollIntoViewIfNeeded();
+  await expect(effects).toHaveAccessibleDescription(words);
+  const meaning = effects.locator(".list-row-supporting");
+  expect(await meaning.evaluate((shown) => shown.textContent), "the words' text, as written").toBe(words);
+  const cut: string[] = [];
+  let measured = 0;
+  for (const size of ["150%", "200%"]) {
+    await a.evaluate((size) => document.documentElement.style.setProperty("font-size", size), size);
+    for (let width = 320; width <= 480; width += 8) {
+      await a.setViewportSize({ width, height: 780 });
+      // Where each line of the words begins (a character lower than the one before it), and
+      // whether one begins inside a command: after its slash, up to its last letter.
+      const found = await meaning.evaluate((shown) => {
+        const tops: number[] = [];
+        const range = document.createRange();
+        const walker = document.createTreeWalker(shown, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+          for (let at = 0; at < node.data.length; at++) {
+            range.setStart(node, at);
+            range.setEnd(node, at + 1);
+            tops.push(range.getClientRects()[0]?.top ?? Number.NaN);
+          }
+        }
+        const text = shown.textContent ?? "";
+        const starts: number[] = [];
+        let last = Number.NaN;
+        tops.forEach((top, at) => {
+          if (top > last + 4) starts.push(at);
+          if (!Number.isNaN(top)) last = top;
+        });
+        return [...text.matchAll(/\/\p{L}+/gu)].flatMap((command) => {
+          const from = command.index ?? 0;
+          const to = from + command[0].length - 1;
+          return starts.filter((start) => start > from && start <= to).map((start) => `${text.slice(from, start)}|${text.slice(start, to + 1)}`);
+        });
+      });
+      measured++;
+      cut.push(...found.map((one) => `${size}, ${width} px: ${one}`));
+    }
+  }
+  expect(measured).toBe(42);
+  expect(cut, "commands cut where a line ends").toEqual([]);
+});
+
 /** A suffix of names, new with every test. */
 function run(): string {
   return runId();

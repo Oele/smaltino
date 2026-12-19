@@ -41,6 +41,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -317,11 +319,15 @@ fun ListRow(
                     }
                 }
                 if (supporting != null) {
+                    // In a switch's row, a command named in its words keeps its slash where
+                    // they wrap ([commandsKeptWhole]); TalkBack still reads them as written.
+                    val shown = if (trailing is Trailing.Switch) commandsKeptWhole(supporting) else supporting
                     Text(
-                        supporting,
+                        shown,
                         style = MaterialTheme.typography.bodyMedium,
                         color = faded(MaterialTheme.colorScheme.onSurfaceVariant),
-                        modifier = if (preview) Modifier.then(NoLeastWidth) else Modifier,
+                        modifier = (if (preview) Modifier.then(NoLeastWidth) else Modifier)
+                            .then(if (shown != supporting) Modifier.semantics { text = AnnotatedString(supporting) } else Modifier),
                         maxLines = when {
                             wrap -> Int.MAX_VALUE
                             large -> underLarge
@@ -478,6 +484,18 @@ fun Modifier.outset(): Modifier = layout { measurable, constraints ->
     val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
 }
+
+/** A command named in words ("/confetti"), after a space. */
+private val COMMAND = Regex("""(?<=\s)/(?=\p{L})""")
+
+/**
+ * Words as they are drawn under a switch's headline: a command named in them keeps its slash,
+ * a line may end before it (a zero-width space) and not between the slash and its name (a
+ * word joiner). Android's line breaking otherwise ended a line after the slash, which then
+ * stood alone at the line's end in a narrow column or at a large size of text (LargeTextTest).
+ * Only for words that are drawn: the row's semantics keep them as they are written. As on iOS.
+ */
+internal fun commandsKeptWhole(words: String): String = words.replace(COMMAND, "\u200B/\u2060")
 
 /**
  * Words that may break anywhere, as a preview of what was said, which keeps three lines at

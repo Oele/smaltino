@@ -1,4 +1,4 @@
-import { type ButtonHTMLAttributes, type HTMLAttributes, type ReactNode, useId } from "react";
+import { type ButtonHTMLAttributes, Fragment, type HTMLAttributes, type ReactNode, useId } from "react";
 import { Avatar } from "./Avatar";
 import type { Client } from "./core";
 import { Icon, type IconName } from "./Icon";
@@ -234,7 +234,7 @@ export function ListRow(props: ListRowProps) {
       )}
       {supported && (
         <span className={two ? "list-row-supporting two" : "list-row-supporting"} id={switching && `${words}-supporting`}>
-          {supporting}
+          {switching && typeof supporting === "string" ? commandsKeptWhole(supporting) : supporting}
         </span>
       )}
       {third && <span className="list-row-supporting">{thirdLine}</span>}
@@ -298,6 +298,28 @@ export function ListRow(props: ListRowProps) {
       {text}
       {end}
     </Tag>
+  );
+}
+
+/**
+ * A switch's words as they are drawn: a command named in them ("/confetti", after a space) keeps
+ * its slash, a line may end before it (`<wbr>`) and not inside it (`.command`, which does not
+ * wrap). Firefox otherwise ended a line after the slash, which then stood alone at the line's end
+ * in a narrow column or at a large size of text. Their text, as copied and as a screen reader
+ * hears it (the switch's description), is the words as they are written. As on Android and iOS.
+ */
+function commandsKeptWhole(words: string): ReactNode {
+  const parts = words.split(/(?<=\s)(\/\p{L}+)/u);
+  if (parts.length === 1) return words;
+  return parts.map((part, at) =>
+    at % 2 === 1 ? (
+      <Fragment key={at}>
+        <wbr />
+        <span className="command">{part}</span>
+      </Fragment>
+    ) : (
+      part
+    ),
   );
 }
 

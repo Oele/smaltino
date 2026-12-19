@@ -1829,6 +1829,8 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
    (the row's own 8 and 4 more), as Android's. */
 .list-row.wrap .list-row-text { padding-block: var(--space-xs); }
 .list-row.wrap :is(.list-row-headline, .list-row-supporting) { white-space: normal; overflow-wrap: anywhere; }
+/* A command named in a switch's words ("/confetti"): whole on its line (ListRow.tsx, `commandsKeptWhole`). */
+.list-row-supporting .command { white-space: nowrap; }
 /* A mark under the headline (Android's RowMark): a drawing of 16 and a word, in a colour of their
    own, the good green or the error colour (whether a device is verified). */
 .list-row-mark { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; font: var(--md-sys-typescale-body-medium); }

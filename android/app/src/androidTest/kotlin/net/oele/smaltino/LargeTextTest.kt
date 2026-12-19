@@ -3,6 +3,7 @@ package net.oele.smaltino
 import android.os.ParcelFileDescriptor
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -15,6 +16,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -38,6 +41,7 @@ import net.oele.smaltino.ui.Drawing
 import net.oele.smaltino.ui.RingCard
 import net.oele.smaltino.ui.RoundButtons
 import net.oele.smaltino.ui.RoundDrawnButton
+import net.oele.smaltino.ui.Setting
 import net.oele.smaltino.ui.SmaltinoTheme
 import net.oele.smaltino.ui.Sound
 import net.oele.smaltino.ui.Space
@@ -249,6 +253,71 @@ class LargeTextTest {
         assertTrue("Save under the name: $save, the name $said", save.top >= said.bottom)
         assertTrue("Save where the name begins: $save, the name $said", save.left >= said.left && save.left <= said.left + Space.s + 1.dp)
         assertTrue("Save within the message: $save, $box", save.right <= box.right + 1.dp)
+    }
+
+    /**
+     * Effects' words in the settings name six commands, /confetti to /bubbles. Where they wrap
+     * in a narrow column at a large size of text, a line ends before a command, never between
+     * its slash and its name, and never inside one (as iOS's EffectsWordsTests). In English,
+     * Dutch and Spanish, in widths of 200 to 360 at font scales 1.3, 1.5 and 2. What TalkBack
+     * reads of the row is the words as they are written, without the marks that steer where a
+     * line ends.
+     */
+    @Test
+    fun theCommandsInEffectsKeepTheirSlashWhereTheyWrap() {
+        val languages = listOf(
+            "Effects" to "A message with 🎉, 🎆, ❄️, 💝, 🎈 or 🫧 plays confetti, fireworks, snow, hearts, balloons or bubbles over the conversation as it arrives. Also with /confetti, /fireworks, /snow, /hearts, /balloons and /bubbles. Never where the device asks for less motion.",
+            "Effecten" to "Een bericht met 🎉, 🎆, ❄️, 💝, 🎈 of 🫧 speelt confetti, vuurwerk, sneeuw, hartjes, ballonnen of zeepbellen af over het gesprek als het binnenkomt. Ook met /confetti, /fireworks, /snow, /hearts, /balloons en /bubbles. Nooit als het apparaat om minder beweging vraagt.",
+            "Efectos" to "Un mensaje con 🎉, 🎆, ❄️, 💝, 🎈 o 🫧 muestra confeti, fuegos artificiales, nieve, corazones, globos o burbujas sobre la conversación al llegar. También con /confetti, /fireworks, /snow, /hearts, /balloons y /bubbles. Nunca si el dispositivo pide menos movimiento.",
+        )
+        var scale by mutableStateOf(1.3f)
+        var width by mutableStateOf(200)
+        var shown by mutableStateOf(languages.first())
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+                        Column(Modifier.width(width.dp)) {
+                            Setting(shown.first, shown.second, true, "effects") {}
+                        }
+                    }
+                }
+            }
+        }
+        val cut = mutableListOf<String>()
+        var layouts = 0
+        for ((title, means) in languages) {
+            shown = title to means
+            scale = 1.3f
+            width = 200
+            compose.waitForIdle()
+            // What TalkBack reads: the switch's name and its words, as they are written.
+            val row = compose.onNodeWithTag("effects-off").fetchSemanticsNode().config
+            val read = row.getOrNull(SemanticsProperties.Text)?.map { it.text }
+            assertEquals("$title: what TalkBack reads of the row", listOf(title, means), read)
+            assertTrue("$title: a mark for where a line ends, in what TalkBack reads", read.orEmpty().none { words -> words.any { it == '\u200B' || it == '\u2060' } })
+            for (size in listOf(1.3f, 1.5f, 2f)) {
+                for (wide in 200..360 step 4) {
+                    scale = size
+                    width = wide
+                    compose.waitForIdle()
+                    val laid = layout(means)
+                    layouts++
+                    // Where each command stands in the words as they are laid out: from its slash
+                    // to its last letter (a mark that keeps the two together in between).
+                    val drawn = laid.layoutInput.text.text
+                    val commands = Regex("/\u2060?\\p{L}+").findAll(drawn).map { it.range }.toList()
+                    assertEquals("$title: the six commands in the words laid out", 6, commands.size)
+                    val ends = (0 until laid.lineCount - 1).map { laid.getLineEnd(it) }
+                    for (command in commands) {
+                        val inside = ends.firstOrNull { it > command.first && it <= command.last }
+                        if (inside != null) cut += "$title, $size×, $wide dp: ${drawn.substring(command.first, inside)}|${drawn.substring(inside, command.last + 1)}"
+                    }
+                }
+            }
+        }
+        assertEquals("every language, width and size laid out", 3 * 3 * 41, layouts)
+        assertTrue("commands cut where a line ends, ${cut.size}: ${cut.take(12)}", cut.isEmpty())
     }
 
     private fun tagged(tag: String) = Modifier.testTag(tag)
