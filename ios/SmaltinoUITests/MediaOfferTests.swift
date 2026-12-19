@@ -81,10 +81,7 @@ final class MediaOfferTests: RoomTest {
         let shown = app.descendants(matching: .any).matching(identifier: "media")
         try await eventually("both pictures shown") { shown.count == 2 }
         XCTAssertEqual(waiting.count, 0, "nothing waits")
-        for type in [Self.stable, Self.unstable] {
-            let kept = try await ada.lab.call("GET", accountData(ada, type), token: ada.token)
-            XCTAssertEqual(kept["media_previews"] as? String, "on", "kept as \(type): \(kept)")
-        }
+        try await kept(ada, as: "on")
 
         // Gone after a new start, and on another device of the account.
         app.terminate()
@@ -114,10 +111,7 @@ final class MediaOfferTests: RoomTest {
         element("media-offer-keep").tap()
         XCTAssertTrue(offer.waitForNonExistence(timeout: 30), "the offer, gone")
         XCTAssertTrue(element("media-hidden").exists, "the picture still waits")
-        for type in [Self.stable, Self.unstable] {
-            let kept = try await cara.lab.call("GET", accountData(cara, type), token: cara.token)
-            XCTAssertEqual(kept["media_previews"] as? String, "private", "kept as \(type): \(kept)")
-        }
+        try await kept(cara, as: "private")
 
         app.terminate()
         app.launchArguments = ["--mute"]
@@ -151,14 +145,7 @@ final class MediaOfferTests: RoomTest {
         let privateRooms = choice.buttons["In private rooms"]
         XCTAssertTrue(privateRooms.isSelected, "the default, shown chosen")
         privateRooms.tap()
-        try await eventually("kept under both names") {
-            var kept = true
-            for type in [Self.stable, Self.unstable] {
-                let config = try? await fay.lab.call("GET", accountData(fay, type), token: fay.token)
-                kept = kept && config?["media_previews"] as? String == "private"
-            }
-            return kept
-        }
+        try await kept(fay, as: "private")
         XCTAssertTrue(privateRooms.isSelected, "still shown chosen")
         closeAccount()
         XCTAssertTrue(offer.waitForNonExistence(timeout: 30), "the offer, gone")
@@ -230,6 +217,20 @@ final class MediaOfferTests: RoomTest {
         let row = app.buttons["room \(room)"]
         XCTAssertTrue(row.waitForExistence(timeout: 60), "the room, in the list")
         tap(row, until: until ?? element("media-hidden"), "the conversation of \(room)")
+    }
+
+    /// Waits until `who`'s account keeps `media_previews: choice` under both names of the
+    /// config. The core writes Matrix 1.20's name first and MSC4278's a moment later, so a read
+    /// right after the first may not see the second yet: both are waited for.
+    private func kept(_ who: Someone, as choice: String) async throws {
+        try await eventually("kept as \(choice) under both names") {
+            var kept = true
+            for type in [Self.stable, Self.unstable] {
+                let config = try? await who.lab.call("GET", accountData(who, type), token: who.token)
+                kept = kept && config?["media_previews"] as? String == choice
+            }
+            return kept
+        }
     }
 
     /// Where the account keeps `type`.
