@@ -14,6 +14,9 @@ use matrix_sdk::{
 };
 use tokio::sync::watch;
 
+/// How long the other app's sync waits for something new before it asks again.
+const LONG_POLL: Duration = Duration::from_secs(3);
+
 /// A device of another app, signed in as the account's first device and so its verified
 /// one, under a device ID of the test's choosing. What it does with a request to verify is
 /// what the SDK's own controller for apps does, plus one thing some apps do: it accepts,
@@ -33,6 +36,12 @@ use tokio::sync::watch;
 /// asaroton (2026-11-17, -20 and -21). With the first sync held at the lab proxy until the
 /// new device's keys were up, the app had not heard of it 45 seconds later, against
 /// asaroton and Synapse alike (2026-12-01).
+///
+/// Its long poll ends after [`LONG_POLL`], not the SDK's thirty seconds: the lab's Synapse,
+/// busy with the whole lab program, now and then does not wake a waiting `/v3/sync` for a
+/// message to the device. The other app's sync went on waiting for the thirty seconds while
+/// the device that asked had accepted the comparison a second after the other app began it,
+/// and the test's thirty seconds for the emoji ran out ("last seen: Starting", 2026-12-19).
 pub async fn another_app(
     lab: &str,
     name: &str,
@@ -90,7 +99,7 @@ pub async fn another_app(
             }
         },
     );
-    let settings = matrix_sdk::config::SyncSettings::default;
+    let settings = || matrix_sdk::config::SyncSettings::default().timeout(LONG_POLL);
     app.sync_once(settings()).await.unwrap();
     let syncing = app.clone();
     tokio::spawn(async move {
