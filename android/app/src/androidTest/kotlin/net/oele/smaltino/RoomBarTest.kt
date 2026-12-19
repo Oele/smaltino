@@ -78,7 +78,7 @@ class RoomBarTest : AppTest() {
     fun atAnAccessibilitySizeTheRoomsBarIsOneRowWithItsButtonsInAMenu() {
         register("ida$run", "ida-secret-1")
         signIn("ida$run", "ida-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         // Her room, of a long name, with a message in it that is pinned.
         val token = JSONObject(
             post(
@@ -101,10 +101,10 @@ class RoomBarTest : AppTest() {
         app.onAllNodes(hasText(name) and hasClickAction()).onFirst().performClick()
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("the message", hasText(said))
-        val under = hasText("Only you", substring = true) and hasAnyAncestor(hasTestTag("room-title"))
+        val under = hasText(t("Only you"), substring = true) and hasAnyAncestor(hasTestTag("room-title"))
 
         // At the usual size: the buttons in the bar, no "More"; the line under the name.
-        waitFor("what is pinned, in the bar", hasContentDescription("1 pinned message"))
+        waitFor("what is pinned, in the bar", hasContentDescription(t("1 pinned message")))
         assertTrue("the call in the bar", shown(hasTestTag("call-start")))
         assertTrue("the reading view in the bar", shown(hasTestTag("reading-view")))
         assertTrue("no More at the usual size", !shown(hasTestTag("room-more")))
@@ -121,13 +121,13 @@ class RoomBarTest : AppTest() {
         waitFor("More in the bar", hasTestTag("room-more"))
         waitFor("the room's name in the bar", hasTestTag("room-title") and hasText(name, substring = true))
         shot("room-bar-large")
-        for (button in listOf(hasTestTag("call-start"), hasTestTag("reading-view"), hasContentDescription("Search"), hasContentDescription("1 pinned message"))) {
+        for (button in listOf(hasTestTag("call-start"), hasTestTag("reading-view"), hasContentDescription(t("Search")), hasContentDescription(t("1 pinned message")))) {
             assertTrue("$button not in the bar", !shown(button, unmerged = true))
         }
         // One row, no higher than the bar's 64: the way back, the name and More level with each
         // other.
         val title = hasText(name) and hasAnyAncestor(hasTestTag("room-title"))
-        val back = at(hasContentDescription("Back to rooms"))
+        val back = at(hasContentDescription(t("Back to rooms")))
         val words = at(title)
         val more = at(hasTestTag("room-more"))
         for ((what, box) in listOf("the name" to words, "More" to more)) {
@@ -150,7 +150,7 @@ class RoomBarTest : AppTest() {
         waitFor("the bar's menu", hasTestTag("room-more-info"))
         val tops = items.map { at(hasTestTag("room-more-$it")).top }
         assertEquals("the menu's items in the bar's order", tops.sorted(), tops)
-        assertTrue("the call, to start", shown(hasTestTag("room-more-call") and hasText("Start a call", substring = true)))
+        assertTrue("the call, to start", shown(hasTestTag("room-more-call") and hasText(t("Start a call"), substring = true)))
         fun reading() = app.onAllNodes(hasTestTag("room-more-reading")).fetchSemanticsNodes().first().config.getOrNull(SemanticsProperties.ToggleableState)
         assertEquals("the reading view, off", ToggleableState.Off, reading())
         shot("room-bar-more-large")
@@ -178,9 +178,9 @@ class RoomBarTest : AppTest() {
 
         // And a page of settings at this size: a switch under its words, where they begin, on
         // the account's own page as in ListRowTest's rows (ListRow.kt).
-        app.onNode(hasContentDescription("Back to rooms")).performClick()
-        waitFor("the rooms", hasContentDescription("Account"))
-        app.onNode(hasContentDescription("Account")).performClick()
+        app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
+        waitFor("the rooms", hasContentDescription(t("Account")))
+        app.onNode(hasContentDescription(t("Account"))).performClick()
         accountTab("settings")
         val receipts = hasTestTag("read-receipts-off") or hasTestTag("read-receipts-on")
         waitFor("the switch of read receipts", receipts)
@@ -189,9 +189,9 @@ class RoomBarTest : AppTest() {
         shot("settings-switches-large")
         val drawn = app.onAllNodes(hasTestTag("row-switch") and hasAnyAncestor(receipts), useUnmergedTree = true)
             .fetchSemanticsNodes().first().boundsInWindow
-        val headline = app.onAllNodes(hasText("Read receipts") and hasAnyAncestor(receipts), useUnmergedTree = true)
+        val headline = app.onAllNodes(hasText(t("Read receipts")) and hasAnyAncestor(receipts), useUnmergedTree = true)
             .fetchSemanticsNodes().first().boundsInWindow
-        val means = app.onAllNodes(hasText("others", substring = true) and hasAnyAncestor(receipts), useUnmergedTree = true)
+        val means = app.onAllNodes((hasText(t("On: others in a room see how far you have read.")) or hasText(t("Off: others do not see how far you have read. You still see how far they have, and your other devices still know."))) and hasAnyAncestor(receipts), useUnmergedTree = true)
             .fetchSemanticsNodes().first().boundsInWindow
         assertTrue("the switch under its words: $drawn, $headline, $means", drawn.top >= means.bottom)
         assertTrue("the switch where its words begin: $drawn, $headline", abs(drawn.left - headline.left) <= dp)

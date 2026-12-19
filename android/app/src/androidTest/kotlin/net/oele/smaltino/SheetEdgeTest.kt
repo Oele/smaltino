@@ -65,7 +65,7 @@ class SheetEdgeTest : AppTest() {
     private fun inARoom(name: String, public: Boolean = false): Pair<String, String> {
         register("una$run", "una-secret-1")
         signIn("una$run", "una-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val una = account.everyone().single()
         val room = runBlocking { una.createRoom(name, emptyList(), false, null, publicRoom = public) }
         return room to JSONObject(una.session()).getString("access_token")
@@ -103,7 +103,7 @@ class SheetEdgeTest : AppTest() {
     private fun inTheShelf(names: List<String>) {
         openTheRoom("Glaze shelf")
         waitFor("the thumbs", hasText("👍 14"))
-        waitFor("read by all fourteen", hasContentDescription("Read by", substring = true) and hasContentDescription(names.last(), substring = true))
+        waitFor("read by all fourteen", hasContentDescription(t("Read by"), substring = true) and hasContentDescription(names.last(), substring = true))
     }
 
     /** Fourteen people read a message: who read it lists them, each to touch. */
@@ -111,7 +111,7 @@ class SheetEdgeTest : AppTest() {
     fun whoReadAMessageLeavesNoSliverOfARowToTouch() {
         val names = fourteenReactAndRead()
         walkedWithoutSlivers(
-            Sheet("who read it", "Read by", hasTestTag("readers-list")) { app.onNode(hasContentDescription("Read by", substring = true)).performClick() },
+            Sheet("who read it", t("Read by"), hasTestTag("readers-list")) { app.onNode(hasContentDescription(t("Read by"), substring = true)).performClick() },
         ) { inTheShelf(names) }
     }
 
@@ -125,8 +125,8 @@ class SheetEdgeTest : AppTest() {
         }
         val thumb = hasTestTag("reactions-tab") and hasContentDescription("👍 14")
         walkedWithoutSlivers(
-            Sheet("who reacted", "Reactions", hasTestTag("reactions-list")) { reacted() },
-            Sheet("who gave the thumb", "Reactions", hasTestTag("reactions-list")) {
+            Sheet("who reacted", t("Reactions"), hasTestTag("reactions-list")) { reacted() },
+            Sheet("who gave the thumb", t("Reactions"), hasTestTag("reactions-list")) {
                 reacted()
                 app.onNode(thumb).performClick()
                 waitFor("who gave the thumb, in its tab", hasTestTag("reactor"))
@@ -142,18 +142,18 @@ class SheetEdgeTest : AppTest() {
         send("PUT", "/_matrix/client/v3/rooms/${path(room)}/state/m.room.pinned_events", JSONObject().put("pinned", JSONArray(pinned)), una)
         val again = {
             openTheRoom("Rota board")
-            waitFor("the pinned ones, in the bar", hasContentDescription("14 pinned messages") or hasTestTag("room-more"))
+            waitFor("the pinned ones, in the bar", hasContentDescription(t("{n} pinned messages", "n" to 14)) or hasTestTag("room-more"))
         }
         again()
         walkedWithoutSlivers(
-            Sheet("the pinned messages", "Pinned messages", hasTestTag("pinned-list")) {
+            Sheet("the pinned messages", t("Pinned messages"), hasTestTag("pinned-list")) {
                 // (At twice the size of text, in the bar's menu.)
                 if (app.onAllNodes(hasTestTag("room-more")).fetchSemanticsNodes().isNotEmpty()) {
                     app.onNodeWithTag("room-more").performClick()
                     waitFor("the bar's menu", hasTestTag("room-more-pins"))
                     app.onNodeWithTag("room-more-pins").performClick()
                 } else {
-                    app.onNode(hasContentDescription("14 pinned messages")).performClick()
+                    app.onNode(hasContentDescription(t("{n} pinned messages", "n" to 14))).performClick()
                 }
             },
             again = again,
@@ -165,15 +165,15 @@ class SheetEdgeTest : AppTest() {
     fun theRoomsLeftLeaveNoSliverOfAButtonToTouch() {
         register("una$run", "una-secret-1")
         signIn("una$run", "una-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val una = account.everyone().single()
         runBlocking {
             for (n in 1..10) una.leaveRoom(una.createRoom("Shelf %02d".format(n), emptyList(), false, null))
         }
-        val again = { waitFor("the way to the ten rooms left", hasTestTag("rooms-left") and hasText("Rooms you left (10)")) }
+        val again = { waitFor("the way to the ten rooms left", hasTestTag("rooms-left") and hasText(t("Rooms you left ({n})", "n" to 10))) }
         again()
         walkedWithoutSlivers(
-            Sheet("the rooms left", "Rooms you left", hasTestTag("left-rooms")) {
+            Sheet("the rooms left", t("Rooms you left"), hasTestTag("left-rooms")) {
                 app.onNodeWithTag("rooms-left").performClick()
                 waitFor("the first of them", hasText("Shelf 01"))
             },
@@ -191,9 +191,9 @@ class SheetEdgeTest : AppTest() {
             waitFor("the message", hasText("The new tiles are in."))
         }
         again()
-        val emoji = SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "Emoji")
+        val emoji = SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, t("Emoji"))
         walkedWithoutSlivers(
-            Sheet("the emoji", "Emoji", emoji) {
+            Sheet("the emoji", t("Emoji"), emoji) {
                 app.onNode(hasText("The new tiles are in.")).performTouchInput { longClick() }
                 waitFor("the way to more reactions", hasTestTag("more-reactions"))
                 app.onNodeWithTag("more-reactions").performClick()

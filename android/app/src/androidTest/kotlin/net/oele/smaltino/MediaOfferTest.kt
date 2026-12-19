@@ -143,10 +143,10 @@ class MediaOfferTest : AppTest() {
         val tile = app.onNode(waiting("second.png")).fetchSemanticsNode().boundsInRoot
         val card = app.onNode(offer).fetchSemanticsNode()
         assertTrue("under the latest that waits: $tile, ${card.boundsInRoot}", card.boundsInRoot.top >= tile.bottom && card.boundsInRoot.top - tile.bottom < 200f)
-        assertTrue("its words", card.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString().contains("for your privacy"))
+        assertTrue("its words", card.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString().contains(t("Pictures and videos from others in public rooms wait until you tap them, for your privacy.")))
         assertTrue("not said as it comes", card.config.getOrNull(SemanticsProperties.LiveRegion) == null)
         for (button in listOf("More choices", "Always show", "Keep as is")) {
-            assertEquals(button, 1, count(hasText(button) and hasAnyAncestor(offer)))
+            assertEquals(button, 1, count(hasText(t(button)) and hasAnyAncestor(offer)))
         }
         themedShots("media-offer")
         // Among the room's files too, by the latest.
@@ -164,17 +164,17 @@ class MediaOfferTest : AppTest() {
         waitFor("the conversation again", hasTestTag("composer"))
 
         // "More choices": the setting, in sight. Nothing is chosen by looking.
-        app.onNode(hasText("More choices") and hasAnyAncestor(offer)).performClick()
+        app.onNode(hasText(t("More choices")) and hasAnyAncestor(offer)).performClick()
         waitFor("the settings", hasTestTag("tab-settings") and isSelected())
         waitFor("the choice", hasTestTag("show-media"))
         waitUntil("the choice, in sight") { runCatching { app.onNodeWithTag("show-media").assertIsDisplayed() }.isSuccess }
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         waitFor("still offered", offer)
 
         // "Always show": what waited shows, and the card goes.
         app.onNodeWithTag("media-offer-always").performClick()
-        waitFor("the latest picture, shown", hasContentDescription("Picture: second.png"))
+        waitFor("the latest picture, shown", hasContentDescription(t("Picture: {name}", "name" to "second.png")))
         waitUntil("nothing waits, and no offer") { count(hasTestTag("media-hidden")) == 0 && count(offer) == 0 }
         // Kept with the account under both names, the same (under the stable name first, then
         // the other: the second comes a moment later, so both are waited for).
@@ -182,7 +182,7 @@ class MediaOfferTest : AppTest() {
         // Not offered again: after a restart, nor on another device of the account.
         startAgain()
         open(room)
-        waitFor("the latest picture, shown", hasContentDescription("Picture: second.png"))
+        waitFor("the latest picture, shown", hasContentDescription(t("Picture: {name}", "name" to "second.png")))
         assertEquals("no offer", 0, count(offer))
         val other = peer("adao$run", "adao-secret-1")
         waitUntil("chosen, on another device, once its sync has brought it") {
@@ -221,14 +221,14 @@ class MediaOfferTest : AppTest() {
         signIn("fayo$run", "fayo-secret-1")
         open(room)
         waitFor("the offer", offer)
-        app.onNode(hasText("More choices") and hasAnyAncestor(offer)).performClick()
+        app.onNode(hasText(t("More choices")) and hasAnyAncestor(offer)).performClick()
         val privateRooms = hasTestTag("show-media-private_rooms")
         waitFor("the default, shown chosen", privateRooms and isSelected())
         waitUntil("the choice, in sight") { runCatching { app.onNode(privateRooms).assertIsDisplayed() }.isSuccess }
         app.onNode(privateRooms).performClick()
         asAnotherClient("fayo$run", "fayo-secret-1") { token -> waitUntilKept(fay, token, "private") }
         waitFor("still shown chosen", privateRooms and isSelected())
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         waitUntil("no offer") { count(offer) == 0 }
         waitFor("the picture, still waiting", waiting("shelf.png"))

@@ -203,7 +203,7 @@ class RoomsLookTest : AppTest() {
         val peer = peer("ada$run", "ada-secret-1")
         runBlocking { peer.setDisplayName("Ada Bisque") }
         signIn("pia$run", "pia-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         val space = runBlocking { mine.createSpace("Studio", emptyList()) }
         val channel = runBlocking { mine.createRoom("Workshop", emptyList(), false, space) }
@@ -216,22 +216,22 @@ class RoomsLookTest : AppTest() {
             peer.createRoom("Invitation only", listOf(user), false, null)
         }
         say(token, channel, "Ready to open")
-        waitFor("the channel's message before sending to the DM", hasText("You: Ready to open"))
+        waitFor("the channel's message before sending to the DM", hasText("${t("You")}: Ready to open"))
         say(token, direct, "On my way")
         runBlocking { mine.markRoomUnread(channel, true) }
         fun gone(label: String) = waitUntil("no $label in the list") {
             app.onAllNodes(hasText(label)).fetchSemanticsNodes().isEmpty()
         }
-        fun select(label: String) = app.onNodeWithText(label).performClick()
+        fun select(label: String) = app.onNodeWithText(t(label)).performClick()
         val choices = listOf("All conversations", "Unread", "DMs", "Favourites", "Rooms", "Mentions")
         fun checkMenu(active: String) {
-            app.onNode(hasTestTag("conversation-filter") and hasText(active)).performClick()
+            app.onNode(hasTestTag("conversation-filter") and hasText(t(active))).performClick()
             val options = hasAnyAncestor(hasTestTag("conversation-filter-options"))
             val items = app.onAllNodes(options and hasClickAction()).fetchSemanticsNodes()
             assertTrue("exactly six filters", items.size == choices.size)
             var previousBottom = 0f
             for (choice in choices) {
-                val item = app.onNode(options and hasText(choice))
+                val item = app.onNode(options and hasText(t(choice)))
                 item.assertIsDisplayed()
                 if (choice == active) item.assertIsSelected() else item.assertIsNotSelected()
                 val bounds = item.fetchSemanticsNode().boundsInWindow
@@ -242,17 +242,17 @@ class RoomsLookTest : AppTest() {
             waitUntil("the menu is dismissed") { app.onAllNodes(options).fetchSemanticsNodes().isEmpty() }
         }
         checkMenu("All conversations")
-        app.onNodeWithText("List layout").assertDoesNotExist()
-        app.onNodeWithText("DMs").assertDoesNotExist()
+        app.onNodeWithText(t("List layout")).assertDoesNotExist()
+        app.onNodeWithText(t("DMs")).assertDoesNotExist()
         app.onNodeWithTag("section-Favourites").assertDoesNotExist()
         waitFor("the favourite DM in the combined list", hasText(chatName))
-        waitFor("the DM's recent message", hasText("You: On my way"))
-        waitFor("the room's older message", hasText("You: Ready to open"))
+        waitFor("the DM's recent message", hasText("${t("You")}: On my way"))
+        waitFor("the room's older message", hasText("${t("You")}: Ready to open"))
         waitUntil("the more recent DM moves above the channel") {
             app.onNodeWithText(chatName).fetchSemanticsNode().boundsInWindow.top <
                 app.onNodeWithText("Workshop").fetchSemanticsNode().boundsInWindow.top
         }
-        waitFor("a compact invitation", hasText("Invites (1)"))
+        waitFor("a compact invitation", hasText("${t("Invites")} (1)"))
         gone("Invitation only")
         app.onNodeWithTag("section-Invites").performClick()
         waitFor("the invitation opens", hasText("Invitation only"))
@@ -273,17 +273,17 @@ class RoomsLookTest : AppTest() {
         select("Studio")
         waitFor("Unread inside the Space", hasText("Workshop"))
         chooseConversationFilter("DMs")
-        waitFor("empty DMs inside the Space", hasText("No conversations match this filter."))
+        waitFor("empty DMs inside the Space", hasText(t("No conversations match this filter.")))
         select("All spaces")
         waitFor("the same filter across Spaces", hasText(chatName))
         chooseConversationFilter("Rooms")
         waitFor("the room in Rooms", hasText("Workshop"))
         gone(chatName)
         chooseConversationFilter("Mentions")
-        waitFor("no mentions", hasText("No conversations match this filter."))
+        waitFor("no mentions", hasText(t("No conversations match this filter.")))
         chooseConversationFilter("All conversations")
         waitFor("the whole list again", hasText(chatName))
-        waitFor("the folded low-priority section", hasText("Low priority (1)"))
+        waitFor("the folded low-priority section", hasText("${t("Low priority")} (1)"))
         gone("Workshop")
     }
 
@@ -298,7 +298,7 @@ class RoomsLookTest : AppTest() {
         }
         val adaToken = token(adas)
         signIn("pia$run", "pia-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         val piaToken = token(mine)
         val rooms = AtomicReference<List<RoomSummary>>(emptyList())
@@ -313,7 +313,7 @@ class RoomsLookTest : AppTest() {
         // First an invitation, waited for as the list has it before anything else comes.
         runBlocking { adas.createRoom("Glaze swap", listOf(pia), false, null) }
         waitUntil("the invitation at pia") { rooms.get().any { it.name == "Glaze swap" && it.membership == Membership.INVITED } }
-        waitFor("the invitation", hasText("Invitation from Ada Vermeer"))
+        waitFor("the invitation", hasText(t("Invitation from {name}", "name" to "Ada Vermeer")))
 
         // Her own rooms, one to leave, and one the server lists.
         val (notes, oldNews, oldStudio) = runBlocking { listOf("Notes", "Old news", "Old studio").map { mine.createRoom(it, emptyList(), false, null) } }
@@ -368,15 +368,15 @@ class RoomsLookTest : AppTest() {
         // NotifyTest and CallsTest do, and come before it in the whole suite.) Each button as
         // the merged tree has it, its words in it, and as ButtonLook measures it, in the
         // unmerged one, where its words are a node under it.
-        if (app.onAllNodes(hasText("Not now")).fetchSemanticsNodes().isNotEmpty()) {
+        if (app.onAllNodes(hasText(t("Not now"))).fetchSemanticsNodes().isNotEmpty()) {
             shotInEach("banner-notifications")
-            fun button(words: String) = hasClickAction() and (hasText(words) or hasAnyChild(hasText(words)))
+            fun button(words: String) = hasClickAction() and (hasText(t(words)) or hasAnyChild(hasText(t(words))))
             val notNow = button("Not now")
             val turnOn = button("Turn on")
             look.assertText("Not now", notNow)
             look.assertText("Turn on", turnOn)
             look.assertAnswers("the offer of notifications", notNow, turnOn, look.end(hasTestTag("notify-offer")) - 8f)
-            app.onNodeWithText("Not now").performClick()
+            app.onNodeWithText(t("Not now")).performClick()
             waitUntil("the offer put away") { app.onAllNodes(hasTestTag("notify-offer")).fetchSemanticsNodes().isEmpty() }
         }
 
@@ -384,10 +384,10 @@ class RoomsLookTest : AppTest() {
         // acts on the list only while it is at its top: a row that is scrolled half under the
         // spaces' chips counts to the accessibility checks as lying over them, which is how
         // Compose reports the bounds of a row half out of its list.)
-        waitFor("what waits in the favourite", hasText("Kiln club") and hasContentDescription("2 unread"))
-        waitFor("her own last word", hasText("You: Buy more clay"))
+        waitFor("what waits in the favourite", hasText("Kiln club") and hasContentDescription(t("{unread} unread", "unread" to 2)))
+        waitFor("her own last word", hasText("${t("You")}: Buy more clay"))
         // (Named there: an "@" before the count, said so to a screen reader.)
-        waitFor("where she was named", hasText("Wheel room") and hasText("@1") and hasContentDescription("1 unread, with a mention of you"))
+        waitFor("where she was named", hasText("Wheel room") and hasText("@1") and hasContentDescription(t("{unread} unread, with a mention of you", "unread" to 1)))
         waitFor("the conversation with ada", hasText("Ada Vermeer"))
         hopeFor(hasText("Ada Vermeer: See you at the wheel?"))
         waitFor("the space above the list", hasText("Pottery club"))
@@ -400,9 +400,9 @@ class RoomsLookTest : AppTest() {
         // The pictures 16 from the edge, the words 16 after them; the headers' folds in line
         // with the pictures, their titles 8 after a fold of 20.
         words("a room", "Kiln club", 72f)
-        words("an invitation", "Invitation from Ada Vermeer", 72f)
+        words("an invitation", t("Invitation from {name}", "name" to "Ada Vermeer"), 72f)
         row("a header that folds its section", hasTestTag("section-Invites"), 48)
-        words("a header", "Invites (1)", 44f, within = hasTestTag("section-Invites"))
+        words("a header", "${t("Invites")} (1)", 44f, within = hasTestTag("section-Invites"))
 
         // A conversation read, then marked as unread with nothing new in it: a dot where a
         // count would be, 10 dp, in the badge's colour (the primary), its end where a count's
@@ -414,26 +414,26 @@ class RoomsLookTest : AppTest() {
         fun openAndBack(what: String) {
             app.onAllNodes(adaRow).onFirst().performClick()
             waitFor(what, hasTestTag("composer"))
-            app.onNodeWithContentDescription("Back to rooms").performClick()
+            app.onNodeWithContentDescription(t("Back to rooms")).performClick()
             waitFor("the list again", hasTestTag("conversation-filter"))
         }
         openAndBack("the conversation with ada, to read it")
         waitUntil("the conversation with ada read") { rooms.get().any { it.id == direct && it.unreadMessages == 0uL && it.unreadNotifications == 0uL } }
-        waitUntil("its count gone from its row") { app.onAllNodes(adaRow and hasContentDescription("1 unread")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("its count gone from its row") { app.onAllNodes(adaRow and hasContentDescription(t("{unread} unread", "unread" to 1))).fetchSemanticsNodes().isEmpty() }
         repeat(3) {
-            if (app.onAllNodes(hasText("Mark as unread")).fetchSemanticsNodes().isEmpty()) {
+            if (app.onAllNodes(hasText(t("Mark as unread"))).fetchSemanticsNodes().isEmpty()) {
                 app.onAllNodes(adaRow).onFirst().performTouchInput { longClick() }
                 try {
-                    app.waitUntil(8_000) { app.onAllNodes(hasText("Mark as unread")).fetchSemanticsNodes().isNotEmpty() }
+                    app.waitUntil(8_000) { app.onAllNodes(hasText(t("Mark as unread"))).fetchSemanticsNodes().isNotEmpty() }
                 } catch (_: ComposeTimeoutException) {
                     // A long press lost in a loaded emulator: once more.
                 }
             }
         }
-        waitFor("the way to mark the conversation as unread", hasText("Mark as unread"))
+        waitFor("the way to mark the conversation as unread", hasText(t("Mark as unread")))
         expandSheet()
-        app.onNodeWithText("Mark as unread").performClick()
-        waitFor("the dot, named, in ada's row", adaRow and hasContentDescription("Marked as unread"))
+        app.onNodeWithText(t("Mark as unread")).performClick()
+        waitFor("the dot, named, in ada's row", adaRow and hasContentDescription(t("Marked as unread")))
         still("marked-unread")
         val (wide, high) = look.size(dot)
         assertTrue("the dot is $wide by $high dp, not 10 by 10", abs(wide - 10f) < 1f && abs(high - 10f) < 1f)
@@ -442,7 +442,7 @@ class RoomsLookTest : AppTest() {
         // ends, 16 from the window's edge, and so does the dot.
         val edge = app.activity.window.decorView.width / dp
         assertTrue("the dot ends at ${look.end(dot)} dp, not 16 from the window's edge at $edge", abs(look.end(dot) - (edge - 16f)) < 1f)
-        val count = hasContentDescription("2 unread")
+        val count = hasContentDescription(t("{unread} unread", "unread" to 2))
         val countEnd = look.end(count)
         val ground = ground(count, hasText("Kiln club") and hasClickAction())
         assertTrue("a count's ground is ${ground.height} dp high, not 20", abs(ground.height - 20f) < 1f)
@@ -463,7 +463,7 @@ class RoomsLookTest : AppTest() {
         openAndBack("the conversation marked as unread, open")
         waitUntil("the dot gone once the conversation was read") {
             app.onAllNodes(dot, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() &&
-                app.onAllNodes(hasContentDescription("Marked as unread")).fetchSemanticsNodes().isEmpty()
+                app.onAllNodes(hasContentDescription(t("Marked as unread"))).fetchSemanticsNodes().isEmpty()
         }
         waitUntil("the mark gone at pia's core too") { rooms.get().none { it.id == direct && it.markedUnread } }
 
@@ -473,12 +473,12 @@ class RoomsLookTest : AppTest() {
         still("invitation")
         if (checking) {
             look.assertAnswers("the invitation's answers", hasTestTag("decline"), hasTestTag("accept"), look.end(hasTestTag("accept")))
-            assertTrue("accepted, not joined", app.onAllNodes(hasTestTag("accept") and hasText("Accept")).fetchSemanticsNodes().isNotEmpty())
+            assertTrue("accepted, not joined", app.onAllNodes(hasTestTag("accept") and hasText(t("Accept"))).fetchSemanticsNodes().isNotEmpty())
             look.assertFilled("accepting", hasTestTag("accept"))
             look.assertText("declining", hasTestTag("decline"))
             red("declining and ignoring", hasTestTag("decline-ignore"))
         }
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list again", hasTestTag("conversation-filter"))
 
         // A folded low-priority section shows the total and puts its unread badge at the
@@ -487,10 +487,10 @@ class RoomsLookTest : AppTest() {
         val list = app.onNodeWithTag("conversation-list")
         val low = hasTestTag("section-Low priority")
         list.performScrollToNode(low)
-        waitFor("one unread room put aside", low and hasText("Low priority (1)") and hasContentDescription("1 unread"))
+        waitFor("one unread room put aside", low and hasText("${t("Low priority")} (1)") and hasContentDescription(t("{unread} unread", "unread" to 1)))
         row("a folded header", low, 48)
         assertTrue("the header's unread badge aligns with the row's",
-            abs(look.end(hasContentDescription("1 unread") and hasAnyAncestor(low)) - countEnd) < 1f)
+            abs(look.end(hasContentDescription(t("{unread} unread", "unread" to 1)) and hasAnyAncestor(low)) - countEnd) < 1f)
         app.onNode(low).performClick()
         list.performScrollToNode(hasText("Old news"))
         row("a room put aside", hasText("Old news"), 72)
@@ -507,7 +507,7 @@ class RoomsLookTest : AppTest() {
         inASheet("the rooms left", hasTestTag("left-rooms"))
         row("a room left, in a sheet", hasText("Old studio") and sheet, 48)
         // In line with the sheet's title: a picture of 36, then 16.
-        words("a room left", "Old studio", 52f, hasText("Rooms you left") and isHeading())
+        words("a room left", "Old studio", 52f, hasText(t("Rooms you left")) and isHeading())
         // Forgetting one lets its history go: red words, not a button of its own.
         if (checking) {
             val forget = hasTestTag("forget-room")
@@ -517,7 +517,7 @@ class RoomsLookTest : AppTest() {
         back()
         waitUntil("the rooms left closed") { app.onAllNodes(hasTestTag("left-rooms")).fetchSemanticsNodes().isEmpty() }
         list.performScrollToIndex(0)
-        waitFor("the rooms again", hasText("You: Buy more clay"))
+        waitFor("the rooms again", hasText("${t("You")}: Buy more clay"))
         chooseConversationFilter("Favourites")
         waitFor("the filtered favourite", hasText("Kiln club"))
         still("favourites")
@@ -537,13 +537,13 @@ class RoomsLookTest : AppTest() {
         row("a conversation found", hasTestTag("chat $raku"), 72)
         row("a conversation found with nothing said in it", hasText("Kiln share") and hasAnyAncestor(hasTestTag("chats")), 72)
         words("a conversation found", "Raku", 56f, hasTestTag("search"))
-        app.onNodeWithContentDescription("Back").performClick()
-        waitFor("the room list", hasContentDescription("New chat, room or space"))
+        app.onNodeWithContentDescription(t("Back")).performClick()
+        waitFor("the room list", hasContentDescription(t("New chat, room or space")))
 
         // The rooms the server lists: one to join, one she is in. (Where the server lists them:
         // the lab's Synapse does not.)
         if (listsPublicRooms(piaToken, run)) {
-            app.onNodeWithContentDescription("New chat, room or space").performClick()
+            app.onNodeWithContentDescription(t("New chat, room or space")).performClick()
             waitFor("what the + starts", hasTestTag("start-join"))
             expandSheet()
             app.onNodeWithTag("start-join").performClick()
@@ -557,8 +557,8 @@ class RoomsLookTest : AppTest() {
             // (With its topic, a third line: 84, as ListRow has three lines.)
             row("a public room with a topic", hasText("Clay swap"), 84)
             words("a public room", "Clay swap", 56f, hasTestTag("join-sought"))
-            app.onNodeWithContentDescription("Back to rooms").performClick()
-            waitFor("the room list", hasContentDescription("New chat, room or space"))
+            app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+            waitFor("the room list", hasContentDescription(t("New chat, room or space")))
         }
 
         // Last, a space with a joined room and one the user can still join.
@@ -568,8 +568,8 @@ class RoomsLookTest : AppTest() {
         still("space")
         row("a room of the space to join", hasText("Throwing"), 72)
         words("a room of the space to join", "Throwing", 72f)
-        words("the header over them", "More in this space", 16f)
-        app.onNodeWithText("All spaces").performClick()
+        words("the header over them", t("More in this space"), 16f)
+        app.onNodeWithText(t("All spaces")).performClick()
         waitFor("the whole list", hasText("Wheel room"))
         talk.close()
         watching.cancel()

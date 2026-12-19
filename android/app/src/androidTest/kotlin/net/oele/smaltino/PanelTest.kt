@@ -56,7 +56,7 @@ abstract class PanelTest : AppTest() {
     protected fun inARoom(name: String, invite: List<String> = emptyList()): String {
         register("ana$run", "ana-secret-1")
         signIn("ana$run", "ana-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val client = account.everyone().single()
         val room = runBlocking { client.createRoom(name, invite, true, null) }
         waitFor("the room", hasText(name))
@@ -67,8 +67,8 @@ abstract class PanelTest : AppTest() {
 
     /** The plus touched, once it can be: while the conversation is still being read, it cannot. */
     protected fun touchThePlus() {
-        waitFor("the plus", hasContentDescription("Attach") and isEnabled())
-        app.onNode(hasContentDescription("Attach")).performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("the plus", hasContentDescription(t("Attach")) and isEnabled())
+        app.onNode(hasContentDescription(t("Attach"))).performSemanticsAction(SemanticsActions.OnClick)
     }
 
     protected fun openPanel() {

@@ -67,7 +67,7 @@ class RoomLockTest : AppTest() {
         // Jon on a device of his own: his keys are there to be verified, or not.
         val jons = peer("jon$run", "jon-secret-1")
         signIn("ida$run", "ida-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         val idas = token("ida$run", "ida-secret-1")
         // Her encrypted room with Jon in it; a conversation of the two that is not encrypted
@@ -97,7 +97,7 @@ class RoomLockTest : AppTest() {
         // the bar's end; no word under the name.
         open(kiln)
         val lock = hasTestTag("room-lock")
-        waitFor("the lock, named", lock and hasContentDescription("Encrypted") and hasClickAction())
+        waitFor("the lock, named", lock and hasContentDescription(t("Encrypted")) and hasClickAction())
         val drawn = at(lock)
         val name = at(hasText(kiln) and hasAnyAncestor(hasTestTag("room-title")))
         assertTrue("the lock before the name: $drawn, $name", drawn.right <= name.left)
@@ -105,11 +105,11 @@ class RoomLockTest : AppTest() {
         assertTrue("the lock 16 across: ${drawn.width / dp}", abs(drawn.width / dp - 16f) < 1f)
         assertTrue(
             "no word under the name",
-            app.onAllNodes(hasTestTag("room-title") and hasText("Not encrypted", substring = true)).fetchSemanticsNodes().isEmpty(),
+            app.onAllNodes(hasTestTag("room-title") and hasText(t("Not encrypted"), substring = true)).fetchSemanticsNodes().isEmpty(),
         )
         assertTrue(
             "nothing of encryption among the bar's buttons",
-            app.onAllNodes(hasContentDescription("End-to-end encrypted")).fetchSemanticsNodes().isEmpty(),
+            app.onAllNodes(hasContentDescription(t("End-to-end encrypted"))).fetchSemanticsNodes().isEmpty(),
         )
         // A touch on the name's first letter, within the lock's reach, is the title's: the info.
         app.onNode(hasText(kiln) and hasAnyAncestor(hasTestTag("room-title")), useUnmergedTree = true)
@@ -119,8 +119,8 @@ class RoomLockTest : AppTest() {
         waitFor("the conversation again", hasTestTag("composer"))
         // Its sheet: who can read it, and that Jon is not verified (yet).
         app.onNode(lock).performClick()
-        waitFor("what it means", hasTestTag("lock-words") and hasText("Only the people in this room can read its messages."))
-        waitFor("who is verified", hasTestTag("lock-verified") and hasText("1 person here is not verified."))
+        waitFor("what it means", hasTestTag("lock-words") and hasText(t("Only the people in this room can read its messages.")))
+        waitFor("who is verified", hasTestTag("lock-verified") and hasText(t("1 person here is not verified.")))
         shotInEach("lock-encrypted")
         // It leads to the room's people, in its info; back from there, to the info.
         app.onNodeWithTag("lock-people").performClick()
@@ -129,47 +129,47 @@ class RoomLockTest : AppTest() {
         waitFor("the room's info", hasTestTag("people-row"))
         back()
         waitFor("the conversation again", hasTestTag("composer"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // A conversation of two that is not encrypted: the open lock, and "Not encrypted" under
         // the name; the sheet leads to the settings, where encryption is switched on, not here.
         open(talk)
-        waitFor("the open lock", lock and hasContentDescription("Not encrypted"))
-        waitFor("the word under the name", hasTestTag("room-title") and hasText("Not encrypted", substring = true))
+        waitFor("the open lock", lock and hasContentDescription(t("Not encrypted")))
+        waitFor("the word under the name", hasTestTag("room-title") and hasText(t("Not encrypted"), substring = true))
         shotInEach("lock-direct")
         app.onNode(lock).performClick()
-        waitFor("what it means", hasTestTag("lock-words") and hasText("The server can read these messages."))
+        waitFor("what it means", hasTestTag("lock-words") and hasText(t("The server can read these messages.")))
         waitFor("the way to the settings", hasTestTag("lock-settings"))
-        assertTrue("not switched on from here", app.onAllNodes(hasText("Switch encryption on…")).fetchSemanticsNodes().isEmpty())
+        assertTrue("not switched on from here", app.onAllNodes(hasText(t("Switch encryption on…"))).fetchSemanticsNodes().isEmpty())
         shotInEach("lock-direct-sheet")
         app.onNodeWithTag("lock-settings").performClick()
-        waitFor("the room's settings, with the way to switch encryption on", hasText("Switch encryption on…"))
+        waitFor("the room's settings, with the way to switch encryption on", hasText(t("Switch encryption on…")))
         back()
         waitFor("the room's info", hasTestTag("people-row"))
         // Its info: not encrypted, in a mark under the name, and no more; under the name Jon's
         // Matrix ID, and a row to him first, as Element X's profile, which shows him.
-        waitFor("the mark that it is not encrypted", hasTestTag("mark-not-encrypted") and hasText("Not encrypted"))
+        waitFor("the mark that it is not encrypted", hasTestTag("mark-not-encrypted") and hasText(t("Not encrypted")))
         assertTrue("no mark of a public room", app.onAllNodes(hasTestTag("mark-public")).fetchSemanticsNodes().isEmpty())
         waitFor("jon's Matrix ID under the name", hasTestTag("info-address") and hasText(jon))
-        waitFor("the way to jon", hasTestTag("direct-person") and hasText("About jon$run"))
+        waitFor("the way to jon", hasTestTag("direct-person") and hasText(t("About {name}", "name" to "jon$run")))
         app.onNodeWithTag("direct-person").performClick()
         waitFor("jon, looked at closely", hasTestTag("person-id") and hasText(jon))
         back()
         waitFor("the room's info again", hasTestTag("people-row"))
         back()
         waitFor("the conversation again", hasTestTag("composer"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // A public room: the open lock, and no word under the name.
         open(studio)
-        waitFor("the open lock", lock and hasContentDescription("Not encrypted"))
-        waitFor("the line under the name", hasTestTag("room-title") and hasText("Only you", substring = true))
+        waitFor("the open lock", lock and hasContentDescription(t("Not encrypted")))
+        waitFor("the line under the name", hasTestTag("room-title") and hasText(t("Only you"), substring = true))
         assertTrue(
             "no word under the name",
-            app.onAllNodes(hasTestTag("room-title") and hasText("Not encrypted", substring = true)).fetchSemanticsNodes().isEmpty(),
+            app.onAllNodes(hasTestTag("room-title") and hasText(t("Not encrypted"), substring = true)).fetchSemanticsNodes().isEmpty(),
         )
         app.onNode(lock).performClick()
-        waitFor("what it means", hasTestTag("lock-words") and hasText("The server can read these messages."))
+        waitFor("what it means", hasTestTag("lock-words") and hasText(t("The server can read these messages.")))
         shotInEach("lock-public")
         back()
         waitUntil("the sheet put away") { app.onAllNodes(hasTestTag("lock-words")).fetchSemanticsNodes().isEmpty() }
@@ -179,7 +179,7 @@ class RoomLockTest : AppTest() {
         waitFor("the room's info", hasTestTag("people-row"))
         waitFor("the address under the name", hasTestTag("info-address") and hasText("#studio$run:${ida.substringAfter(':')}"))
         waitFor("the mark that it is not encrypted", hasTestTag("mark-not-encrypted"))
-        waitFor("the mark that anyone may join", hasTestTag("mark-public") and hasText("Public room"))
+        waitFor("the mark that anyone may join", hasTestTag("mark-public") and hasText(t("Public room")))
         shot("room-info-public")
     }
 }

@@ -30,7 +30,7 @@ class AccountsTest : AppTest() {
     fun aPasswordChangedAndTheAccountDeleted() {
         register("olav$run", "olav-secret-1")
         signIn("olav$run", "olav-secret-1")
-        waitFor("an empty list", hasText("No conversations yet."))
+        waitFor("an empty list", hasText(t("No conversations yet.")))
         app.onNodeWithTag("me").performClick()
         accountTab("profile")
         app.onNodeWithTag("change-password").performScrollTo().performClick()
@@ -42,10 +42,10 @@ class AccountsTest : AppTest() {
         waitFor("a wrong one refused", hasText("not this account's password", substring = true))
         app.onNodeWithTag("password-old").performTextReplacement("olav-secret-1")
         app.onNodeWithTag("password-change").performClick()
-        waitFor("said so", hasText("Password changed."))
+        waitFor("said so", hasText(t("Password changed.")))
 
         app.onNodeWithTag("delete-account").performScrollTo().performClick()
-        waitFor("the question", hasText("Delete your account?"))
+        waitFor("the question", hasText(t("Delete your account?")))
         app.onNodeWithTag("delete-password").performTextReplacement("olav-secret-2")
         app.onNodeWithTag("delete-confirm").performClick()
         waitFor("the sign-in form again", hasTestTag("server"))
@@ -65,13 +65,13 @@ class AccountsTest : AppTest() {
         register("ezra$run", "ezra-secret-1")
         val address = "ezra$run@example.org"
         signIn("ezra$run", "ezra-secret-1")
-        waitFor("an empty list", hasText("No conversations yet."))
+        waitFor("an empty list", hasText(t("No conversations yet.")))
         app.onNodeWithTag("me").performClick()
         accountTab("profile")
         app.onNodeWithTag("add-email").performScrollTo().performClick()
         app.onNodeWithTag("email-address").performTextReplacement(address)
         app.onNodeWithTag("email-send").performClick()
-        waitFor("the mail on its way", hasText("A mail is on its way to $address", substring = true))
+        waitFor("the mail on its way", hasText(t("A mail is on its way to {address}. Give the code from it here, or open the link in it and leave the code empty.", "address" to address)))
         val code = Regex("The code is: (\\d+)").find(mailTo(proxy, address))!!.groupValues[1]
         app.onNodeWithTag("email-code").performTextReplacement(code)
         app.onNodeWithTag("email-password").performTextReplacement("not the password")
@@ -79,14 +79,14 @@ class AccountsTest : AppTest() {
         waitFor("a wrong one refused", hasText("not this account's password", substring = true))
         app.onNodeWithTag("email-password").performTextReplacement("ezra-secret-1")
         app.onNodeWithTag("email-add").performClick()
-        waitFor("said so", hasText("$address is on your account now."))
+        waitFor("said so", hasText(t("{address} is on your account now.", "address" to address)))
         app.onNodeWithTag("email-$address").performScrollTo()
 
-        app.onNode(hasContentDescription("Remove $address")).performClick()
-        waitFor("the question", hasText("Remove this email address?"))
+        app.onNode(hasContentDescription(t("Remove {address}", "address" to address))).performClick()
+        waitFor("the question", hasText(t("Remove this email address?")))
         app.onNodeWithTag("email-remove").performClick()
-        waitFor("said so", hasText("$address was removed."))
-        waitFor("none left", hasText("No email address is on your account yet."))
+        waitFor("said so", hasText(t("{address} was removed.", "address" to address)))
+        waitFor("none left", hasText(t("No email address is on your account yet.")))
     }
 
     /** What the lab proxy answers about the newest mail to `address`: its status, and the mail. */
@@ -121,21 +121,21 @@ class AccountsTest : AppTest() {
         val cas = peer("cas$run", "cas-secret-1")
 
         signIn("ann$run", "ann-secret-1")
-        waitFor("ann's empty list", hasText("No conversations yet."))
+        waitFor("ann's empty list", hasText(t("No conversations yet.")))
 
         // A further account: the form, with a way back, taken once.
         app.onNodeWithTag("me").performClick()
         accountTab("profile")
         app.onNodeWithTag("add-account").performScrollTo().performClick()
-        waitFor("the way back to ann", hasText("Back to $ann"))
+        waitFor("the way back to ann", hasText(t("Back to {name}", "name" to ann)))
         app.onNodeWithTag("back-to-account").performClick()
-        waitFor("ann's list again", hasText("No conversations yet."))
+        waitFor("ann's list again", hasText(t("No conversations yet.")))
         app.onNodeWithTag("me").performClick()
         accountTab("profile")
         app.onNodeWithTag("add-account").performScrollTo().performClick()
         waitFor("the form", hasTestTag("server"))
         signIn("ben$run", "ben-secret-1")
-        waitFor("ben's empty list", hasText("No conversations yet."))
+        waitFor("ben's empty list", hasText(t("No conversations yet.")))
         assertEquals(listOf(ann, ben), account.accounts.value)
         assertEquals(ben, (account.stage.value as Stage.SignedIn).client.userId())
 
@@ -146,18 +146,18 @@ class AccountsTest : AppTest() {
         accountTab("profile")
         waitFor("ann among the accounts", hasText(ann))
         app.onNodeWithTag("switch-account").performScrollTo().performClick()
-        waitFor("ann's invitation", hasText("Invitation from cas$run"))
+        waitFor("ann's invitation", hasText(t("Invitation from {name}", "name" to "cas$run")))
         assertEquals(ann, (account.stage.value as Stage.SignedIn).client.userId())
 
         // A new start of the window comes back as the account that was on screen.
         startAgain()
-        waitFor("ann's invitation after a new start", hasText("Invitation from cas$run"))
+        waitFor("ann's invitation after a new start", hasText(t("Invitation from {name}", "name" to "cas$run")))
 
         // Signed out of ann, the app is ben's, and knows nobody else.
         app.onNodeWithTag("me").performClick()
         accountTab("profile")
         signOutHere()
-        waitFor("ben's list", hasText("No conversations yet."))
+        waitFor("ben's list", hasText(t("No conversations yet.")))
         assertEquals(listOf(ben), account.accounts.value)
         assertTrue(account.stage.value is Stage.SignedIn)
     }

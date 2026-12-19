@@ -63,7 +63,7 @@ class CarriedThroughTest : AppTest() {
         register("tor$run", "tor-secret-1")
         val tor = peer("tor$run", "tor-secret-1")
         signIn("una$run", "una-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
 
         // A public room, joined and left again.
         val room = runBlocking { tor.createRoom("Drying shelf", emptyList(), false, null, publicRoom = true) }
@@ -78,7 +78,7 @@ class CarriedThroughTest : AppTest() {
         app.onNodeWithTag("rooms-left").performClick()
         waitFor("the room among them", hasTestTag("left-rooms") and hasAnyDescendant(hasText("Drying shelf")))
         val stall = rule(JSONObject().put("action", "stall").put("method", "POST").put("path", "/join$").put("token", token()))
-        app.onNode(hasContentDescription("Join again: Drying shelf")).performClick()
+        app.onNode(hasContentDescription(t("Join again: {name}", "name" to "Drying shelf"))).performClick()
         waitUntil("the join waiting at the proxy") { holding(stall) }
         // Meanwhile the sheet is sent away, and then the join goes on to the server.
         back()

@@ -46,7 +46,7 @@ class EffectsTest : AppTest() {
         register("jon$run", "jon-secret-1")
         val jon = peer("jon$run", "jon-secret-1")
         signIn("ivy$run", "ivy-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { jon.createRoom("Party", listOf(ivy), false, null) }
         val jons = runBlocking {
             jon.openTimeline(
@@ -57,7 +57,7 @@ class EffectsTest : AppTest() {
             )
         }
         runBlocking { jons.sendText("an old 🎉 from before") }
-        waitFor("the invitation in the list", hasText("Invitation from jon$run"))
+        waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "jon$run")))
         app.onNodeWithText("Party").performClick()
         waitFor("the offer to join", hasTestTag("accept"))
         app.onNodeWithTag("accept").performClick()
@@ -81,13 +81,13 @@ class EffectsTest : AppTest() {
         waitUntil("balloons") { Effects.played.toList() == listOf(Effect.CONFETTI, Effect.BALLOONS) }
 
         // Switched off in the settings: nothing plays.
-        app.onNodeWithContentDescription("Back to rooms").performClick()
-        app.onNodeWithContentDescription("Account").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        app.onNodeWithContentDescription(t("Account")).performClick()
         accountTab("settings")
         waitFor("the switch for effects", hasTestTag("effects-off"))
         app.onNodeWithTag("effects-off").performScrollTo().performClick()
         waitFor("effects, off", hasTestTag("effects-on"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         app.onNodeWithText("Party").performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         runBlocking { jons.sendText("more 🫧") }

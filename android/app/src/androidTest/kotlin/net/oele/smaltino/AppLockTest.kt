@@ -39,7 +39,7 @@ class AppLockTest : AppTest() {
     fun aCodeLocksTheAppAndOpensIt() {
         register("lou$run", "lou-secret-1")
         signIn("lou$run", "lou-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         app.onNodeWithTag("me").performClick()
         accountTab("security")
         waitFor("the lock's switch", hasTestTag("app-lock-on"))
@@ -49,7 +49,7 @@ class AppLockTest : AppTest() {
         app.onNodeWithTag("lock-next").performClick()
         app.onNodeWithTag("lock-new-code-again").performTextReplacement("1243")
         app.onNodeWithTag("lock-next").performClick()
-        waitFor("told they differed", hasText("The two were not the same: choose it again."))
+        waitFor("told they differed", hasText(t("The two were not the same: choose it again.")))
         app.onNodeWithTag("lock-new-code").performTextReplacement("1234")
         app.onNodeWithTag("lock-next").performClick()
         app.onNodeWithTag("lock-new-code-again").performTextReplacement("1234")
@@ -63,7 +63,7 @@ class AppLockTest : AppTest() {
         assertTrue("the app hidden", app.onAllNodes(hasTestTag("me")).fetchSemanticsNodes().isEmpty())
         shot("app-locked")
         app.onNodeWithTag("lock-code").performTextReplacement("9999")
-        waitFor("a wrong code refused", hasText("That is not the code. 4 more tries before a wait."))
+        waitFor("a wrong code refused", hasText(t("That is not the code. {n} more tries before a wait.", "n" to 4)))
         app.onNodeWithTag("lock-code").performTextReplacement("1234")
         waitUntil("open again") { app.onAllNodes(hasTestTag("app-locked")).fetchSemanticsNodes().isEmpty() }
 
@@ -72,7 +72,7 @@ class AppLockTest : AppTest() {
         app.onNodeWithTag("app-lock-off").performScrollTo().performClick()
         app.onNodeWithTag("lock-remove-code").performTextReplacement("4321")
         app.onNodeWithTag("lock-remove").performClick()
-        waitFor("a wrong code refused", hasText("That is not the code."))
+        waitFor("a wrong code refused", hasText(t("That is not the code.")))
         app.onNodeWithTag("lock-remove-code").performTextReplacement("1234")
         app.onNodeWithTag("lock-remove").performClick()
         waitUntil("the lock off") { !AppLock.on }
@@ -88,7 +88,7 @@ class AppLockTest : AppTest() {
     fun nothingOfTheAppShowsAboveTheLock() {
         register("lev$run", "lev-secret-1")
         signIn("lev$run", "lev-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         AppLock.set(instrumentation.targetContext, "1234")
 
         // A sheet: the "+" of the room list.
@@ -105,8 +105,8 @@ class AppLockTest : AppTest() {
         // A dialog: one's own name, being changed.
         app.onNodeWithTag("me").performClick()
         accountTab("profile")
-        waitFor("the offer to change the name", hasText("Change name"))
-        app.onNodeWithText("Change name").performClick()
+        waitFor("the offer to change the name", hasText(t("Change name")))
+        app.onNodeWithText(t("Change name")).performClick()
         waitFor("the field for the name", hasTestTag("own-name"))
         AppLock.lockNow()
         waitFor("the lock screen", hasTestTag("app-locked"))

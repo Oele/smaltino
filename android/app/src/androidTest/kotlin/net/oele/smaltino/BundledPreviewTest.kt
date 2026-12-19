@@ -99,8 +99,8 @@ class BundledPreviewTest : AppTest() {
     private fun join(room: String) {
         waitFor("the invitation in the list", hasText(room))
         app.onNodeWithText(room).performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasText(t("Accept")))
+        app.onNodeWithText(t("Accept")).performClick()
         waitFor("the conversation", hasTestTag("composer"))
     }
 
@@ -156,7 +156,7 @@ class BundledPreviewTest : AppTest() {
         val sem = peer("sem$run", "sem-secret-1")
         val token = JSONObject(sem.session()).getString("access_token")
         signIn("rik$run", "rik-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { sem.createRoom("Open shelf", listOf(rik), false, null) }
         join("Open shelf")
 
@@ -220,7 +220,7 @@ class BundledPreviewTest : AppTest() {
         // Tom's account shows no pictures by themselves: the one sent along waits too.
         runBlocking { peer("tom$run", "tom-secret-1").setMediaShown(ShowMedia.NEVER) }
         signIn("tom$run", "tom-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { una.createRoom("Kiln", listOf(tom), false, null) }
         join("Kiln")
 
@@ -256,8 +256,8 @@ class BundledPreviewTest : AppTest() {
         assertEquals("the picture asked for, still waiting", 0, count(hasTestTag("link-picture-hidden") and onCard("Kiln notes")))
         assertEquals("the shelf's picture, waiting", 1, count(hasTestTag("link-picture-hidden") and onCard("The shelf")))
         // Kept while the app runs: the conversation left and opened again, the same.
-        app.onNodeWithContentDescription("Back to rooms").performClick()
-        waitFor("the room list", hasContentDescription("Account"))
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        waitFor("the room list", hasContentDescription(t("Account")))
         app.onNodeWithText("Kiln").performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         waitUntil("the picture asked for, still on both cards") { count(hasTestTag("link-picture") and onCard("Kiln notes")) == 2 }
@@ -308,7 +308,7 @@ class BundledPreviewTest : AppTest() {
         answer("$pages(/|%2[Ff])second", JSONObject().put("og:title", "The second page"))
         val broken = fail("$pages(/|%2[Ff])broken")
         signIn("rik$run", "rik-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { sem.createRoom("Mended shelf", listOf(rik), false, null) }
         join("Mended shelf")
         val inTheBox = hasAnyAncestor(hasTestTag("outgoing-preview"))
@@ -325,15 +325,15 @@ class BundledPreviewTest : AppTest() {
         // Corrected with the same link: the box has the message's card, and so has the
         // correction, as it was.
         app.onNode(hasText(said)).performTouchInput { longClick() }
-        waitFor("what can be done with one's own message", hasText("Edit"))
-        app.onNodeWithText("Edit").performClick()
+        waitFor("what can be done with one's own message", hasText(t("Edit")))
+        app.onNodeWithText(t("Edit")).performClick()
         waitFor("the message's card in the box", hasText("The first page") and inTheBox)
         val again = "the first, again: $first"
         app.onNodeWithTag("composer").performTextReplacement(again)
         Thread.sleep(1500)
         waitFor("the card still in the box", hasText("The first page") and inTheBox)
         shot("edit-preview")
-        app.onNodeWithContentDescription("Save").performClick()
+        app.onNodeWithContentDescription(t("Save")).performClick()
         val kept = corrected(room, token, again).getJSONArray("m.url_previews").getJSONObject(0)
         assertEquals("The first page", kept.getString("og:title"))
         assertEquals("the picture as it was", image, kept.getString("og:image"))
@@ -343,14 +343,14 @@ class BundledPreviewTest : AppTest() {
 
         // Corrected to another link: that one's own card, fetched for it.
         app.onNode(hasText(again)).performTouchInput { longClick() }
-        waitFor("what can be done with one's own message", hasText("Edit"))
-        app.onNodeWithText("Edit").performClick()
+        waitFor("what can be done with one's own message", hasText(t("Edit")))
+        app.onNodeWithText(t("Edit")).performClick()
         waitFor("the message's card in the box", hasText("The first page") and inTheBox)
         val second = "https://glass.example.org/edit-$run/second"
         val now = "now the second: $second"
         app.onNodeWithTag("composer").performTextReplacement(now)
         waitFor("the new link's card in the box", hasText("The second page") and inTheBox)
-        app.onNodeWithContentDescription("Save").performClick()
+        app.onNodeWithContentDescription(t("Save")).performClick()
         val renewed = corrected(room, token, now).getJSONArray("m.url_previews").getJSONObject(0)
         assertEquals("The second page", renewed.getString("og:title"))
         assertEquals(second, renewed.getString("matrix:matched_url"))
@@ -362,7 +362,7 @@ class BundledPreviewTest : AppTest() {
         // One that could not be had says so, and is had when tried again.
         app.onNodeWithTag("composer").performTextReplacement("this one: https://glass.example.org/edit-$run/broken")
         waitFor("the word that none could be had", hasTestTag("preview-failed"))
-        waitFor("what it says", hasText("Could not get a preview."))
+        waitFor("what it says", hasText(t("Could not get a preview.")))
         shot("preview-failed")
         // (The core tries a failed request a few times before it gives up: counted from here.)
         val failedAsks = asked(pages)
@@ -372,7 +372,7 @@ class BundledPreviewTest : AppTest() {
         send("DELETE", "/_proxy/rules/$broken", "", null)
         rules -= broken
         answer("$pages(/|%2[Ff])broken", JSONObject().put("og:title", "The mended page"))
-        app.onNode(hasText("Try again") and hasAnyAncestor(hasTestTag("preview-failed"))).performClick()
+        app.onNode(hasText(t("Try again")) and hasAnyAncestor(hasTestTag("preview-failed"))).performClick()
         waitFor("the card, had after all", hasText("The mended page") and inTheBox)
         none("the word gone", "preview-failed")
         assertEquals("asked again when told, once", failedAsks + 1, asked(pages))
@@ -396,14 +396,14 @@ class BundledPreviewTest : AppTest() {
         register("bo$run", "bo-secret-1")
         val bo = peer("bo$run", "bo-secret-1")
         signIn("ada$run", "ada-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         runBlocking { bo.createRoom("Locked shelf", listOf(ada), true, null) }
         join("Locked shelf")
 
         val written = "sealed: https://glass.example.org/sealed-$run"
         app.onNodeWithTag("composer").performTextReplacement(written)
         waitFor("the offer of a preview", hasTestTag("add-preview"))
-        waitFor("what it costs", hasText("Your homeserver fetches it, and so learns this link."))
+        waitFor("what it costs", hasText(t("Your homeserver fetches it, and so learns this link.")))
         shot("preview-offer")
         Thread.sleep(2000)
         assertEquals("the server was asked unasked", 0, asked(pages))

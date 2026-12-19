@@ -78,7 +78,7 @@ class PinChangesTest : AppTest() {
         val user = "fenna$run"
         register(user, "fenna-secret-1")
         signIn(user, "fenna-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val token = JSONObject(
             post(
                 "/_matrix/client/v3/login",
@@ -103,7 +103,7 @@ class PinChangesTest : AppTest() {
         app.onAllNodes(hasText(roomName) and hasClickAction()).onFirst().performClick()
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("the red pots", hasText("the red pots"))
-        waitFor("both pins in the bar", hasContentDescription("2 pinned messages"))
+        waitFor("both pins in the bar", hasContentDescription(t("{n} pinned messages", "n" to 2)))
         return Shelf(roomId, token, blue, green, red)
     }
 
@@ -124,7 +124,7 @@ class PinChangesTest : AppTest() {
     private val pinAction = hasTestTag("action-pin")
 
     private fun openList(count: Int) {
-        app.onNode(hasContentDescription(if (count == 1) "1 pinned message" else "$count pinned messages")).performClick()
+        app.onNode(hasContentDescription(if (count == 1) t("1 pinned message") else t("{n} pinned messages", "n" to count))).performClick()
         waitUntil("$count ways to unpin, ready") { app.onAllNodes(unpins and isEnabled()).fetchSemanticsNodes().size == count }
     }
 
@@ -166,7 +166,7 @@ class PinChangesTest : AppTest() {
         waitUntil("the list put away") { app.onAllNodes(hasTestTag("pinned-list")).fetchSemanticsNodes().isEmpty() }
         menuOf("the red pots")
         app.onNode(pinAction).assertIsNotEnabled()
-        waitFor("Pin, for the red pots", pinAction and hasText("Pin"))
+        waitFor("Pin, for the red pots", pinAction and hasText(t("Pin")))
         app.onNode(pinAction).performTouchInput { doubleClick() }
         app.onNode(pinAction).assertIsNotEnabled()
         shot("pin-taps-menu")
@@ -186,7 +186,7 @@ class PinChangesTest : AppTest() {
         app.onNode(pinAction).performClick()
         waitUntil("both changes kept at the server") { pinnedNow(shelf) == listOf(shelf.blue, shelf.red) }
         assertEquals(2, requests(JSONObject(mine.toString()).put("method", "PUT")).length())
-        waitFor("two pins in the bar again", hasContentDescription("2 pinned messages"))
+        waitFor("two pins in the bar again", hasContentDescription(t("{n} pinned messages", "n" to 2)))
         openList(2)
         waitFor("red pinned", rows and hasText("the red pots", substring = true))
         waitFor("blue still pinned", rows and hasText("the blue pots", substring = true))
@@ -208,7 +208,7 @@ class PinChangesTest : AppTest() {
         openList(2)
         refuse()
         app.onAllNodes(unpins).onFirst().performClick()
-        val refusedUnpin = hasText("You do not have permission to unpin messages here.") and hasAnyAncestor(hasTestTag("toast"))
+        val refusedUnpin = hasText(t("You do not have permission to unpin messages here.")) and hasAnyAncestor(hasTestTag("toast"))
         waitFor("the refusal, over the list", refusedUnpin)
         shot("pin-refused-list")
         assertTrue("not the server's words", app.onAllNodes(hasText(reason, substring = true)).fetchSemanticsNodes().isEmpty())
@@ -223,8 +223,8 @@ class PinChangesTest : AppTest() {
         // From a message's sheet: said over the conversation.
         refuse()
         menuOf("the red pots")
-        app.onNode(pinAction and hasText("Pin")).performClick()
-        waitFor("the refusal, over the conversation", hasText("You do not have permission to pin messages here.") and hasAnyAncestor(hasTestTag("toast")))
+        app.onNode(pinAction and hasText(t("Pin"))).performClick()
+        waitFor("the refusal, over the conversation", hasText(t("You do not have permission to pin messages here.")) and hasAnyAncestor(hasTestTag("toast")))
         shot("pin-refused-conversation")
         assertTrue("not the server's words", app.onAllNodes(hasText(reason, substring = true)).fetchSemanticsNodes().isEmpty())
         assertEquals(listOf(shelf.blue, shelf.green), pinnedNow(shelf))
@@ -237,8 +237,8 @@ class PinChangesTest : AppTest() {
         back()
         waitUntil("the list put away") { app.onAllNodes(hasTestTag("pinned-list")).fetchSemanticsNodes().isEmpty() }
         menuOf("the red pots")
-        app.onNode(pinAction and hasText("Pin")).performClick()
+        app.onNode(pinAction and hasText(t("Pin"))).performClick()
         waitUntil("red pinned at the server") { pinnedNow(shelf) == listOf(shelf.blue, shelf.red) }
-        waitFor("two pins in the bar", hasContentDescription("2 pinned messages"))
+        waitFor("two pins in the bar", hasContentDescription(t("{n} pinned messages", "n" to 2)))
     }
 }

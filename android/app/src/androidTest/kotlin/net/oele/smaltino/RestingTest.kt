@@ -25,7 +25,7 @@ class RestingTest : AppTest() {
         Resting.after = 1_000
         register("rho$run", "rho-secret-1")
         signIn("rho$run", "rho-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val client = account.everyone().single()
         val state = AtomicReference<SyncState?>(null)
         val seen = state

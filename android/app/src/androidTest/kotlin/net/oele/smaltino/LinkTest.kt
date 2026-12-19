@@ -93,7 +93,7 @@ class LinkTest : AppTest() {
         register("sem$run", "sem-secret-1")
         val sem = peer("sem$run", "sem-secret-1")
         signIn("rik$run", "rik-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         runBlocking { sem.createRoom("Links", listOf(rik), true, null) }
         join("Links")
         val links = (1..4).map { "https://glass.example.org/$it" }
@@ -101,7 +101,7 @@ class LinkTest : AppTest() {
         say(text)
         waitFor("the links", hasText(text))
         app.onNode(hasText(text)).performTouchInput { longClick() }
-        val last = "Copy link: glass.example.org/4"
+        val last = t("Copy link: {link}", "link" to "glass.example.org/4")
         waitFor("the fourth link", hasText(last))
         val window = app.activity.window.decorView.height.toFloat()
         val list = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and hasAnyDescendant(hasText(last))
@@ -148,7 +148,7 @@ class LinkTest : AppTest() {
         register("sem$run", "sem-secret-1")
         val sem = peer("sem$run", "sem-secret-1")
         signIn("rik$run", "rik-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
 
         // A room the server can read: the link gets its preview.
         runBlocking { sem.createRoom("Open shelf", listOf(rik), false, null) }
@@ -172,10 +172,10 @@ class LinkTest : AppTest() {
             Intents.intending(hasAction(Intent.ACTION_VIEW))
                 .respondWith(Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null))
             message.performTouchInput { longClick(onTheLink) }
-            waitFor("the offer to copy the link", hasText("Copy link"))
+            waitFor("the offer to copy the link", hasText(t("Copy link")))
             assertTrue("holding the link opened it", Intents.getIntents().none { it.action == Intent.ACTION_VIEW })
             expandSheet()
-            app.onNodeWithText("Copy link").performScrollTo().performClick()
+            app.onNodeWithText(t("Copy link")).performScrollTo().performClick()
             var copied: String? = null
             instrumentation.runOnMainSync {
                 val clipboard = instrumentation.targetContext.getSystemService(ClipboardManager::class.java)
@@ -190,7 +190,7 @@ class LinkTest : AppTest() {
         } finally {
             Intents.release()
         }
-        app.onNode(hasContentDescription("Back to rooms")).performClick()
+        app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
 
         // An encrypted room: no preview, and the server is not asked.
         runBlocking { sem.createRoom("Locked shelf", listOf(rik), true, null) }
@@ -199,22 +199,22 @@ class LinkTest : AppTest() {
         waitFor("the message", hasText("and more on https://glass.example.org/cobalt"))
         Thread.sleep(2000)
         assertEquals("a link from an encrypted room was shown to the server", before + 1, asked(pages))
-        app.onNode(hasContentDescription("Back to rooms")).performClick()
+        app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
 
         // Switched on by the user, the encrypted room gets previews too.
-        app.onNode(hasContentDescription("Account")).performClick()
+        app.onNode(hasContentDescription(t("Account"))).performClick()
         accountTab("settings")
         waitFor("the switch", hasTestTag("previews-on"))
         shot("account")
         app.onNodeWithTag("previews-on").performScrollTo().performClick()
         waitFor("the switch, turned", hasTestTag("previews-off"))
-        app.onNode(hasContentDescription("Back to rooms")).performClick()
+        app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
         app.onNodeWithText("Locked shelf").performClick()
         waitFor("the preview of the page", hasTestTag("link-card"))
         assertEquals("asked for the second link", before + 2, asked(pages))
         // As it was, for whatever runs next.
-        app.onNode(hasContentDescription("Back to rooms")).performClick()
-        app.onNode(hasContentDescription("Account")).performClick()
+        app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
+        app.onNode(hasContentDescription(t("Account"))).performClick()
         accountTab("settings")
         waitFor("the switch, as it was turned", hasTestTag("previews-off"))
         app.onNodeWithTag("previews-off").performScrollTo().performClick()
@@ -244,7 +244,7 @@ class LinkTest : AppTest() {
         register("una$run", "una-secret-1")
         val una = peer("una$run", "una-secret-1")
         signIn("tom$run", "tom-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { una.createRoom("Counter", listOf(tom), false, null) }
         join("Counter")
         // Plain words that name the bank; formatted ones whose link leads elsewhere.

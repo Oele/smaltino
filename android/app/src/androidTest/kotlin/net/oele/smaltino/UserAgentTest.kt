@@ -40,7 +40,7 @@ class UserAgentTest : AppTest() {
         // rules for it, with a token of its own, which is the test's and not the app's.)
         register("ugo$run", "ugo-secret-1", server = super.lab)
         signIn("ugo$run", "ugo-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
 
         val named = Regex("""smaltino/(\d+) \(Android ([0-9A-Za-z][0-9A-Za-z.+_-]*)\)""")
         // The sign-in, which names the account in its body.

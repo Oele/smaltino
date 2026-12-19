@@ -55,9 +55,9 @@ class PersonMenuTest : AppTest() {
         register("jan$run", "jan-secret-1")
         val jan = peer("jan$run", "jan-secret-1")
         signIn("ivo$run", "ivo-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { jan.createRoom("Kiln", listOf(ivo), false, null) }
-        waitFor("the invitation in the list", hasText("Invitation from jan$run"))
+        waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "jan$run")))
         app.onNodeWithText("Kiln").performClick()
         waitFor("the offer to join", hasTestTag("accept"))
         app.onNodeWithTag("accept").performClick()
@@ -86,8 +86,8 @@ class PersonMenuTest : AppTest() {
         for (absent in listOf("role-Member", "remove", "ban", "unban")) {
             assertTrue("no $absent for one who keeps no order", app.onAllNodes(hasTestTag("person-menu-$absent")).fetchSemanticsNodes().isEmpty())
         }
-        assertTrue("the words of the sheet", app.onAllNodes(hasText("About jan$run")).fetchSemanticsNodes().isNotEmpty())
-        assertTrue("not the message's actions", app.onAllNodes(hasText("Reply")).fetchSemanticsNodes().isEmpty())
+        assertTrue("the words of the sheet", app.onAllNodes(hasText(t("About {name}", "name" to "jan$run"))).fetchSemanticsNodes().isNotEmpty())
+        assertTrue("not the message's actions", app.onAllNodes(hasText(t("Reply"))).fetchSemanticsNodes().isEmpty())
         shot("person-menu")
 
         // Named in the box from there, the message points at them.
@@ -101,7 +101,7 @@ class PersonMenuTest : AppTest() {
         }
 
         // On the picture, the same menu; the trout is said in the room, of jan, by name.
-        holdUntilMenu("jan's menu, from the picture", hasContentDescription("Picture of jan$run"))
+        holdUntilMenu("jan's menu, from the picture", hasContentDescription(t("Picture of {name}", "name" to "jan$run")))
         app.onNodeWithTag("person-menu-slap").performClick()
         waitUntil("the menu gone") { !menuShown() }
         waitFor("the slap, in the conversation", hasText("around a bit with a large trout", substring = true))
@@ -114,12 +114,12 @@ class PersonMenuTest : AppTest() {
 
         // What is asked first is asked in the sheet about them: reporting, with why.
         // (On the picture: the name is in the message that named jan now as well.)
-        holdUntilMenu("jan's menu once more", hasContentDescription("Picture of jan$run"))
+        holdUntilMenu("jan's menu once more", hasContentDescription(t("Picture of {name}", "name" to "jan$run")))
         app.onNodeWithTag("person-menu-report").performClick()
-        waitFor("the question, in the sheet about jan", hasText("Report jan$run?"))
+        waitFor("the question, in the sheet about jan", hasText(t("Report {name}?", "name" to "jan$run")))
         waitFor("the sheet's reason for it", hasTestTag("report-reason"))
         shot("person-report")
-        app.onNodeWithText("Cancel").performClick()
+        app.onNodeWithText(t("Cancel")).performClick()
 
         // Their Matrix ID in the sheet about them is selected with a long press and copied
         // from Android's own bar over it: all of it, after "Select all" where the press took
@@ -151,12 +151,12 @@ class PersonMenuTest : AppTest() {
         }
         copy!!.click()
         waitUntil("jan's ID, copied whole") { copied() == jan.userId() }
-        app.onNodeWithText("Close").performClick()
-        waitUntil("the sheet gone") { app.onAllNodes(hasText("Close")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText(t("Close")).performClick()
+        waitUntil("the sheet gone") { app.onAllNodes(hasText(t("Close"))).fetchSemanticsNodes().isEmpty() }
 
         // A long press on the message itself still offers what can be done with it.
         app.onNode(hasText("the kiln is hot")).performTouchInput { longClick() }
-        waitFor("what can be done with the message", hasText("Reply"))
+        waitFor("what can be done with the message", hasText(t("Reply")))
         assertTrue("not jan's menu", !menuShown())
         shot("message-actions")
     }

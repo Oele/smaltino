@@ -56,12 +56,12 @@ class SafetyTest : AppTest() {
         signIn(name, "ann-secret-1")
         waitFor("the community rules", hasTestTag("community-rules"))
         for (words in listOf(
-            "Community rules",
-            "Be kind",
-            "•  Smaltino has no tolerance for objectionable content or abusive users.",
-            "•  You can report messages, people and rooms, and ignore people: you then no longer see what they write.",
-            "•  Reports go to the moderators of your server, who decide what to do.",
-            "Read the full community rules",
+            t("Community rules"),
+            t("Be kind"),
+            "•  " + t("Smaltino has no tolerance for objectionable content or abusive users."),
+            "•  " + t("You can report messages, people and rooms, and ignore people: you then no longer see what they write."),
+            "•  " + t("Reports go to the moderators of your server, who decide what to do."),
+            t("Read the full community rules"),
         )) {
             waitFor(words, hasText(words))
         }
@@ -113,7 +113,7 @@ class SafetyTest : AppTest() {
         waitFor("the account's tabs", hasTestTag("tab-profile"))
         app.onNodeWithTag("tab-profile").performClick()
         app.onNodeWithTag("about-rules").performScrollTo()
-        waitFor("the rules under About", hasTestTag("about-rules") and hasText("Community rules") and hasText("smaltino.org/terms"))
+        waitFor("the rules under About", hasTestTag("about-rules") and hasText(t("Community rules")) and hasText("smaltino.org/terms"))
     }
 
     /** Under About in the account's profile: a mail to the project, its help, the rules, the version. */
@@ -127,16 +127,16 @@ class SafetyTest : AppTest() {
         waitFor("the account's tabs", hasTestTag("tab-profile"))
         app.onNodeWithTag("tab-profile").performClick()
         app.onNodeWithTag("about-contact").performScrollTo()
-        waitFor("the contact", hasTestTag("about-contact") and hasText("Contact") and hasText("hello@smaltino.org"))
-        waitFor("the help", hasTestTag("about-help") and hasText("Help") and hasText("smaltino.org/help"))
-        waitFor("the rules", hasTestTag("about-rules") and hasText("Community rules") and hasText("smaltino.org/terms"))
+        waitFor("the contact", hasTestTag("about-contact") and hasText(t("Contact")) and hasText("hello@smaltino.org"))
+        waitFor("the help", hasTestTag("about-help") and hasText(t("Help")) and hasText("smaltino.org/help"))
+        waitFor("the rules", hasTestTag("about-rules") and hasText(t("Community rules")) and hasText("smaltino.org/terms"))
         val version = BuildConfig.VERSION_NAME
         if (BuildConfig.VERSION_CODE == 1) {
             assertEquals("dev", version)
         } else {
             assertTrue("the build number followed by the revision", version.startsWith("${BuildConfig.VERSION_CODE} (") && version.endsWith(")"))
         }
-        waitFor("the installed version", hasText("Version") and hasText(version))
+        waitFor("the installed version", hasText(t("Version")) and hasText(version))
         shot("about")
     }
 
@@ -170,7 +170,7 @@ class SafetyTest : AppTest() {
         signIn("eli$run", "eli-secret-1")
         waitFor("the rooms", hasTestTag("me"))
         fun search() {
-            app.onNodeWithContentDescription("New chat, room or space").performClick()
+            app.onNodeWithContentDescription(t("New chat, room or space")).performClick()
             waitFor("what the + starts", hasTestTag("start-join"))
             expandSheet()
             app.onNodeWithTag("start-join").performClick()
@@ -181,7 +181,7 @@ class SafetyTest : AppTest() {
         search()
         assertTrue("the room marked NSFW left out", app.onAllNodes(hasText("Glaze $run NSFW")).fetchSemanticsNodes().isEmpty())
         assertTrue("the room marked 18+ left out", app.onAllNodes(hasText("Glaze $run night")).fetchSemanticsNodes().isEmpty())
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         app.onNodeWithTag("me").performClick()
         waitFor("the account's tabs", hasTestTag("tab-settings"))
@@ -189,17 +189,17 @@ class SafetyTest : AppTest() {
         app.onNodeWithTag("adult-rooms-on").performScrollTo()
         waitFor(
             "the setting, off",
-            hasTestTag("adult-rooms-on") and hasText("Show rooms marked as adult in the directory") and
-                hasText("Off: rooms with NSFW, 18+ or the like in their name, topic or address are left out of the server's room directory."),
+            hasTestTag("adult-rooms-on") and hasText(t("Show rooms marked as adult in the directory")) and
+                hasText(t("Off: rooms with NSFW, 18+ or the like in their name, topic or address are left out of the server's room directory.")),
         )
         app.onNodeWithTag("adult-rooms-on").performClick()
-        waitFor("the setting, on", hasTestTag("adult-rooms-off") and hasText("On: the server's room directory also shows rooms marked as for adults."))
+        waitFor("the setting, on", hasTestTag("adult-rooms-off") and hasText(t("On: the server's room directory also shows rooms marked as for adults.")))
         val eliToken = token("eli$run", "eli-secret-1")
         waitUntil("kept with the account") {
             runCatching { accountData(eli, eliToken, "net.oele.smaltino.directory").getBoolean("adult_rooms") }.getOrDefault(false)
         }
-        app.onNodeWithContentDescription("Back to rooms").performClick()
-        waitFor("the rooms", hasContentDescription("New chat, room or space"))
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        waitFor("the rooms", hasContentDescription(t("New chat, room or space")))
         search()
         waitFor("the room marked NSFW", hasText("Glaze $run NSFW"))
         waitFor("the room marked 18+", hasText("Glaze $run night"))

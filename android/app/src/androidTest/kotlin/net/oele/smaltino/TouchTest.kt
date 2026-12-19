@@ -31,7 +31,7 @@ class TouchTest : AppTest() {
         register("sem$run", "sem-secret-1")
         val sem = peer("sem$run", "sem-secret-1")
         signIn("rik$run", "rik-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { sem.createRoom("Kiln log", listOf(rik), false, null) }
         waitFor("the invitation in the list", hasText("Kiln log"))
         app.onNodeWithText("Kiln log").performClick()
@@ -68,12 +68,12 @@ class TouchTest : AppTest() {
         // message's time beside it, and so is the last thing in the message.)
         runBlocking { thread.sendText("At five.") }
         waitFor("the thread under the message", hasTestTag("thread-under"))
-        waitFor("how many answers it has", hasText("1 reply"))
+        waitFor("how many answers it has", hasText(t("1 reply")))
 
         // Touched 4 dp below the thread's edge, past the message's own edge, on its ground:
         // the thread opens.
         app.onNodeWithTag("thread-under").performTouchInput { click(Offset(centerX, height + 4.dp.toPx())) }
-        waitFor("the thread", hasContentDescription("Back to the conversation"))
+        waitFor("the thread", hasContentDescription(t("Back to the conversation")))
         waitFor("its answer", hasText("At five."))
         shot("touch-thread")
     }

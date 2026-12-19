@@ -39,7 +39,7 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class OutsideLinkTest : AppTest() {
-    private val linked = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Linked message")
+    private val linked = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, t("Linked message"))
 
     @Test
     fun linksFromOutsideOpenTheirRoomMessageOrPerson() {
@@ -59,15 +59,15 @@ class OutsideLinkTest : AppTest() {
         signIn("verao$run", "vera-secret-1")
         waitFor("the room the link named", hasText("pot 40 is thrown"))
         waitFor("the room as it goes on", hasTestTag("composer"))
-        assertTrue("not asked to join a room she is in", app.onAllNodes(hasText("Join this room?")).fetchSemanticsNodes().isEmpty())
+        assertTrue("not asked to join a room she is in", app.onAllNodes(hasText(t("Join this room?"))).fetchSemanticsNodes().isEmpty())
 
         // A room she is not in, by matrix.to's link: what it is, and the way in.
         view("https://matrix.to/#/%23glaze-o-$run:$server")
-        waitFor("the question", hasText("Join this room?"))
+        waitFor("the question", hasText(t("Join this room?")))
         waitFor("what the room is", hasText("Glaze $run") and hasAnyAncestor(hasTestTag("room-preview")))
         shot("outside-link-join")
-        app.onNodeWithText("Join").performClick()
-        waitUntil("the question gone") { app.onAllNodes(hasText("Join this room?")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText(t("Join")).performClick()
+        waitUntil("the question gone") { app.onAllNodes(hasText(t("Join this room?"))).fetchSemanticsNodes().isEmpty() }
         waitFor("the joined room as it goes on", hasTestTag("composer"))
         waitFor("named as it is", hasText("Glaze $run"))
 
@@ -95,7 +95,7 @@ class OutsideLinkTest : AppTest() {
         view("https://matrix.to/#/$vera")
         waitFor("herself", hasTestTag("linked-person-id") and hasText(vera))
         assertTrue("no way to write to herself", app.onAllNodes(hasTestTag("linked-person-message")).fetchSemanticsNodes().isEmpty())
-        app.onNodeWithText("Close").performClick()
+        app.onNodeWithText(t("Close")).performClick()
         waitUntil("the dialog gone") { app.onAllNodes(hasTestTag("linked-person")).fetchSemanticsNodes().isEmpty() }
 
         // A `matrix:` URI of a kind that leads nowhere: said, and not handed to another app.
@@ -103,8 +103,8 @@ class OutsideLinkTest : AppTest() {
         try {
             Intents.intending(hasAction(Intent.ACTION_VIEW)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null))
             OutsideLinks.waiting.value = "matrix:x/pottery:example.org"
-            waitFor("what is said", hasText("This link does not lead to a room, a message or a person."))
-            app.onNodeWithText("Close").performClick()
+            waitFor("what is said", hasText(t("This link does not lead to a room, a message or a person.")))
+            app.onNodeWithText(t("Close")).performClick()
             app.waitForIdle()
             assertTrue("nothing handed on", Intents.getIntents().none { it.action == Intent.ACTION_VIEW })
         } finally {
@@ -129,17 +129,17 @@ class OutsideLinkTest : AppTest() {
         register("ulao$run", "ula-secret-1")
         signIn("ulao$run", "ula-secret-1")
         waitFor("the room list", hasTestTag("search-open"))
-        app.onNode(hasContentDescription("Account")).performClick()
+        app.onNode(hasContentDescription(t("Account"))).performClick()
         accountTab("settings")
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             // Android asks which app opens such a link: nothing to set.
-            assertTrue(app.onAllNodes(hasText("Matrix links")).fetchSemanticsNodes().isEmpty())
+            assertTrue(app.onAllNodes(hasText(t("Matrix links"))).fetchSemanticsNodes().isEmpty())
             return
         }
         // Not allowed yet on a fresh install: what to do, and the way to Android's page for it.
         waitFor("the row", hasTestTag("matrix-links"))
         app.onNodeWithTag("matrix-links").performScrollTo()
-        waitFor("what it says", hasText("add matrix.to", substring = true))
+        waitFor("what it says", hasText(t("Links to rooms, messages and people open in Smaltino. Those from matrix.to open in the browser until you allow them: in Android's settings for Smaltino, under “Open by default”, turn on “Open supported links” and add matrix.to.")))
         shot("matrix-links-setting")
         Intents.init()
         try {
@@ -158,11 +158,11 @@ class OutsideLinkTest : AppTest() {
         try {
             startAgain()
             waitFor("the room list again", hasTestTag("search-open"))
-            app.onNode(hasContentDescription("Account")).performClick()
+            app.onNode(hasContentDescription(t("Account"))).performClick()
             accountTab("settings")
             waitFor("the row, allowed", hasTestTag("matrix-links-allowed"))
             app.onNodeWithTag("matrix-links-allowed").performScrollTo()
-            waitFor("what it says", hasText("those from matrix.to too", substring = true))
+            waitFor("what it says", hasText(t("Links to rooms, messages and people open in Smaltino, those from matrix.to too.")))
             assertTrue("no way to Android's page needed", app.onAllNodes(hasTestTag("matrix-links-android")).fetchSemanticsNodes().isEmpty())
         } finally {
             instrumentation.uiAutomation.executeShellCommand("pm set-app-links-user-selection --user cur --package ${context.packageName} false matrix.to").close()

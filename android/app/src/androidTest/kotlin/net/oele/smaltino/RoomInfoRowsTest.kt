@@ -51,12 +51,12 @@ class RoomInfoRowsTest : AppTest() {
         register("ben$run", "ben-secret-1")
         val ben = peer("ben$run", "ben-secret-1")
         signIn("ann$run", "ann-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { ben.createRoom("Kiln day", listOf(ann), true, null) }
         waitFor("the invitation in the list", hasText("Kiln day"))
         app.onNodeWithText("Kiln day").performClick()
-        waitFor("the offer to join", hasText("Accept"))
-        app.onNodeWithText("Accept").performClick()
+        waitFor("the offer to join", hasText(t("Accept")))
+        app.onNodeWithText(t("Accept")).performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
         val bens = runBlocking {
@@ -81,12 +81,12 @@ class RoomInfoRowsTest : AppTest() {
         waitFor("the last words", hasText("a note on the kiln, 20"))
 
         app.onNodeWithTag("room-title").performClick()
-        waitFor("the room's info", hasText("Room info"))
+        waitFor("the room's info", hasText(t("Room info")))
         app.onNodeWithTag("polls-row").performScrollTo().performClick()
         waitFor("the open poll", hasTestTag("room-poll") and hasText("Which glazes?"))
         waitFor("the ended poll", hasTestTag("room-poll") and hasText("Which day?"))
-        waitFor("the header over the open one", hasText("Ongoing (1)"))
-        waitFor("the header over the ended one", hasText("Ended (1)"))
+        waitFor("the header over the open one", hasText("${t("Ongoing")} (1)"))
+        waitFor("the header over the ended one", hasText("${t("Ended")} (1)"))
         val rows = app.onAllNodes(hasTestTag("room-poll")).fetchSemanticsNodes()
         assertTrue("two polls, the open one first", rows.size == 2 && rows[0].boundsInWindow.top < rows[1].boundsInWindow.top)
         assertTrue("no way further back at the room's beginning", app.onAllNodes(hasTestTag("polls-further")).fetchSemanticsNodes().isEmpty())
@@ -94,7 +94,7 @@ class RoomInfoRowsTest : AppTest() {
         // To the ended one, in the conversation.
         app.onNode(hasTestTag("room-poll") and hasText("Which day?")).performClick()
         waitFor("the conversation again", hasTestTag("composer"))
-        waitFor("the ended poll in it", hasText("The poll has ended.", substring = true))
+        waitFor("the ended poll in it", hasText(t("The poll has ended."), substring = true))
         bens.close()
     }
 
@@ -110,7 +110,7 @@ class RoomInfoRowsTest : AppTest() {
         val benId = register("ben$run", "ben-secret-1")
         val ben = peer("ben$run", "ben-secret-1")
         signIn("ann$run", "ann-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val server = ann.substringAfter(':')
         val address = "#slip$run:$server"
         val topic = (1..8).joinToString("\n") { "Week $it: throwing, trimming and glazing." }
@@ -125,23 +125,23 @@ class RoomInfoRowsTest : AppTest() {
         app.onNodeWithText("Slip course").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         app.onNodeWithTag("room-title").performClick()
-        waitFor("the room's info", hasText("Room info"))
+        waitFor("the room's info", hasText(t("Room info")))
 
         // The topic: its first lines, and the way to the rest and back.
-        waitFor("the way to the rest of the topic", hasTestTag("topic-fold") and hasText("Show more"))
+        waitFor("the way to the rest of the topic", hasTestTag("topic-fold") and hasText(t("Show more")))
         fun topicHigh() = app.onNodeWithTag("info-topic", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height
         val folded = topicHigh()
         shot("room-info-topic-folded")
         app.onNodeWithTag("topic-fold").performClick()
-        waitFor("the way back", hasTestTag("topic-fold") and hasText("Show less"))
+        waitFor("the way back", hasTestTag("topic-fold") and hasText(t("Show less")))
         waitUntil("all of the topic") { topicHigh() > folded * 2 }
         app.onNodeWithTag("topic-fold").performClick()
-        waitFor("folded again", hasTestTag("topic-fold") and hasText("Show more"))
+        waitFor("folded again", hasTestTag("topic-fold") and hasText(t("Show more")))
 
         // The address under the name, copied with a touch; the room's ID at the end the same way.
         waitFor("the address", hasTestTag("info-address") and hasText(address))
         app.onNodeWithTag("info-address").performClick()
-        waitFor("word that it was copied", hasText("Address copied.") and hasAnyAncestor(hasTestTag("toast")))
+        waitFor("word that it was copied", hasText(t("Address copied.")) and hasAnyAncestor(hasTestTag("toast")))
         assertEquals(address, copied())
         // (The word goes first: it lies over the foot of the page, where the ID comes to.)
         waitUntil("the word gone") { app.onAllNodes(hasTestTag("toast")).fetchSemanticsNodes().isEmpty() }
@@ -149,7 +149,7 @@ class RoomInfoRowsTest : AppTest() {
         waitFor("the header over it", hasTestTag("advanced-head"))
         waitFor("the room's ID", hasTestTag("room-id") and hasText(room))
         app.onNodeWithTag("room-id").performClick()
-        waitFor("word that the ID was copied", hasText("Room ID copied.") and hasAnyAncestor(hasTestTag("toast")))
+        waitFor("word that the ID was copied", hasText(t("Room ID copied.")) and hasAnyAncestor(hasTestTag("toast")))
         assertEquals(room, copied())
 
         // Nobody asks yet: the row is there all the same, and its list says so.
@@ -170,18 +170,18 @@ class RoomInfoRowsTest : AppTest() {
         waitUntil("the list gone again") { app.onAllNodes(hasTestTag("join-requests-none")).fetchSemanticsNodes().isEmpty() }
 
         // Marked as unread from the info: the room is left for the list, where it has its dot.
-        waitFor("the way to mark it unread", hasTestTag("mark-unread") and hasText("Mark as unread"))
+        waitFor("the way to mark it unread", hasTestTag("mark-unread") and hasText(t("Mark as unread")))
         app.onNodeWithTag("mark-unread").performScrollTo().performClick()
-        waitFor("the list", hasContentDescription("New chat, room or space"))
+        waitFor("the list", hasContentDescription(t("New chat, room or space")))
         val its = hasText("Slip course") and hasClickAction()
-        waitFor("the dot in its row", its and hasContentDescription("Marked as unread"))
+        waitFor("the dot in its row", its and hasContentDescription(t("Marked as unread")))
         // Opened again, it is read, and the info offers to mark it unread again.
         app.onNode(its).performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         app.onNodeWithTag("room-title").performClick()
-        waitFor("the info again", hasTestTag("mark-unread") and hasText("Mark as unread"))
-        app.onNodeWithContentDescription("Back").performClick()
-        app.onNodeWithContentDescription("Back to rooms").performClick()
-        waitUntil("the dot gone") { app.onAllNodes(its and hasContentDescription("Marked as unread")).fetchSemanticsNodes().isEmpty() }
+        waitFor("the info again", hasTestTag("mark-unread") and hasText(t("Mark as unread")))
+        app.onNodeWithContentDescription(t("Back")).performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        waitUntil("the dot gone") { app.onAllNodes(its and hasContentDescription(t("Marked as unread"))).fetchSemanticsNodes().isEmpty() }
     }
 }

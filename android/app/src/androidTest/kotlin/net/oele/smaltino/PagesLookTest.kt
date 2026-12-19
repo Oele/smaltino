@@ -126,7 +126,7 @@ class PagesLookTest : AppTest() {
         ).getString("access_token")
         send("PUT", "/_matrix/client/v3/profile/${path(pia)}/displayname", JSONObject().put("displayname", "Pia Vermeer"), login)
         signIn("pia$run", "pia-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         // (Her picture for the account's page, which asks when it opens.)
         runBlocking { mine.setAvatar("image/png", square(190, 80, 30)) }
@@ -144,7 +144,7 @@ class PagesLookTest : AppTest() {
         runBlocking { mine.setAddress(kiln, address) }
 
         // The list: a count of what waits, and one's own picture and name in its bar.
-        waitFor("what waits in ada's room", hasText("Wheel room") and hasContentDescription("2 unread"))
+        waitFor("what waits in ada's room", hasText("Wheel room") and hasContentDescription(t("{unread} unread", "unread" to 2)))
         waitFor("her own room", hasText("Kiln club"))
         val me = hasTestTag("me")
         val myName = hasAnyAncestor(me) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
@@ -172,8 +172,8 @@ class PagesLookTest : AppTest() {
         waitFor("the conversation", hasTestTag("composer"))
         waitFor("the way to the room's info", hasTestTag("room-title"))
         app.onNodeWithTag("room-title").performClick()
-        waitFor("the room's info", hasText("Room info"))
-        waitFor("the mark that it is encrypted", hasText("End-to-end encrypted"))
+        waitFor("the room's info", hasText(t("Room info")))
+        waitFor("the mark that it is encrypted", hasText(t("End-to-end encrypted")))
         waitFor("its address under its name", hasTestTag("info-address") and hasText(address))
         still("room-info")
 
@@ -183,7 +183,7 @@ class PagesLookTest : AppTest() {
         keyboardSettled()
         still("name-and-topic")
         apart("name and topic: the name's field to the topic's", hasTestTag("room-name"), hasTestTag("room-topic"), 16f)
-        app.onAllNodes(hasText("Cancel") and inDialog).onFirst().performClick()
+        app.onAllNodes(hasText(t("Cancel")) and inDialog).onFirst().performClick()
         waitUntil("the dialog gone") { app.onAllNodes(hasTestTag("room-topic")).fetchSemanticsNodes().isEmpty() }
 
         // Reporting it: the words 16 over the field.
@@ -191,18 +191,18 @@ class PagesLookTest : AppTest() {
         waitFor("the question", hasTestTag("report-room-reason"))
         keyboardSettled()
         still("report-room")
-        apart("reporting a room: the words to the field", words("It is reported to those"), hasTestTag("report-room-reason"), 16f)
-        app.onAllNodes(hasText("Cancel") and inDialog).onFirst().performClick()
+        apart("reporting a room: the words to the field", words(t("It is reported to those who run your server. Nobody in it is told.")), hasTestTag("report-room-reason"), 16f)
+        app.onAllNodes(hasText(t("Cancel")) and inDialog).onFirst().performClick()
         waitUntil("the dialog gone") { app.onAllNodes(hasTestTag("report-room-reason")).fetchSemanticsNodes().isEmpty() }
-        app.onNodeWithContentDescription("Back").performClick()
+        app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the conversation", hasTestTag("composer"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // The account: one's own picture 16 from one's name.
         waitFor("the room list", me)
-        app.onNodeWithContentDescription("Account").performClick()
+        app.onNodeWithContentDescription(t("Account")).performClick()
         accountTab("profile")
-        val picture = hasContentDescription("Picture of", substring = true)
+        val picture = hasContentDescription(t("Picture of {name}", "name" to "").trim(), substring = true)
         waitFor("her picture", picture)
         waitFor("the way to a status", hasTestTag("set-status"))
         still("account")
@@ -219,8 +219,8 @@ class PagesLookTest : AppTest() {
         waitFor("the field for a status", hasTestTag("status-text"))
         keyboardSettled()
         still("status")
-        apart("the status: the field to the words under it", hasTestTag("status-text"), words("Everyone who shares a room with you"), 16f)
-        app.onAllNodes(hasText("Cancel") and inDialog).onFirst().performClick()
+        apart("the status: the field to the words under it", hasTestTag("status-text"), words(t("Everyone who shares a room with you can see your status. It is not encrypted.")), 16f)
+        app.onAllNodes(hasText(t("Cancel")) and inDialog).onFirst().performClick()
         waitUntil("the dialog gone") { app.onAllNodes(hasTestTag("status-text")).fetchSemanticsNodes().isEmpty() }
 
         // Deleting the account, asked once more: the words 16 over the password.
@@ -228,14 +228,14 @@ class PagesLookTest : AppTest() {
         waitFor("the question", hasTestTag("delete-password"))
         keyboardSettled()
         still("delete-account")
-        apart("deleting the account: the words to the password", words("This cannot be undone"), hasTestTag("delete-password"), 16f)
-        app.onAllNodes(hasText("Cancel") and inDialog).onFirst().performClick()
+        apart("deleting the account: the words to the password", words(t("This cannot be undone: nobody can sign in to it again, and its name cannot be used again. What you sent stays with those who received it.")), hasTestTag("delete-password"), 16f)
+        app.onAllNodes(hasText(t("Cancel")) and inDialog).onFirst().performClick()
         waitUntil("the dialog gone") { app.onAllNodes(hasTestTag("delete-password")).fetchSemanticsNodes().isEmpty() }
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // A new room's page: 24 in, its parts 16 apart.
-        waitFor("the room list", hasContentDescription("New chat, room or space"))
-        app.onNodeWithContentDescription("New chat, room or space").performClick()
+        waitFor("the room list", hasContentDescription(t("New chat, room or space")))
+        app.onNodeWithContentDescription(t("New chat, room or space")).performClick()
         waitFor("what the + starts", hasTestTag("start-room"))
         app.onNodeWithTag("start-room").performClick()
         waitFor("the room's name", hasTestTag("room-name"))
@@ -250,10 +250,10 @@ class PagesLookTest : AppTest() {
             measure("the new room: the name's field to whether it is public", row.top - at(hasTestTag("room-name")).bottom, 16f)
         }
         measuring("the new room: whether it is public to whether it is encrypted") {
-            val row = at(hasText("End-to-end encrypted") and hasClickAction(), merged = true)
+            val row = at(hasText(t("End-to-end encrypted")) and hasClickAction(), merged = true)
             measure("the new room: whether it is public to whether it is encrypted", row.top - at(hasTestTag("public-room"), merged = true).bottom, 16f)
         }
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the room list", me)
 
         assertTrue("${wrong.size} not as wanted:\n" + wrong.joinToString("\n"), wrong.isEmpty())

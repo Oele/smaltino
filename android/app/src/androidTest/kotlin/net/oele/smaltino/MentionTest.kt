@@ -159,7 +159,7 @@ class MentionTest : AppTest() {
         assertTrue("a pill in the box", pillIn("@Twin$run"))
 
         // Out of the conversation and in again: the words are there, and the name is still a pill.
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the room list", hasText("Plans"))
         app.onNodeWithText("Plans").performClick()
         waitFor("the words in the box again", hasText("@Twin$run the kiln"))
@@ -190,7 +190,7 @@ class MentionTest : AppTest() {
      */
     private fun joinedTogether(writer: Client, user: String, vararg others: Client): Pair<Timeline, () -> List<TimelineItem.Event>> {
         signIn("cas$run", "cas-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { writer.createRoom("Plans", listOf(user) + others.map { it.userId() }, true, null) }
         for (other in others) {
             waitUntil("the invitation at ${other.userId()}") {

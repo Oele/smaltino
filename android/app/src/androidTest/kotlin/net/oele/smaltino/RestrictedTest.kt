@@ -51,7 +51,7 @@ class RestrictedTest : AppTest() {
         register("bob$run", "bob-secret-1")
         val bob = peer("bob$run", "bob-secret-1")
         signIn("ann$run", "ann-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = "Glaze $run"
         val roomId = runBlocking { bob.createRoom(room, listOf(ann), false, null) }
         val bobs = runBlocking {
@@ -81,7 +81,7 @@ class RestrictedTest : AppTest() {
         app.onNodeWithTag("accept").performClick()
         waitFor("the invitation saying why", hasTestTag("invitation-suspended"))
         app.onNodeWithTag("accept").assertIsNotEnabled()
-        waitFor("the words", hasText("Your account is suspended: you can read, but not send"))
+        waitFor("the words", hasText(t("Your account is suspended: you can read, but not send")))
         back()
         waitFor("the banner over the list", hasTestTag("account-suspended"))
         assertTrue("nothing new to start while suspended", !shown("new"))
@@ -104,14 +104,14 @@ class RestrictedTest : AppTest() {
         // message ends the sync's request under way; the next one is refused.)
         assertTrue(admin("lock", ann))
         runBlocking { bobs.sendText("something for the sync") }
-        waitFor("the account said to be locked", hasText("Your account is locked"))
+        waitFor("the account said to be locked", hasText(t("Your account is locked")))
         assertTrue("nothing of the conversation while locked", !shown("composer"))
         shot("account-locked-light")
         // Signing out is asked once more; not now.
         app.onNodeWithTag("locked-sign-out").performClick()
-        waitFor("the question", hasText("Sign out?"))
+        waitFor("the question", hasText(t("Sign out?")))
         shot("account-locked-sign-out-light")
-        app.onNodeWithText("Cancel").performClick()
+        app.onNodeWithText(t("Cancel")).performClick()
 
         // Unlocked: back to where it was, with no new start.
         assertTrue(admin("unlock", ann))

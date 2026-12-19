@@ -87,7 +87,7 @@ class MotionTest : AppTest() {
         register("sem$run", "sem-secret-1")
         val sem = peer("sem$run", "sem-secret-1")
         signIn("rik$run", "rik-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { sem.createRoom("Kiln log", listOf(rik), false, null) }
         waitFor("the invitation in the list", hasText("Kiln log"))
         app.onNodeWithText("Kiln log").performClick()
@@ -171,10 +171,10 @@ class MotionTest : AppTest() {
         // (Choosing is for sending them on, so it is offered only with another room to send to.)
         runBlocking { account.everyone().single().createRoom("Notes", emptyList(), true, null) }
         app.onNode(hasText(second)).performTouchInput { longClick() }
-        waitFor("the way to choose", hasText("Select"))
+        waitFor("the way to choose", hasText(t("Select")))
         expandSheet()
         app.mainClock.autoAdvance = false
-        app.onNodeWithText("Select").performClick()
+        app.onNodeWithText(t("Select")).performClick()
         framesUntil("the bar", hasTestTag("choosing-bar"))
         // (A few frames in: at half its time, the standard easing has it near its full height.)
         frames(3 * FRAME_MS)
@@ -186,7 +186,7 @@ class MotionTest : AppTest() {
             "the bar was ${opening.height / dp} dp high as it came, of ${open.height / dp}",
             opening.height < open.height * 0.95f && open.height > 0f,
         )
-        app.onNodeWithText("Cancel").performClick()
+        app.onNodeWithText(t("Cancel")).performClick()
         waitFor("the box again", hasTestTag("composer"))
     }
 }

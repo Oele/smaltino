@@ -53,7 +53,7 @@ class RoomListExtrasTest : AppTest() {
         if (app.onAllNodes(invitation).fetchSemanticsNodes().isEmpty()) {
             app.onNodeWithTag("conversation-list").performScrollToIndex(0)
             waitFor("the invitations' section", hasTestTag("section-Invites"))
-            val folded = SemanticsMatcher("folded") { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show Invites" }
+            val folded = SemanticsMatcher("folded") { it.config.getOrNull(SemanticsActions.OnClick)?.label == t("Show {title}", "title" to t("Invites")) }
             if (app.onAllNodes(hasTestTag("section-Invites") and folded).fetchSemanticsNodes().isNotEmpty()) {
                 app.onNodeWithTag("section-Invites").performClick()
             }
@@ -64,15 +64,15 @@ class RoomListExtrasTest : AppTest() {
     /** A long press on the row of `name`, once more where a loaded emulator lost it. */
     private fun holdRow(name: String) {
         repeat(3) {
-            if (app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty()) {
+            if (app.onAllNodes(hasText(t("Notifications"))).fetchSemanticsNodes().isEmpty()) {
                 app.onAllNodes(hasText(name) and hasClickAction()).onFirst().performTouchInput { longClick() }
                 try {
-                    app.waitUntil(8_000) { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isNotEmpty() }
+                    app.waitUntil(8_000) { app.onAllNodes(hasText(t("Notifications"))).fetchSemanticsNodes().isNotEmpty() }
                 } catch (_: ComposeTimeoutException) {
                 }
             }
         }
-        waitFor("what can be done about $name", hasText("Notifications"))
+        waitFor("what can be done about $name", hasText(t("Notifications")))
     }
 
     @Test
@@ -85,7 +85,7 @@ class RoomListExtrasTest : AppTest() {
         runBlocking { vics.setDisplayName("Vic Kiln") }
         val vicToken = token(vics)
         signIn("ula$run", "ula-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         val rooms = AtomicReference<List<RoomSummary>>(emptyList())
         val watching = mine.subscribeRooms(
@@ -110,7 +110,7 @@ class RoomListExtrasTest : AppTest() {
         send("PUT", "/_matrix/client/v3/rooms/${path(talk)}/send/m.room.message/extras-$run-1", body, vicToken)
         waitFor(
             "the mention's badge",
-            hasText("Glaze talk") and hasContentDescription("1 unread, with a mention of you"),
+            hasText("Glaze talk") and hasContentDescription(t("{unread} unread, with a mention of you", "unread" to 1)),
         )
         waitFor("an @ before the count", hasText("Glaze talk") and hasText("@1"))
         shot("extras-mention")
@@ -119,17 +119,17 @@ class RoomListExtrasTest : AppTest() {
         // device, the mark goes.
         holdRow("Studio")
         expandSheet()
-        app.onNodeWithText("Mute").performClick()
-        waitUntil("the sheet gone") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
-        waitFor("the muted mark on Studio", hasText("Studio") and hasContentDescription("Muted"))
+        app.onNodeWithText(t("Mute")).performClick()
+        waitUntil("the sheet gone") { app.onAllNodes(hasText(t("Notifications"))).fetchSemanticsNodes().isEmpty() }
+        waitFor("the muted mark on Studio", hasText("Studio") and hasContentDescription(t("Muted")))
         assertTrue(
             "only the muted room is marked",
-            app.onAllNodes(hasText("Notes") and hasContentDescription("Muted")).fetchSemanticsNodes().isEmpty(),
+            app.onAllNodes(hasText("Notes") and hasContentDescription(t("Muted"))).fetchSemanticsNodes().isEmpty(),
         )
         shot("extras-muted")
         send("DELETE", "/_matrix/client/v3/pushrules/global/override/${path(studio)}", "", ulaToken)
         waitUntil("the muted mark gone, as heard of again elsewhere") {
-            app.onAllNodes(hasText("Studio") and hasContentDescription("Muted")).fetchSemanticsNodes().isEmpty()
+            app.onAllNodes(hasText("Studio") and hasContentDescription(t("Muted"))).fetchSemanticsNodes().isEmpty()
         }
 
         // L5, L6: an invitation to a room with a topic and two in it.
@@ -142,10 +142,10 @@ class RoomListExtrasTest : AppTest() {
         // Its row: who sent it, by name and by Matrix ID, and the three answers, each saying
         // which room it answers.
         val row = hasAnyAncestor(hasTestTag("invitation $rota"))
-        waitFor("who sent it", hasText("Invitation from Vic Kiln") and hasText(vic))
-        waitFor("accepting it there", row and hasTestTag("row-accept") and hasContentDescription("Accept: Kiln rota"))
-        waitFor("declining it there", row and hasTestTag("row-decline") and hasContentDescription("Decline: Kiln rota"))
-        waitFor("declining and ignoring there", row and hasTestTag("row-decline-ignore") and hasContentDescription("Decline and ignore: Kiln rota"))
+        waitFor("who sent it", hasText(t("Invitation from {name}", "name" to "Vic Kiln")) and hasText(vic))
+        waitFor("accepting it there", row and hasTestTag("row-accept") and hasContentDescription(t("Accept: {name}", "name" to "Kiln rota")))
+        waitFor("declining it there", row and hasTestTag("row-decline") and hasContentDescription(t("Decline: {name}", "name" to "Kiln rota")))
+        waitFor("declining and ignoring there", row and hasTestTag("row-decline-ignore") and hasContentDescription(t("Decline and ignore: {name}", "name" to "Kiln rota")))
         shot("extras-invitation-row")
         // Decline and Accept together at the end of one line; Decline and ignore before them on
         // it where it fits, else under them.
@@ -162,13 +162,13 @@ class RoomListExtrasTest : AppTest() {
         // Opened: what the room is, and who invited.
         app.onNode(hasText("Kiln rota") and hasClickAction() and row).performClick()
         waitFor("the invitation opened", hasTestTag("invitation"))
-        waitFor("how many are in it", hasTestTag("invitation-members") and hasText("2 people"))
+        waitFor("how many are in it", hasTestTag("invitation-members") and hasText(t("{n} people", "n" to 2)))
         waitFor("what it is about", hasTestTag("invitation-topic") and hasText("Who fires the kiln on which day"))
-        waitFor("who invited", hasText("Invited by"))
+        waitFor("who invited", hasText(t("Invited by")))
         waitFor("who invited, by name and Matrix ID", hasTestTag("invited-by") and hasText("Vic Kiln") and hasText(vic))
         waitFor("the answers", hasTestTag("accept"))
         shot("extras-invitation-opened")
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list again", hasTestTag("conversation-filter"))
 
         // Accepted from its row: joined, and the conversation opens.
@@ -176,7 +176,7 @@ class RoomListExtrasTest : AppTest() {
         app.onNode(hasTestTag("row-accept") and row).performClick()
         waitFor("the conversation opened", hasTestTag("composer"))
         waitUntil("Kiln rota joined at ula") { rooms.get().any { it.id == rota && it.membership == Membership.JOINED } }
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list again", hasTestTag("conversation-filter"))
 
         // Declined from its row: it goes.
@@ -189,11 +189,11 @@ class RoomListExtrasTest : AppTest() {
 
         // L2: a filter that leaves nothing says so, and "Show all" brings the whole list back.
         chooseConversationFilter("Favourites")
-        waitFor("nothing among the favourites", hasText("No conversations match this filter."))
-        waitFor("the way back", hasText("Show all") and hasClickAction())
+        waitFor("nothing among the favourites", hasText(t("No conversations match this filter.")))
+        waitFor("the way back", hasText(t("Show all")) and hasClickAction())
         shot("extras-filter-empty")
-        app.onNode(hasText("Show all") and hasClickAction()).performClick()
-        waitFor("the whole list's filter", hasTestTag("conversation-filter") and hasText("All conversations"))
+        app.onNode(hasText(t("Show all")) and hasClickAction()).performClick()
+        waitFor("the whole list's filter", hasTestTag("conversation-filter") and hasText(t("All conversations")))
         waitFor("the rooms again", hasText("Notes"))
         waitFor("the rooms again", hasText("Kiln rota"))
         watching.cancel()

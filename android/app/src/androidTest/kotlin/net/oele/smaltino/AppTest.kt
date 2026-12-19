@@ -64,8 +64,8 @@ abstract class AppTest {
 
     protected fun chooseConversationFilter(label: String) {
         app.onNodeWithTag("conversation-filter").performClick()
-        app.onNode(hasText(label) and hasAnyAncestor(hasTestTag("conversation-filter-options"))).performClick()
-        waitFor("the selected conversation filter", hasTestTag("conversation-filter") and hasText(label))
+        app.onNode(hasText(t(label)) and hasAnyAncestor(hasTestTag("conversation-filter-options"))).performClick()
+        waitFor("the selected conversation filter", hasTestTag("conversation-filter") and hasText(t(label)))
     }
 
     /** Different for every test that runs: names made with it are new to the server. */

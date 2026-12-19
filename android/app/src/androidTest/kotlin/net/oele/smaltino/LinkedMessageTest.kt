@@ -49,7 +49,7 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class LinkedMessageTest : AppTest() {
-    private val linked = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Linked message")
+    private val linked = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, t("Linked message"))
 
     /** A sheet halfway up, as one taller than half the screen opens: it can be drawn up from there. */
     private val halfway = SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss) and SemanticsMatcher.keyIsDefined(SemanticsActions.Expand)
@@ -83,11 +83,11 @@ class LinkedMessageTest : AppTest() {
         app.onNodeWithText(roomName).performClick()
         waitFor("the reply in the room", hasText("Has the time changed?"))
         val quote = SemanticsMatcher("the quote's navigation action") {
-            it.config.getOrNull(SemanticsActions.OnClick)?.label == "Go to the message"
+            it.config.getOrNull(SemanticsActions.OnClick)?.label == t("Go to the message")
         }
         waitFor("the quote button", quote)
         app.onNode(quote).performTouchInput { click() }
-        waitFor("the thread", hasText("Thread"))
+        waitFor("the thread", hasText(t("Thread")))
         waitFor("the marked original in the thread", hasText("Start the kiln at nine") and linked)
     }
 
@@ -187,14 +187,14 @@ class LinkedMessageTest : AppTest() {
         // "Select" and "Forward" come a moment later (Windows.kt): drawn up all the way, back
         // would only let it down to halfway.
         app.onNode(hasText("a word to come back to")).performTouchInput { longClick() }
-        waitFor("what can be done with the message", hasText("Reply"))
+        waitFor("what can be done with the message", hasText(t("Reply")))
         waitFor("what can be done with it, halfway", halfway)
         back()
-        waitUntil("the sheet gone") { app.onAllNodes(hasText("Reply")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("the sheet gone") { app.onAllNodes(hasText(t("Reply"))).fetchSemanticsNodes().isEmpty() }
         assertTrue("still in the room", inTheRoom())
         assertEquals("still marked", listOf("a word to come back to"), marked())
-        waitFor("what is pinned, in the bar", hasContentDescription("1 pinned message"))
-        app.onNodeWithContentDescription("1 pinned message").performClick()
+        waitFor("what is pinned, in the bar", hasContentDescription(t("1 pinned message")))
+        app.onNodeWithContentDescription(t("1 pinned message")).performClick()
         waitFor("what is pinned, listed", hasTestTag("pinned-message"))
         back()
         waitUntil("the list gone") { app.onAllNodes(hasTestTag("pinned-message")).fetchSemanticsNodes().isEmpty() }
@@ -203,7 +203,7 @@ class LinkedMessageTest : AppTest() {
 
         // The pinned message gone to, and then the link once more: the link's message is
         // gone to, the latest asked for, not the pinned one again.
-        app.onNodeWithContentDescription("1 pinned message").performClick()
+        app.onNodeWithContentDescription(t("1 pinned message")).performClick()
         waitFor("what is pinned, listed", hasTestTag("pinned-message"))
         app.onNodeWithTag("pinned-message").performClick()
         waitUntil("the pinned message marked") { marked() == listOf("turn 15 of the wheel") }
@@ -235,7 +235,7 @@ class LinkedMessageTest : AppTest() {
         waitUntil("the mark gone as she writes") { marked().isEmpty() }
         assertTrue("the message still in sight", inSight("a word to come back to"))
         app.onNodeWithTag("composer").performTextReplacement("")
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         atTheList("the room list again")
 
         // To a message far back: the room is opened at it, and it is marked there the same way.

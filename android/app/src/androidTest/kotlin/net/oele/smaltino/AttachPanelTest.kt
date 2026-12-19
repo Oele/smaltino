@@ -61,7 +61,7 @@ class AttachPanelTest : PanelTest() {
         // In the order of the spec, four to a row.
         openPanel()
         val order = listOf("gallery", "photo", "video", "files", "poll", "location", "formatting")
-        val names = listOf("Gallery", "Camera", "Video", "File", "Poll", "Location", "Formatting")
+        val names = listOf("Gallery", "Camera", "Video", "File", "Poll", "Location", "Formatting").map { t(it) }
         val places = order.mapIndexed { at, tag ->
             val node = app.onNodeWithTag("attach-$tag")
             node.assert(hasText(names[at]))
@@ -145,9 +145,9 @@ class AttachPanelTest : PanelTest() {
 
     private fun answer(words: String, who: String = "ben$run") {
         app.onNodeWithText(words).performTouchInput { longClick() }
-        waitFor("what can be done with the message", hasText("Reply"))
-        app.onNodeWithText("Reply").performClick()
-        waitFor("the answer's card", hasContentDescription("Replying to $who: $words"))
+        waitFor("what can be done with the message", hasText(t("Reply")))
+        app.onNodeWithText(t("Reply")).performClick()
+        waitFor("the answer's card", hasContentDescription(t("Replying to {who}: {text}", "who" to who, "text" to words)))
     }
 
     /** Read the original relation on the receiving device, after the encrypted event has synced. */
@@ -199,7 +199,7 @@ class AttachPanelTest : PanelTest() {
             Intent().setData(Uri.fromFile(File(context.cacheDir, "missing-$run")))))
         openPanel()
         app.onNodeWithTag("attach-files").performClick()
-        waitFor("an unreadable attachment", hasText("A file could not be read."))
+        waitFor("an unreadable attachment", hasText(t("A file could not be read.")))
         app.onNodeWithTag("draft-card", useUnmergedTree = true).assertExists()
 
         val photo = "cone-$run.png"
@@ -262,10 +262,10 @@ class AttachPanelTest : PanelTest() {
         val threadRoot = awaitContent(timeline, seen, "the new root reached the server") { (it as? EventBody.Text)?.text == threadQuestion }
             .getString("event_id")
         app.onNodeWithText(threadQuestion).performTouchInput { longClick() }
-        waitFor("the thread action", hasText("Reply in thread"))
+        waitFor("the thread action", hasText(t("Reply in thread")))
         expandSheet()
-        app.onNodeWithText("Reply in thread").performClick()
-        waitFor("the thread opened", hasContentDescription("Back to the conversation"))
+        app.onNodeWithText(t("Reply in thread")).performClick()
+        waitFor("the thread opened", hasContentDescription(t("Back to the conversation")))
         val threadSeen = AtomicReference<List<TimelineItem>>(emptyList())
         val thread = runBlocking { peer.openThread(room, threadRoot, observer(threadSeen)) }
         val followUp = "And the blue glaze?"
@@ -295,9 +295,9 @@ class AttachPanelTest : PanelTest() {
         send()
         waitFor("the message", hasText(words))
         app.onNodeWithText(words).performTouchInput { longClick() }
-        waitFor("editing the message", hasText("Edit"))
-        app.onNodeWithText("Edit").performClick()
-        waitFor("the edit card", hasContentDescription("Editing your message"))
+        waitFor("editing the message", hasText(t("Edit")))
+        app.onNodeWithText(t("Edit")).performClick()
+        waitFor("the edit card", hasContentDescription(t("Editing your message")))
         openPanel()
         app.onNodeWithTag("attach-formatting").assertExists()
         for (tag in listOf("attach-gallery", "attach-files", "attach-poll", "attach-location", "recent-camera")) {
@@ -313,7 +313,7 @@ class AttachPanelTest : PanelTest() {
         app.onNodeWithTag("composer").performTextReplacement(original)
         send()
         waitFor("the original", hasText(original))
-        app.onNode(hasContentDescription("Back to rooms")).performClick()
+        app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
         waitFor("the room list", hasText("Kiln"))
         val ready = Attachment("temperature.txt", "text/plain", "1230".toByteArray(), null, null, null, null, null, null)
         val invalid = ready.copy(filename = "invalid.bin", mime = "broken mime")
@@ -325,10 +325,10 @@ class AttachPanelTest : PanelTest() {
         app.onNodeWithTag("composer").performTextReplacement(caption)
         send()
         waitFor("the second file was refused before queuing", hasText("broken mime", substring = true))
-        app.onNode(hasContentDescription("Replying to ana$run: $original")).assertExists()
-        assertEquals("only the unqueued file is left to retry", 1, app.onAllNodes(hasContentDescription("Remove")).fetchSemanticsNodes().size)
+        app.onNode(hasContentDescription(t("Replying to {who}: {text}", "who" to "ana$run", "text" to original))).assertExists()
+        assertEquals("only the unqueued file is left to retry", 1, app.onAllNodes(hasContentDescription(t("Remove"))).fetchSemanticsNodes().size)
         waitFor("the first file with its caption in the conversation", hasText(caption))
-        app.onNode(hasContentDescription("Remove")).performClick()
+        app.onNode(hasContentDescription(t("Remove"))).performClick()
         app.onNodeWithTag("composer").performTextReplacement("I left the other file out")
         send()
         waitFor("the follow-up reply", hasText("I left the other file out"))
@@ -376,13 +376,13 @@ class AttachPanelTest : PanelTest() {
                 }
                 openPanel()
                 app.waitForIdle()
-                noSliverToTouch("the panel as it opens, at the $size size", "Attach")
+                noSliverToTouch("the panel as it opens, at the $size size", t("Attach"))
                 shot("sliver-attach-$size")
                 expandSheet()
-                noSliverToTouch("the panel drawn up, at the $size size", "Attach")
+                noSliverToTouch("the panel drawn up, at the $size size", t("Attach"))
                 back()
                 if (shown()) {
-                    noSliverToTouch("the panel let down again, at the $size size", "Attach")
+                    noSliverToTouch("the panel let down again, at the $size size", t("Attach"))
                     back()
                 }
                 panelGone("at the $size size")

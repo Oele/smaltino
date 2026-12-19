@@ -56,7 +56,7 @@ class UnreadAwayTest : AppTest() {
         val umaToken = token("uma$run", "uma-secret-1")
         val basToken = token("bas$run", "bas-secret-1")
         signIn("uma$run", "uma-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val client = account.everyone().single()
         val room = runBlocking { client.createRoom("Night watch", listOf(bas), false, null) }
         send("POST", "/_matrix/client/v3/join/${path(room)}", JSONObject(), basToken)
@@ -96,11 +96,11 @@ class UnreadAwayTest : AppTest() {
         waitFor("the way to what is new", hasTestTag("jump-unread"))
         app.onNodeWithTag("jump-unread").performClick()
         waitUntil("where she stopped, the line and what came next, in sight") {
-            inSight("read before the night") && inSight("New") && inSight("in the night 1")
+            inSight("read before the night") && inSight(t("New")) && inSight("in the night 1")
         }
         shot("left-open-led-to")
         val readAt = top("read before the night")
-        val lineAt = top("New")
+        val lineAt = top(t("New"))
         val nextAt = top("in the night 1")
         assertTrue("the line under what she read last: $readAt, $lineAt", readAt < lineAt)
         assertTrue("and over what is new: $lineAt, $nextAt", lineAt < nextAt)
@@ -119,7 +119,7 @@ class UnreadAwayTest : AppTest() {
         val riaToken = token("ria$run", "ria-secret-1")
         val benToken = token("ben$run", "ben-secret-1")
         signIn("ria$run", "ria-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val client = account.everyone().single()
         val room = runBlocking { client.createRoom("Wall pictures", listOf(ben), false, null) }
         send("POST", "/_matrix/client/v3/join/${path(room)}", JSONObject(), benToken)
@@ -149,7 +149,7 @@ class UnreadAwayTest : AppTest() {
             picked.addItem(ClipData.Item(atHand("after.png", tall())))
             intending(hasAction(Intent.ACTION_GET_CONTENT))
                 .respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().apply { clipData = picked }))
-            app.onNode(hasContentDescription("Attach")).performClick()
+            app.onNode(hasContentDescription(t("Attach"))).performClick()
             app.onNodeWithTag("attach-files").performClick()
             waitFor("both pictures, ready to go", hasText("after.png", substring = true))
         } finally {
@@ -169,23 +169,23 @@ class UnreadAwayTest : AppTest() {
         Thread.sleep(3_000)
         shot("own-sent")
         assertTrue("no way up to her own messages", app.onAllNodes(hasTestTag("jump-unread")).fetchSemanticsNodes().isEmpty())
-        assertTrue("no line over them", app.onAllNodes(hasText("New")).fetchSemanticsNodes().isEmpty())
+        assertTrue("no line over them", app.onAllNodes(hasText(t("New"))).fetchSemanticsNodes().isEmpty())
 
         // In the list: nothing unread. (Back by the bar's button: the key would first put the
         // keyboard away, and the bar says the room's name too.)
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list", hasTestTag("me"))
         Thread.sleep(2_000)
         assertTrue(
             "nothing unread in the list",
-            app.onAllNodes(hasContentDescription("unread", substring = true)).fetchSemanticsNodes().isEmpty(),
+            app.onAllNodes(hasContentDescription(t("{unread} unread", "unread" to "").trim(), substring = true)).fetchSemanticsNodes().isEmpty(),
         )
         // Opened again: still no line, and no way up.
         app.onNodeWithText("Wall pictures").performClick()
         waitFor("her message, again", hasText("and after"))
         Thread.sleep(3_000)
         assertTrue("no way up, opened again", app.onAllNodes(hasTestTag("jump-unread")).fetchSemanticsNodes().isEmpty())
-        assertTrue("no line, opened again", app.onAllNodes(hasText("New")).fetchSemanticsNodes().isEmpty())
+        assertTrue("no line, opened again", app.onAllNodes(hasText(t("New"))).fetchSemanticsNodes().isEmpty())
     }
 
     /**
@@ -205,7 +205,7 @@ class UnreadAwayTest : AppTest() {
         val ivyToken = token("ivy$run", "ivy-secret-1")
         val oleToken = token("ole$run", "ole-secret-1")
         signIn("ivy$run", "ivy-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val client = account.everyone().single()
         fun says(room: String, text: String): String = JSONObject(
             send(
@@ -252,7 +252,7 @@ class UnreadAwayTest : AppTest() {
         fun whole(what: String): Rect {
             val pill = app.onNode(hasTestTag("jump-unread")).fetchSemanticsNode().boundsInWindow
             val arrow = app.onNode(hasTestTag("jump-unread-drawing"), useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
-            val words = app.onNode(hasText("Jump to first unread"), useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
+            val words = app.onNode(hasText(t("Jump to first unread")), useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
             val messages = app.onNodeWithTag("messages").fetchSemanticsNode().boundsInWindow
             val seen = "$what: the way up $pill (${pill.height / dp} dp high), its arrow $arrow, its words $words, the messages $messages"
             assertTrue("$seen: as high as a button", pill.height >= 40 * dp - dp / 2)

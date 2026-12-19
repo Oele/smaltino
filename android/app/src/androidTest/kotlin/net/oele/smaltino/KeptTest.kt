@@ -47,7 +47,7 @@ class KeptTest : AppTest() {
         val me = register("vera$run", "vera-secret-1")
         register("wim$run", "wim-secret-1")
         signIn("vera$run", "vera-secret-1")
-        waitFor("an empty list", hasText("No conversations yet."))
+        waitFor("an empty list", hasText(t("No conversations yet.")))
         val client = account.everyone().single()
 
         val kept = sessions.listFiles().orEmpty().map(File::getName)
@@ -231,7 +231,7 @@ class KeptTest : AppTest() {
     }
 
     /** What the form says of a kept session that could not be read. */
-    private val unreadNotice = "A sign-in kept on this device could not be read. Sign in again."
+    private val unreadNotice = t("A sign-in kept on this device could not be read. Sign in again.")
 
     /** How many more reads of the file named in [failReads] fail. */
     @Volatile private var reads = 0

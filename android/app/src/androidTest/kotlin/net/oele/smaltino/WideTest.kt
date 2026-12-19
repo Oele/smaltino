@@ -104,7 +104,7 @@ class WideTest : AppTest() {
         register("vic$run", "vic-secret-1")
         val vic = peer("vic$run", "vic-secret-1")
         signIn("una$run", "una-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val una = account.everyone().single()
         val said = mapOf(
             "Kiln rota" to listOf("the kiln is booked on Friday", "bring your own cones"),
@@ -136,8 +136,8 @@ class WideTest : AppTest() {
         // A tablet held sideways: the list, and beside it what it is for.
         screen("2400x1500")
         waitFor("the list in a pane of its own", hasTestTag("list-pane"))
-        waitFor("the pane beside it, empty", hasText("Pick a conversation, or start a new one."))
-        waitFor("the edge between the two", hasTestTag("list-edge") and hasContentDescription("Width of the list"))
+        waitFor("the pane beside it, empty", hasText(t("Pick a conversation, or start a new one.")))
+        waitFor("the edge between the two", hasTestTag("list-edge") and hasContentDescription(t("Width of the list")))
         val first = listWidth()
         assertTrue("the list 360dp wide at first: $first", abs(first - 360f) < 2f)
         // (What was announced while the list was on screen put aside, for the pictures: once
@@ -157,7 +157,7 @@ class WideTest : AppTest() {
         waitFor("its messages", hasText("bring your own cones"))
         waitFor("the list still there", hasText("Glaze notes") and inList)
         waitFor("the room lit in the list", hasText("Kiln rota") and inList and isSelected())
-        assertTrue("no way back to the list", !shownNow(hasContentDescription("Back to rooms")))
+        assertTrue("no way back to the list", !shownNow(hasContentDescription(t("Back to rooms"))))
         shotInEach("wide")
 
         // Another takes its place; the light moves with it.
@@ -168,7 +168,7 @@ class WideTest : AppTest() {
 
         // The room's info, from its name, in the same pane, beside the list; Back to the conversation.
         app.onNodeWithTag("room-title").performClick()
-        waitFor("the room's info", hasText("Room info"))
+        waitFor("the room's info", hasText(t("Room info")))
         waitFor("the list beside it", hasText("Kiln rota") and inList)
         back()
         waitFor("the conversation again", hasTestTag("composer"))
@@ -192,7 +192,7 @@ class WideTest : AppTest() {
         turn(UiAutomation.ROTATION_FREEZE_90)
         waitUntil("the list's pane gone") { !shownNow(hasTestTag("list-pane")) }
         waitFor("the conversation alone", hasText("the celadon ran again"))
-        waitFor("with its way back to the list", hasContentDescription("Back to rooms"))
+        waitFor("with its way back to the list", hasContentDescription(t("Back to rooms")))
         turn(UiAutomation.ROTATION_FREEZE_0)
         waitFor("the list again", hasTestTag("list-pane"))
         waitFor("the same conversation beside it", hasText("the celadon ran again"))
@@ -233,7 +233,7 @@ class WideTest : AppTest() {
         screen(null)
         waitUntil("one pane again") { !shownNow(hasTestTag("list-pane")) }
         back()
-        waitFor("the list by itself", hasContentDescription("New chat, room or space"))
+        waitFor("the list by itself", hasContentDescription(t("New chat, room or space")))
         assertTrue("nothing lit in a list by itself", !shownNow(hasText("Clay orders") and isSelected()))
         for ((_, timeline) in rooms.values) timeline.close()
     }

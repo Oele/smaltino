@@ -120,7 +120,7 @@ class QrTest : AppTest() {
         val page = approveInBrowser(url, "ann$run", "ann-secret-1")
         assertTrue("$shown on the page", shown.length >= 4 && page.filter { it.isLetterOrDigit() }.contains(shown.filter { it.isLetterOrDigit() }))
 
-        waitFor("signed in", hasText("No conversations yet."))
+        waitFor("signed in", hasText(t("No conversations yet.")))
         runBlocking { granted.await() }
         assertTrue("told it is done", steps.told.any { it is QrStep.Done })
     }
@@ -129,7 +129,7 @@ class QrTest : AppTest() {
     fun aPhoneSignedInScansTheCodeOfANewDevice() {
         register("bea$run", "bea-secret-1")
         signIn("bea$run", "bea-secret-1")
-        waitFor("signed in", hasText("No conversations yet."))
+        waitFor("signed in", hasText(t("No conversations yet.")))
         withRecovery(account.everyone().single())
 
         // The new device, showing its code.
@@ -144,7 +144,7 @@ class QrTest : AppTest() {
         var approveAt: String? = null
         QrScanning.approveForTests = { approveAt = it }
 
-        app.onNode(hasContentDescription("Account")).performClick()
+        app.onNode(hasContentDescription(t("Account"))).performClick()
         accountTab("devices")
         waitFor("the way to link one", hasTestTag("link-device-open"))
         app.onNodeWithTag("link-device-open").performClick()

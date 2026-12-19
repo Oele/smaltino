@@ -43,16 +43,16 @@ class LeftSignedIn : AppTest() {
         register("peer$run", password)
         val other = peer("peer$run", password)
         signIn("stay$run", password)
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { other.createRoom("Harbour", listOf(user), false, null) }
         waitFor("the invitation in the list", hasText("Harbour"))
         if (asked == "stay") {
-            app.onNodeWithContentDescription("Account").performClick()
+            app.onNodeWithContentDescription(t("Account")).performClick()
             accountTab("settings")
             waitFor("the choice", hasTestTag("stay-on"))
             app.onNodeWithTag("stay-on").performScrollTo().performClick()
             waitUntil("the service") { staying?.running?.value == true }
-            app.onNodeWithContentDescription("Back to rooms").performClick()
+            app.onNodeWithContentDescription(t("Back to rooms")).performClick()
             waitFor("the invitation in the list", hasText("Harbour"))
         }
         app.onNodeWithText("Harbour").performClick()

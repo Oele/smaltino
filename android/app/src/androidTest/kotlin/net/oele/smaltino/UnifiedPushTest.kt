@@ -38,7 +38,7 @@ class UnifiedPushTest : AppTest() {
         )
         register("kai$run", "kai-secret-1")
         signIn("kai$run", "kai-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val context = instrumentation.targetContext
         val client = account.everyone().single()
         val token = JSONObject(client.session()).getString("access_token")

@@ -101,7 +101,7 @@ class StatesLookTest : AppTest() {
      */
     private fun placeholdersGiveWay(name: String, held: Int, words: String, count: Int, high: Int, row: SemanticsMatcher?) {
         waitUntil("the request held") { holding(held) }
-        waitFor("placeholder rows: $words", hasTestTag("loading-rows") and hasContentDescription(words))
+        waitFor("placeholder rows: $words", hasTestTag("loading-rows") and hasContentDescription(t(words)))
         val waiting = bounds(hasTestTag("loading-rows"))
         near("$words: $count rows", (count * high).toFloat(), waiting.height / density)
         shotInEach("states-$name-loading")
@@ -122,7 +122,7 @@ class StatesLookTest : AppTest() {
         val pim = peer("pim$run", "pim-secret-1")
         signIn("ivo$run", "ivo-secret-1")
         // A new account's list: a page that says it is empty, the words the other tests wait for.
-        waitFor("the empty room list", hasText("No conversations yet.") and hasAnyAncestor(hasTestTag("empty-state")))
+        waitFor("the empty room list", hasText(t("No conversations yet.")) and hasAnyAncestor(hasTestTag("empty-state")))
         shotInEach("states-empty-rooms")
 
         // A room with a thread and a file in it, and one with neither.
@@ -166,7 +166,7 @@ class StatesLookTest : AppTest() {
             waitFor("the offer to join", hasTestTag("accept"))
             app.onNodeWithTag("accept").performClick()
             waitFor("the conversation", hasTestTag("composer"))
-            app.onNodeWithContentDescription("Back to rooms").performClick()
+            app.onNodeWithContentDescription(t("Back to rooms")).performClick()
             waitFor("the list", hasText(bare))
         }
 
@@ -184,11 +184,11 @@ class StatesLookTest : AppTest() {
             near("a person's row, as high as a placeholder row", 72f, person.boundsInRoot.height / density)
         }
         if (holding(held)) {
-            waitFor("the rest said to be on its way", hasText("Fetching the full list…"))
+            waitFor("the rest said to be on its way", hasText(t("Fetching the full list…")))
             shotInEach("states-people-loading")
         }
         noMore(held)
-        waitUntil("the full list") { app.onAllNodes(hasText("Fetching the full list…")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("the full list") { app.onAllNodes(hasText(t("Fetching the full list…"))).fetchSemanticsNodes().isEmpty() }
         back()
 
         // The threads, three rows of three lines while they come; then the one thread there is.
@@ -209,26 +209,26 @@ class StatesLookTest : AppTest() {
 
         // A room with neither: each page says so, as a page.
         waitFor("the conversation", hasTestTag("composer"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list", hasText(bare))
         app.onNodeWithText(bare).performClick()
         waitFor("the conversation", hasTestTag("composer"))
         app.onNodeWithTag("room-title").performClick()
         waitFor("the room's info", hasTestTag("threads-row"))
         app.onNodeWithTag("threads-row").performScrollTo().performClick()
-        waitFor("no threads, said as a page", hasText("No threads in this room yet.") and hasAnyAncestor(hasTestTag("empty-state")))
+        waitFor("no threads, said as a page", hasText(t("No threads in this room yet.")) and hasAnyAncestor(hasTestTag("empty-state")))
         shotInEach("states-threads-empty")
         back()
         waitFor("the room's info", hasTestTag("files-row"))
         app.onNodeWithTag("files-row").performScrollTo().performClick()
-        waitFor("no files, said as a page", hasText("Nothing has been shared here yet.") and hasAnyAncestor(hasTestTag("empty-state")))
+        waitFor("no files, said as a page", hasText(t("Nothing has been shared here yet.")) and hasAnyAncestor(hasTestTag("empty-state")))
         shotInEach("states-files-empty")
         back()
         back()
 
         // The devices, while the server is asked for them.
         waitFor("the conversation", hasTestTag("composer"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list", hasText(bare))
         held = hold("/devices$")
         app.onNodeWithTag("me").performClick()
@@ -283,26 +283,26 @@ class StatesLookTest : AppTest() {
             app.onNodeWithTag("messages").performTouchInput { swipeDown() }
             Thread.sleep(300)
         }
-        waitFor("said at the top, in place", hasText("Older messages could not be loaded.") and hasAnyAncestor(hasTestTag("older-failed")))
-        waitFor("with the way to try again", hasText("Try again") and hasAnyAncestor(hasTestTag("older-failed")))
+        waitFor("said at the top, in place", hasText(t("Older messages could not be loaded.")) and hasAnyAncestor(hasTestTag("older-failed")))
+        waitFor("with the way to try again", hasText(t("Try again")) and hasAnyAncestor(hasTestTag("older-failed")))
         shotInEach("states-older-failed")
 
         // The pinned message, far back, looked for: neither a page back nor the room opened
         // at it can be had. The conversation says so in its place, with "Try again".
         val opening = refuse("/context/", 404, "M_NOT_FOUND", "Event not found.")
-        app.onNodeWithContentDescription("1 pinned message").performClick()
+        app.onNodeWithContentDescription(t("1 pinned message")).performClick()
         waitFor("the pinned message", hasText("The kiln was fired first in May"))
         app.onNodeWithText("The kiln was fired first in May").performClick()
-        waitFor("the conversation could not be opened", hasTestTag("error-view") and hasAnyDescendant(hasText("Could not open the conversation")))
+        waitFor("the conversation could not be opened", hasTestTag("error-view") and hasAnyDescendant(hasText(t("Could not open the conversation"))))
         // Why, in the app's words: not the core's, which name the message by its ID.
-        waitFor("why, in the app's words", hasText("That message cannot be shown.") and hasAnyAncestor(hasTestTag("error-view")))
+        waitFor("why, in the app's words", hasText(t("That message cannot be shown.")) and hasAnyAncestor(hasTestTag("error-view")))
         assertTrue(
             "no technical words or IDs in the view",
             app.onAllNodes(hasAnyAncestor(hasTestTag("error-view")) and (hasText("timeline:", substring = true) or hasText("$", substring = true)))
                 .fetchSemanticsNodes().isEmpty(),
         )
-        waitFor("with the way to try again", hasText("Try again") and hasAnyAncestor(hasTestTag("error-view")))
-        assertTrue("one way to try again", app.onAllNodes(hasText("Try again") and hasAnyAncestor(hasTestTag("error-view"))).fetchSemanticsNodes().size == 1)
+        waitFor("with the way to try again", hasText(t("Try again")) and hasAnyAncestor(hasTestTag("error-view")))
+        assertTrue("one way to try again", app.onAllNodes(hasText(t("Try again")) and hasAnyAncestor(hasTestTag("error-view"))).fetchSemanticsNodes().size == 1)
         shotInEach("states-conversation-failed")
 
         // The server well again, but slow: "Try again" brings the spinner back, and then the
@@ -310,7 +310,7 @@ class StatesLookTest : AppTest() {
         noMore(opening)
         noMore(older)
         val slow = hold("/context/")
-        app.onNode(hasText("Try again") and hasAnyAncestor(hasTestTag("error-view"))).performClick()
+        app.onNode(hasText(t("Try again")) and hasAnyAncestor(hasTestTag("error-view"))).performClick()
         app.waitForIdle()
         // A room opened at a message always asks the server for the part around it, also when
         // the device holds the message (the SDK's event-focused cache starts from `/context`):
@@ -346,7 +346,7 @@ class StatesLookTest : AppTest() {
         register("yke$run", "yke-secret-1")
         val yke = peer("yke$run", "yke-secret-1")
         signIn("zoe$run", "zoe-secret-1")
-        waitFor("the empty room list", hasText("No conversations yet."))
+        waitFor("the empty room list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         runBlocking {
             val space = yke.createSpace("Studio", listOf(zoe))
@@ -355,7 +355,7 @@ class StatesLookTest : AppTest() {
             val elsewhere = yke.createRoom("Elsewhere", listOf(zoe), false, null)
             for (room in listOf(wheel, elsewhere, space)) mine.joinRoom(room)
         }
-        val chip = hasText("Studio") and hasClickAction() and hasAnyAncestor(hasContentDescription("Spaces"))
+        val chip = hasText("Studio") and hasClickAction() and hasAnyAncestor(hasContentDescription(t("Spaces")))
         val inElsewhere = hasText("Elsewhere")
         val inWheel = hasText("Wheel room")
         fun shown(matcher: SemanticsMatcher) = app.onAllNodes(matcher).fetchSemanticsNodes().isNotEmpty()
@@ -367,7 +367,7 @@ class StatesLookTest : AppTest() {
         val held = hold("/hierarchy")
         app.onNode(chip).performClick()
         waitUntil("the space's rooms asked for") { holding(held) }
-        val bar = hasTestTag("loading-bar") and hasContentDescription("Loading your conversations…")
+        val bar = hasTestTag("loading-bar") and hasContentDescription(t("Loading your conversations…"))
         waitFor("a loading bar over the list", bar)
         assertTrue("the room of no space, still in the list", shown(inElsewhere))
         assertTrue("the space's room, still in the list", shown(inWheel))
@@ -383,21 +383,21 @@ class StatesLookTest : AppTest() {
 
         // Back to all; then the space's rooms cannot be had: said where they would be, with
         // "Try again", and neither the whole list nor "none of its rooms".
-        app.onNodeWithText("All spaces").performClick()
+        app.onNodeWithText(t("All spaces")).performClick()
         waitFor("the whole list again", inElsewhere)
         val refused = refuse("/hierarchy", 403, "M_FORBIDDEN", "Not now.")
         app.onNode(chip).performClick()
         val failed = hasText("Not now.", substring = true)
         waitFor("what went wrong, in the list", failed)
-        waitFor("a way to try again", hasText("Try again"))
+        waitFor("a way to try again", hasText(t("Try again")))
         assertTrue("the room of no space, not in the list", !shown(inElsewhere))
         assertTrue("the space's room, not taken for known", !shown(inWheel))
-        assertTrue("not said to be empty", !shown(hasText("You are in none of this space's rooms yet.")))
+        assertTrue("not said to be empty", !shown(hasText(t("You are in none of this space's rooms yet."))))
         shotNow("space-failed")
 
         // Asked again: the space's rooms.
         noMore(refused)
-        app.onNodeWithText("Try again").performClick()
+        app.onNodeWithText(t("Try again")).performClick()
         waitFor("the space's room", inWheel)
         waitFor("the space's other room, to join", hasText("Glaze room"))
         waitUntil("what went wrong, gone") { !shown(failed) }
@@ -409,7 +409,7 @@ class StatesLookTest : AppTest() {
         assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
         register("ivo$run", "ivo-secret-1")
         signIn("ivo$run", "ivo-secret-1")
-        waitFor("an empty list", hasText("No conversations yet."))
+        waitFor("an empty list", hasText(t("No conversations yet.")))
         app.onNodeWithTag("me").performClick()
         accountTab("profile")
         app.onNodeWithTag("change-password").performScrollTo().performClick()
@@ -418,7 +418,7 @@ class StatesLookTest : AppTest() {
         app.onNodeWithTag("password-again").performTextReplacement("ivo-secret-3")
         // Under the second field, in it as Material has a field's supporting words: the field
         // is marked in error, and the words begin where the field's own begin.
-        val words = "The two new passwords are not the same."
+        val words = t("The two new passwords are not the same.")
         waitFor("the field's error", hasText(words))
         val field = app.onNodeWithTag("password-again").fetchSemanticsNode()
         assertTrue("the field marked in error", field.config.contains(SemanticsProperties.Error))

@@ -58,10 +58,10 @@ class ComposerTest : AppTest() {
     private fun parts() = Parts(
         box = at(hasTestTag("composer-box")),
         words = at(hasTestTag("composer")),
-        plus = at(hasContentDescription("Attach")),
+        plus = at(hasContentDescription(t("Attach"))),
         emoji = at(hasContentDescription("Emoji")),
         // The filled button at the end: the microphone with nothing written, else "Send".
-        main = at(hasContentDescription("Send") or hasContentDescription("Record a voice message")),
+        main = at(hasContentDescription(t("Send")) or hasContentDescription(t("Record a voice message"))),
     )
 
     /** The parts once they stand still. */
@@ -118,7 +118,7 @@ class ComposerTest : AppTest() {
     fun theBoxOnlyGrowsTallerItsPlusAndEmojiInsideItAtItsFoot() {
         register("lou$run", "lou-secret-1")
         signIn("lou$run", "lou-secret-1")
-        waitFor("an empty list", hasText("No conversations yet."))
+        waitFor("an empty list", hasText(t("No conversations yet.")))
         val name = "Long letters $run"
         runBlocking { account.everyone().single().createRoom(name, emptyList(), false, null) }
         waitFor("the room in the list", hasText(name))
@@ -132,7 +132,7 @@ class ComposerTest : AppTest() {
         assertTrue("the box ${empty.box} 48 high", abs(empty.box.height - 48 * dp) <= 1)
         assertTrue(
             "the microphone in the filled button's place",
-            app.onAllNodes(hasContentDescription("Record a voice message")).fetchSemanticsNodes().isNotEmpty(),
+            app.onAllNodes(hasContentDescription(t("Record a voice message"))).fetchSemanticsNodes().isNotEmpty(),
         )
         val night = app.activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
             Configuration.UI_MODE_NIGHT_YES
@@ -146,7 +146,7 @@ class ComposerTest : AppTest() {
         waitFor("the message", hasText("the kiln is at 800 degrees"))
         app.onNodeWithTag("composer").performTextReplacement("A line that fits.")
         val one = inPlace("one line")
-        assertTrue("\"Send\" at the end", app.onAllNodes(hasContentDescription("Send")).fetchSemanticsNodes().isNotEmpty())
+        assertTrue("\"Send\" at the end", app.onAllNodes(hasContentDescription(t("Send"))).fetchSemanticsNodes().isNotEmpty())
         assertEquals("the box's ground, written in", filled, ground())
         shotInEach("composer-one-line")
 
@@ -182,14 +182,14 @@ class ComposerTest : AppTest() {
         assertTrue("one line high again: ${cleared.box}", abs(cleared.box.height - 48 * dp) <= 1)
         assertTrue(
             "the microphone in the filled button's place",
-            app.onAllNodes(hasContentDescription("Record a voice message")).fetchSemanticsNodes().isNotEmpty(),
+            app.onAllNodes(hasContentDescription(t("Record a voice message"))).fetchSemanticsNodes().isNotEmpty(),
         )
 
         // An answer: its card at the top of the box, across it, 8 in from its edge; the plus,
         // the words and the emoji under it, where they were.
         app.onNode(hasText("the kiln is at 800 degrees")).performTouchInput { longClick() }
-        waitFor("what can be done with it", hasText("Reply"))
-        app.onNodeWithText("Reply").performClick()
+        waitFor("what can be done with it", hasText(t("Reply")))
+        app.onNodeWithText(t("Reply")).performClick()
         waitUntil("the card of the answer") {
             app.onAllNodes(hasTestTag("draft-card"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
@@ -231,7 +231,7 @@ class ComposerTest : AppTest() {
     fun thePickerOpensTallAndKeepsTheHeightItIsDraggedTo() {
         register("pia$run", "pia-secret-1")
         signIn("pia$run", "pia-secret-1")
-        waitFor("an empty list", hasText("No conversations yet."))
+        waitFor("an empty list", hasText(t("No conversations yet.")))
         val name = "Tall picker $run"
         runBlocking { account.everyone().single().createRoom(name, emptyList(), false, null) }
         waitFor("the room in the list", hasText(name))
@@ -297,10 +297,10 @@ class ComposerTest : AppTest() {
 
         // For whoever cannot drag: smaller, back to as it opens, and larger again.
         val handle = app.onNodeWithTag("picker-handle").fetchSemanticsNode()
-        assertEquals("the handle's name", listOf("Resize"), handle.config[SemanticsProperties.ContentDescription])
+        assertEquals("the handle's name", listOf(t("Resize")), handle.config[SemanticsProperties.ContentDescription])
         fun act(label: String) {
             val actions = app.onNodeWithTag("picker-handle").fetchSemanticsNode().config[SemanticsActions.CustomActions]
-            val action = actions.firstOrNull { it.label == label } ?: throw AssertionError("no “$label” among ${actions.map { it.label }}")
+            val action = actions.firstOrNull { it.label == t(label) } ?: throw AssertionError("no “$label” among ${actions.map { it.label }}")
             app.runOnUiThread { action.action() }
         }
         act("Smaller")
@@ -347,7 +347,7 @@ class ComposerTest : AppTest() {
         val lioToken = token("lio$run", "lio-secret-1")
         val tesToken = token("tes$run", "tes-secret-1")
         signIn("lio$run", "lio-secret-1")
-        waitFor("an empty list", hasText("No conversations yet."))
+        waitFor("an empty list", hasText(t("No conversations yet.")))
         val name = "Tiles $run"
         val room = runBlocking { account.everyone().single().createRoom(name, listOf(tes), false, null) }
         send("POST", "/_matrix/client/v3/join/${path(room)}", JSONObject(), tesToken)

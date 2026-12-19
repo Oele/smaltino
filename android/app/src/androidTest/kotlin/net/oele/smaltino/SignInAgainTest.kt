@@ -108,7 +108,7 @@ class SignInAgainTest : AppTest() {
         assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
         val me = register("sol$run", "sol-secret-1")
         signIn("sol$run", "sol-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val before = session()
         val (refused, deviceId, store) = Triple(before.getString("access_token"), before.getString("device_id"), before.getString("store"))
         val looker = login("sol$run", "sol-secret-1")
@@ -116,7 +116,7 @@ class SignInAgainTest : AppTest() {
         val signingKey = key(me, deviceId, looker)
 
         answerNow(refused, softLogout())
-        waitFor("the form, to sign in again", hasText("Sign in again to go on", substring = true))
+        waitFor("the form, to sign in again", hasText(t("Sign in again to go on. This device keeps its messages and keys."), substring = true))
         val username = app.onNodeWithTag("username").fetchSemanticsNode()
         assertEquals(me, username.config.getOrNull(SemanticsProperties.EditableText)?.text)
         assertTrue("the account's name, as it is", username.config.getOrNull(SemanticsProperties.IsEditable) == false)
@@ -136,12 +136,12 @@ class SignInAgainTest : AppTest() {
 
         // A wrong password first: said, and the form stays.
         app.onNodeWithTag("password").performTextReplacement("not the password")
-        app.onNodeWithText("Sign in").performClick()
-        waitUntil("what the server said of the password") { !shown("Sign in again to go on") }
+        app.onNodeWithText(t("Sign in")).performClick()
+        waitUntil("what the server said of the password") { !shown(t("Sign in again to go on. This device keeps its messages and keys.")) }
         app.onNodeWithTag("username").assertIsDisplayed()
         app.onNodeWithTag("password").performTextReplacement("sol-secret-1")
-        app.onNodeWithText("Sign in").performClick()
-        waitFor("the room list", hasText("No conversations yet."))
+        app.onNodeWithText(t("Sign in")).performClick()
+        waitFor("the room list", hasText(t("No conversations yet.")))
         val after = session()
         assertEquals("the same device", deviceId, after.getString("device_id"))
         assertEquals("the same store", store, after.getString("store"))
@@ -157,13 +157,13 @@ class SignInAgainTest : AppTest() {
         assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
         val me = register("tam$run", "tam-secret-1")
         signIn("tam$run", "tam-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val before = session()
         val (refused, store) = before.getString("access_token") to before.getString("store")
         answerNow(refused, softLogout())
-        waitFor("the form, to sign in again", hasText("Sign in again to go on", substring = true))
+        waitFor("the form, to sign in again", hasText(t("Sign in again to go on. This device keeps its messages and keys."), substring = true))
         app.onNodeWithTag("sign-out-instead").performClick()
-        waitUntil("the form for signing in again, gone") { !shown("Sign in again to go on") }
+        waitUntil("the form for signing in again, gone") { !shown(t("Sign in again to go on. This device keeps its messages and keys.")) }
         waitUntil("the account, gone") { account.accounts.value.isEmpty() }
         waitUntil("its store, gone") { !File(store).exists() }
         assertFalse("no account to sign out of", app.onAllNodes(hasTestTag("sign-out-instead")).fetchSemanticsNodes().isNotEmpty())
@@ -178,7 +178,7 @@ class SignInAgainTest : AppTest() {
         assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
         register("ula$run", "ula-secret-1")
         signIn("ula$run", "ula-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val before = session()
         val (gone, deviceId, store) = Triple(before.getString("access_token"), before.getString("device_id"), before.getString("store"))
 
@@ -193,7 +193,7 @@ class SignInAgainTest : AppTest() {
         val cut = rule(JSONObject().put("action", "fail").put("token", gone))
         Thread.sleep(1_500)
         send("DELETE", "/_proxy/rules/$cut", "", null)
-        waitFor("the form, saying why", hasText("This device was signed out", substring = true))
+        waitFor("the form, saying why", hasText(t("This device was signed out. Sign in again to go on."), substring = true))
         waitUntil("the account, gone") { account.accounts.value.isEmpty() }
         waitUntil("its store, gone") { !File(store).exists() }
         assertNotNull(app.onNodeWithTag("username").fetchSemanticsNode())

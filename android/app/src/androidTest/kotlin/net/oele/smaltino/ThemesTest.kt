@@ -88,19 +88,19 @@ class ThemesTest : AppTest() {
     private fun shows(what: String, theme: String, accent: String, dark: Boolean) {
         val colours = Themes.colours(theme, accent, dark).scheme
         waitUntil("$what: the ground") { ground() == colours.surface.toArgb() }
-        app.onAllNodes(hasText("Theme") and hasAnyAncestor(isHeading()), useUnmergedTree = true).onFirst().performScrollTo()
-        waitUntil("$what: the header in the accent") { drawnIn("Theme", colours.primary) }
+        app.onAllNodes(hasText(t("Theme")) and hasAnyAncestor(isHeading()), useUnmergedTree = true).onFirst().performScrollTo()
+        waitUntil("$what: the header in the accent") { drawnIn(t("Theme"), colours.primary) }
     }
 
     @Test
     fun aThemeIsChosenAndIsTheAccountsOnEveryDevice() {
         register("tilde$run", "tilde-secret-1")
         signIn("tilde$run", "tilde-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         // Another device of the account: the core alone.
         val other = peer("tilde$run", "tilde-secret-1")
         instrumentation.runOnMainSync { Appearance.choose(context, Brightness.LIGHT) }
-        app.onNodeWithContentDescription("Account").performClick()
+        app.onNodeWithContentDescription(t("Account")).performClick()
         accountTab("settings")
         waitFor("the themes", hasTestTag("theme-solarized"))
         // As it comes: Smaltino's own, with the gold, by the app's name as it is written.
@@ -118,7 +118,7 @@ class ThemesTest : AppTest() {
         // Dracula is dark only: dark although light is chosen, and no choice of light or dark.
         chooseTheme("dracula")
         shows("Dracula", "dracula", "gold", dark = true)
-        waitFor("word that it is dark only", hasText("Dracula comes in dark only."))
+        waitFor("word that it is dark only", hasText(t("{name} comes in dark only.", "name" to "Dracula")))
         assertTrue("no choice of light or dark", app.onAllNodes(hasTestTag("appearance")).fetchSemanticsNodes().isEmpty())
         waitUntil("the other device to know of Dracula") { runBlocking { other.themeChoice() } == ThemeChoice("dracula", "gold") }
 
@@ -141,7 +141,7 @@ class ThemesTest : AppTest() {
         val ada = register("ada$run", "ada-secret-1")
         register("bob$run", "bob-secret-1")
         signIn("ada$run", "ada-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val bob = peer("bob$run", "bob-secret-1")
         val ownOther = peer("ada$run", "ada-secret-1")
         val room = runBlocking { bob.createRoom("Glaze notes", listOf(ada), false, null) }

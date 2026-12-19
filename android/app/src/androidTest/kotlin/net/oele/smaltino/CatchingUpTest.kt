@@ -65,7 +65,7 @@ class CatchingUpTest : AppTest() {
         register("pim$run", "pim-secret-1")
         val pim = peer("pim$run", "pim-secret-1")
         signIn("ivo$run", "ivo-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = "Quay $run"
         val roomId = runBlocking { pim.createRoom(room, listOf(ivo), false, null) }
         val pims = runBlocking {
@@ -93,7 +93,7 @@ class CatchingUpTest : AppTest() {
             rule(JSONObject().put("action", "fail").put("token", token)),
             rule(JSONObject().put("action", "fail").put("path", "/_matrix/client/versions")),
         )
-        waitFor("offline, said over the conversation", hasText("Offline. Reconnecting…"))
+        waitFor("offline, said over the conversation", hasText(t("Offline. Reconnecting…")))
         shot("catching-up-offline")
         shotInEach("banner-offline")
         for (line in 1..2) runBlocking { pims.sendText("while away $line") }
