@@ -128,6 +128,54 @@ final class MediaOfferTests: RoomTest {
         XCTAssertFalse(offer.exists, "not offered again")
     }
 
+    /// Through "More choices", the default ("In private rooms"), shown chosen, touched again
+    /// is kept as a choice, and the card goes; once a choice is kept, touching the chosen one
+    /// again writes nothing (what another client kept beside it stays).
+    func testTheDefaultChosenAgainInTheSettingsIsKept() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "fay\(run)"
+        let (fay, room) = try await publicRoomWithPictures(me, "fay-secret-1", room: "Kiln shelf \(run)", alias: "kilnshelf\(run)",
+                                                          pictures: ["shelf.png"])
+
+        signIn(lab, me, "fay-secret-1")
+        open(room)
+        let offer = element("media-offer")
+        XCTAssertTrue(offer.waitForExistence(timeout: 60), "the choice, offered")
+        let choice = app.segmentedControls["show-media"]
+        // (Once the conversation stands still: a touch while it moved went to the box under
+        // the card, and on to a poll.)
+        still(element("media-offer-more"))
+        tap(element("media-offer-more"), until: choice, "the settings, at the choice")
+        try await eventually("the choice in sight") { choice.isHittable }
+        let privateRooms = choice.buttons["In private rooms"]
+        XCTAssertTrue(privateRooms.isSelected, "the default, shown chosen")
+        privateRooms.tap()
+        try await eventually("kept under both names") {
+            var kept = true
+            for type in [Self.stable, Self.unstable] {
+                let config = try? await fay.lab.call("GET", accountData(fay, type), token: fay.token)
+                kept = kept && config?["media_previews"] as? String == "private"
+            }
+            return kept
+        }
+        XCTAssertTrue(privateRooms.isSelected, "still shown chosen")
+        closeAccount()
+        XCTAssertTrue(offer.waitForNonExistence(timeout: 30), "the offer, gone")
+        XCTAssertTrue(element("media-hidden").exists, "the picture still waits")
+
+        // A choice kept: the chosen one touched again writes nothing.
+        _ = try await fay.lab.call("PUT", accountData(fay, Self.stable), ["media_previews": "private", "net.oele.test": "kept"],
+                                   token: fay.token)
+        back()
+        openSettings()
+        reach(choice, "when pictures show")
+        privateRooms.tap()
+        try await Task.sleep(for: .seconds(2))
+        let config = try await fay.lab.call("GET", accountData(fay, Self.stable), token: fay.token)
+        XCTAssertEqual(config["net.oele.test"] as? String, "kept", "nothing written: \(config)")
+    }
+
     func testAChoiceMadeElsewhereBeforeIsNeverOffered() async throws {
         let lab = try Lab()
         let run = Lab.run

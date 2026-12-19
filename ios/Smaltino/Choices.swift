@@ -173,10 +173,47 @@ extension View {
     /// A touch on another chooses it (`choose`), as a touch on its segment does. To VoiceOver a
     /// group named `name`, its chips buttons, the chosen one selected. The group is known to
     /// the tests as `id`, each chip as `id-N`, N counting from 0. Below those sizes the
-    /// `Picker` as it is.
+    /// `Picker` as it is. With `again`, a touch on the chosen one chooses it too: where it is
+    /// only a default that nothing has kept yet (and `touchOnChosen` for the `Picker`).
     func chipsAtLargeText<Value: Hashable>(_ name: String, id: String, options: [(Value, String)], chosen: Value,
-                                           choose: @escaping (Value) -> Void) -> some View {
-        modifier(SegmentedChips(name: name, id: id, options: options, chosen: chosen, choose: choose))
+                                           again: Bool = false, choose: @escaping (Value) -> Void) -> some View {
+        modifier(SegmentedChips(name: name, id: id, options: options, chosen: chosen, again: again, choose: choose))
+    }
+
+    /// A segmented `Picker` (this) that tells of a touch on the segment already chosen, the
+    /// `chosen`th of `segments` (from 0), which its selection does not: `touched`, while
+    /// `enabled`. Where the one shown chosen is only a default that nothing has kept yet, and
+    /// touching it keeps it. A touch on another segment is the Picker's, as ever.
+    func touchOnChosen(segments: Int, chosen: Int?, when enabled: Bool, touched: @escaping () -> Void) -> some View {
+        modifier(TouchOnChosen(segments: segments, chosen: chosen, enabled: enabled, touched: touched))
+    }
+}
+
+/// Over the chosen segment only, a touch of its own: the Picker under it does nothing with a
+/// touch there, and SwiftUI's gestures beside its segments (UIKit's) are never told of one.
+/// The segments are as wide as each other, as UIKit draws them, and in the same order.
+private struct TouchOnChosen: ViewModifier {
+    let segments: Int
+    let chosen: Int?
+    let enabled: Bool
+    let touched: () -> Void
+
+    func body(content: Content) -> some View {
+        content.overlay {
+            if enabled, let chosen {
+                HStack(spacing: 0) {
+                    ForEach(0..<segments, id: \.self) { at in
+                        if at == chosen {
+                            Color.clear.contentShape(Rectangle()).onTapGesture(perform: touched)
+                        } else {
+                            Color.clear.allowsHitTesting(false)
+                        }
+                    }
+                }
+                // (To VoiceOver the Picker alone, as it was.)
+                .accessibilityHidden(true)
+            }
+        }
     }
 }
 
@@ -185,6 +222,7 @@ private struct SegmentedChips<Value: Hashable>: ViewModifier {
     let id: String
     let options: [(Value, String)]
     let chosen: Value
+    let again: Bool
     let choose: (Value) -> Void
 
     @Environment(\.dynamicTypeSize) private var size
@@ -196,7 +234,7 @@ private struct SegmentedChips<Value: Hashable>: ViewModifier {
                     let value = options[at].0
                     let held = value == chosen
                     Chip(options[at].1, leading: held ? AnyView(Tick()) : nil, chosen: held) {
-                        if !held { choose(value) }
+                        if !held || again { choose(value) }
                     }
                     .accessibilityIdentifier("\(id)-\(at)")
                 }

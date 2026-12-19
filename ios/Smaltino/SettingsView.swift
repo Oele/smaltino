@@ -418,15 +418,21 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.onSurfaceVariant)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                let offered = [ShowMedia.always, .privateRooms, .never]
                 Picker(t("Show pictures and videos"), selection: Binding(get: { rules.media }, set: { media in
                     act { try await client.setMediaShown(media: media) }
                 })) {
-                    ForEach([ShowMedia.always, .privateRooms, .never], id: \.self) { Text(name($0)).tag($0) }
+                    ForEach(offered, id: \.self) { Text(name($0)).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("show-media")
+                // While nothing is kept, the one shown chosen is the default: touched again, it
+                // is kept, and the offer of the choice goes (MediaOffer.swift).
+                .touchOnChosen(segments: offered.count, chosen: offered.firstIndex(of: rules.media), when: !rules.mediaChosen) {
+                    act { try await client.setMediaShown(media: rules.media) }
+                }
                 .chipsAtLargeText(t("Show pictures and videos"), id: "show-media",
-                                  options: [ShowMedia.always, .privateRooms, .never].map { ($0, name($0)) }, chosen: rules.media) { media in
+                                  options: offered.map { ($0, name($0)) }, chosen: rules.media, again: !rules.mediaChosen) { media in
                     act { try await client.setMediaShown(media: media) }
                 }
             }
