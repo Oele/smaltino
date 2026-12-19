@@ -1159,6 +1159,112 @@ final class SettingsLookTests: RoomTest {
         }
     }
 
+    /// On black, a sheet's ground is the page's black all the way down: under the keyboard and
+    /// over the foot of the screen too. It was drawn only down to the keyboard's top and to the
+    /// foot's safe area, and under it iOS's own ground of a sheet showed: its dark grey
+    /// (#1C1C1E), or half up its glass, with an edge across the screen where the black ended
+    /// (step9d's pictures of the card that starts over and of the lock's code chosen twice and
+    /// not the same, and the security screen at 840 points down). The keyboard for a password
+    /// or a code is left out of a picture of the screen, so the ground where it stands is to
+    /// be seen there; on the screen it shows beside the keyboard's round corners, and while
+    /// the keyboard comes and goes.
+    func testOnBlackASheetsGroundGoesOnUnderTheKeyboard() async throws {
+        // (Each place measured, even where one before it was not as it should be.)
+        continueAfterFailure = true
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "una\(run)"
+        // The account's first device, which vouches for itself, with a recovery key; this one
+        // signed in on the app, not verified yet, so that it may start over.
+        try await lab.register(me, "una-secret-1")
+        let first = try await Peer.signIn(lab, me, "una-secret-1")
+        try await eventually("the first device to vouch for itself", seconds: 60) { first.security?.device == .verified }
+        _ = try await first.client.newRecoveryKey()
+        try await eventually("recovery to be set up", seconds: 60) { first.security?.recovery == .enabled }
+        app.terminate()
+        app.launchArguments = ["--forget-everything", "--mute"]
+        signIn(lab, me, "una-secret-1")
+        XCTAssertTrue(element("notice Verify").waitForExistence(timeout: 60), "word that this device is not verified")
+        relaunch(in: "black")
+
+        // The security screen, before starting over: black down to the foot of the screen.
+        openAccount()
+        tap(element("security"), until: showing("This device is not verified yet."), "the security screen, not verified")
+        let reset = element("reset-identity")
+        reach(reset, "the way to start over")
+        settle()
+        shot("sheet-ground-security-black")
+        blackDown(at: 8, from: reset.frame.maxY + 8, to: app.windows.firstMatch.frame.maxY - 1, "the security screen's foot")
+
+        // Starting over, begun: the password asked for on its card, with the keyboard.
+        reset.tap()
+        let starting = app.alerts.buttons["reset-start"].firstMatch
+        XCTAssertTrue(starting.waitForExistence(timeout: 10), "starting over, asked")
+        starting.tap()
+        let password = app.secureTextFields["reset-password"]
+        XCTAssertTrue(password.waitForExistence(timeout: 30), "the password asked for, on its card")
+        var keyboard = try await keyboardAtRest("the password's keyboard")
+        shot("sheet-ground-reset-black")
+        blackDown(at: 8, from: password.frame.minY, to: keyboard.minY + 100, keyboard: keyboard, "the card that starts over")
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(password.waitForNonExistence(timeout: 15), "starting over, left")
+        app.buttons["security-close"].tap()
+        XCTAssertTrue(app.buttons["security-close"].waitForNonExistence(timeout: 10), "the security screen, gone")
+
+        // The lock's code, chosen twice and not the same: the sheet half up, with the keyboard.
+        tap(element("settings"), until: app.navigationBars["Settings"], "the settings")
+        let lock = toggle("app-lock")
+        clearOfTheFoot(lock)
+        lock.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        enterWithKeyboard("1234", in: secureField("lock-new-code", "black"))
+        app.buttons["lock-next"].tap()
+        enterWithKeyboard("1243", in: secureField("lock-new-code-again", "black"))
+        app.buttons["lock-next"].tap()
+        XCTAssertTrue(element("lock-differ").waitForExistence(timeout: 10), "told the two differ")
+        let code = secureField("lock-new-code", "black")
+        keyboard = try await keyboardAtRest("the code's keyboard")
+        shot("sheet-ground-lock-code-black")
+        // (Inside the sheet, which stands in from the screen's sides, and outside its field.)
+        let sheet = drawn(app.navigationBars["Choose a code"])
+        blackDown(at: sheet.edge + 6, from: code.frame.maxY + 4, to: keyboard.minY + 100, keyboard: keyboard,
+                  "the lock's code, chosen twice and not the same")
+        app.buttons["cancel"].tap()
+        XCTAssertTrue(app.buttons["lock-next"].waitForNonExistence(timeout: 10), "the lock's sheet, gone")
+    }
+
+    /// The keyboard's frame once it has come up and stands still (two looks half a second
+    /// apart the same).
+    private func keyboardAtRest(_ what: String) async throws -> CGRect {
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 15), "\(what): up")
+        var before = keyboard.frame
+        try await eventually("\(what): at rest", seconds: 10) {
+            try await Task.sleep(for: .milliseconds(500))
+            let now = keyboard.frame
+            defer { before = now }
+            return now == before && now.height > 100
+        }
+        settle()
+        return keyboard.frame
+    }
+
+    /// That the screen is black (the page's ground on black, give or take a picture's noise)
+    /// all down the line `x` points in from its edge, from `top` to `bottom` points down, in
+    /// one picture of it. Where it is not, the first point down that is not is said, beside
+    /// where the keyboard's top is.
+    private func blackDown(at x: CGFloat, from top: CGFloat, to bottom: CGFloat, keyboard: CGRect? = nil, _ what: String,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return XCTFail("\(what): no picture", file: file, line: line) }
+        let scale = CGFloat(image.width) / app.windows.firstMatch.frame.width
+        let down = column(of: image, at: Int(x * scale))
+        let rows = max(0, Int(top * scale))..<max(0, min(Int(bottom * scale), down.count))
+        let lit = rows.first { max(down[$0].red, down[$0].green, down[$0].blue) > 6 }
+        let said = lit.map { "not from \(CGFloat($0) / scale), \(down[$0].red),\(down[$0].green),\(down[$0].blue)" } ?? "all of it"
+        let keys = keyboard.map { "the keyboard \($0)" } ?? "no keyboard"
+        note("\(what): black \(x) in, from \(top) to \(bottom): \(said); \(keys)")
+        check(lit == nil, "\(what): black \(x) points in, from \(top) to \(bottom): \(said); \(keys)", file: file, line: line)
+    }
+
     /// The app started again in `look` (light, dark or black), still signed in; with the lock
     /// on, its screen pictured (`step9d-lock-<look>`) and opened with `code`. At the rooms.
     private func relaunch(in look: String, lock code: String? = nil) {

@@ -246,7 +246,7 @@ extension AppTest {
     }
 
     /// The colours of the picture's column `x` (in its own pixels), from its top down.
-    private func column(of image: CGImage, at x: Int) -> [Colour] {
+    func column(of image: CGImage, at x: Int) -> [Colour] {
         var bytes = [UInt8](repeating: 0, count: image.height * 4)
         let drawn: Bool = bytes.withUnsafeMutableBytes { buffer in
             guard let context = CGContext(data: buffer.baseAddress, width: 1, height: image.height, bitsPerComponent: 8,

@@ -267,10 +267,13 @@ extension View {
     /// For a form or a list of the app's own: on pure black where black was chosen, on a
     /// known colour scheme's surface where one is (the design lead, 2026-11-28), and as the
     /// system draws it otherwise, smaltino's own having iOS's grounds (step 9a). (The same view
-    /// either way: what is in it stays as it is when the choice is made on it.)
+    /// either way: what is in it stays as it is when the choice is made on it.) The ground goes
+    /// on under the keyboard and over the foot of the screen: drawn only within the safe area,
+    /// a sheet showed its own ground under there (#1C1C1E on black, or its glass half up),
+    /// in an edge across the screen where the keyboard begins and above the home indicator.
     func surfaces() -> some View {
         scrollContentBackground(Look.shared.page == nil ? .automatic : .hidden)
-            .background(PageGround())
+            .background(PageGround().ignoresSafeArea(edges: .bottom))
     }
 
     /// For the rows of such a form or list (a section, or several): only just lighter than
