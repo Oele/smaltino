@@ -8463,6 +8463,10 @@ async fn pictures_are_hidden_as_the_account_says() {
     assert!(!never.invite_pictures);
 }
 
+/// The media preview config's two names: Matrix 1.20's, and MSC4278's before it.
+const MEDIA_CONFIG_STABLE: &str = "m.media_preview_config";
+const MEDIA_CONFIG_UNSTABLE: &str = "io.element.msc4278.media_preview_config";
+
 /// The account's media preview config as the server keeps it, by its type: `None` where
 /// there is none.
 async fn media_config_kept(
@@ -8488,7 +8492,7 @@ async fn media_config_kept(
 }
 
 /// Where nothing is chosen, the apps offer the choice of when pictures show once (by the
-/// first that waits); a choice made is kept under both of the config's names, Matrix 1.20's
+/// latest that waits); a choice made is kept under both of the config's names, Matrix 1.20's
 /// `m.media_preview_config` and the proposal's, with the same content, so that clients of
 /// either age read it, and what invitations show stays as it was.
 #[tokio::test(flavor = "multi_thread")]
@@ -8503,8 +8507,6 @@ async fn the_picture_choice_is_kept_under_both_names() {
     let ysolde = register(&lab, &name, "ysolde-secret-1").await;
     let (app, _sub, _rooms) = syncing(&store, &lab, &name, "ysolde-secret-1").await;
     let user = ysolde.as_str();
-    const STABLE: &str = "m.media_preview_config";
-    const UNSTABLE: &str = "io.element.msc4278.media_preview_config";
 
     // Nothing chosen yet, by any client: the choice is to be offered.
     let at_first = app.picture_rules().await.unwrap();
@@ -8517,11 +8519,11 @@ async fn the_picture_choice_is_kept_under_both_names() {
     assert!(!rules.media_chosen, "only invitations chosen: {rules:?}");
     let invitations = serde_json::json!({ "invite_avatars": "off" });
     assert_eq!(
-        media_config_kept(&lab, &app, user, STABLE).await,
+        media_config_kept(&lab, &app, user, MEDIA_CONFIG_STABLE).await,
         Some(invitations.clone())
     );
     assert_eq!(
-        media_config_kept(&lab, &app, user, UNSTABLE).await,
+        media_config_kept(&lab, &app, user, MEDIA_CONFIG_UNSTABLE).await,
         Some(invitations)
     );
 
@@ -8535,11 +8537,11 @@ async fn the_picture_choice_is_kept_under_both_names() {
     assert!(!rules.invite_pictures);
     let kept = serde_json::json!({ "media_previews": "private", "invite_avatars": "off" });
     assert_eq!(
-        media_config_kept(&lab, &app, user, STABLE).await,
+        media_config_kept(&lab, &app, user, MEDIA_CONFIG_STABLE).await,
         Some(kept.clone())
     );
     assert_eq!(
-        media_config_kept(&lab, &app, user, UNSTABLE).await,
+        media_config_kept(&lab, &app, user, MEDIA_CONFIG_UNSTABLE).await,
         Some(kept)
     );
 
@@ -8552,11 +8554,11 @@ async fn the_picture_choice_is_kept_under_both_names() {
     assert!(rules.media_chosen && !rules.invite_pictures, "{rules:?}");
     let kept = serde_json::json!({ "media_previews": "on", "invite_avatars": "off" });
     assert_eq!(
-        media_config_kept(&lab, &app, user, STABLE).await,
+        media_config_kept(&lab, &app, user, MEDIA_CONFIG_STABLE).await,
         Some(kept.clone())
     );
     assert_eq!(
-        media_config_kept(&lab, &app, user, UNSTABLE).await,
+        media_config_kept(&lab, &app, user, MEDIA_CONFIG_UNSTABLE).await,
         Some(kept)
     );
 }
@@ -8568,8 +8570,8 @@ async fn the_picture_choice_is_kept_under_both_names() {
 async fn a_picture_choice_made_elsewhere_counts() {
     let Some(lab) = lab_url() else { return };
     for (at, kind) in [
-        ("io.element.msc4278.media_preview_config", "unstable"),
-        ("m.media_preview_config", "stable"),
+        (MEDIA_CONFIG_UNSTABLE, "unstable"),
+        (MEDIA_CONFIG_STABLE, "stable"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let store = StoreConfig {
@@ -8622,10 +8624,7 @@ async fn a_picture_choice_made_elsewhere_counts() {
             .await
             .unwrap();
         let kept = serde_json::json!({ "media_previews": "on", "invite_avatars": "off" });
-        for name in [
-            "m.media_preview_config",
-            "io.element.msc4278.media_preview_config",
-        ] {
+        for name in [MEDIA_CONFIG_STABLE, MEDIA_CONFIG_UNSTABLE] {
             assert_eq!(
                 media_config_kept(&lab, &app, xiomara.as_str(), name).await,
                 Some(kept.clone()),
