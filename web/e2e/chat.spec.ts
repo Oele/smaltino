@@ -7479,6 +7479,43 @@ test("the choice of when pictures show is offered once, by the latest that waits
 // again. A choice another client made counts as well: written by a newer client under Matrix
 // 1.20's name before signing in, it is never offered; written by an older one under the
 // proposal's name while the card is there, the card goes.
+test("the default chosen again in the settings is kept, and once a choice is kept, choosing it again writes nothing", async ({ browser }) => {
+  const run = runId();
+  const fay = await register(`fayo${run}`);
+  const bea = await register(`beaq${run}`);
+  await publicRoomWithPictures(bea, `Kiln shelf ${run}`, `kilnshelf${run}`, [fay], ["shelf.png"]);
+
+  const f = await openPage(browser);
+  await signIn(f, fay);
+  await openRow(f, `Kiln shelf ${run}`);
+  const offer = f.getByRole("group", { name: MEDIA_OFFER });
+  await expect(offer).toHaveCount(1);
+  // Through "More choices": the default, shown chosen, chosen again is kept as a choice.
+  await offer.getByRole("button", { name: "More choices" }).click();
+  const account = f.getByRole("dialog", { name: "Account" });
+  const choice = account.getByRole("radiogroup", { name: "Show pictures and videos" });
+  const privateRooms = choice.getByRole("radio", { name: "In private rooms" });
+  await expect(privateRooms).toHaveAttribute("aria-checked", "true");
+  await privateRooms.click();
+  const token = await apiToken(fay);
+  await expect.poll(() => accountData(token, fay.userId, "m.media_preview_config")).toEqual({ media_previews: "private" });
+  expect(await accountData(token, fay.userId, "io.element.msc4278.media_preview_config")).toEqual({ media_previews: "private" });
+  await expect(privateRooms).toHaveAttribute("aria-checked", "true");
+  await account.getByRole("button", { name: "Close" }).click();
+  await expect(offer).toHaveCount(0);
+  await expect(messages(f).getByRole("button", { name: /Show the picture/ })).toHaveCount(1);
+
+  // Once a choice is kept, the one chosen chosen again writes nothing: what another client
+  // kept beside it stays.
+  await setAccountData(token, fay.userId, "m.media_preview_config", { media_previews: "private", "net.oele.test": "kept" });
+  await f.getByTitle("Account", { exact: true }).click();
+  const again = f.getByRole("dialog", { name: "Account" });
+  await again.getByRole("tab", { name: "Settings" }).click();
+  await again.getByRole("radiogroup", { name: "Show pictures and videos" }).getByRole("radio", { name: "In private rooms" }).click();
+  await f.waitForTimeout(2000);
+  expect(await accountData(token, fay.userId, "m.media_preview_config")).toEqual({ media_previews: "private", "net.oele.test": "kept" });
+});
+
 test("keeping pictures waiting, or a choice made elsewhere, and the choice is not offered", async ({ browser }) => {
   const run = runId();
   const cara = await register(`carao${run}`);

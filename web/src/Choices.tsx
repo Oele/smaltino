@@ -86,6 +86,9 @@ export function Select<T extends string>({
  * line where they do not fit: a share of the width held a letter or two of their words, and
  * the four of the appearance reached past the dialog's edge. As Android's and iOS's. The same
  * elements, names and keys, so that one that has the focus keeps it as the size changes.
+ *
+ * The chosen one chosen again says nothing (`onChange` is not called), unless `again`: where
+ * the one shown chosen is only a default that nothing has kept yet, and choosing it keeps it.
  */
 export function Segmented<T extends string | number | boolean>({
   label,
@@ -94,6 +97,7 @@ export function Segmented<T extends string | number | boolean>({
   onChange,
   disabled,
   className,
+  again,
 }: {
   label: string;
   value: T;
@@ -101,11 +105,12 @@ export function Segmented<T extends string | number | boolean>({
   onChange: (value: T) => void;
   disabled?: boolean;
   className?: string;
+  again?: boolean;
 }) {
   const at = options.findIndex(([one]) => one === value);
   const choose = (index: number) => {
     const [one] = options[index]!;
-    if (one !== value) onChange(one);
+    if (one !== value || again) onChange(one);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const last = options.length - 1;

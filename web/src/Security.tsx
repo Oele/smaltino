@@ -1333,7 +1333,15 @@ function PictureChoices({ client, sought }: { client: Client; sought: boolean })
               ? t("Others' pictures and videos show by themselves in rooms not anyone may join; elsewhere each shows when you ask.")
               : t("Others' pictures and videos show when you ask, each by itself.")}
         </p>
-        <Segmented label={t("Show pictures and videos")} value={rules.media} options={choices} onChange={(media) => act(client.setMediaShown(media))} />
+        {/* (While nothing is kept, the one shown chosen is the default: chosen again, it is kept,
+            and the offer of the choice goes: MediaOffer.tsx.) */}
+        <Segmented
+          label={t("Show pictures and videos")}
+          value={rules.media}
+          options={choices}
+          onChange={(media) => act(client.setMediaShown(media))}
+          again={!rules.media_chosen}
+        />
       </div>
       <SettingSwitch
         className="invite-pictures"
