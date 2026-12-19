@@ -1,5 +1,6 @@
 package net.oele.smaltino
 
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -57,19 +58,25 @@ class SteadyTest : AppTest() {
     }
 
     /** Where some words stand on the screen. */
-    private fun at(words: String): Rect =
-        app.onNode(hasText(words), useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
+    private fun at(words: String): Rect = at(hasText(words))
+
+    /** Where the one thing that [what] finds stands on the screen. */
+    private fun at(what: SemanticsMatcher): Rect =
+        app.onNode(what, useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
 
     /** Where some words stand once they have stood still for two seconds: nothing else is on its way. */
-    private fun still(words: String): Rect {
-        var last = at(words)
+    private fun still(words: String): Rect = still(hasText(words))
+
+    /** Where the one thing that [what] finds stands once it has stood still for two seconds. */
+    private fun still(what: SemanticsMatcher): Rect {
+        var last = at(what)
         var since = System.currentTimeMillis()
         val until = since + 30_000
         while (System.currentTimeMillis() - since < 2_000) {
-            assertTrue("$words still moving after 30 s", System.currentTimeMillis() < until)
+            assertTrue("${what.description} still moving after 30 s", System.currentTimeMillis() < until)
             Thread.sleep(250)
             app.waitForIdle()
-            val now = at(words)
+            val now = at(what)
             if (now != last) {
                 last = now
                 since = System.currentTimeMillis()
@@ -218,7 +225,9 @@ class SteadyTest : AppTest() {
         app.onNodeWithTag("room-title").performClick()
         waitFor("the room's info", hasTestTag("copy-link"))
         fun rows(): Rect = app.onNodeWithTag("people-row").fetchSemanticsNode().boundsInWindow
-        still("Copy link")
+        // (The page settled first: its rows stand still. Copy link is a drawn button in the bar
+        // now, named for a screen reader, with no words on the screen to wait for.)
+        still(hasTestTag("people-row"))
         val page = rows()
         app.onNodeWithTag("copy-link").performClick()
         waitFor("word that it was copied", hasText("Link copied.") and hasAnyAncestor(hasTestTag("toast")))
