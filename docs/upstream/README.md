@@ -14,6 +14,7 @@ element-hq/synapse#20486 (fixed in 1.166.0).
 High first: `sdk-backup-lookups-of-missing-keys-repeat.md`, `sdk-verification-done-before-its-mac.md`;
 then the medium ones: `msc-search-filters.md`, `sdk-gap-right-before-another-pages-the-room-twice.md`
 (a comment on #7168), `sdk-in-room-verification-waits-for-long-poll.md` (a comment on #7424),
+`sdk-invite-member-reload-mark-lost.md` (added 2026-12-19),
 `sdk-limited-answer-that-goes-on-is-taken-for-a-gap.md`,
 `sdk-null-forwarding-chain-and-wedged-sender.md` (comments on #7629 and #7631),
 `sdk-send-queue-copy-has-no-transaction-id.md`,
