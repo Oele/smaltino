@@ -334,14 +334,7 @@ final class StatesLookTests: RoomTest {
                 .firstMatch
         }
         XCTAssertTrue(chosen("Roboto").waitForExistence(timeout: 10), "the interface starts in Roboto")
-        let mono = app.buttons["Roboto Mono"]
-        tap(menu, until: mono, "the typefaces")
-        mono.tap()
-        // Changing the typeface can move this row below the visible part of Settings.
-        if !menu.waitForExistence(timeout: 2) {
-            reach(menu, "the interface typeface after the change")
-        }
-        try await eventually("Roboto Mono for the interface") { chosen("Roboto Mono").exists }
+        try await chooseInterface("Roboto Mono", menu: menu, chosen: chosen)
         closeAccount()
         XCTAssertTrue(app.navigationBars["Salas"].waitForExistence(timeout: 30))
 
@@ -442,6 +435,32 @@ final class StatesLookTests: RoomTest {
         }
         XCTAssertGreaterThan(heights[1], heights[0], "the same body text grew from XXXL to AX1")
         try await stillInvited()
+    }
+
+    /// Chooses `face` for the interface in the settings, which are open at the choice (`menu`),
+    /// until the choice says it (`chosen` finds that). The typeface comes to every word of the
+    /// page at once, which lays the settings out again, taller: the choice moves down, out of
+    /// sight on a small screen or at a large size, and a list holds no row out of sight, so
+    /// its words are not to be found there. Under load that comes seconds after the touch,
+    /// after a look that still found the row: then the words were waited for where they no
+    /// longer were (30 s, in a whole suite on 2026-12-19). So: the list of typefaces gone
+    /// first, then the choice brought into sight again, as often as it moves, before its words
+    /// are looked for; and chosen again where the touch on the typeface was lost (the list
+    /// still opening, under load).
+    private func chooseInterface(_ face: String, menu: XCUIElement, chosen: (String) -> XCUIElement) async throws {
+        let item = app.buttons[face]
+        for attempt in 1...3 {
+            tap(menu, until: item, "the typefaces (\(attempt))")
+            item.tap()
+            _ = item.waitForNonExistence(timeout: 10)
+            let until = Date().addingTimeInterval(20)
+            while Date() < until {
+                if !(menu.exists && menu.isHittable) { reach(menu, "the interface typeface after the change") }
+                if chosen(face).waitForExistence(timeout: 2) { return }
+            }
+            note("\(face) not chosen after attempt \(attempt): the choice \(menu.exists ? "at \(menu.frame), hittable \(menu.isHittable)" : "not found"), it says \(element("font-interface-chosen").exists ? element("font-interface-chosen").label : "-")")
+        }
+        XCTFail("not chosen in three attempts: \(face) for the interface")
     }
 
     /// The app's words stay English. Check that the page really turned around,
