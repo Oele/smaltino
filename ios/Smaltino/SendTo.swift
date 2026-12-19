@@ -98,16 +98,27 @@ struct ChooseRooms: View {
         // The answer that sends, at the foot, filled: it says how many ("Send to 3
         // conversations"), which leaves no room for the title beside it in the bar.
         .safeAreaInset(edge: .bottom) {
-            Button { chosen(picked) } label: {
+            let ready = !picked.isEmpty
+            Button { if ready { chosen(picked) } } label: {
                 // (Its words on-primary, as a banner's filled answer has them: the system's
                 // white stood out too little from the dark theme's primary.)
                 Text(way.words(picked.count))
-                    .foregroundStyle(picked.isEmpty ? Theme.onSurface.opacity(0.38) : Theme.onPrimary)
+                    .foregroundStyle(ready ? Theme.onPrimary : Theme.onSurfaceVariant)
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            // Before a conversation is chosen, out of reach: in the quiet role on the highest
+            // surface (4.5:1 or more in every theme), no longer in the primary, and not touched.
+            // Not `disabled`: iOS fades a disabled filled button's words to its own grey
+            // whatever colour they are given (1.1:1 on white). To VoiceOver and the tests it is
+            // one all the same ("Forward, dimmed, button"), and the same size as when it is ready.
+            .tint(ready ? Theme.primary : Theme.surfaceContainerHighest)
             .controlSize(.large)
-            .disabled(picked.isEmpty)
+            .allowsHitTesting(ready)
+            .accessibilityRepresentation {
+                Button(way.words(picked.count)) { if ready { chosen(picked) } }
+                    .disabled(!ready)
+            }
             .accessibilityIdentifier("send-to")
             .padding(.horizontal, Space.l)
             .padding(.vertical, Space.s)

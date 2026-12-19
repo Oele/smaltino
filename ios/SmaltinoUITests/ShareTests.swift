@@ -73,7 +73,8 @@ final class ShareTests: AppTest {
         // (Where a conversation was open, the list slides back in a moment after.)
         if !element("composer").waitForNonExistence(timeout: 10) { shot("\(picture)-still-in-a-conversation") }
         XCTAssertFalse(element("composer").exists, "a conversation, still open with something shared waiting")
-        XCTAssertFalse(element("send-to").isEnabled, "sending, before a conversation is chosen")
+        // ("Send", out of reach, readable: SendTo.swift.)
+        answerOutOfReach("Send", "\(picture): sending, before a conversation is chosen")
         shot(picture)
     }
 

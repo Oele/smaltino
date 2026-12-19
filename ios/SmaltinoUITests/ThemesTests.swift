@@ -352,6 +352,72 @@ final class ThemesTests: RoomTest {
         }
     }
 
+    /// The answer at the foot of where to forward a message, before a conversation is chosen
+    /// ("Forward", SendTo.swift): out of reach, and still readable, 4.5:1 or more on its
+    /// ground, in every theme and in light, dark and black (`answerOutOfReach`; iOS's own
+    /// faded look was 1.1:1 on white). Each kept as `forward-out-of-reach-<theme>`.
+    func testForwardOutOfReachReadsInEveryTheme() async throws {
+        // (Every theme measured, even where one before it was not as it should be.)
+        continueAfterFailure = true
+        let lab = try Lab()
+        let name = "una\(Lab.run)"
+        let me = try await lab.register(name, "una-secret-1", signedIn: true)
+        let room = "Glaze log"
+        let roomId = try await me.createRoom(named: room, invite: [])
+        _ = try await me.createRoom(named: "Notes", invite: [])
+        try await me.send("Two coats on the rim", to: roomId)
+        signIn(lab, name, "una-secret-1")
+        let said = message("Two coats on the rim")
+        let notes = element("forward-to Notes")
+        // From the room list: the message chosen to forward, and where to.
+        func whereTo(_ what: String) {
+            touch(app.buttons["room \(room)"], until: said, "\(what): the conversation")
+            press(said, until: element("action-select"), "\(what): choosing offered")
+            tap(element("action-select"), until: element("choosing-bar"), "\(what): the bar of what is chosen")
+            tap(element("forward-chosen"), until: notes, "\(what): where to forward it")
+        }
+        let looks: [(look: String, brightness: String, theme: String)] = [
+            ("smaltino-light", "light", "smaltino"), ("solarized-light", "light", "solarized"),
+            ("gruvbox-light", "light", "gruvbox"), ("catppuccin-light", "light", "catppuccin"),
+            ("catppuccin-dark", "dark", "catppuccin"), ("gruvbox-dark", "dark", "gruvbox"),
+            ("solarized-dark", "dark", "solarized"), ("nord", "dark", "nord"), ("dracula", "dark", "dracula"),
+            ("one-dark", "dark", "one-dark"), ("tokyo-night", "dark", "tokyo-night"),
+            ("smaltino-dark", "dark", "smaltino"), ("smaltino-black", "black", "smaltino"),
+        ]
+        let answer = app.buttons["send-to"]
+        // The ground of the answer (the theme's highest surface), as the picture has it now.
+        func ground() -> UInt32? {
+            guard answer.exists else { return nil }
+            let frame = answer.frame
+            return AuditScene(app, XCUIScreen.main.screenshot())
+                .colours(in: frame.insetBy(dx: frame.width * 0.2, dy: frame.height * 0.25), minimumPixels: 8)?.ground
+        }
+        var brightness = ""
+        var last: UInt32?
+        for (look, wanted, theme) in looks {
+            if wanted != brightness {
+                brightness = wanted
+                startAgain(in: wanted)
+                whereTo(look)
+                // (Started again in the theme the account has, which is this look's: the looks
+                // change brightness within a theme.)
+                last = nil
+            }
+            // Chosen for the account, as another device of it would; shown as it arrives: the
+            // answer's ground another than the look's before.
+            _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(me.userId)/account_data/net.oele.smaltino.theme",
+                                   ["theme": theme, "accent": "gold"], token: me.token)
+            try await eventually("\(look): the theme's ground under Forward") {
+                guard let now = ground() else { return false }
+                return now != last
+            }
+            settle()
+            last = ground()
+            answerOutOfReach("Forward", look)
+            shot("forward-out-of-reach-\(look)")
+        }
+    }
+
     /// The ground and the words in an empty field (in the picture as it is now): from 6
     /// points after its start, where the cursor stands, over half its width.
     private func prompt(in field: XCUIElement) -> (ground: UInt32, ink: UInt32, ratio: Double)? {

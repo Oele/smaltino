@@ -427,6 +427,7 @@ final class ActionsLookTests: RoomTest {
             tap(element("forward-chosen"), until: element("forward-to Notes"), "\(look): where to forward it")
             settle()
             shot("step9c-forward-to-\(look)")
+            forwardOutOfReachThenReady(look, listening: look == "light")
             element("forward-cancel").tap()
             XCTAssertTrue(element("forward-to Notes").waitForNonExistence(timeout: 15), "\(look): the choice, gone")
             element("choosing-cancel").tap()
@@ -457,6 +458,36 @@ final class ActionsLookTests: RoomTest {
             element("cancel").tap()
             XCTAssertTrue(element("export-go").waitForNonExistence(timeout: 15), "\(look): the export's form, gone")
         }
+    }
+
+    /// Where to forward to, nothing chosen yet: "Forward" at the foot readable and out of
+    /// reach (`answerOutOfReach`), heard by VoiceOver as dimmed where `listening` (and where
+    /// it can be run here), and a touch on it does nothing. Then Notes chosen: "Forward to 1
+    /// conversation", ready, its words on-primary 4.5:1 or more, as large as it was out of
+    /// reach (`step9c-forward-selected-<look>`); and Notes let go again, out of reach again.
+    private func forwardOutOfReachThenReady(_ look: String, listening: Bool) {
+        let notes = element("forward-to Notes")
+        let answer = app.buttons["send-to"]
+        let before = answerOutOfReach("Forward", look)
+        if listening, let heard = voiceOverSays("\(look): Forward, out of reach", until: { $0.contains("Forward") && !$0.contains("Forward to") }) {
+            XCTAssertTrue(heard.last?.contains("dimmed") == true, "\(look): Forward heard as out of reach: \(heard)")
+        }
+        answer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        settle()
+        XCTAssertTrue(notes.exists && !answer.isEnabled, "\(look): a touch on Forward, out of reach, did nothing")
+        notes.tap()
+        let ready = app.buttons.matching(NSPredicate(format: "identifier == 'send-to' AND label == 'Forward to 1 conversation'")).firstMatch
+        XCTAssertTrue(ready.waitForExistence(timeout: 10), "\(look): ready to forward to Notes")
+        XCTAssertTrue(ready.isEnabled, "\(look): in reach, Notes chosen")
+        settle()
+        shot("step9c-forward-selected-\(look)")
+        checkPrimaryLabel("send-to")
+        note("\(look): Forward \(before) out of reach, \(ready.frame) ready")
+        XCTAssertEqual(ready.frame.height, before.height, accuracy: 1, "\(look): as high, ready as out of reach")
+        notes.tap()
+        let outAgain = app.buttons.matching(NSPredicate(format: "identifier == 'send-to' AND label == 'Forward'")).firstMatch
+        XCTAssertTrue(outAgain.waitForExistence(timeout: 10), "\(look): Notes let go again")
+        XCTAssertFalse(outAgain.isEnabled, "\(look): out of reach again")
     }
 
     /// One pinned message here, on a plain row. Compare the two most frequent

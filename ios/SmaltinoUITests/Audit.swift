@@ -144,6 +144,25 @@ extension AppTest {
         XCTAssertGreaterThanOrEqual(ratio, 4.5, id, file: file, line: line)
     }
 
+    /// The answer at the foot of the conversations to send to (`send-to`, SendTo.swift) before
+    /// one is chosen: there, saying `words`, out of reach to VoiceOver ("dimmed") and to the
+    /// tests, and its words 4.5:1 or more on its ground in the picture (iOS's own faded look
+    /// for a disabled filled button was 1.1:1 on white). Gives where it stands.
+    @discardableResult
+    func answerOutOfReach(_ words: String, _ what: String, file: StaticString = #filePath, line: UInt = #line) -> CGRect {
+        let answer = app.buttons["send-to"]
+        XCTAssertTrue(answer.waitForExistence(timeout: 10), "\(what): the answer at the foot", file: file, line: line)
+        XCTAssertFalse(answer.isEnabled, "\(what): out of reach before a conversation is chosen", file: file, line: line)
+        XCTAssertEqual(answer.label, words, "\(what): what it says", file: file, line: line)
+        let frame = answer.frame
+        let middle = frame.insetBy(dx: frame.width * 0.2, dy: frame.height * 0.25)
+        let found = AuditScene(app, XCUIScreen.main.screenshot()).colours(in: middle, minimumPixels: 8)
+        let said = found.map { String(format: "%.2f:1, #%06X on #%06X", $0.ratio, $0.ink, $0.ground) } ?? "nothing measured"
+        note("\(what): \(words), out of reach, at \(frame): \(said)")
+        XCTAssertGreaterThanOrEqual(found?.ratio ?? 0, 4.5, "\(what): \(words) readable while out of reach, \(said)", file: file, line: line)
+        return frame
+    }
+
     /// What VoiceOver says of what is on screen, element after element from where its focus
     /// is, until it says what `wanted` looks for (iOS 27's VoiceOver for tests, XCUIDevice's
     /// `voiceOverService`): all it said up to that, the last what was looked for; nil where it
