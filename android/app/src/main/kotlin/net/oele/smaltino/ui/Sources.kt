@@ -189,11 +189,16 @@ fun EventSourceDialog(source: suspend () -> EventSource, onDismiss: () -> Unit) 
             problem = e.message
         }
     }
+    // Read here, in the composition that asked, not in the dialog's own, which is composed
+    // anew as its window comes. An answer that landed just then was missed there, and the page
+    // stayed "Loading" with the source already in (SourcesTest on Synapse, about one run in
+    // five, where the tests write the answer from the core's thread).
+    val shown = found
+    val failed = problem
     FullScreen(t("View source"), onDismiss, "event-source") {
-        problem?.let { ErrorText(it, urgent = true) }
-        val shown = found
+        failed?.let { ErrorText(it, urgent = true) }
         if (shown == null) {
-            if (problem == null) LoadingView()
+            if (failed == null) LoadingView()
             return@FullScreen
         }
         Column(Modifier.outset()) {
