@@ -8,6 +8,8 @@ import net.oele.smaltino.ui.ShareToRooms
 import net.oele.smaltino.ui.LocalMatrixLinks
 import net.oele.smaltino.ui.pictureRulesOf
 import net.oele.smaltino.ui.LocalPictureRules
+import net.oele.smaltino.ui.LocalMediaAsked
+import net.oele.smaltino.ui.MediaAsked
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -613,6 +615,8 @@ private fun Chat(signedIn: Account, client: Client) {
         LocalParentalLock provides parental.locked,
         LocalSuspended provides (restricted is AccountState.Suspended),
         LocalPictureRules provides pictureRulesOf(client),
+        // Others' pictures asked for one by one: one list for the account (PictureRules.kt).
+        LocalMediaAsked provides MediaAsked.of(client),
     ) {
     // The list of conversations: by itself, or beside what is open on a wide window, where the
     // room open beside it is lit.

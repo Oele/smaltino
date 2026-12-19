@@ -128,7 +128,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1265,8 +1264,9 @@ private fun ConversationAt(
     val typing = typists(client, roomId)
     // The picture or video that is looked at by itself, and keeping a message's file.
     var viewing by remember(client, roomId, thread) { mutableStateOf<String?>(null) }
-    // Others' pictures asked for one by one (PictureRules.kt): shown, and in the viewer too.
-    val asked = remember(client, roomId, thread) { mutableStateMapOf<String, Boolean>() }
+    // Others' pictures asked for one by one, here or among the room's files (PictureRules.kt):
+    // shown, and in the viewer too.
+    val asked = LocalMediaAsked.current
     val save = rememberSaver(client) { refuse(it) }
     val share = rememberSharer(client) { refuse(it) }
     // A sound that is playing stops when the conversation is left.
@@ -1323,7 +1323,7 @@ private fun ConversationAt(
             // its latest message: one line high, the line's own.
             val typingPlace = if (thread == null) typingLineHigh() else 0.dp
             // (What a button in a message says it did, on the toast: a block of code copied.)
-            CompositionLocalProvider(LocalChoosing provides choosing, LocalMention provides mention, LocalSaid provides { told.value = Told(it) }, LocalMediaAsked provides asked) {
+            CompositionLocalProvider(LocalChoosing provides choosing, LocalMention provides mention, LocalSaid provides { told.value = Told(it) }) {
             Box(Modifier.weight(1f).onGloballyPositioned { pickerRoom.listFoot = it.boundsInRoot().bottom }) {
             Messages(
                 client,
@@ -1450,7 +1450,7 @@ private fun ConversationAt(
                 val media = item.body as? EventBody.Media ?: return@mapNotNull null
                 if (media.media != MediaKind.IMAGE && media.media != MediaKind.VIDEO) return@mapNotNull null
                 // A request to reveal one picture does not reveal the rest of the room.
-                if (item.id != opened && asked[item.id] != true && mediaHidden(rules, publicRoom, item.isOwn)) return@mapNotNull null
+                if (item.id != opened && asked[media.source] != true && mediaHidden(rules, publicRoom, item.isOwn)) return@mapNotNull null
                 Viewed(item.id, media, item.senderName ?: localpart(item.sender), item.timestamp.toLong())
             }
         }
@@ -2505,7 +2505,7 @@ private fun ReaderRow(
                 )
             }
             val media = item.body as? EventBody.Media
-            val (asked, ask) = askedFor(item.id)
+            val (asked, ask) = askedFor(media?.source.orEmpty())
             val waits = media != null && (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) && !asked &&
                 mediaHidden(LocalPictureRules.current, LocalRoomPublic.current, item.isOwn)
             if (waits) {
@@ -2790,7 +2790,7 @@ private fun EventRow(
                     item.replyTo?.let { Quote(it) }
                     // Others' pictures and videos as the user wants them shown (PictureRules.kt):
                     // this one when asked; one asked for stays shown.
-                    val (asked, ask) = askedFor(item.id)
+                    val (asked, ask) = askedFor(media?.source.orEmpty())
                     val waits = media != null && (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) && !asked &&
                         mediaHidden(LocalPictureRules.current, LocalRoomPublic.current, item.isOwn)
                     if (waits && media != null) {

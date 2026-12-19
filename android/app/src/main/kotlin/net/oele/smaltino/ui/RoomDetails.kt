@@ -62,7 +62,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1498,9 +1497,11 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
     val rules = LocalPictureRules.current
     val me = remember(client) { client.userId() }
     // Others' pictures that wait to be asked for (PictureRules.kt) are listed without their
-    // small picture; a touch on one is the asking, and then it shows, as on the web.
-    val asked = remember(client, room.id) { mutableStateMapOf<String, Boolean>() }
-    fun waits(file: RoomFile) = asked[file.eventId] != true && mediaHidden(rules, room.isPublic, file.sender.userId == me)
+    // small picture until asked for, here or in the conversation (one list for the account); a
+    // touch on one is the asking, and then it shows here and there, as on the web and iOS.
+    val asked = LocalMediaAsked.current
+    fun waits(file: RoomFile) =
+        asked[(file.body as? EventBody.Media)?.source.orEmpty()] != true && mediaHidden(rules, room.isPublic, file.sender.userId == me)
     val save = rememberSaver(client) { problem = it }
     val share = rememberSharer(client) { problem = it }
     val shown = files
@@ -1539,7 +1540,7 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
                 hidden = waits(file),
                 onOpen = { media ->
                     if (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) {
-                        asked[file.eventId] = true
+                        asked[media.source] = true
                         viewing = file.eventId
                     } else {
                         save(media)
@@ -1718,7 +1719,7 @@ private fun FileRow(client: Client, file: RoomFile, modifier: Modifier, hidden: 
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
                     val shown = if (hidden) null else picture
                     if (shown != null) {
-                        Image(shown, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+                        Image(shown, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize().testTag("file-thumbnail"))
                     } else {
                         val drawing = if (body.media == MediaKind.AUDIO) Drawing.Speaker else Drawing.File
                         Icon(drawing.image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))

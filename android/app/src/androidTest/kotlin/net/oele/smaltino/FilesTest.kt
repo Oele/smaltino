@@ -1461,7 +1461,10 @@ class FilesTest : AppTest() {
     /**
      * Hiding pictures from strangers, from the settings, kept with the account: never shown by
      * themselves, a picture waits to be asked for, and shows when asked; in private rooms only,
-     * one in this private room shows by itself.
+     * one in this private room shows by itself. What was asked for is one list for the account
+     * while the app runs, as on the web and iOS: asked for in the conversation, a picture shows
+     * when the room is opened again and among the room's files; one opened from the files shows
+     * in the conversation and in its viewer's sequence.
      */
     @Test
     fun picturesWaitToBeAskedForAsTheSettingsSay() {
@@ -1512,6 +1515,45 @@ class FilesTest : AppTest() {
         app.onNodeWithContentDescription("Previous picture or video").assertDoesNotExist()
         app.onNodeWithContentDescription("Back to Kiln photos").performClick()
         waitUntil("back in the conversation") { app.onAllNodes(hasContentDescription("glaze.png, full size")).fetchSemanticsNodes().isEmpty() }
+
+        // Left and come back to, the conversation still shows the picture asked for; the other
+        // still waits.
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the room list", hasContentDescription("Account"))
+        app.onNodeWithText("Kiln photos").performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        waitFor("the picture asked for, still shown", hasContentDescription("Picture: glaze.png"))
+        waitFor("the other, still waiting", hasTestTag("media-hidden"))
+        // Among the room's files the picture asked for has its small picture, the other none.
+        val thumbnailOf = { name: String ->
+            hasTestTag("file-thumbnail") and hasAnyAncestor(hasTestTag("room-file") and hasAnyDescendant(hasText(name)))
+        }
+        fun thumbnailShown(name: String) = app.onAllNodes(thumbnailOf(name), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the files in the room's info", hasTestTag("files-row"))
+        app.onNodeWithTag("files-row").performClick()
+        waitFor("the waiting picture among the files", hasTestTag("room-file") and hasText("hidden.png"))
+        waitUntil("the small picture of the one asked for") { thumbnailShown("glaze.png") }
+        assertFalse("none of the one waiting", thumbnailShown("hidden.png"))
+        // Opened from the files, the other is asked for: the viewer goes back from it to the first.
+        app.onNode(hasTestTag("room-file") and hasText("hidden.png")).performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("the other picture by itself", hasContentDescription("hidden.png, full size"))
+        app.onNodeWithContentDescription("Previous picture or video").assertIsEnabled()
+        app.onNodeWithContentDescription("Next picture or video").assertIsNotEnabled()
+        app.onNodeWithContentDescription("Back to Kiln photos").performClick()
+        waitUntil("back to the files") { app.onAllNodes(hasContentDescription("hidden.png, full size")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("its small picture now") { thumbnailShown("hidden.png") }
+        // In the conversation it shows by itself now, and the first one's viewer goes on to it.
+        app.onAllNodes(hasText("Show in conversation"))[1].performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        waitFor("the other picture, shown", hasContentDescription("Picture: hidden.png"))
+        assertTrue("nothing waits", app.onAllNodes(hasTestTag("media-hidden")).fetchSemanticsNodes().isEmpty())
+        app.onNodeWithContentDescription("Picture: glaze.png").performSemanticsAction(SemanticsActions.OnClick)
+        waitFor("the first picture by itself", hasContentDescription("glaze.png, full size"))
+        app.onNodeWithContentDescription("Next picture or video").performClick()
+        waitFor("on to the other", hasContentDescription("hidden.png, full size"))
+        app.onNodeWithContentDescription("Back to Kiln photos").performClick()
+        waitUntil("back in the conversation") { app.onAllNodes(hasContentDescription("hidden.png, full size")).fetchSemanticsNodes().isEmpty() }
 
         // In private rooms only: this one is private, so the next shows by itself.
         app.onNodeWithContentDescription("Back to rooms").performClick()

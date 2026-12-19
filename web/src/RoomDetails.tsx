@@ -2,7 +2,7 @@ import { t } from "./i18n";
 import { useSuspended } from "./account";
 import { RoomSettingsSection } from "./RoomSettings";
 import { JoinRequestsDialog } from "./Knocking";
-import { type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
+import { type FormEvent, Fragment, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { ExportDialog } from "./Export";
 import { OwnPicture } from "./OwnPicture";
@@ -14,7 +14,7 @@ import { ListRow } from "./ListRow";
 import { download, fileSize, readFile, useMedia } from "./media";
 import { SectionHeader } from "./SectionHeader";
 import { Gallery, type GalleryItem } from "./Viewer";
-import { useMediaHidden } from "./pictures";
+import { MediaAskedContext, useMediaHidden } from "./pictures";
 import { useListMotion } from "./motion";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
@@ -850,9 +850,12 @@ const KIND = { image: t("Picture"), video: t("Video"), audio: t("Sound"), file: 
  */
 function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary; onJump: (eventId: string) => void }) {
   const [viewing, setViewing] = useState<string>();
-  const [revealed, setRevealed] = useState<ReadonlySet<string>>(() => new Set());
+  // Others' pictures and videos that wait to be asked for: listed without their small picture
+  // until asked for, here or in the conversation (one list for the account, pictures.ts).
+  const { asked, ask } = useContext(MediaAskedContext);
   const hideOthers = useMediaHidden(room.id, false);
-  const hidden = (file: RoomFile) => hideOthers && file.sender.user_id !== client.userId && !revealed.has(file.event_id);
+  const hidden = (file: RoomFile) =>
+    hideOthers && file.sender.user_id !== client.userId && !asked.has((file.body as MediaBody).source);
   const [files, setFiles] = useState<RoomFile[]>();
   const [more, setMore] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -882,7 +885,6 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
   useEffect(() => {
     setFiles(undefined);
     setViewing(undefined);
-    setRevealed(new Set());
     setMore(null);
     load();
   }, [load]);
@@ -932,7 +934,7 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
                 file={file}
                 hidden={hidden(file)}
                 onView={() => {
-                  if (hidden(file)) setRevealed((was) => new Set(was).add(file.event_id));
+                  if (hidden(file)) ask((file.body as MediaBody).source);
                   setViewing(file.event_id);
                 }}
                 onJump={onJump}

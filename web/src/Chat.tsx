@@ -15,7 +15,7 @@ import { MatrixLinks } from "./MessageText";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { ShortcutsDialog, withMod } from "./Shortcuts";
-import { NOTHING_CHOSEN, PictureRulesContext } from "./pictures";
+import { MediaAskedList, NOTHING_CHOSEN, PictureRulesContext } from "./pictures";
 import { showTheme } from "./appearance";
 import { localpart } from "./format";
 import { ListRow } from "./ListRow";
@@ -604,6 +604,8 @@ export function Chat({
   return (
     <AccountStateContext.Provider value={account}>
     <PictureRulesContext.Provider value={pictureRules}>
+    {/* Others' pictures and videos asked for one by one: one list for the account (pictures.ts). */}
+    <MediaAskedList>
     <CallsContext.Provider value={calls}>
     <div
       className="chat"
@@ -1049,6 +1051,7 @@ export function Chat({
       )}
     </div>
     </CallsContext.Provider>
+    </MediaAskedList>
     </PictureRulesContext.Provider>
     </AccountStateContext.Provider>
   );

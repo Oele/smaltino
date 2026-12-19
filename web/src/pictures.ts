@@ -1,4 +1,4 @@
-import { createContext, useContext } from "react";
+import { createContext, createElement, type ReactNode, useCallback, useContext, useMemo, useState } from "react";
 import type { PictureRules } from "./core";
 import { KnownRooms } from "./known-rooms";
 
@@ -10,6 +10,28 @@ import { KnownRooms } from "./known-rooms";
 export const NOTHING_CHOSEN: PictureRules = { media: "private_rooms", invite_pictures: true };
 
 export const PictureRulesContext = createContext<PictureRules>(NOTHING_CHOSEN);
+
+/** The pictures and videos the user asked for one by one (`asked`, by their `source`), and the way to ask for one. */
+export type MediaAsked = { asked: ReadonlySet<string>; ask: (source: string) => void };
+
+/**
+ * What was asked for: one list for the account, kept by the chat (Chat.tsx) for as long as
+ * the page is open. A picture or video asked for in a conversation or thread shows there, in
+ * the room's files and in the viewer, and one opened from the files shows in the
+ * conversation, as on Android (PictureRules.kt) and iOS (PictureRules.swift).
+ */
+export const MediaAskedContext = createContext<MediaAsked>({ asked: new Set(), ask: () => {} });
+
+/**
+ * Keeps the list for what it holds: the chat, for its account. (Its own state here, so that
+ * asking for one draws again what reads the list, not the whole chat.)
+ */
+export function MediaAskedList({ children }: { children: ReactNode }) {
+  const [asked, setAsked] = useState<ReadonlySet<string>>(() => new Set());
+  const ask = useCallback((source: string) => setAsked((was) => (was.has(source) ? was : new Set(was).add(source))), []);
+  const value = useMemo(() => ({ asked, ask }), [asked, ask]);
+  return createElement(MediaAskedContext.Provider, { value }, children);
+}
 
 /**
  * Whether a picture or video in the room `roomId` waits to be asked for: not one's own,

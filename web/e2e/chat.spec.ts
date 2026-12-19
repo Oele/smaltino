@@ -7286,12 +7286,16 @@ test("the line being written stays in view once the box scrolls", async ({ brows
 
 // Hiding pictures from strangers, from the settings, kept with the account: never shown by
 // themselves, a picture waits to be asked for (one's own does not); in private rooms only, a
-// picture in a private conversation shows by itself. An invitation shows initials then.
+// picture in a private conversation shows by itself. An invitation shows initials then. What
+// was asked for is one list for the account while the page is open, as on Android and iOS:
+// asked for in the conversation, a picture shows among the room's files too, and one opened
+// from there shows in the conversation, in the viewer's sequence and in another room's turn.
 test("pictures wait to be asked for, as the settings say", async ({ browser }) => {
   const run = runId();
   const ada = await register(`adah${run}`);
   const bea = await register(`beah${run}`);
   await createEncryptedRoom(await apiToken(bea), `Kiln photos ${run}`, [ada]);
+  await createPlainRoom(await apiToken(ada), `Glaze notes ${run}`);
   const a = await openPage(browser);
   const b = await openPage(browser);
   await signIn(a, ada);
@@ -7333,19 +7337,44 @@ test("pictures wait to be asked for, as the settings say", async ({ browser }) =
   await expect(viewer.getByRole("button", { name: /Next picture or video|Previous picture or video/ })).toHaveCount(0);
   await a.keyboard.press("Escape");
   await expect(viewer).toHaveCount(0);
+  // Asked for in the conversation, the picture shows its small picture among the room's files
+  // as well; the video, not asked for, waits there too.
   const files = await roomInfo(a, "Files");
   const list = files.getByRole("list", { name: "Files" });
   await expect(list.getByRole("listitem")).toHaveCount(2);
-  await expect(list.locator("img")).toHaveCount(0);
+  await expect(list.getByRole("listitem").filter({ hasText: "picture.png" }).locator("img")).toHaveCount(1);
+  await expect(list.getByRole("listitem").filter({ hasText: "clip.webm" }).locator("img")).toHaveCount(0);
   await list.getByRole("button", { name: /^picture[.]png/ }).click();
   await expect(viewer).toBeVisible();
   await expect(viewer.getByRole("button", { name: /Next picture or video|Previous picture or video/ })).toHaveCount(0);
   await a.keyboard.press("Escape");
   await expect(viewer).toHaveCount(0);
-  // Opened from the list, it was asked for: its small picture shows there now, the video's not.
-  await expect(list.locator("img")).toHaveCount(1);
+  // Opened from the list, the video is asked for: the viewer goes back from it to the picture.
+  await list.getByRole("button", { name: /^clip[.]webm/ }).click();
+  await expect(viewer).toBeVisible();
+  await expect(viewer.locator("video")).toHaveAttribute("aria-label", "clip.webm");
+  await expect(viewer.getByRole("button", { name: "Previous picture or video" })).toBeEnabled();
+  await expect(viewer.getByRole("button", { name: "Next picture or video" })).toBeDisabled();
+  await a.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
   await files.getByRole("button", { name: "Close" }).click();
   await expect(files).toBeHidden();
+  // And in the conversation it shows by itself now, and the picture's viewer goes on to it.
+  await expect(messages(a).getByRole("button", { name: /Show the video/ })).toHaveCount(0);
+  await expect(messages(a).getByRole("button", { name: "Show video: clip.webm" })).toBeVisible();
+  await messages(a).getByRole("button", { name: /Show picture/ }).click();
+  await expect(viewer).toBeVisible();
+  await expect(viewer.getByRole("button", { name: "Next picture or video" })).toBeEnabled();
+  await viewer.getByRole("button", { name: "Next picture or video" }).click();
+  await expect(viewer.locator("video")).toHaveAttribute("aria-label", "clip.webm");
+  await a.keyboard.press("Escape");
+  await expect(viewer).toHaveCount(0);
+  // Kept while the page is open: to another room and back, both still show.
+  await openRow(a, `Glaze notes ${run}`);
+  await openRow(a, `Kiln photos ${run}`);
+  await expect(messages(a).getByRole("button", { name: /Show picture/ })).toBeVisible();
+  await expect(messages(a).getByRole("button", { name: "Show video: clip.webm" })).toBeVisible();
+  await expect(messages(a).getByRole("button", { name: /Show the (picture|video)/ })).toHaveCount(0);
 
   // In private rooms only: this one is private, so the next shows by itself.
   await a.getByTitle("Account", { exact: true }).click();

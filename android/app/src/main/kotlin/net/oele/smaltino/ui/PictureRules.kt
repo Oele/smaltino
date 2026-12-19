@@ -4,10 +4,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.runtime.staticCompositionLocalOf
+import java.util.WeakHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -64,21 +67,26 @@ fun mediaHidden(rules: PictureRules, roomIsPublic: Boolean, own: Boolean): Boole
     !own && (rules.media == ShowMedia.NEVER || (rules.media == ShowMedia.PRIVATE_ROOMS && roomIsPublic))
 
 /**
- * The pictures and videos of the conversation on screen that were asked for one by one, by
- * their messages: they show, and its viewer moves to them as well (as on the web and iOS).
- * Kept by the conversation (ConversationAt, in Room.kt), as long as it is open.
+ * The pictures and videos the user asked for one by one, by where they are kept (their
+ * source): one list for each signed-in account, for as long as the app runs. One asked for in
+ * a conversation or thread shows there, among the room's files and in the viewer; one opened
+ * from the files shows in the conversation too. As on iOS (PictureRules.swift, `Shown.asked`)
+ * and the web (pictures.ts). A new sign-in starts with an empty list.
  */
-val LocalMediaAsked = staticCompositionLocalOf<MutableMap<String, Boolean>?> { null }
+object MediaAsked {
+    // (By the very client: one signed out and let go of takes its list with it.)
+    private val lists = WeakHashMap<Client, SnapshotStateMap<String, Boolean>>()
 
-/** Whether the picture or video of message `id` was asked for, and the way to ask for it. */
+    /** The list of `client`'s account. */
+    fun of(client: Client): SnapshotStateMap<String, Boolean> = synchronized(lists) { lists.getOrPut(client) { mutableStateMapOf() } }
+}
+
+/** What the account on screen asked for ([MediaAsked]); provided by the chat (Chat, in MainActivity). */
+val LocalMediaAsked = staticCompositionLocalOf<MutableMap<String, Boolean>> { mutableStateMapOf() }
+
+/** Whether the picture or video kept at `source` was asked for, and the way to ask for it. */
 @Composable
-fun askedFor(id: String): Pair<Boolean, () -> Unit> {
-    val conversation = LocalMediaAsked.current
-    // (Outside a conversation, as before: one asked for stays shown while its row is there.)
-    var alone by remember(id) { mutableStateOf(false) }
-    val asked = alone || conversation?.get(id) == true
-    return asked to {
-        alone = true
-        conversation?.set(id, true)
-    }
+fun askedFor(source: String): Pair<Boolean, () -> Unit> {
+    val asked = LocalMediaAsked.current
+    return (asked[source] == true) to { asked[source] = true }
 }

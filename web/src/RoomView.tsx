@@ -19,7 +19,7 @@ import { draftOf, keepDraft, keepLaidReady, keepMentions, keepSelection, type La
 import { LinkCard, OutgoingCard, RoomContext, outgoingChoice, outgoingFrom, useOutgoing, type Outgoing } from "./LinkCard";
 import { LiveLocationCard, LocationDialog, PlaceCard, SharingHere, placeTitle } from "./Places";
 import { marked } from "./formatting";
-import { PictureRulesContext, useMediaHidden } from "./pictures";
+import { MediaAskedContext, PictureRulesContext, useMediaHidden } from "./pictures";
 import { presenceLine, statusLine, usePresence, useStatus } from "./presence";
 import { AskedToJoin, JoinRequests } from "./Knocking";
 import { Invitation } from "./Invitation";
@@ -1664,10 +1664,13 @@ const RoomsNow = createContext<() => RoomSummary[]>(() => []);
  */
 const IntoView = createContext<(element: Element) => void>((element) => element.scrollIntoView({ block: "nearest" }));
 
-/** The gallery and the rows agree about which files the reader has asked to see. */
+/**
+ * The gallery and the rows agree about which files the reader has asked to see: those of the
+ * account's list (pictures.ts), which the room's files share.
+ */
 const RoomMedia = createContext<{
   hidden: (item: EventItem) => boolean;
-  reveal: (id: string) => void;
+  reveal: (item: EventItem) => void;
   open: (id: string) => void;
 }>({ hidden: () => true, reveal: () => {}, open: () => {} });
 
@@ -2531,13 +2534,15 @@ function Messages({
   }));
   const roomId = useContext(RoomContext);
   const hidden = useMediaHidden(roomId, false);
-  const [revealed, setRevealed] = useState<ReadonlySet<string>>(() => new Set());
+  const mediaAsked = useContext(MediaAskedContext);
   const [viewing, setViewing] = useState<string>();
   const media = useMemo(() => ({
-    hidden: (item: EventItem) => hidden && !item.is_own && !revealed.has(item.id),
-    reveal: (id: string) => setRevealed((was) => new Set(was).add(id)),
+    hidden: (item: EventItem) => hidden && !item.is_own && !(item.body.type === "media" && mediaAsked.asked.has(item.body.source)),
+    reveal: (item: EventItem) => {
+      if (item.body.type === "media") mediaAsked.ask(item.body.source);
+    },
     open: setViewing,
-  }), [hidden, revealed]);
+  }), [hidden, mediaAsked]);
   // Use only this timeline, including the loaded part above the drawn window.
   // Never ask the server for older history, thumbnails or files to build the list.
   const gallery: GalleryItem[] = [];
@@ -2876,7 +2881,7 @@ function ReaderRow({
       )}
       {speaks && <h3 className={`reading-who ${hueOf(item.sender)}`}>{sender}</h3>}
       {body.type === "media" && (body.media === "image" || body.media === "video") && media.hidden(item) ? (
-        <button type="button" className="media-hidden" onClick={() => media.reveal(item.id)}>
+        <button type="button" className="media-hidden" onClick={() => media.reveal(item)}>
           <Icon name={body.media === "image" ? "photo" : "play"} />
           <span>{body.media === "image" ? t("Show the picture") : t("Show the video")}</span>
         </button>
@@ -3316,7 +3321,7 @@ const EventRow = memo(function EventRow({
           (item.body.media === "image" || item.body.media === "video") &&
           media.hidden(item) ? (
           // Others' pictures as the user wants them shown (pictures.ts): this one when asked.
-          <button type="button" className="media-hidden" onClick={() => media.reveal(item.id)}>
+          <button type="button" className="media-hidden" onClick={() => media.reveal(item)}>
             <Icon name={item.body.media === "image" ? "photo" : "play"} />
             <span>{item.body.media === "image" ? t("Show the picture") : t("Show the video")}</span>
             <span className="muted small">{item.body.text || item.body.filename}</span>
