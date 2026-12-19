@@ -1,5 +1,6 @@
 import ImageIO
 import UIKit
+import Vision
 import XCTest
 
 /// The account's screen, from the person over the rooms: one's own name and picture, the
@@ -344,6 +345,82 @@ final class AccountTests: AppTest {
         XCTAssertFalse(verify.exists, "nothing left to verify")
         shot("device-verified")
     }
+
+    /// The account's screen opens at every size of text (`openAccount`), and its ways to the
+    /// settings, the account's safety and its devices read whole in English, Dutch and Spanish:
+    /// on Android those are tabs, and the Dutch "Instellingen" was cut to "Instellinge" there
+    /// (TabsTest). Here each is a row of the list, whose words wrap at the accessibility sizes
+    /// (ListRow). At the usual size and at AX2, in the device's language (`-AppleLanguages`),
+    /// read from a picture of the screen with Vision's text recognition, and kept as
+    /// `account-ways-<language>-<size>`. On an iPhone SE at AX2
+    /// (SMALTINO_IOS_DEVICE="iPhone SE (3rd generation)") the screen's foot, "Sign out", is below
+    /// the screen, and not there until the page is drawn up to it: `openAccount` knows the screen
+    /// by its way out, in its bar, and signing out at the end (`signOutHere`) draws the page up
+    /// to "Sign out" first.
+    func testTheAccountsWaysReadWholeInEveryLanguageAndSize() async throws {
+        // (Every language and size looked at, even where one before it was not as it should be.)
+        continueAfterFailure = true
+        let lab = try Lab()
+        let name = "wanda\(Lab.run)"
+        try await lab.register(name, "wanda-secret-1")
+        signIn(lab, name, "wanda-secret-1")
+        note("screen \(app.windows.firstMatch.frame.size)")
+        let languages: [(code: String, ways: [String])] = [
+            ("en", ["Settings", "Security", "Devices"]),
+            ("nl", ["Instellingen", "Beveiliging", "Apparaten"]),
+            ("es", ["Ajustes", "Seguridad", "Dispositivos"]),
+        ]
+        let sizes = [("usual", "UICTContentSizeCategoryL"), ("ax2", "UICTContentSizeCategoryAccessibilityL")]
+        for (size, category) in sizes {
+            for language in languages {
+                let what = "\(language.code) at \(size)"
+                app.terminate()
+                app.launchArguments = ["--mute", "-UIPreferredContentSizeCategoryName", category, "-AppleLanguages", "(\(language.code))"]
+                app.launch()
+                XCTAssertTrue(app.buttons["account"].waitForExistence(timeout: 60), "\(what): the rooms")
+                notNowToSavingThePassword(seconds: 0)
+                openAccount()
+                for (id, way) in zip(["settings", "security", "devices"], language.ways) {
+                    let row = element(id)
+                    reach(row, "\(what): the way \(id)")
+                    XCTAssertTrue(row.label.hasPrefix(way), "\(what): \(id) says \(row.label.debugDescription), not \(way)")
+                    let read = recognised(in: row.frame)
+                    note("\(what): \(id) read on the screen as \(read.debugDescription)")
+                    XCTAssertTrue(read.contains(way) && !read.contains("…") && !read.contains("..."),
+                                  "\(what): \(way) whole on the screen, read as \(read.debugDescription)")
+                }
+                shot("account-ways-\(language.code)-\(size)")
+                closeAccount()
+            }
+        }
+        // At the last of them (Spanish at AX2): signed out from the screen's foot.
+        openAccount()
+        signOutHere()
+        XCTAssertTrue(app.textFields["username"].waitForExistence(timeout: 30), "the sign-in form after signing out")
+    }
+
+    /// The words that Vision's text recognition reads in `frame` (points) of the screen now,
+    /// line after line.
+    private func recognised(in frame: CGRect) -> String {
+        let screen = XCUIScreen.main.screenshot()
+        guard let image = screen.image.cgImage else { return "" }
+        let scale = CGFloat(image.width) / app.windows.firstMatch.frame.width
+        let area = CGRect(x: frame.minX * scale, y: frame.minY * scale, width: frame.width * scale, height: frame.height * scale)
+            .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard !area.isEmpty, let part = image.cropping(to: area) else { return "" }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        do {
+            try VNImageRequestHandler(cgImage: part).perform([request])
+        } catch {
+            XCTFail("text recognition failed: \(error)")
+            return ""
+        }
+        // (Vision's boxes are from 0 to 1, from the foot up.)
+        return (request.results ?? []).sorted { $0.boundingBox.midY > $1.boundingBox.midY }
+            .compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+    }
 }
 
 /// A picture's width and height in pixels.
@@ -355,11 +432,14 @@ private func size(of picture: Data) -> (Int, Int) {
 
 // What the tests of the account's screen and of the settings share.
 extension AppTest {
-    /// Opens the account's screen, from the person over the rooms.
+    /// Opens the account's screen, from the person over the rooms: known by its way out, which
+    /// is in its bar at every size of text. (Not by its foot, "Sign out": on an iPhone SE at
+    /// the accessibility sizes it is below the screen, and a list has no row there until the
+    /// page is drawn up to it; `signOutHere` does that.)
     func openAccount() {
         let account = app.buttons["account"]
         XCTAssertTrue(account.waitForExistence(timeout: 60), "the person over the rooms")
-        tap(account, until: element("sign-out"), "the account's screen")
+        tap(account, until: app.buttons["account-close"], "the account's screen")
     }
 
     fileprivate var statusAudience: XCUIElement {
@@ -387,9 +467,11 @@ extension AppTest {
         XCTAssertLessThanOrEqual(frame.maxY, bottom, "the note above the keyboard \(when)")
     }
 
-    /// Touches "Sign out" on the account's screen, which is open. Where signing out would
-    /// cost encrypted messages that is asked first, and answered with signing out all the same.
+    /// Touches "Sign out" on the account's screen, which is open, drawn up to it first. Where
+    /// signing out would cost encrypted messages that is asked first, and answered with signing
+    /// out all the same.
     func signOutHere() {
+        reach(app.buttons["sign-out"], "Sign out, at the foot of the account's screen")
         app.buttons["sign-out"].tap()
         let answer = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier IN %@", ["sign-out-anyway", "sign-out-confirm"])).firstMatch

@@ -135,9 +135,10 @@ final class TrustTests: AppTest {
         closeAccount()
     }
 
-    /// Opens the account and touches "Sign out".
+    /// Opens the account and touches "Sign out", drawn up to it.
     private func askToSignOut() {
         openAccount()
+        reach(app.buttons["sign-out"], "Sign out")
         app.buttons["sign-out"].tap()
     }
 
@@ -236,6 +237,7 @@ final class TrustTests: AppTest {
         try await other.client.logout()
         let strong = app.alerts["Sign out without recovery?"]
         openAccount()
+        reach(app.buttons["sign-out"], "Sign out")
         let until = Date().addingTimeInterval(60)
         while true {
             app.buttons["sign-out"].tap()
