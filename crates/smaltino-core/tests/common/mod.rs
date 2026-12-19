@@ -607,16 +607,72 @@ pub async fn wait_until_client_knows(app: &matrix_sdk::Client, other: &App) {
     );
 }
 
-/// Signs in, starts syncing and returns the app with a channel of its room list.
+/// The devices [`sign_in`] has signed in, with the account's name: held weakly, so that a
+/// device a test is done with goes as before.
+static SIGNED_IN: std::sync::Mutex<Vec<(String, matrix_sdk::WeakClient)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The account that `name` stands for, by its local part: the same for `@ida:server` and `ida`.
+fn account_of(name: &str) -> &str {
+    let name = name.strip_prefix('@').unwrap_or(name);
+    name.split(':').next().unwrap_or(name)
+}
+
+/// Signs `name` in as a new device, as `App::login` does, once each device of the account
+/// that this signed in before has set up its encryption.
+///
+/// A device makes the account's identity (cross-signing) in the background after signing in,
+/// and knows it before the server has it. A second device that signed in in between found
+/// none on the server, made one of its own and was verified by it: on lab asaroton beside the
+/// whole lab program, the second device's query of the keys came 50 ms before the first
+/// device's upload (`someone_is_asked_in_from_a_device_not_verified_yet`, 1 run in 240). Most
+/// tests with a second device do not look at the identity, and passed all the same: in lab
+/// asaroton's log of 2026-12-19, two devices put up an identity 0.1 to 1.5 s apart for 35 of
+/// 80 accounts of `pictures_are_hidden_as_the_account_says`, 35 of 78 of
+/// `the_emoji_picked_most_often_are_shared_between_devices` and 18 of 92 of
+/// `the_theme_is_kept_with_the_account`, and now and then of others.
+///
+/// (The SDK hands the task of the set-up to whoever waits for it first: what of the core waits
+/// for it afterwards finds it done.)
+pub async fn sign_in(store: &StoreConfig, lab: &str, name: &str, password: &str) -> App {
+    let account = account_of(name);
+    let earlier: Vec<matrix_sdk::Client> = {
+        let mut signed_in = SIGNED_IN.lock().unwrap();
+        signed_in.retain(|(_, device)| device.strong_count() > 0);
+        signed_in
+            .iter()
+            .filter(|(of, _)| of == account)
+            .filter_map(|(_, device)| device.get())
+            .collect()
+    };
+    for device in earlier {
+        let encryption = device.encryption();
+        let set_up = encryption.wait_for_e2ee_initialization_tasks();
+        assert!(
+            tokio::time::timeout(TIMEOUT, set_up).await.is_ok(),
+            "the encryption of an earlier device of {account} was not set up after {}s",
+            TIMEOUT.as_secs()
+        );
+    }
+    let app = App::login(store, lab, name, password, "core test")
+        .await
+        .unwrap();
+    SIGNED_IN
+        .lock()
+        .unwrap()
+        .push((account.to_owned(), app.client().downgrade()));
+    app
+}
+
+/// Signs in ([`sign_in`]), starts syncing and returns the app with a channel of its room
+/// list.
 pub async fn syncing(
     store: &StoreConfig,
     lab: &str,
     name: &str,
     password: &str,
 ) -> (App, RoomListHandle, watch::Receiver<Vec<RoomSummary>>) {
-    let app = App::login(store, lab, name, password, "core test")
-        .await
-        .unwrap();
+    let app = sign_in(store, lab, name, password).await;
     let (on_rooms, rooms) = channel::<Vec<RoomSummary>>();
     let subscription = app.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
     app.start_sync().await;

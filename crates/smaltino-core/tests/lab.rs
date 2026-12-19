@@ -33,8 +33,8 @@ use common::{
     Passed, Proxy, TIMEOUT, accept_until_comparing, api_create_encrypted_room,
     api_create_public_room, api_create_space, api_login, ask_until_seen, channel, collecting,
     emoji_shown, find, has_text, is_sent, is_trusted, lab_admin, lab_url, register, security,
-    syncing, text_of, token, verification, wait_for, wait_until_client_knows, wait_until_known,
-    wait_until_reachable, wait_while_sending, wait_within,
+    sign_in, syncing, text_of, token, verification, wait_for, wait_until_client_knows,
+    wait_until_known, wait_until_reachable, wait_while_sending, wait_within,
 };
 use other_app::another_app;
 
@@ -8744,9 +8744,7 @@ async fn the_community_rules_are_agreed_to_once_per_account() {
     phone.agree_to_rules().await.unwrap();
     assert!(phone.rules_agreed().await, "agreed, on this device");
     // Another device, just signed in, not syncing.
-    let laptop = App::login(&store, &lab, &name, "rhea-secret-1", "core test")
-        .await
-        .unwrap();
+    let laptop = sign_in(&store, &lab, &name, "rhea-secret-1").await;
     assert!(laptop.rules_agreed().await, "known on another device");
     let kept: serde_json::Value = reqwest::Client::new()
         .get(format!(
@@ -18303,17 +18301,9 @@ async fn someone_is_asked_in_from_a_device_not_verified_yet() {
 
     // The first device gives the account its identity; the second knows that identity, but
     // nothing has verified the second by it.
+    // (The identity is with the server before the second signs in: `common::sign_in`.)
     let (first, _first_sub, _first_rooms) =
         syncing(&store, &lab, &fenna_name, "fenna-secret-1").await;
-    // The identity is with the server before the second signs in. The first device makes it
-    // in the background after signing in, and knows it before the server has it: a second
-    // device that signed in in between found none, made one of its own and was verified by
-    // it (1 run in 240 beside the whole lab program, 2026-12-19).
-    first
-        .client()
-        .encryption()
-        .wait_for_e2ee_initialization_tasks()
-        .await;
     own_identity(&first).await;
     let (second, _second_sub, _second_rooms) =
         syncing(&store, &lab, &fenna_name, "fenna-secret-1").await;
