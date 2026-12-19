@@ -58,15 +58,19 @@ import XCTest
 //   choice, 2026-12-11), cut short there on purpose; passed over only where the whole stays to
 //   be had: the words found are not cut short themselves, and the title's label, which
 //   VoiceOver reads, holds them (`barTitle`); held, it is shown large, and the room's info
-//   shows the name whole (LargeTextBarTests). And a line of who came and went in a conversation
-//   (NarrationLine, MessageLook.swift; known by the small picture at its start, as an
-//   identifier on it made the app crash in a loop of layout under the tests' queries), whose
-//   words have no limit of lines at any size: at AX5 the audit finds such a line of two lines
-//   cut off, a user's ID on a line of its own ("You invited", "adamxip9afi"; "bartxip9afi"
-//   and "carlxip9afi" every time, "corneliavanrijn" not), and none of one or of three lines,
-//   where the pictures show them whole, also while and after the audit tries its sizes; a
-//   line as wide as the conversation, one whose height is fixed by its words, or one read by
-//   its label alone changed nothing (11 December 2026). ActionsLookTests'
+//   shows the name whole (LargeTextBarTests). The same for the account's name in the bar
+//   over the room list (AccountPicture.swift), which a long name fills at every size (at
+//   240 points; the bar caps its text): passed over where the button's value, which
+//   VoiceOver reads, is the whole name (`accountName`; RoomsLookTests). And a line of who
+//   came and went in a conversation (NarrationLine, MessageLook.swift; known by the small
+//   picture at its start, as an identifier on it made the app crash in a loop of layout
+//   under the tests' queries), whose words have no limit of lines at any size: at AX5 the
+//   audit finds such a line of two lines cut off, a user's ID on a line of its own ("You
+//   invited", "adamxip9afi"; "bartxip9afi" and "carlxip9afi" every time, "corneliavanrijn"
+//   not), and none of one or of three lines, where the pictures show them whole, also while
+//   and after the audit tries its sizes; a line as wide as the conversation, one whose
+//   height is fixed by its words, or one read by its label alone changed nothing (11
+//   December 2026). ActionsLookTests'
 //   `testAtTheLargestTextALongNameInTheConversationShowsWhole` measures that such a line
 //   takes all its lines there.
 //
@@ -394,6 +398,10 @@ final class AuditScene {
                 return "the name in the bar over a conversation, cut short on purpose: one line at every size, the bar one row (RoomTitle.swift); "
                     + "whole to VoiceOver in \(title.identifier)'s label (“\(title.label.prefix(60))”), held shown large, whole in the room's info (LargeTextBarTests)"
             }
+            if let account = accountName(holding: item) {
+                return "the account's name in the bar over the room list, cut short on purpose: one line, the bar one row (AccountPicture.swift); "
+                    + "whole to VoiceOver as \(account.identifier)'s value (“\((account.value as? String ?? "").prefix(60))”), held shown large (RoomsLookTests)"
+            }
             if item.identifier == "banner-words" {
                 return "a banner's words: two lines below the accessibility sizes, as on Android and the web, which a long one fills at the larger usual size the audit also tries; whole at those sizes (LargeText.swift)"
             }
@@ -433,6 +441,21 @@ final class AuditScene {
             return title
         }
         return nil
+    }
+
+    /// The way to the account over the room list (AccountPicture.swift) whose name `item` is:
+    /// there the name is cut short on one line on purpose where it is long, as a room's name
+    /// in the bar over a conversation is (`barTitle`). Only where its whole stays to be had:
+    /// `item`'s words are not themselves cut short (no ellipsis), and are the button's value,
+    /// which VoiceOver reads. Nil where that is not so, or where `item` is something else.
+    private func accountName(holding item: XCUIElementSnapshot) -> XCUIElement? {
+        guard Self.matches(item.frame, heldInNavigation) else { return nil }
+        let words = item.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty, !words.hasSuffix("…"), !words.hasSuffix("...") else { return nil }
+        let account = app.navigationBars.buttons.matching(identifier: "account").firstMatch
+        guard account.exists, account.frame.insetBy(dx: -1, dy: -1).contains(item.frame),
+              (account.value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) == words else { return nil }
+        return account
     }
 
     /// Whether `identifier` is `name`; or begins with it, where that ends in a space or "-";

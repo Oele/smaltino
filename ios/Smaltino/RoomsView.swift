@@ -280,13 +280,9 @@ struct RoomsView: View {
             ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
             ToolbarItem(placement: .topBarLeading) {
                 // The account's screen: who is signed in, the settings (notifications
-                // among them), security, the devices, and signing out.
-                Button { accounting = true } label: {
-                    // (The user's own picture and name, as on Android: AccountPicture.swift.)
-                    AccountPicture(session: session, again: accounting)
-                }
-                .accessibilityLabel(t("Account"))
-                .accessibilityIdentifier("account")
+                // among them), security, the devices, and signing out. (The user's own
+                // picture and name, as on Android: AccountPicture.swift.)
+                AccountPicture(session: session, again: accounting) { accounting = true }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 // (In the words' colour, as Android's: RoomBarButtons.swift.)

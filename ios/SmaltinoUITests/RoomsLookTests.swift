@@ -42,6 +42,37 @@ final class RoomsLookTests: RoomListTest {
         tap(kilnRow, until: message("The kiln is warm."), "Kiln club still opens")
     }
 
+    /// A long name of one's own over the room list: on one line in the bar, cut short where it
+    /// would reach the search beside it, at the usual size of text and at a large one (the bar
+    /// caps the size of its text), and whole to VoiceOver as the button's value, as the web's
+    /// button reads it. The audit's finding of the cut is passed over for that, and only for
+    /// that (Audit.swift, `accountName`): the screen the test ends on is the large one.
+    /// Pictures: `account-long-name`, `account-long-name-large`.
+    func testALongNameOfOnesOwnIsCutShortInTheBarAndWholeToVoiceOver() async throws {
+        let lab = try Lab()
+        let me = "cleo\(Lab.run)"
+        let cleo = try await lab.register(me, "cleo-secret-1", signedIn: true)
+        let name = "Clementine Bartholomew-Oosterhout of the Northern Studio"
+        try await cleo.giveName(name)
+        for large in [false, true] {
+            if app.state != .notRunning { app.terminate() }
+            app.launchArguments = ["--forget-everything", "--mute"]
+            if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"] }
+            signIn(lab, me, "cleo-secret-1")
+            let account = app.navigationBars.buttons["account"]
+            try await eventually("the long name over the list") { account.exists && account.value as? String == name }
+            still(account)
+            XCTAssertEqual(account.label, "Account", "what VoiceOver hears first")
+            let bar = app.navigationBars.firstMatch.frame
+            let search = app.navigationBars.buttons["search-open"]
+            let frame = account.frame
+            note("account-long-name large \(large): the bar \(bar), account \(frame), search \(search.frame)")
+            XCTAssertTrue(frame.minY >= bar.minY - 1 && frame.maxY <= bar.maxY + 1, "in the bar's one row: \(frame), \(bar)")
+            XCTAssertLessThanOrEqual(frame.maxX, search.frame.minX, "clear of the search: \(frame), \(search.frame)")
+            shot(large ? "account-long-name-large" : "account-long-name")
+        }
+    }
+
     func testEveryListOfRooms() async throws {
         let lab = try Lab()
         let run = Lab.run
