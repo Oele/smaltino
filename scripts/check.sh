@@ -66,8 +66,12 @@ against() {
         "$@"
 }
 
-# Every text the clients show has its Dutch and its Spanish.
+# Every text the clients show has its Dutch and its Spanish (and so has every entry of what
+# changed, docs/changes).
 scripts/check-i18n.py
+# What changed, as the release scripts read it (scripts/changes.py): the build each entry
+# first came in, version.json and TestFlight's What to Test. Needs no server.
+scripts/test-changes.py
 # No file of the three apps gains a spacing or a corner off the design system's scale.
 scripts/check-design.py
 # Every theme's words and edges stand out from their grounds (scripts/make-theme.sh made them so).
