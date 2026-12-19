@@ -1,3 +1,4 @@
+import CoreLocation
 import XCTest
 
 /// The theme is the account's (the design lead, 2026-11-28): smaltino's own with one of its
@@ -436,5 +437,272 @@ final class ThemesTests: RoomTest {
     private func neutral(_ seen: UInt32) -> Bool {
         let (red, green, blue) = (Int((seen >> 16) & 0xFF), Int((seen >> 8) & 0xFF), Int(seen & 0xFF))
         return max(red, green, blue) - min(red, green, blue) <= 4
+    }
+
+    // MARK: Bordered buttons
+
+    /// Every look ThemesTests measures in, by its brightness (the app started again in each),
+    /// and the theme the account holds in it.
+    private static let borderedLooks: [(brightness: String, looks: [(look: String, theme: String)])] = [
+        ("light", [("smaltino-light", "smaltino"), ("solarized-light", "solarized"), ("gruvbox-light", "gruvbox"),
+                   ("catppuccin-light", "catppuccin")]),
+        ("dark", [("catppuccin-dark", "catppuccin"), ("gruvbox-dark", "gruvbox"), ("solarized-dark", "solarized"),
+                  ("nord", "nord"), ("dracula", "dracula"), ("one-dark", "one-dark"), ("tokyo-night", "tokyo-night"),
+                  ("smaltino-dark", "smaltino")]),
+        ("black", [("smaltino-black", "smaltino")]),
+    ]
+
+    /// The theme the account holds now, as `everyLook` chose it last: smaltino's own as an
+    /// account comes.
+    private var held = "smaltino"
+
+    /// The bordered buttons (Buttons.swift: what matters beside or under the main thing), each
+    /// where it stands, their words 4.5:1 or more on their own ground in every theme, in light,
+    /// dark and black: in a conversation, the speed of someone's voice message and a picture of
+    /// theirs that waits to be shown (what to do, and its name under it); Try again under one's
+    /// own video that cannot be played here, on the viewer's black (among pictures: a video alone
+    /// opens in Quick Look); the sheet of a place to send (Send this place, Share live
+    /// location, where the device is known); and among the account's devices, Show a code to
+    /// link a new one, Try again where the lab server cannot, and Verify in the row of a device
+    /// nothing vouches for. iOS's own `.bordered` tints its ground with the accent over what
+    /// lies under it, which left the words 3.0 to 4.4:1, by day too. Each kept as
+    /// `bordered-<look>-<screen>`. (The lock's Use Face ID: the test after this one.)
+    func testBorderedButtonsReadInEveryTheme() async throws {
+        // (Every look measured, even where one before it was not as it should be.)
+        continueAfterFailure = true
+        let lab = try Lab()
+        let run = Lab.run
+        let name = "bea\(run)"
+        let bea = try await lab.register(name, "bea-secret-1", signedIn: true)
+        let cas = try await lab.register("cas\(run)", "cas-secret-1", signedIn: true)
+        let room = "Kiln shelf"
+        let roomId = try await cas.createRoom(named: room, invite: [bea.userId])
+        try await bea.join(roomId)
+        // Others' pictures wait until they are touched, in every room: the account's choice
+        // (under both names of it, Matrix 1.20's and MSC4278's).
+        for type in ["m.media_preview_config", "io.element.msc4278.media_preview_config"] {
+            _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(bea.userId)/account_data/\(type)",
+                                   ["media_previews": "off", "invite_avatars": "on"], token: bea.token)
+        }
+        try await cas.sendFile(pngOf(.orange, width: 64, height: 48), named: "glaze.png", mime: "image/png", as: "m.image",
+                               info: ["w": 64, "h": 48], to: roomId)
+        try await cas.sendVoice(Data("not a sound".utf8), millis: 5000, loudness: (0..<40).map { 200 + $0 * 20 }, to: roomId)
+        try await cas.send("the shelf is level", to: roomId)
+        // A room of one's own pictures: a video among them, which is no video, opens in the app's
+        // viewer (one alone would open in Quick Look), and cannot be played there.
+        let films = "Kiln films"
+        let filmsId = try await bea.createRoom(named: films, invite: [])
+        try await bea.sendFile(pngOf(.blue, width: 64, height: 48), named: "kiln.png", mime: "image/png", as: "m.image",
+                               info: ["w": 64, "h": 48], to: filmsId)
+        try await bea.sendFile(Data("not a film".utf8), named: "kiln.mp4", mime: "video/mp4", as: "m.video",
+                               info: ["w": 64, "h": 48, "duration": 1000], to: filmsId)
+        // Where the device is, as `xcrun simctl location` says it: iOS finds it there, and the
+        // place's sheet offers to share it as it changes (out of reach until then).
+        XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 52.3702, longitude: 4.8952))
+        signIn(lab, name, "bea-secret-1")
+        XCTAssertTrue(app.buttons["room \(room)"].waitForExistence(timeout: 60), "the room, in the list")
+        // Another device of the account's, which nothing vouches for (the app vouches for itself).
+        let other = try await Peer.signIn(lab, name, "bea-secret-1")
+        let choose = { (theme: String) in try await self.choose(theme, for: bea) }
+
+        let said = message("the shelf is level")
+        let speed = app.buttons["voice-speed"], waiting = element("media-hidden")
+        let video = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND label CONTAINS '0:01'")).firstMatch
+        let again = app.buttons["Try again"]
+        let send = app.buttons["send-place"], live = app.buttons["share-live"]
+        let show = app.buttons["link-show"], linkAgain = app.buttons["qr-again"]
+        let verify = app.buttons["verify \(other.client.deviceId())"]
+        for (brightness, looks) in Self.borderedLooks {
+            startAgain(in: brightness)
+
+            // A conversation: someone's voice message, and a picture of theirs that waits.
+            tap(app.buttons["room \(room)"], until: said, "\(brightness): the conversation")
+            XCTAssertTrue(speed.waitForExistence(timeout: 30), "\(brightness): the voice message's speed")
+            XCTAssertTrue(waiting.waitForExistence(timeout: 30), "\(brightness): the picture that waits")
+            XCTAssertTrue(speed.isHittable && waiting.isHittable, "\(brightness): both in sight")
+            try await everyLook(looks, "conversation", [
+                ("the voice message's speed", speed, words(of:)),
+                ("Show the picture", waiting, { self.line(1, of: $0) }),
+                ("the picture's name", waiting, { self.line(2, of: $0) }),
+            ], choose: choose)
+
+            // A place to send, where the device is known.
+            try await openPlace(brightness)
+            XCTAssertTrue(send.isHittable, "\(brightness): Send this place, in sight")
+            reach(live, "\(brightness): the way to share one's location as it changes")
+            if send.isHittable {
+                try await everyLook(looks, "place", [("Send this place", send, words(of:)),
+                                                     ("Share live location", live, words(of:))], choose: choose)
+            } else {
+                try await everyLook(looks, "place-live", [("Share live location", live, words(of:))], choose: choose)
+            }
+            app.navigationBars["Location"].buttons["Cancel"].tap()
+            XCTAssertTrue(element("map").waitForNonExistence(timeout: 10), "\(brightness): the place's sheet, gone")
+            back()
+
+            // One's own video, which cannot be played: Try again, on the viewer's black.
+            tap(app.buttons["room \(films)"], until: video, "\(brightness): one's own pictures")
+            tap(video, until: again, "\(brightness): the video, not played")
+            try await everyLook(looks, "video", [("Try again", again, words(of:))], choose: choose)
+            tap(element("picture-close"), until: video, "\(brightness): one's own pictures again")
+            back()
+
+            // The account's devices: linking a new one (Show a code; Try again where the lab
+            // server cannot), and Verify in the row of the other device.
+            openAccount()
+            tap(element("devices"), until: app.buttons["link-device-open"], "\(brightness): the devices")
+            tap(app.buttons["link-device-open"], until: show, "\(brightness): linking a new device")
+            try await everyLook(looks, "link", [("Show a code", show, words(of:))], choose: choose)
+            show.tap()
+            if linkAgain.waitForExistence(timeout: 30) {
+                try await everyLook(looks, "link-failed", [("Try again", linkAgain, words(of:))], choose: choose)
+            } else {
+                note("\(brightness): this lab server shows a code to link a device: no Try again to measure")
+            }
+            tap(app.buttons["qr-cancel"], until: app.buttons["link-device-open"], "\(brightness): the devices again")
+            XCTAssertTrue(verify.waitForExistence(timeout: 90), "\(brightness): the way to verify the other device")
+            reach(verify, "\(brightness): Verify, in sight")
+            try await everyLook(looks, "devices", [("Verify", verify, words(of:))], choose: choose)
+            closeAccount()
+        }
+        withExtendedLifetime(other) {}
+    }
+
+    /// The lock's Use Face ID (Lock.swift), bordered as the others are: its words 4.5:1 or more
+    /// on its ground in every theme, in light, dark and black, the theme chosen while the app
+    /// is locked, as another device of the account would, and shown as it arrives, its accent
+    /// too. Each kept as `bordered-<look>-lock`.
+    func testUseFaceIDOnTheLockReadsInEveryTheme() async throws {
+        continueAfterFailure = true
+        // (No face for the next test to be known by.)
+        addTeardownBlock { Face.enrol(false) }
+        let lab = try Lab()
+        let name = "ines\(Lab.run)"
+        let ines = try await lab.register(name, "ines-secret-1", signedIn: true)
+        signIn(lab, name, "ines-secret-1")
+        // A lock with a code, which the face opens too.
+        Face.enrol(true)
+        openSettings()
+        let lock = toggle("app-lock")
+        lock.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        for id in ["lock-new-code", "lock-new-code-again"] {
+            let field = app.secureTextFields[id]
+            XCTAssertTrue(field.waitForExistence(timeout: 30), "the field \(id)")
+            enterWithKeyboard("2468", in: field)
+            app.buttons["lock-next"].tap()
+        }
+        try await eventually("the lock on") { isOn(lock) }
+        let face = toggle("app-lock-biometry")
+        face.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        try await eventually("the face chosen") { isOn(face) }
+        closeAccount()
+
+        let use = app.buttons["lock-biometry"]
+        var asked = false
+        for (brightness, looks) in Self.borderedLooks {
+            // Started again in it: locked at once, and the face asked for; one it does not know
+            // shown, and iOS's question after it put away.
+            app.terminate()
+            app.launchArguments = ["--mute", "-brightness", brightness]
+            app.launch()
+            XCTAssertTrue(element("app-locked").waitForExistence(timeout: 60), "\(brightness): locked")
+            if !asked {
+                allowFace()
+                asked = true
+            }
+            Thread.sleep(forTimeInterval: 2)
+            Face.show(matching: false)
+            Thread.sleep(forTimeInterval: 2)
+            putAwayFaceQuestion()
+            XCTAssertTrue(use.waitForExistence(timeout: 15), "\(brightness): the way to ask for the face again")
+            try await everyLook(looks, "lock", [("Use Face ID", use, words(of:))]) { try await self.choose($0, for: ines) }
+        }
+    }
+
+    /// Chooses the theme `theme` for the account, as another device of it would.
+    private func choose(_ theme: String, for me: Someone) async throws {
+        _ = try await me.lab.call("PUT", "/_matrix/client/v3/user/\(me.userId)/account_data/net.oele.smaltino.theme",
+                                  ["theme": theme, "accent": "gold"], token: me.token)
+    }
+
+    /// Measures the words of `parts` (what each is, its button, and where its words are in it on
+    /// the screen as it is then) in every look of `looks`, which share their brightness, on the screen as it
+    /// stands: each look's theme chosen for the account (`choose`) and waited for, the one the
+    /// account holds first. 4.5:1 or more on their own ground, as the picture has them; each
+    /// look kept as `bordered-<look>-<screen>`.
+    private func everyLook(_ looks: [(look: String, theme: String)], _ screen: String,
+                           _ parts: [(what: String, button: XCUIElement, words: (XCUIElement) -> CGRect)],
+                           choose: (String) async throws -> Void) async throws {
+        // (A button that is not there has no frame to measure: said once, and the screen left.)
+        for (what, button, _) in parts where !button.exists {
+            XCTFail("\(screen): \(what), not there to be measured")
+            return
+        }
+        // (The first part's ground and words, as the screen has them now: another theme
+        // changes one or the other.)
+        func seen() -> (ground: UInt32, ink: UInt32, ratio: Double)? {
+            AuditScene(app, XCUIScreen.main.screenshot()).colours(in: parts[0].words(parts[0].button), minimumPixels: 8)
+        }
+        for (look, theme) in looks.filter({ $0.theme == held }) + looks.filter({ $0.theme != held }) {
+            if theme != held {
+                let before = seen()
+                try await choose(theme)
+                held = theme
+                try await eventually("\(look), \(screen): drawn in its theme") {
+                    guard let now = seen() else { return false }
+                    guard let before else { return true }
+                    return !near(now.ground, before.ground, by: 3) || !near(now.ink, before.ink, by: 3)
+                }
+            }
+            settle()
+            let scene = AuditScene(app, XCUIScreen.main.screenshot())
+            for (what, button, words) in parts {
+                let found = scene.colours(in: words(button), minimumPixels: 8)
+                let said = found.map { String(format: "%.2f:1, #%06X on #%06X", $0.ratio, $0.ink, $0.ground) } ?? "nothing measured"
+                note("\(look), \(screen): \(what), \(said)")
+                XCTAssertGreaterThanOrEqual(found?.ratio ?? 0, 4.5, "\(look), \(screen): \(what), readable: \(said)")
+            }
+            shot("bordered-\(look)-\(screen)")
+        }
+    }
+
+    /// Where a button's words are: the middle of it, inside its rounded ends (as the audit
+    /// measures a button's words, `buttonLabelContrast`).
+    private func words(of button: XCUIElement) -> CGRect {
+        let frame = button.frame
+        return frame.insetBy(dx: frame.width * 0.2, dy: frame.height * 0.25)
+    }
+
+    /// The first or the second line of a button of two lines (a picture that waits: what to do,
+    /// and its name under it), inside its rounded corners.
+    private func line(_ number: Int, of button: XCUIElement) -> CGRect {
+        let frame = button.frame.insetBy(dx: 10, dy: 4)
+        let half = frame.height / 2
+        return number == 1 ? CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: half * 0.9)
+            : CGRect(x: frame.minX, y: frame.minY + half * 1.15, width: frame.width, height: half * 0.85)
+    }
+
+    /// Opens the sheet of a place to send, from the + beside the box, and waits until it knows
+    /// where the device is (the way to share it as it changes in reach then).
+    private func openPlace(_ what: String) async throws {
+        let location = element("attach-location"), map = element("map")
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow While Using App"]
+        openAttachPanel(until: location, "\(what): what can be attached")
+        try await eventually("\(what): the map", seconds: 30) {
+            if allow.exists && allow.isHittable {
+                allow.tap()
+                return false
+            }
+            if map.exists { return true }
+            if location.isHittable { location.tap() }
+            return false
+        }
+        try await eventually("\(what): where the device is", seconds: 60) {
+            if allow.exists && allow.isHittable {
+                allow.tap()
+                return false
+            }
+            return app.buttons["share-live"].isEnabled
+        }
     }
 }

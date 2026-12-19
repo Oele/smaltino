@@ -392,35 +392,6 @@ final class LockTests: AppTest {
         XCTAssertEqual(app.state, .runningForeground, "the app, still in front")
     }
 
-    /// iOS asks once whether the app may use Face ID: yes.
-    private func allowFace() {
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for _ in 0..<10 {
-            for place in [springboard, app!] {
-                for label in ["Allow", "OK"] where place.alerts.buttons[label].firstMatch.exists {
-                    place.alerts.buttons[label].firstMatch.tap()
-                    Thread.sleep(forTimeInterval: 1)
-                    return
-                }
-            }
-            Thread.sleep(forTimeInterval: 0.5)
-        }
-    }
-
-    /// What iOS shows after a face it does not know ("Try Face ID Again", "Cancel"), put away.
-    private func putAwayFaceQuestion(seconds: Int = 5) {
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        for _ in 0...(seconds * 2) {
-            // (iOS has two buttons of that name there, one in the other.)
-            for place in [springboard, app!] where place.buttons["Cancel"].firstMatch.exists {
-                place.buttons["Cancel"].firstMatch.tap()
-                Thread.sleep(forTimeInterval: 1)
-                return
-            }
-            Thread.sleep(forTimeInterval: 0.5)
-        }
-    }
-
     /// The account's devices, as the server lists them.
     private func devices(of someone: Someone) async throws -> [String] {
         let answer = try await someone.lab.call("GET", "/_matrix/client/v3/devices", token: someone.token)
@@ -468,6 +439,35 @@ extension AppTest {
             }
         }
         field.typeText(text)
+    }
+
+    /// iOS asks once whether the app may use Face ID: yes.
+    func allowFace() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for _ in 0..<10 {
+            for place in [springboard, app!] {
+                for label in ["Allow", "OK"] where place.alerts.buttons[label].firstMatch.exists {
+                    place.alerts.buttons[label].firstMatch.tap()
+                    Thread.sleep(forTimeInterval: 1)
+                    return
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    }
+
+    /// What iOS shows after a face it does not know ("Try Face ID Again", "Cancel"), put away.
+    func putAwayFaceQuestion(seconds: Int = 5) {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        for _ in 0...(seconds * 2) {
+            // (iOS has two buttons of that name there, one in the other.)
+            for place in [springboard, app!] where place.buttons["Cancel"].firstMatch.exists {
+                place.buttons["Cancel"].firstMatch.tap()
+                Thread.sleep(forTimeInterval: 1)
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
     }
 
     /// Draws the page up until `element` stands clear of the foot of the screen: a touch
