@@ -35,6 +35,9 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
 
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var ticking: Timer?
+    /// Every request of the player, counted: a touch on play or pause, another sound, the
+    /// room left. A sound that waits for the audio session plays only if none came since.
+    @ObservationIgnored private var asked = 0
 
     /// Plays the sound, or pauses it if it is the one playing. Returns what went wrong, in
     /// words for the user, if something did.
@@ -43,11 +46,15 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
         let touched = ContinuousClock.now
         defer { if isPlaying && current == source { ToldForTests.note("sound-start", since: touched) } }
         #endif
+        asked += 1
         if current == source, let player {
-            if player.isPlaying { pause() } else { return play(player) }
+            if player.isPlaying { pause() } else { return await play(player) }
             return nil
         }
         stop()
+        // The audio session gets ready while the sound is fetched and read: it takes a
+        // moment of its own, which then adds nothing to the wait for the sound.
+        let sessionReady = readySession()
         let id = UUID()
         loading = (source, id)
         defer { if loading?.id == id { loading = nil } }
@@ -70,25 +77,40 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
         #if DEBUG
         ToldForTests.note("sound-ready", since: touched)
         #endif
-        return play(player)
+        return await play(player, ready: sessionReady)
     }
 
-    private func play(_ player: AVAudioPlayer) -> String? {
+    /// Sets up the audio session for playing, away from the screen's thread
+    /// (SoundSession.swift): heard with the ring switch off too, as a voice message is meant
+    /// to be. During a call nothing: its sound is as the call set it (Calls.swift), which
+    /// this must not undo.
+    private func readySession() -> Task<Void, Never> {
+        let inCall = Calls.shared.going
+        return Task {
+            guard !inCall else { return }
+            #if DEBUG
+            let began = ContinuousClock.now
+            defer { ToldForTests.note("sound-session", since: began) }
+            #endif
+            do {
+                try await SoundSession.activate(.playback)
+            } catch {
+                NSLog("smaltino-sound: the audio session is not ready: \(error)")
+            }
+        }
+    }
+
+    /// Plays the sound in the player once the audio session is ready (`ready`, else set up
+    /// now); not if the user asked for something else meanwhile.
+    private func play(_ player: AVAudioPlayer, ready: Task<Void, Never>? = nil) async -> String? {
+        let mine = asked
+        await (ready ?? readySession()).value
+        guard asked == mine, self.player === player else { return nil }
         if length > 0 && position >= length {
             player.currentTime = 0
             position = 0
         }
-        // Heard with the ring switch off too, as a voice message is meant to be; during a
-        // call, in the call's sound as it is set (Calls.swift), which this must not undo.
         #if DEBUG
-        let asked = ContinuousClock.now
-        #endif
-        if !Calls.shared.going {
-            try? AVAudioSession.sharedInstance().setCategory(.playback)
-            try? AVAudioSession.sharedInstance().setActive(true)
-        }
-        #if DEBUG
-        ToldForTests.note("sound-session-main", since: asked)
         // For the tests: played as ever, and not heard. A simulator's sound comes out of
         // the speaker of the Mac it runs on.
         if ProcessInfo.processInfo.arguments.contains("--mute") { player.volume = 0 }
@@ -109,6 +131,7 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
     }
 
     func pause() {
+        asked += 1
         player?.pause()
         isPlaying = false
         ticking?.invalidate()
@@ -117,6 +140,7 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
 
     /// Lets go of what is in the player: the room is left, or another sound is asked for.
     func stop() {
+        asked += 1
         loading = nil
         ticking?.invalidate()
         player?.stop()

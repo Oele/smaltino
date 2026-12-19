@@ -535,6 +535,8 @@ struct RoomView: View {
     @State private var personFacts = PersonMenuFacts()
     /// A voice message being recorded, and for how long.
     @State private var recording: Recording?
+    /// A recording asked for that is still beginning: its audio session is being set up.
+    @State private var recordingBegins: UUID?
     @State private var recordedFor: TimeInterval = 0
     /// Called when the room is no longer there to show: it was left.
     private let close: () -> Void
@@ -872,6 +874,7 @@ struct RoomView: View {
             Sounds.shared.stop()
             recording?.cancel()
             recording = nil
+            recordingBegins = nil
         }
         // While a voice message is recorded: how long it is, and how loud it was just now.
         .task(id: recording != nil) {
@@ -1491,7 +1494,12 @@ struct RoomView: View {
 
     /// Begins a voice message, once the user lets the app hear the microphone.
     private func record() {
+        // (Once: another touch while it begins does nothing more.)
+        guard recordingBegins == nil else { return }
+        let asked = UUID()
+        recordingBegins = asked
         Task {
+            defer { if recordingBegins == asked { recordingBegins = nil } }
             #if DEBUG
             let touched = ContinuousClock.now
             #endif
@@ -1502,8 +1510,11 @@ struct RoomView: View {
             // One sound at a time: what was playing gives way.
             Sounds.shared.stop()
             do {
+                let began = try await Recording.start()
+                // The conversation left while it began: nothing is recorded out of sight.
+                guard recordingBegins == asked else { return began.cancel() }
                 recordedFor = 0
-                recording = try Recording.start()
+                recording = began
                 #if DEBUG
                 ToldForTests.note("record-start", since: touched)
                 #endif

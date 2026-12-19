@@ -315,9 +315,6 @@ struct RingingBar: View {
 @MainActor
 final class RingTone {
     private let engine = AVAudioEngine()
-    /// Where the sound is begun and ended: iOS's audio session is not to be waited for on
-    /// the screen's thread.
-    private static let queue = DispatchQueue(label: "net.oele.smaltino.ringtone")
 
     init() {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: RingWave.rate, channels: 1) else { return }
@@ -337,7 +334,9 @@ final class RingTone {
         #endif
         let engine = engine
         let inCall = Calls.shared.going
-        Self.queue.async {
+        // Begun and ended where the app's other sounds set up iOS's audio session, after
+        // them: not to be waited for on the screen's thread (SoundSession.swift).
+        SoundSession.queue.async {
             if !inCall { try? AVAudioSession.sharedInstance().setCategory(.ambient) }
             ringing.prepare()
             do {
@@ -351,7 +350,7 @@ final class RingTone {
 
     func stop() {
         let engine = engine
-        Self.queue.async { engine.stop() }
+        SoundSession.queue.async { engine.stop() }
     }
 }
 

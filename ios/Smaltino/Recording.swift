@@ -40,17 +40,16 @@ final class Recording {
     }
 
     /// Begins to record from the microphone, which the user must have allowed, and which
-    /// a call that is going on has for itself (Calls.swift).
-    static func start() throws -> Recording {
+    /// a call that is going on has for itself (Calls.swift). The audio session is set up for
+    /// it first, away from the screen's thread (SoundSession.swift).
+    static func start() async throws -> Recording {
         if Calls.shared.going { throw RecordingError.inCall }
         #if DEBUG
         let began = ContinuousClock.now
         #endif
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, options: [.defaultToSpeaker])
-        try session.setActive(true)
+        try await SoundSession.activate(.playAndRecord, options: [.defaultToSpeaker])
         #if DEBUG
-        ToldForTests.note("record-session-main", since: began)
+        ToldForTests.note("record-session", since: began)
         #endif
         let file = FileManager.default.temporaryDirectory.appending(path: "recording.caf")
         try? FileManager.default.removeItem(at: file)
