@@ -7460,8 +7460,8 @@ test("the choice of when pictures show is offered once, by the latest that waits
   await expect(messages(a).locator("li:focus, li :focus")).toHaveCount(1);
   // Kept with the account under both names, the same.
   const token = await apiToken(ada);
-  expect(await accountData(token, ada.userId, "m.media_preview_config")).toEqual({ media_previews: "on" });
-  expect(await accountData(token, ada.userId, "io.element.msc4278.media_preview_config")).toEqual({ media_previews: "on" });
+  await expect.poll(() => accountData(token, ada.userId, "m.media_preview_config")).toEqual({ media_previews: "on" });
+  await expect.poll(() => accountData(token, ada.userId, "io.element.msc4278.media_preview_config")).toEqual({ media_previews: "on" });
   // Not offered again: after a restart, nor on another device of the account.
   await a.reload();
   await openRow(a, `Open kiln ${run}`);
@@ -7498,8 +7498,9 @@ test("the default chosen again in the settings is kept, and once a choice is kep
   await expect(privateRooms).toHaveAttribute("aria-checked", "true");
   await privateRooms.click();
   const token = await apiToken(fay);
+  // (Under the stable name first, then the other: the second is a moment later.)
   await expect.poll(() => accountData(token, fay.userId, "m.media_preview_config")).toEqual({ media_previews: "private" });
-  expect(await accountData(token, fay.userId, "io.element.msc4278.media_preview_config")).toEqual({ media_previews: "private" });
+  await expect.poll(() => accountData(token, fay.userId, "io.element.msc4278.media_preview_config")).toEqual({ media_previews: "private" });
   await expect(privateRooms).toHaveAttribute("aria-checked", "true");
   await account.getByRole("button", { name: "Close" }).click();
   await expect(offer).toHaveCount(0);
@@ -7534,8 +7535,8 @@ test("keeping pictures waiting, or a choice made elsewhere, and the choice is no
   await expect(offer).toHaveCount(0);
   await expect(messages(c).getByRole("button", { name: /Show the picture/ })).toHaveCount(1);
   const caraToken = await apiToken(cara);
-  expect(await accountData(caraToken, cara.userId, "m.media_preview_config")).toEqual({ media_previews: "private" });
-  expect(await accountData(caraToken, cara.userId, "io.element.msc4278.media_preview_config")).toEqual({ media_previews: "private" });
+  await expect.poll(() => accountData(caraToken, cara.userId, "m.media_preview_config")).toEqual({ media_previews: "private" });
+  await expect.poll(() => accountData(caraToken, cara.userId, "io.element.msc4278.media_preview_config")).toEqual({ media_previews: "private" });
   await c.reload();
   await openRow(c, `Glaze tests ${run}`);
   await expect(messages(c).getByRole("button", { name: /Show the picture/ })).toHaveCount(1);
