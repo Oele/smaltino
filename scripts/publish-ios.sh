@@ -22,6 +22,10 @@
 #                                          shown. For trying a change to the signing; the
 #                                          only form a checkout beside the main one may use.
 #
+# With SMALTINO_IOS_WHAT_TO_TEST=1, once the upload has gone through, TestFlight's "What to
+# Test" of the build is written from docs/changes (scripts/testflight-what-to-test.py): it waits
+# for Apple to process the build. Whatever becomes of that, the upload stands.
+#
 # Before it: the test classes the change touches pass on both lab servers (at least
 # ChatTests, plus the classes nearest the change). The whole suite runs every night
 # (scripts/ios-nightly.sh).
@@ -90,6 +94,11 @@ case "$nse_filtering" in
     0|1) ;;
     *) echo "publish-ios: SMALTINO_IOS_NSE_FILTERING must be 0 or 1" >&2; exit 2 ;;
 esac
+what_to_test=${SMALTINO_IOS_WHAT_TO_TEST:-0}
+case "$what_to_test" in
+    0|1) ;;
+    *) echo "publish-ios: SMALTINO_IOS_WHAT_TO_TEST must be 0 or 1" >&2; exit 2 ;;
+esac
 scripts/ios.sh sync
 key="\$HOME/.appstoreconnect/private_keys/AuthKey_$KEY_ID.p8"
 # Everything on the Mac in one go: a dropped connection leaves nothing half-uploaded behind
@@ -140,4 +149,8 @@ if [ -n "$only_export" ]; then
     echo "exported $build ($commit) on the Mac, not uploaded: $copy/ios/build/export"
 else
     echo "uploaded $build ($commit) to App Store Connect: TestFlight offers it once Apple has processed it"
+    if [ "$what_to_test" = 1 ]; then
+        scripts/testflight-what-to-test.py "$build" \
+            || echo "publish-ios: $build is uploaded, but its What to Test is not written: scripts/testflight-what-to-test.py $build" >&2
+    fi
 fi
