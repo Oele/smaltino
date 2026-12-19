@@ -1163,10 +1163,24 @@ final class StatesLookTests: RoomTest {
         // Up at the top of what came: older messages could not be loaded, said there, with
         // the way to try again in place.
         let failedOlder = element("older-failed")
-        for _ in 0..<40 where !failedOlder.exists { app.swipeDown() }
+        let words = showing("Older messages could not be loaded.")
+        let tryAgain = app.buttons["older-try-again"]
+        // The lazy stack can already have the row while it is still above the screen.
+        func failureInSight() -> Bool {
+            failedOlder.exists && words.exists && words.isHittable && tryAgain.exists && tryAgain.isHittable
+        }
+        for _ in 0..<40 {
+            if failureInSight() { break }
+            app.swipeDown()
+        }
         XCTAssertTrue(failedOlder.waitForExistence(timeout: 30), "older messages that could not be loaded, said at the top")
         settle()
+        XCTAssertTrue(failureInSight(), "the older messages error and Try again in sight together")
+        let retryFrame = tryAgain.frame
+        note("older Try again: \(retryFrame.width) wide and \(retryFrame.height) high")
         shot("step7b-older-failed-light")
+        XCTAssertGreaterThanOrEqual(retryFrame.width, 44, "Try again at least 44 points wide: \(retryFrame)")
+        XCTAssertGreaterThanOrEqual(retryFrame.height, 44, "Try again at least 44 points high: \(retryFrame)")
 
         // "Try again" asks at once, not when the room would by itself: after five failures in
         // a row that is 15 seconds later (1, 2, 4, 8, then 15 apart). The server well again,
@@ -1182,7 +1196,6 @@ final class StatesLookTests: RoomTest {
         let failedFifth = Date()
         XCTAssertTrue(refused > seen && refused >= 5, "older messages asked for five times, and refused: \(refused)")
         try await noMore(proxy, older)
-        let tryAgain = app.buttons["older-try-again"]
         XCTAssertTrue(tryAgain.exists, "the way to try again, at the top")
         tryAgain.tap()
         XCTAssertTrue(failedOlder.waitForNonExistence(timeout: 8), "the words gone, older messages loaded")

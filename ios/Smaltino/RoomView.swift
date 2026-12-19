@@ -672,7 +672,10 @@ struct RoomView: View {
                                 .font(.bodySmall)
                                 .foregroundStyle(Theme.error)
                             Button { Task { await conversation.older() } } label: {
-                                Text(t("Try again")).font(.labelLarge).touchArea()
+                                Text(t("Try again"))
+                                    .font(.labelLarge)
+                                    .frame(minWidth: Touch.least, minHeight: Touch.least)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.borderless)
                             .accessibilityIdentifier("older-try-again")
