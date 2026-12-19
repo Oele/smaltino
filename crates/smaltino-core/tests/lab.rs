@@ -18222,6 +18222,15 @@ async fn someone_is_asked_in_from_a_device_not_verified_yet() {
     // nothing has verified the second by it.
     let (first, _first_sub, _first_rooms) =
         syncing(&store, &lab, &fenna_name, "fenna-secret-1").await;
+    // The identity is with the server before the second signs in. The first device makes it
+    // in the background after signing in, and knows it before the server has it: a second
+    // device that signed in in between found none, made one of its own and was verified by
+    // it (1 run in 240 beside the whole lab program, 2026-12-19).
+    first
+        .client()
+        .encryption()
+        .wait_for_e2ee_initialization_tasks()
+        .await;
     own_identity(&first).await;
     let (second, _second_sub, _second_rooms) =
         syncing(&store, &lab, &fenna_name, "fenna-secret-1").await;
