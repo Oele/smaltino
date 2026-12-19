@@ -26,8 +26,8 @@ publish_key=${SMALTINO_PUBLISH_KEY:-$HOME/.ssh/smaltino-publish}
 remote=(-e "ssh -i $publish_key -o IdentitiesOnly=yes -o BatchMode=yes")
 site=https://chat.cluephone.org
 
-git diff --quiet HEAD -- android crates \
-    || { echo "publish-android: android/ or crates/ has uncommitted changes" >&2; exit 1; }
+git diff --quiet HEAD -- android crates docs/changes \
+    || { echo "publish-android: android/, crates/ or docs/changes has uncommitted changes" >&2; exit 1; }
 key=$HOME/.config/smaltino/android-release.jks
 [ -s "$key" ] && [ -s "${key%.jks}.password" ] \
     || { echo "publish-android: the signing key or its password is not in ~/.config/smaltino" >&2; exit 1; }
@@ -72,8 +72,15 @@ cp "$apk" "$out/smaltino-$name.apk"
 sync "$out/smaltino-$name.apk"
 cmp "$apk" "$out/smaltino-$name.apk"
 sum=$(sha256sum "$out/smaltino-$name.apk" | cut -d' ' -f1)
-printf '{"code": %s, "name": "%s", "file": "smaltino-%s.apk", "sha256": "%s"}\n' "$code" "$name" "$name" "$sum" \
-    > "$out/version.json"
+# The newest version's number, its file and the file's sum; and what changed for Android in
+# the versions before it (docs/changes), for the app's "What's new": each entry under the
+# first version published here that held it, as the APKs kept below say (scripts/changes.py).
+published=()
+for kept in .lab/android/smaltino-*-arm64.apk; do
+    [ ! -e "$kept" ] || { kept=${kept##*/smaltino-}; published+=("${kept%-arm64.apk}"); }
+done
+scripts/changes.py version-json --code "$code" --name "$name" --file "smaltino-$name.apk" --sha256 "$sum" \
+    --published "${published[@]}" > "$out/version.json"
 
 ln "$out/smaltino-$name.apk" "$out/smaltino.apk"
 # Where the app's maps take their tiles from, the web's own file (Map.kt reads it here): it
