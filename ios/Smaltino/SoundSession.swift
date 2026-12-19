@@ -6,8 +6,9 @@ import AVFoundation
 /// method can lead to UI unresponsiveness", AVAudioSession Hang Risk). All the app's own
 /// changes to the session go through one queue, in the order they were asked for: a sound
 /// played (Sounds.swift), a voice message recorded (Recording.swift), the ringtone
-/// (Ringing.swift). A call's sound is the call's (CallSession.swift), which none of these
-/// touch while it goes on.
+/// (Ringing.swift). iOS's player makes the session active itself as it gets ready to play,
+/// which Sounds.swift has it do away from the screen's thread too. A call's sound is the
+/// call's (CallSession.swift), which none of these touch while it goes on.
 enum SoundSession {
     /// Where the session is changed, one change after the other.
     static let queue = DispatchQueue(label: "net.oele.smaltino.sound-session", qos: .userInitiated)

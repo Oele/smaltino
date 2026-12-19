@@ -61,12 +61,11 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
         let fetched = await session.file(source, named: filename)
         guard loading?.id == id else { return nil }
         guard let fetched else { return t("That sound could not be fetched.") }
-        // Reading a long sound into samples takes a moment: not on the screen's thread.
-        let ready = await Task.detached { Self.playable(fetched) }.value
+        // Reading a long sound into samples takes a moment, and so does getting the player
+        // ready, which makes the audio session active: not on the screen's thread.
+        let prepared = await Task.detached { Self.prepared(fetched) }.value
         guard loading?.id == id else { return nil }
-        guard let ready, let player = try? AVAudioPlayer(contentsOf: ready), player.prepareToPlay() else {
-            return t("That sound could not be played.")
-        }
+        guard let player = prepared?.player else { return t("That sound could not be played.") }
         player.delegate = self
         player.enableRate = true
         player.rate = voice ? speed : 1
@@ -176,10 +175,15 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    /// A file iOS's player takes, for the sound in `file`: the file itself where the player
+    /// A player, ready, handed from the task that made it to the screen's thread.
+    private struct Prepared: @unchecked Sendable {
+        let player: AVAudioPlayer
+    }
+
+    /// iOS's player, ready to play the sound in `file`: the file itself where the player
     /// takes it, else its samples, read by iOS's file reader and written beside it.
-    nonisolated private static func playable(_ file: URL) -> URL? {
-        if let player = try? AVAudioPlayer(contentsOf: file), player.prepareToPlay() { return file }
+    nonisolated private static func prepared(_ file: URL) -> Prepared? {
+        if let player = try? AVAudioPlayer(contentsOf: file), player.prepareToPlay() { return Prepared(player: player) }
         guard let reader = try? AVAudioFile(forReading: file), reader.length > 0 else { return nil }
         let format = reader.processingFormat
         let plain = file.deletingLastPathComponent().appending(path: "samples.caf")
@@ -194,7 +198,9 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
         } catch {
             return nil
         }
-        return plain
+        // (The writer let go of above: its samples are all in the file.)
+        guard let player = try? AVAudioPlayer(contentsOf: plain), player.prepareToPlay() else { return nil }
+        return Prepared(player: player)
     }
 }
 
