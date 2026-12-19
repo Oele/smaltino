@@ -1030,6 +1030,21 @@ private class OpenTimeline {
 }
 
 /**
+ * Why a conversation could not be opened, in the app's words (as on the web and iOS): the
+ * core's explanation can carry technical details and identifiers, such as the ID of the
+ * message it was opened at. [around]: opened at a message or in a thread, rather than where
+ * the room goes on.
+ */
+fun openingFailure(reason: String?, around: Boolean): String = when (reason) {
+    "your account is locked" -> t("Your account is locked")
+    "your account is suspended: you can read, but not send" -> suspendedWords()
+    "parental control does not allow that" -> t("Parental control on")
+    "not signed in" -> t("This account is not signed in here.")
+    "you are not in this room" -> t("Not in this room.")
+    else -> if (around) t("That message cannot be shown.") else t("Something went wrong")
+}
+
+/**
  * Opens the room as it goes on, a part of it around the message [at], or the [thread], for as
  * long as this is composed; and closes it after, noting where the reading stopped in the room
  * as it goes on (a thread has no such place of its own, and a look at an older part of the
@@ -1047,7 +1062,7 @@ private fun openTimeline(client: Client, roomId: String, thread: String?, at: St
                 else -> client.openTimelineChanges(roomId, listener)
             }
         } catch (e: ClientException) {
-            open.problem = e.message
+            open.problem = openingFailure(e.message, around = thread != null || at != null)
             return@LaunchedEffect
         }
         open.changes.opened(opened)

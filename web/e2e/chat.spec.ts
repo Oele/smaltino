@@ -15832,7 +15832,8 @@ test("lists wait in rows of their own shape, and a conversation that does not op
 
   // Gone to from a search, the first message is not among those at hand, and older ones are
   // refused: the room is opened at it, which is held back (a spinner where the messages will
-  // be), then refused (the view says so, with the server's words, and "Try again", outlined).
+  // be), then refused (the view says so, in the app's words rather than the core's, which
+  // name the message by its ID, and "Try again", outlined).
   await a.locator(".room > header").getByRole("button", { name: "Search", exact: true }).click();
   const search = a.getByRole("complementary", { name: "Search" });
   await search.getByRole("searchbox").fill("cobalt tuesday");
@@ -15848,7 +15849,9 @@ test("lists wait in rows of their own shape, and a conversation that does not op
   letGo(around, "fail", 404);
   const failed = a.locator(".error-view");
   await expect(failed.getByText("Could not open the conversation")).toBeVisible();
-  await expect(failed.locator(".reason")).not.toBeEmpty();
+  await expect(failed.locator(".reason")).toHaveText("That message cannot be shown.");
+  await expect(failed).not.toContainText("timeline:");
+  await expect(failed).not.toContainText("$");
   const again = failed.getByRole("button", { name: "Try again" });
   await expect(again).toHaveClass(/\boutlined\b/);
   await expect(composer(a)).toHaveCount(0);

@@ -144,6 +144,40 @@ extension AppTest {
         XCTAssertGreaterThanOrEqual(ratio, 4.5, id, file: file, line: line)
     }
 
+    /// What VoiceOver says of what is on screen, element after element from where its focus
+    /// is, until it says what `wanted` looks for (iOS 27's VoiceOver for tests, XCUIDevice's
+    /// `voiceOverService`): all it said up to that, the last what was looked for; nil where it
+    /// did not say it in `steps` moves, or VoiceOver could not be run here (both noted, with
+    /// what it said). VoiceOver is off again after.
+    func voiceOverSays(_ what: String, steps: Int = 40, until wanted: (String) -> Bool) -> [String]? {
+        guard #available(iOS 27, *) else {
+            note("VoiceOver for \(what): not before iOS 27")
+            return nil
+        }
+        let voiceOver = XCUIDevice.shared.voiceOverService
+        var said: [String] = []
+        defer {
+            if voiceOver.isEnabled { try? voiceOver.disable() }
+            note("VoiceOver for \(what) said: \(said.joined(separator: " | "))")
+        }
+        do {
+            if !voiceOver.isEnabled { try voiceOver.enable() }
+            Thread.sleep(forTimeInterval: 1)
+            let now = try voiceOver.currentSpeech().utterance
+            said.append(now)
+            if wanted(now) { return said }
+            for _ in 0..<steps {
+                let next = try voiceOver.moveForward().utterance
+                said.append(next)
+                if wanted(next) { return said }
+            }
+            note("VoiceOver for \(what): not said in \(steps) moves")
+        } catch {
+            note("VoiceOver for \(what) could not be run: \(error)")
+        }
+        return nil
+    }
+
     /// Looks over the screen the test ended on for the size of its text, where the app is still
     /// up. (From `setUp`'s teardown block, before what was found is said.)
     func auditTheEnd() {

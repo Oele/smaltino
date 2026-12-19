@@ -288,32 +288,49 @@ struct ErrorText: View {
     }
 }
 
-/// A whole view that could not be had (a conversation that does not open, the QR code): as
-/// an empty page, with the error's drawing, a title, the reason (the core's words, two lines,
-/// the whole of them to VoiceOver) and "Try again", bordered (a failure is not what the view
-/// is for).
+/// A conversation that could not be opened, in its place: as an empty page, with the error's
+/// drawing, a title, the reason (the app's own words, `openingFailure`) and "Try again",
+/// bordered (a failure is not what the view is for). Its words in the conversation's own
+/// roles, on its ground, 4.5:1 or more in every theme: iOS's grey for a page's description
+/// was 3.4:1 on white. The reason whole, on as many lines as it takes; where all of it does
+/// not fit (the largest text on a small screen), it scrolls, and stands in the middle where it
+/// fits. To VoiceOver: the title and the reason, each whole, then "Try again".
 struct ErrorView: View {
     let title: String
     let reason: String
     var retry: (() -> Void)?
 
     var body: some View {
-        ContentUnavailableView {
-            Label {
-                Text(title)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.error)
+        GeometryReader { space in
+            ScrollView {
+                ContentUnavailableView {
+                    Label {
+                        Text(title)
+                            .foregroundStyle(InChat.onSurface)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.error)
+                    }
+                } description: {
+                    Text(reason)
+                        .foregroundStyle(InChat.onSurfaceVariant)
+                        .fixedSize(horizontal: false, vertical: true)
+                } actions: {
+                    if let retry {
+                        // Bordered as Buttons.swift has it, in the conversation's quiet grey
+                        // under the accent's words, as iOS's own quieter buttons are: iOS's
+                        // `.bordered` tints its ground with the accent, which left the words
+                        // 4.0 to 4.5:1 in five dark themes. Each theme holds the accent at 4.5:1
+                        // or more on this grey (scripts/theme/pairs.json).
+                        Button(action: retry) { Text(t("Try again")).foregroundStyle(Theme.primary) }
+                            .buttonStyle(.borderedProminent)
+                            .tint(InChat.surfaceContainerHigh)
+                            .accessibilityIdentifier("try-again")
+                    }
+                }
+                .frame(minHeight: space.size.height)
             }
-        } description: {
-            Text(reason)
-                .lines(2)
-                .accessibilityLabel(reason)
-        } actions: {
-            if let retry {
-                Button(t("Try again"), action: retry)
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("try-again")
-            }
+            .scrollBounceBehavior(.basedOnSize)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("error-view")

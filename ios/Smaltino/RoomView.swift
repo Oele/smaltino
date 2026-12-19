@@ -68,6 +68,21 @@ extension TimelineItem: Identifiable {
     }
 }
 
+/// Why a conversation could not be opened, in the app's words, as on Android and the web:
+/// the core's explanation can carry technical details and identifiers (the ID of the message
+/// it was opened at), which ErrorView would show and read out. `around`: opened at a message
+/// or in a thread, rather than where it goes on.
+func openingFailure(_ reason: String, around: Bool) -> String {
+    switch reason {
+    case "your account is locked": t("Your account is locked")
+    case "your account is suspended: you can read, but not send": suspendedWords()
+    case "parental control does not allow that": t("Parental control on")
+    case "not signed in": t("This account is not signed in here.")
+    case "you are not in this room": t("Not in this room.")
+    default: around ? t("That message cannot be shown.") : t("Something went wrong")
+    }
+}
+
 /// An open room: its timeline, live for as long as this is kept.
 @Observable @MainActor
 final class Conversation {
@@ -237,7 +252,7 @@ final class Conversation {
             opening = false
             await older()
         } catch {
-            failed = said(error)
+            failed = openingFailure(said(error), around: at != nil || thread != nil)
         }
     }
 

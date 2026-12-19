@@ -294,6 +294,13 @@ class StatesLookTest : AppTest() {
         waitFor("the pinned message", hasText("The kiln was fired first in May"))
         app.onNodeWithText("The kiln was fired first in May").performClick()
         waitFor("the conversation could not be opened", hasTestTag("error-view") and hasAnyDescendant(hasText("Could not open the conversation")))
+        // Why, in the app's words: not the core's, which name the message by its ID.
+        waitFor("why, in the app's words", hasText("That message cannot be shown.") and hasAnyAncestor(hasTestTag("error-view")))
+        assertTrue(
+            "no technical words or IDs in the view",
+            app.onAllNodes(hasAnyAncestor(hasTestTag("error-view")) and (hasText("timeline:", substring = true) or hasText("$", substring = true)))
+                .fetchSemanticsNodes().isEmpty(),
+        )
         waitFor("with the way to try again", hasText("Try again") and hasAnyAncestor(hasTestTag("error-view")))
         assertTrue("one way to try again", app.onAllNodes(hasText("Try again") and hasAnyAncestor(hasTestTag("error-view"))).fetchSemanticsNodes().size == 1)
         shotInEach("states-conversation-failed")

@@ -1075,6 +1075,9 @@ final class StatesLookTests: RoomTest {
         tap(element("pinned-message"), until: element("error-view"), "the conversation could not be opened")
         XCTAssertTrue(showing("Could not open the conversation").exists, "said so")
         XCTAssertEqual(app.buttons.matching(identifier: "try-again").count, 1, "one way to try again")
+        // Why, in the app's words, to the eye and to VoiceOver: not the core's, which named the
+        // message by its ID ("timeline: target event with id $…", cut off after two lines).
+        failureSaysWhyInWords(first, roomId)
         settle()
         shot("step7b-conversation-failed-light")
 
@@ -1104,6 +1107,170 @@ final class StatesLookTests: RoomTest {
         try await noMore(proxy, slow)
         XCTAssertTrue(message("The kiln was fired first in May").waitForExistence(timeout: 60), "the message, in its part of the conversation")
         XCTAssertTrue(element("loading").waitForNonExistence(timeout: 10), "the spinner gone")
+    }
+
+    /// The title of a conversation that does not open (`error-view`).
+    private var failureTitle: XCUIElement {
+        element("error-view").staticTexts["Could not open the conversation"]
+    }
+
+    /// Why a conversation does not open, under the title: the words in the view that are
+    /// neither the title nor "Try again".
+    private var failureReason: XCUIElement {
+        element("error-view").staticTexts.matching(NSPredicate(format: "label != %@ AND label != %@",
+                                                               "Could not open the conversation", "Try again")).firstMatch
+    }
+
+    /// What a conversation that does not open says (`error-view`), now on screen: why, in the
+    /// app's words, whole, to the eye and to VoiceOver; nothing of the core's (the message's
+    /// ID `event`, the room's `room`, "timeline:").
+    private func failureSaysWhyInWords(_ event: String, _ room: String, file: StaticString = #filePath, line: UInt = #line) {
+        let failure = element("error-view")
+        let reason = failureReason
+        XCTAssertTrue(reason.waitForExistence(timeout: 10), "why, under the title", file: file, line: line)
+        XCTAssertEqual(reason.label, "That message cannot be shown.", "why, in the app's words", file: file, line: line)
+        XCTAssertTrue(failureTitle.exists, "the title", file: file, line: line)
+        let labels = [failure.label] + failure.descendants(matching: .any).allElementsBoundByIndex.map(\.label)
+        XCTAssertFalse(labels.contains { $0.contains(event) || $0.contains(room) || $0.contains("timeline:") || $0.contains("$") },
+                       "nothing technical in the view: \(labels)", file: file, line: line)
+    }
+
+    /// A conversation that does not open says why in words that read, in every theme in light,
+    /// dark and black (as ThemesTests has them): its title and its reason 4.5:1 or more on the
+    /// conversation's ground, and "Try again" on its button, measured in the picture
+    /// (`step7b-conversation-failed-<look>`, each audited too); the reason the app's own words,
+    /// whole. At XXXL and at the largest size of text all of it is there, whole, each part
+    /// within the screen or brought into it by scrolling the view (an iPhone SE too:
+    /// SMALTINO_IOS_DEVICE="iPhone SE (3rd generation)"), and VoiceOver hears the title and the
+    /// reason whole, and "Try again".
+    func testAConversationThatDoesNotOpenReadsInEveryLookAndSize() async throws {
+        guard let proxy = ProcessInfo.processInfo.environment["SMALTINO_PROXY"], !proxy.isEmpty else {
+            throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test")
+        }
+        // (Every look measured, even where one before it was not as it should be.)
+        continueAfterFailure = true
+        addTeardownBlock { [made] in Self.noMoreRules(proxy, made.take()) }
+        let lab = try Lab()
+        let run = Lab.run
+        // (Ivo with a token of his own besides the app's, to choose a theme for the account.)
+        let ivo = try await lab.register("ivo\(run)", "ivo-secret-1", signedIn: true)
+        let pim = try await lab.register("pim\(run)", "pim-secret-1", signedIn: true)
+        // A room with a pinned message far back, which neither a page back nor the room opened
+        // at it brings.
+        let archive = "Archive \(run)"
+        let roomId = try await pim.createRoom(named: archive, invite: [ivo.userId])
+        let first = try await pim.send("The kiln was fired first in May", to: roomId)
+        for n in 1...60 { try await pim.send("entry \(n) of the log", to: roomId) }
+        try await pim.setState("m.room.pinned_events", ["pinned": [first]], in: roomId)
+        signIn(Lab(through: proxy), "ivo\(run)", "ivo-secret-1")
+        try await learnToken(proxy, "ivo\(run)")
+        _ = try await rule(proxy, ["action": "answer", "path": "/messages", "status": 403,
+                                   "json": ["errcode": "M_FORBIDDEN", "error": "Not now."]])
+        _ = try await rule(proxy, ["action": "answer", "path": "/context/", "status": 404,
+                                   "json": ["errcode": "M_NOT_FOUND", "error": "Event not found."]])
+        accept(archive, saying: "entry 60 of the log")
+        let failure = element("error-view")
+        let title = failureTitle
+        let reason = failureReason
+        let again = app.buttons["try-again"]
+        // From the conversation (or the room list), to the pinned message, which does not open.
+        func failedAgain(_ what: String) {
+            if !app.buttons["room-title"].exists {
+                touch(app.buttons["room \(archive)"], until: app.buttons["room-title"], "\(what): the conversation")
+            }
+            touch(element("pinned-open"), until: element("pinned-message"), "\(what): the pinned message")
+            tap(element("pinned-message"), until: failure, "\(what): the conversation could not be opened")
+            XCTAssertTrue(reason.waitForExistence(timeout: 10), "\(what): why")
+        }
+        failedAgain("light")
+        failureSaysWhyInWords(first, roomId)
+
+        // Each theme in each brightness it has (as ThemesTests'), its ground the conversation's.
+        let looks: [(look: String, brightness: String, theme: String)] = [
+            ("smaltino-light", "light", "smaltino"), ("solarized-light", "light", "solarized"),
+            ("gruvbox-light", "light", "gruvbox"), ("catppuccin-light", "light", "catppuccin"),
+            ("catppuccin-dark", "dark", "catppuccin"), ("gruvbox-dark", "dark", "gruvbox"),
+            ("solarized-dark", "dark", "solarized"), ("nord", "dark", "nord"), ("dracula", "dark", "dracula"),
+            ("one-dark", "dark", "one-dark"), ("tokyo-night", "dark", "tokyo-night"),
+            ("smaltino-dark", "dark", "smaltino"), ("smaltino-black", "black", "smaltino"),
+        ]
+        var brightness = "light"
+        var lastGround: UInt32?
+        for (look, wanted, theme) in looks {
+            if wanted != brightness {
+                brightness = wanted
+                startAgain(in: wanted)
+                failedAgain(look)
+                // (Started again in the theme the account has, which is this look's: the looks
+                // change brightness within a theme.)
+                lastGround = nil
+            }
+            // Chosen for the account, as another device of it would; shown as it arrives: the
+            // ground under the words another than the look's before.
+            _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(ivo.userId)/account_data/net.oele.smaltino.theme",
+                                   ["theme": theme, "accent": "gold"], token: ivo.token)
+            var measured: [(String, (ground: UInt32, ink: UInt32, ratio: Double)?)] = []
+            try await eventually("\(look): the conversation's ground") {
+                guard reason.exists else { return false }
+                let ground = AuditScene(app, XCUIScreen.main.screenshot()).colours(in: reason.frame, minimumPixels: 8)?.ground
+                return ground != nil && ground != lastGround
+            }
+            settle()
+            let picture = XCUIScreen.main.screenshot()
+            let scene = AuditScene(app, picture)
+            measured = [("title", scene.colours(in: title.frame, minimumPixels: 8)),
+                        ("reason", scene.colours(in: reason.frame, minimumPixels: 8)),
+                        ("Try again", scene.colours(in: again.frame.insetBy(dx: again.frame.width * 0.2, dy: again.frame.height * 0.25),
+                                                    minimumPixels: 8))]
+            lastGround = measured[1].1?.ground
+            shot("step7b-conversation-failed-\(look)")
+            for (what, found) in measured {
+                let said = found.map { String(format: "%.2f:1, #%06X on #%06X", $0.ratio, $0.ink, $0.ground) } ?? "nothing measured"
+                note("\(look): the failure's \(what), \(said)")
+                XCTAssertGreaterThanOrEqual(found?.ratio ?? 0, 4.5, "\(look): the failure's \(what) readable, \(said)")
+            }
+            XCTAssertEqual(reason.label, "That message cannot be shown.", "\(look): why, whole")
+        }
+
+        // At XXXL and at the largest size, in light: all of it there, each part within the
+        // screen, or brought into it by scrolling the view; whole to VoiceOver.
+        let window = app.windows.firstMatch.frame
+        for (size, category) in [("xxxl", UIContentSizeCategory.extraExtraExtraLarge),
+                                 ("ax5", UIContentSizeCategory.accessibilityExtraExtraExtraLarge)] {
+            app.terminate()
+            app.launchArguments = ["--mute", "-brightness", "light", "-UIPreferredContentSizeCategoryName", category.rawValue]
+            app.launch()
+            XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 60), "\(size): the app again")
+            notNowToSavingThePassword(seconds: 0)
+            // (The app opens again the conversation that was open: back to the list from it.)
+            if app.buttons["room-title"].waitForExistence(timeout: 5) {
+                back()
+                _ = app.buttons["room-title"].waitForNonExistence(timeout: 10)
+            }
+            failedAgain(size)
+            settle()
+            shot("step7b-conversation-failed-\(size)-light")
+            for (what, part) in [("title", title), ("reason", reason), ("Try again", again)] {
+                for _ in 0..<6 where part.exists && !(part.isHittable && window.contains(part.frame)) {
+                    failure.swipeUp(velocity: .slow)
+                    settle()
+                }
+                note("\(size): the failure's \(what) at \(part.frame) in \(window)")
+                XCTAssertTrue(part.exists && part.isHittable && window.contains(part.frame), "\(size): the failure's \(what), all of it in sight")
+                if what == "reason" { shot("step7b-conversation-failed-\(size)-reason-light") }
+            }
+            XCTAssertEqual(reason.label, "That message cannot be shown.", "\(size): why, whole")
+            XCTAssertEqual(title.label, "Could not open the conversation", "\(size): the title, whole")
+            failureSaysWhyInWords(first, roomId)
+            if size == "ax5", let heard = voiceOverSays("the failure at the largest size", until: { $0.contains("Try again") }) {
+                // VoiceOver, where it can be run here: the title and the reason, each whole, and
+                // the way to try again, a button.
+                XCTAssertTrue(heard.contains { $0.contains("Could not open the conversation") }, "the title, heard: \(heard)")
+                XCTAssertTrue(heard.contains { $0.contains("That message cannot be shown.") }, "why, heard whole: \(heard)")
+                XCTAssertTrue(heard.last?.localizedCaseInsensitiveContains("button") == true, "Try again, heard as a button: \(heard)")
+                XCTAssertFalse(heard.contains { $0.contains("$") || $0.contains("timeline:") }, "nothing technical heard: \(heard)")
+            }
+        }
     }
 
     /// A field's error stands under its field (the section's footer); what the server

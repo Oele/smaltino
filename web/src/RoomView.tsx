@@ -1171,7 +1171,7 @@ function Conversation({
           () => undefined,
         );
       },
-      (e) => !closed && setProblem(e instanceof Error ? e.message : String(e)),
+      (e) => !closed && setProblem(openingFailure(e, thread !== undefined)),
     );
     return () => {
       closed = true;
@@ -1202,7 +1202,7 @@ function Conversation({
         if (closed) return t.close();
         setAround((opened = t));
       },
-      (e) => !closed && setProblem(e instanceof Error ? e.message : String(e)),
+      (e) => !closed && setProblem(openingFailure(e, true)),
     );
     return () => {
       closed = true;
@@ -1282,8 +1282,9 @@ function Conversation({
     [onPerson, boxed, onOpenRoom],
   );
 
-  // One that could not be opened says so in its place, with the server's words, and asks
-  // again at a click, the spinner back at once (Q4, Q5 of the design's step 7).
+  // One that could not be opened says so in its place, why in the app's words
+  // (`openingFailure`), and asks again at a click, the spinner back at once (Q4, Q5 of the
+  // design's step 7).
   if (problem) {
     return (
       <ErrorView
@@ -1621,6 +1622,29 @@ const Pinning = createContext<{
   set: () => Promise.resolve(),
   reload: () => undefined,
 });
+
+/**
+ * Why a conversation could not be opened, in the app's words (as on Android and iOS): the
+ * core's explanation can carry technical details and identifiers, such as the ID of the
+ * message it was opened at. `around`: opened at a message or in a thread, rather than where
+ * the room goes on.
+ */
+function openingFailure(e: unknown, around: boolean): string {
+  const reason = e instanceof Error ? e.message : String(e);
+  switch (reason) {
+    case "your account is locked":
+      return t("Your account is locked");
+    case "your account is suspended: you can read, but not send":
+      return suspendedWords();
+    case "parental control does not allow that":
+      return t("Parental control on");
+    case "not signed in":
+      return t("This account is not signed in here.");
+    case "you are not in this room":
+      return t("Not in this room.");
+  }
+  return around ? t("That message cannot be shown.") : t("Something went wrong");
+}
 
 /**
  * Why a pin or unpin was refused, in the app's words: the server's explanation can carry
