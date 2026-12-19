@@ -1492,6 +1492,9 @@ struct RoomView: View {
     /// Begins a voice message, once the user lets the app hear the microphone.
     private func record() {
         Task {
+            #if DEBUG
+            let touched = ContinuousClock.now
+            #endif
             guard await Recording.allowed() else {
                 conversation.tell(t("Without the microphone there is nothing to record. iOS's settings for this app can allow it."))
                 return
@@ -1501,6 +1504,9 @@ struct RoomView: View {
             do {
                 recordedFor = 0
                 recording = try Recording.start()
+                #if DEBUG
+                ToldForTests.note("record-start", since: touched)
+                #endif
                 // (Felt as it begins, sent and thrown away, as on Android.)
                 Haptics.done()
             } catch {

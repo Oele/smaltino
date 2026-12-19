@@ -39,6 +39,10 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
     /// Plays the sound, or pauses it if it is the one playing. Returns what went wrong, in
     /// words for the user, if something did.
     func toggle(_ session: Session, source: String, filename: String, voice: Bool) async -> String? {
+        #if DEBUG
+        let touched = ContinuousClock.now
+        defer { if isPlaying && current == source { ToldForTests.note("sound-start", since: touched) } }
+        #endif
         if current == source, let player {
             if player.isPlaying { pause() } else { return play(player) }
             return nil
@@ -63,6 +67,9 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
         current = source
         length = player.duration.isFinite ? max(0, player.duration) : 0
         position = 0
+        #if DEBUG
+        ToldForTests.note("sound-ready", since: touched)
+        #endif
         return play(player)
     }
 
@@ -73,11 +80,15 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
         }
         // Heard with the ring switch off too, as a voice message is meant to be; during a
         // call, in the call's sound as it is set (Calls.swift), which this must not undo.
+        #if DEBUG
+        let asked = ContinuousClock.now
+        #endif
         if !Calls.shared.going {
             try? AVAudioSession.sharedInstance().setCategory(.playback)
             try? AVAudioSession.sharedInstance().setActive(true)
         }
         #if DEBUG
+        ToldForTests.note("sound-session-main", since: asked)
         // For the tests: played as ever, and not heard. A simulator's sound comes out of
         // the speaker of the Mac it runs on.
         if ProcessInfo.processInfo.arguments.contains("--mute") { player.volume = 0 }

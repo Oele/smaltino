@@ -19,6 +19,9 @@ struct SmaltinoApp: App {
                 .modifier(NotificationsToldForTests())
                 // (For the tests: what is kept where. ToldForTests.swift.)
                 .modifier(StorageToldForTests())
+                // (For the tests: iOS's warnings of work that holds the screen up, and how
+                // long sounds took to begin. PerformanceTold.swift.)
+                .modifier(PerformanceToldForTests())
                 // (For the tests: the car's list and Siri, at hand. CarLab.swift.)
                 .modifier(CarLabForTests())
                 // (For the tests: the banners in each tone and place, at hand. StatesLab.swift.)

@@ -43,9 +43,15 @@ final class Recording {
     /// a call that is going on has for itself (Calls.swift).
     static func start() throws -> Recording {
         if Calls.shared.going { throw RecordingError.inCall }
+        #if DEBUG
+        let began = ContinuousClock.now
+        #endif
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, options: [.defaultToSpeaker])
         try session.setActive(true)
+        #if DEBUG
+        ToldForTests.note("record-session-main", since: began)
+        #endif
         let file = FileManager.default.temporaryDirectory.appending(path: "recording.caf")
         try? FileManager.default.removeItem(at: file)
         #if DEBUG
