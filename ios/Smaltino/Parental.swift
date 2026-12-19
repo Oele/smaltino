@@ -122,7 +122,9 @@ struct ParentalSettings: View {
                 ListRow(t("Set up parental control"), leading: .icon("lock"), density: .oneLine, highlight: .card) { settingCode = true }
                     .accessibilityIdentifier("parental-setup")
             } else {
-                Setting(t("Parental control on"),
+                // (Named for what it does, not for one of its states: "Parental control on"
+                // read as on while it was off.)
+                Setting(t("Use parental control"),
                         parental.enabled ? t("Only what is allowed is shown.") : t("Everything is shown."),
                         on: parental.enabled, id: "parental") { on in
                     attempt { try await session.client.setParental(enabled: on, rooms: parental.rooms, people: parental.people) }

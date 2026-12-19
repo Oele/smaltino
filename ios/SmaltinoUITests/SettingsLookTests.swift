@@ -224,7 +224,7 @@ final class SettingsLookTests: RoomTest {
         settle()
         shot("settings-parental")
         header("Parental control", "parental", at: inCard)
-        switchRow("parental", "Parental control on", words: inCard)
+        switchRow("parental", "Use parental control", words: inCard)
         let allowed = element("parental-choose")
         rowHeight(allowed, high: 56, "what is allowed")
         check(wordsBegin(allowed).map { abs($0 - inCard) < 2 } == true, "what is allowed: its words in the card's line")

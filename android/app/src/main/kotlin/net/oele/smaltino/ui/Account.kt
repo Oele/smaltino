@@ -2675,8 +2675,10 @@ private fun ParentalSettings(client: Client, parental: Parental, rooms: List<Roo
                 Text(t("Set up parental control"))
             }
         } else {
+            // (Named for what it does, not for one of its states: "Parental control on" read
+            // as on while it was off.)
             Setting(
-                t("Parental control on"),
+                t("Use parental control"),
                 if (parental.enabled) t("Only what is allowed is shown.") else t("Everything is shown."),
                 parental.enabled,
                 "parental",

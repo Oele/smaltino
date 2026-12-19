@@ -354,6 +354,9 @@ for server in "${servers[@]}"; do
     [ -z "${SMALTINO_ANDROID_RESTARTS:-}" ] || arguments+=(-e smaltinoRestarts 1)
     # One class of tests only, by its full name, for looking into one of them.
     [ -z "${SMALTINO_ANDROID_CLASS:-}" ] || arguments+=(-e class "$SMALTINO_ANDROID_CLASS")
+    # The app started in another language (nl, es), as LanguageWalkTest's run below has it:
+    # for a test that finds what it checks by the app's own words (`t`), with one class.
+    [ -z "${SMALTINO_ANDROID_LANGUAGE:-}" ] || arguments+=(-e smaltinoLanguage "$SMALTINO_ANDROID_LANGUAGE")
     # The lab server that leaves sign-ins to an authentication service, if it is running
     # (scripts/lab-mas.sh start): for the test of what the sign-in form makes of it.
     if [ "$(scripts/lab-mas.sh status)" != stopped ]; then

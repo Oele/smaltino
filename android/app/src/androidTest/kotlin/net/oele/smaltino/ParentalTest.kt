@@ -1,8 +1,13 @@
 package net.oele.smaltino
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isOff
 import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -12,7 +17,10 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.espresso.Espresso.closeSoftKeyboard
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,6 +33,10 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class ParentalTest : AppTest() {
+    // The form is found by its tags, not by the English on its button: one test here runs in
+    // other languages too.
+    override val signedOutBy = hasTestTag("server")
+
     @Test
     fun parentalControlShowsOnlyWhatItAllows() {
         val kid = register("kid$run", "kid-secret-1")
@@ -69,9 +81,12 @@ class ParentalTest : AppTest() {
         waitFor("the code set, clearly", hasTestTag("parental-code-set"))
         shot("parental-code-set")
         app.onNodeWithTag("parental-done").performClick()
-        waitFor("the switch, once there is a code", hasTestTag("parental-on"))
+        val parental = hasText("Use parental control")
+        val off = hasTestTag("parental-on") and parental and isOff() and hasText("Everything is shown.")
+        val on = hasTestTag("parental-off") and parental and isOn() and hasText("Only what is allowed is shown.")
+        waitFor("the switch, off once there is a code", off)
         app.onNodeWithTag("parental-on").performScrollTo().performClick()
-        waitFor("switched on", hasTestTag("parental-off"))
+        waitFor("switched on", on)
         waitFor("what it does, now that it is on", hasText("Parental control is on:", substring = true))
 
         // What is allowed, on a screen of its own: found by name, ordered with what is
@@ -132,10 +147,66 @@ class ParentalTest : AppTest() {
         accountTab("settings")
         // Off again: everything is back, the invitation too.
         app.onNodeWithTag("parental-off").performScrollTo().performClick()
-        waitFor("switched off", hasTestTag("parental-on"))
+        waitFor("switched off", off)
         app.onNodeWithContentDescription("Back to rooms").performClick()
         waitFor("everything listed again", hasText("Elsewhere $run"))
         waitFor("the invitation shown", hasText("Other $run"))
         waitFor("new chat again", hasContentDescription("New chat, room or space"))
+    }
+
+    /**
+     * The switch is named for what it does, not for one of its states: never "on" while it is
+     * off. Off it says that everything is shown, on that only what is allowed is: in what
+     * TalkBack reads (the row's words, merged, with no description of its own laid over them)
+     * and in its state. In the language the app was started in, found by the app's own words
+     * (`t`): English, and Dutch and Spanish with `-e smaltinoLanguage nl` or `es`
+     * (scripts/test-android.sh with SMALTINO_ANDROID_LANGUAGE). As iOS's.
+     */
+    @Test
+    fun theSwitchSaysWhatItDoesInEitherState() {
+        register("kim$run", "kim-secret-1")
+        app.onNodeWithTag("server").performTextReplacement(lab)
+        app.onNodeWithTag("username").performTextReplacement("kim$run")
+        app.onNodeWithTag("password").performTextReplacement("kim-secret-1")
+        app.onNodeWithText(t("Sign in")).performClick()
+        waitFor("the list", hasTestTag("me"))
+        app.onNodeWithTag("me").performClick()
+        accountTab("settings")
+        app.onNodeWithTag("parental-setup").performScrollTo().performClick()
+        for ((tag, next) in listOf("parental-new-code" to "parental-next", "parental-new-code-again" to "parental-set-code")) {
+            waitFor("the field $tag", hasTestTag(tag))
+            app.onNodeWithTag(tag).performTextReplacement("24680")
+            closeSoftKeyboard()
+            Thread.sleep(500)
+            app.onNodeWithTag(next).performClick()
+        }
+        waitFor("the code set", hasTestTag("parental-code-set"))
+        app.onNodeWithTag("parental-done").performClick()
+
+        val name = t("Use parental control")
+        // (In the language it was started in: its words in that language, not English left over.)
+        val language = InstrumentationRegistry.getArguments().getString("smaltinoLanguage") ?: "en"
+        val expected = mapOf("en" to "Use parental control", "nl" to "Ouderlijk toezicht gebruiken", "es" to "Usar el control parental")
+        assertEquals("the name in $language", expected[language], name)
+        // (Its tag says what a touch does: "parental-on" while it is off.)
+        fun state(on: Boolean): SemanticsMatcher =
+            hasTestTag(if (on) "parental-off" else "parental-on") and (if (on) isOn() else isOff())
+        fun said(on: Boolean, what: String) {
+            waitFor(what, state(on))
+            val config = app.onNode(state(on)).performScrollTo().fetchSemanticsNode().config
+            val words = config.getOrNull(SemanticsProperties.Text)?.map { it.text }
+            val means = t(if (on) "Only what is allowed is shown." else "Everything is shown.")
+            assertEquals("$what: what TalkBack reads", listOf(name, means), words)
+            assertEquals("$what: no description over the words", null, config.getOrNull(SemanticsProperties.ContentDescription))
+            assertEquals("$what: its state", if (on) ToggleableState.On else ToggleableState.Off, config.getOrNull(SemanticsProperties.ToggleableState))
+            assertFalse("$what: said to be on: $words", words.orEmpty().any { it.contains(t("Parental control on")) })
+        }
+        said(false, "off, once there is a code")
+        shot("parental-switch-off")
+        app.onNodeWithTag("parental-on").performScrollTo().performClick()
+        said(true, "switched on")
+        shot("parental-switch-on")
+        app.onNodeWithTag("parental-off").performScrollTo().performClick()
+        said(false, "switched off again")
     }
 }

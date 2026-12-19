@@ -195,6 +195,58 @@ final class ParentalTests: RoomTest {
         XCTAssertEqual(invited, [kid.userId], "the invitation was never answered")
     }
 
+    /// The switch is named for what it does, not for one of its states: never "on" while it
+    /// is off. Off it says that everything is shown, on that only what is allowed is, in what
+    /// VoiceOver hears (its label: its name, then what that means as it stands) and in its
+    /// state (its value). In English, Dutch and Spanish, each chosen in the settings. As
+    /// Android's.
+    func testTheSwitchSaysWhatItDoesInEitherStateAndLanguage() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        try await lab.register("kim\(run)", "kim-secret-1")
+        signIn(lab, "kim\(run)", "kim-secret-1")
+        openSettings()
+        reached("parental-setup").tap()
+        enter("24680", in: "parental-new-code")
+        app.buttons["parental-next"].tap()
+        enter("24680", in: "parental-new-code-again")
+        app.buttons["parental-set-code"].tap()
+        XCTAssertTrue(element("parental-code-set").waitForExistence(timeout: 30), "the code set")
+        app.buttons["parental-done"].tap()
+        XCTAssertTrue(app.switches["parental"].waitForExistence(timeout: 15), "the switch, once there is a code")
+        closeAccount()
+
+        // Each language: its code, the switch's name, what it means off and on, and the words
+        // that would say it is on.
+        let languages: [(code: String, name: String, off: String, on: String, onWords: String)] = [
+            ("en", "Use parental control", "Everything is shown.", "Only what is allowed is shown.", "Parental control on"),
+            ("nl", "Ouderlijk toezicht gebruiken", "Alles is te zien.", "Alleen wat is toegestaan, is te zien.", "Ouderlijk toezicht aan"),
+            ("es", "Usar el control parental", "Se muestra todo.", "Solo se muestra lo permitido.", "Control parental activado"),
+        ]
+        for language in languages {
+            let what = language.code
+            openSettings()
+            let chip = element("language-\(what)")
+            reach(chip, "\(what): the languages")
+            chip.tap()
+            let parental = toggle("parental")
+            clearOfTheFoot(parental)
+            try await eventually("\(what): the switch in its language") { parental.label.hasSuffix(language.off) }
+            XCTAssertFalse(isOn(parental), "\(what): off")
+            XCTAssertEqual(parental.label, "\(language.name), \(language.off)", "\(what): what it says off")
+            XCTAssertFalse(parental.label.contains(language.onWords), "\(what): off, and said to be on: \(parental.label)")
+            shot("parental-switch-off-\(what)")
+            flipParental()
+            XCTAssertTrue(isOn(parental), "\(what): on")
+            XCTAssertEqual(parental.label, "\(language.name), \(language.on)", "\(what): what it says on")
+            shot("parental-switch-on-\(what)")
+            flipParental()
+            XCTAssertFalse(isOn(parental), "\(what): off again")
+            XCTAssertEqual(parental.label, "\(language.name), \(language.off)", "\(what): what it says off again")
+            closeAccount()
+        }
+    }
+
     /// Parental control outlasts a new start of the app, which begins at the list of what
     /// is allowed, not in a conversation that was open before; and a person who is allowed
     /// brings the conversation of two with them.
