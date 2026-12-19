@@ -1502,6 +1502,16 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
     val asked = LocalMediaAsked.current
     fun waits(file: RoomFile) =
         asked[(file.body as? EventBody.Media)?.source.orEmpty()] != true && mediaHidden(rules, room.isPublic, file.sender.userId == me)
+    // The choice of when pictures show, offered by the latest picture or video listed that
+    // waits, until it is made (MediaOffer.kt), as in the conversation.
+    val offerBy = if (mediaOffered()) {
+        files?.firstOrNull { file ->
+            val media = (file.body as? EventBody.Media)?.media
+            (media == MediaKind.IMAGE || media == MediaKind.VIDEO) && waits(file)
+        }?.eventId
+    } else {
+        null
+    }
     val save = rememberSaver(client) { problem = it }
     val share = rememberSharer(client) { problem = it }
     val shown = files
@@ -1533,21 +1543,25 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
             }
         }
         items(shown.orEmpty(), key = { it.eventId }) { file ->
-            FileRow(
-                client,
-                file,
-                moving(settled),
-                hidden = waits(file),
-                onOpen = { media ->
-                    if (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) {
-                        asked[media.source] = true
-                        viewing = file.eventId
-                    } else {
-                        save(media)
-                    }
-                },
-                onJump = { onJump(file.eventId) },
-            )
+            Column(moving(settled)) {
+                FileRow(
+                    client,
+                    file,
+                    Modifier,
+                    hidden = waits(file),
+                    onOpen = { media ->
+                        if (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) {
+                            asked[media.source] = true
+                            viewing = file.eventId
+                        } else {
+                            save(media)
+                        }
+                    },
+                    onJump = { onJump(file.eventId) },
+                )
+                // Under what waits, within the list's edges.
+                if (file.eventId == offerBy) MediaOffer(client, Modifier.padding(horizontal = Space.l, vertical = Space.xs))
+            }
         }
         if (!shown.isNullOrEmpty() && more != null) {
             item {

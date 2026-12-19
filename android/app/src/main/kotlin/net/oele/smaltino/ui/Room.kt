@@ -2055,6 +2055,17 @@ private fun Messages(
         }
     }
     val keyboardDown = rememberKeyboardDownOnDrag()
+    // The choice of when pictures show, offered by the latest message of which something waits
+    // to be asked for, until it is made (MediaOffer.kt). (In the reading view, a picture or
+    // video: it has no link previews.)
+    val asked = LocalMediaAsked.current
+    val offerBy = if (mediaOffered() && mediaHidden(LocalPictureRules.current, LocalRoomPublic.current, own = false)) {
+        shown.firstOrNull { item ->
+            item is TimelineItem.Event && waitsInMessage(item, asked) && (!reading || (item.body is EventBody.Media && narration(item.body, "") == null))
+        }?.id
+    } else {
+        null
+    }
     LazyColumn(
         Modifier.fillMaxSize().nestedScroll(keyboardDown).testTag("messages"),
         state = state,
@@ -2066,6 +2077,7 @@ private fun Messages(
             val coming = remember { arrivals.justCame(item.id) }
             // What is said, in the typeface chosen for conversations.
             Arriving(coming) {
+            Column {
             InChatType {
                 when (item) {
                     // Lines of narration (who joined, what changed) are not part of the read.
@@ -2118,6 +2130,9 @@ private fun Messages(
                         modifier = Modifier.fillMaxWidth().padding(vertical = Space.m),
                     )
                 }
+            }
+            // Under what waits, where a message's ground starts.
+            if (item.id == offerBy) MediaOffer(client, Modifier.padding(start = GUTTER - HALO_ACROSS, top = Space.xs, bottom = Space.xs))
             }
             }
         }

@@ -27,6 +27,9 @@ import androidx.compose.ui.semantics.Role
 import net.oele.smaltino.core.ThemeChoice
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -110,6 +113,7 @@ import android.content.pm.verify.domain.DomainVerificationManager
 import android.content.pm.verify.domain.DomainVerificationUserState
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import net.oele.smaltino.BuildConfig
@@ -152,6 +156,8 @@ fun AccountScreen(
     parental: Parental? = null,
     rooms: List<RoomSummary> = emptyList(),
     onParental: (Parental) -> Unit = {},
+    /** Opened at a setting: [PICTURES_SETTING], when pictures show (from the offer of that choice, MediaOffer.kt). */
+    at: String? = null,
 ) {
     val security by trust.security.collectAsStateWithLifecycle()
     val verification by trust.verification.collectAsStateWithLifecycle()
@@ -220,7 +226,7 @@ fun AccountScreen(
         // One thing at a time, each under its own tab. The first look is at what asks for
         // attention: at Security while this device is not vouched for or nothing would
         // bring the messages back, else at who is signed in.
-        var chosen by rememberSaveable { mutableStateOf<Int?>(null) }
+        var chosen by rememberSaveable { mutableStateOf(if (at != null) SETTINGS else null) }
         LaunchedEffect(state != null) {
             if (chosen == null && state != null) chosen = if (advice(state) != null) SECURITY else PROFILE
         }
@@ -314,7 +320,7 @@ fun AccountScreen(
                         Divider()
                         LinkPreviews()
                         MapsInEncrypted()
-                        PictureChoices(client)
+                        PictureChoices(client, sought = at == PICTURES_SETTING)
                         AdultRoomsSetting(client)
                         SmallerSetting()
                         // A group of its own, as on the web (nothing to set before Android 12).
@@ -752,6 +758,9 @@ private fun DeleteAccount(client: Client, onCancel: () -> Unit) {
 
 /** The tabs of the account's screen, in their order. */
 private val TAB_KEYS = listOf("profile", "settings", "security", "devices")
+
+/** The setting of when pictures and videos show, as a place the account's screen opens at. */
+const val PICTURES_SETTING = "pictures"
 private val TABS = listOf(t("Profile"), t("Settings"), t("Security"), t("Devices"))
 private const val PROFILE = 0
 private const val SETTINGS = 1
@@ -1929,9 +1938,20 @@ private fun MapsInEncrypted() {
  * pictures. As on the web.
  */
 @Composable
-private fun PictureChoices(client: Client) {
+private fun PictureChoices(client: Client, sought: Boolean = false) {
     val rules = LocalPictureRules.current
     val scope = rememberCoroutineScope()
+    // Opened at it (`sought`): its choice brought into sight. Again for a second, as what
+    // stands above it comes from the server and moves it down.
+    val inSight = remember { BringIntoViewRequester() }
+    LaunchedEffect(sought) {
+        if (!sought) return@LaunchedEffect
+        repeat(4) {
+            withFrameNanos {}
+            inSight.bringIntoView()
+            delay(250)
+        }
+    }
     var problem by remember { mutableStateOf<String?>(null) }
     fun act(what: suspend () -> Unit) {
         problem = null
@@ -1945,7 +1965,7 @@ private fun PictureChoices(client: Client) {
     }
     val choices = listOf(ShowMedia.ALWAYS to t("Always"), ShowMedia.PRIVATE_ROOMS to t("In private rooms"), ShowMedia.NEVER to t("Never"))
     GroupHeader(t("Show pictures and videos"))
-    Column(Modifier.padding(bottom = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+    Column(Modifier.bringIntoViewRequester(inSight).padding(bottom = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
         Quiet(
             when (rules.media) {
                 ShowMedia.ALWAYS -> t("Others' pictures and videos show by themselves.")

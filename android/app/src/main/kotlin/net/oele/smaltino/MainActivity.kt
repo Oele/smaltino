@@ -8,6 +8,8 @@ import net.oele.smaltino.ui.ShareToRooms
 import net.oele.smaltino.ui.LocalMatrixLinks
 import net.oele.smaltino.ui.pictureRulesOf
 import net.oele.smaltino.ui.LocalPictureRules
+import net.oele.smaltino.ui.LocalPictureSetting
+import net.oele.smaltino.ui.PICTURES_SETTING
 import net.oele.smaltino.ui.LocalMediaAsked
 import net.oele.smaltino.ui.MediaAsked
 import androidx.lifecycle.lifecycleScope
@@ -329,13 +331,18 @@ private fun Chat(signedIn: Account, client: Client) {
     var open by rememberSaveable(client) { mutableStateOf(signedIn.openRoom) }
     // The account's own screen, over whatever else is open.
     var account by rememberSaveable(client) { mutableStateOf(false) }
+    // Where it opens: at the setting of when pictures show, from the offer of that choice by a
+    // picture that waits (MediaOffer.kt); else where it would.
+    var accountAt by rememberSaveable(client) { mutableStateOf<String?>(null) }
     // Parental control, as it stands: while it holds, the account's screen asks for its code,
     // and the ways to what it refuses are left out. Left, that screen locks it again.
     var parental by remember(client) { mutableStateOf(client.parental()) }
     var askingCode by remember(client) { mutableStateOf(false) }
-    fun openAccount() {
+    fun openAccount(at: String? = null) {
+        accountAt = at
         if (parental.locked) askingCode = true else account = true
     }
+    val openPictureSetting = remember(client) { { openAccount(PICTURES_SETTING) } }
     // The screen for starting a conversation or a room, and the details of the open room.
     // (What is being started, by its id, as chosen from the list's "+".)
     var starting by rememberSaveable(client) { mutableStateOf<String?>(null) }
@@ -617,6 +624,7 @@ private fun Chat(signedIn: Account, client: Client) {
         LocalPictureRules provides pictureRulesOf(client),
         // Others' pictures asked for one by one: one list for the account (PictureRules.kt).
         LocalMediaAsked provides MediaAsked.of(client),
+        LocalPictureSetting provides openPictureSetting,
     ) {
     // The list of conversations: by itself, or beside what is open on a wide window, where the
     // room open beside it is lit.
@@ -659,12 +667,14 @@ private fun Chat(signedIn: Account, client: Client) {
                 trust,
                 onBack = {
                     account = false
+                    accountAt = null
                     if (parental.enabled) parental = client.lockParental()
                 },
                 onSignOut = signedIn::signOut,
                 parental = parental,
                 rooms = list?.rooms.orEmpty(),
                 onParental = { parental = it },
+                at = accountAt,
             )
             Kind.STARTING -> NewChatScreen(
                 client,
