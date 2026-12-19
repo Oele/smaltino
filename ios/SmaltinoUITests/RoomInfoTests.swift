@@ -420,6 +420,47 @@ final class RoomInfoTests: RoomTest {
         XCTContext.runActivity(named: what.isEmpty ? "Exported before a first look" : "Seen while exporting: " + what.joined(separator: ", ")) { _ in }
     }
 
+    /// The export's days mirrored, as in a language written from the right: each day's name at
+    /// the right of its row and the day, on its capsule, at the left; its calendar opens from
+    /// it and closes with a touch beside it (DateField.swift). (The pictures show where the
+    /// calendar points.)
+    func testTheExportsDaysRightToLeft() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ydi\(run)"
+        let mine = try await lab.register(me, "ydi-secret-1", signedIn: true)
+        let room = "Glaze book \(run)"
+        let roomId = try await mine.createRoom(named: room, invite: [])
+        try await mine.send("celadon", to: roomId)
+
+        app.launchArguments += ["-AppleTextDirection", "YES", "-NSForceRightToLeftWritingDirection", "YES"]
+        signIn(lab, me, "ydi-secret-1")
+        let entry = app.buttons["room \(room)"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 60), "the room")
+        touch(entry, until: message("celadon"), "the conversation")
+        touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
+        app.swipeUp()
+        touch(element("export-room"), until: element("export-go"), "the export's form")
+        element("export-period-some").tap()
+        XCTAssertTrue(element("export-last-day").waitForExistence(timeout: 10), "the first and the last day")
+        let screen = app.windows.firstMatch.frame
+        for (field, name) in [("export-first-day", "First day"), ("export-last-day", "Last day")] {
+            let row = app.buttons[field]
+            let words = row.staticTexts[name]
+            let day = row.staticTexts.element(matching: NSPredicate(format: "label != %@", name))
+            XCTAssertTrue(words.exists && day.exists, "the name and the day in \(field): \(row.debugDescription)")
+            XCTAssertGreaterThan(words.frame.midX, screen.midX, "\(name) on the right")
+            XCTAssertLessThan(day.frame.midX, screen.midX, "its day on the left")
+        }
+        shot("export-days-rtl")
+        app.buttons["export-first-day"].tap()
+        let days = app.datePickers.collectionViews.firstMatch
+        XCTAssertTrue(days.waitForExistence(timeout: 10), "the calendar of the first day")
+        shot("export-days-rtl-open")
+        touchBesidePopover()
+        XCTAssertTrue(days.waitForNonExistence(timeout: 10), "the calendar, closed")
+    }
+
     /// How a room is run, on a page behind its info: who may join, who may read what was
     /// said before, its address, what it takes to invite, and encryption; each as the server
     /// has it afterwards, and still so on a second look.
