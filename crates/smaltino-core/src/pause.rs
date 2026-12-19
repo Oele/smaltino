@@ -231,6 +231,9 @@ pub(crate) struct Pausing {
     begun: AtomicU64,
     /// The last event sync brought of each room, until the event cache is seen to hold it.
     brought: Mutex<HashMap<OwnedRoomId, OwnedEventId>>,
+    /// As `brought`, the events a test says sync brought ([`App::pretend_sync_brought`]):
+    /// kept apart, so that what sync brings after does not take their place.
+    pretended: Mutex<HashMap<OwnedRoomId, OwnedEventId>>,
     /// When sync last brought anything, for rooms or of keys.
     heard: Mutex<Option<Instant>>,
     /// The keys of messages that came lately, by room and session, and when.
@@ -254,6 +257,7 @@ impl Pausing {
             sync_after: AtomicBool::new(false),
             begun: AtomicU64::new(0),
             brought: Mutex::default(),
+            pretended: Mutex::default(),
             heard: Mutex::default(),
             keys: Mutex::default(),
             synced_since: Mutex::default(),
@@ -518,11 +522,12 @@ impl App {
                 unwritten,
                 "a pause came between the sync and the event cache; the sync begins anew"
             );
-            pausing
-                .brought
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clear();
+            for brought in [&pausing.brought, &pausing.pretended] {
+                brought
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear();
+            }
             pausing.begun_anew.fetch_add(1, Ordering::SeqCst);
             self.sync.expire_sessions().await;
             // An expired session forgets the rooms it was asked to bring in full (the
@@ -543,13 +548,15 @@ impl App {
     }
 
     /// As if sync had brought this event of this room and the event cache never got it:
-    /// for tests, which cannot make the SDK lose one between the two.
+    /// for tests, which cannot make the SDK lose one between the two. What sync brings
+    /// after does not take its place (an answer that was on its way when the pause began
+    /// did, and the pause did not wait for the cache).
     #[doc(hidden)]
     pub fn pretend_sync_brought(&self, room_id: &str, event_id: &str) -> Result<()> {
         let room_id = <&matrix_sdk::ruma::RoomId>::try_from(room_id)?.to_owned();
         let event_id = <&matrix_sdk::ruma::EventId>::try_from(event_id)?.to_owned();
         self.pausing
-            .brought
+            .pretended
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(room_id, event_id);
@@ -865,9 +872,16 @@ impl App {
     /// brought it, written to the store and all: the cache is locked for as long as it
     /// takes one in, and looking waits for that lock.
     async fn unwritten(&self) -> usize {
-        let brought: Vec<(OwnedRoomId, OwnedEventId)> = self
-            .pausing
-            .brought
+        let mut unwritten = 0;
+        for kept in [&self.pausing.brought, &self.pausing.pretended] {
+            unwritten += self.unwritten_of(kept).await;
+        }
+        unwritten
+    }
+
+    /// [`Self::unwritten`], of the events in `kept`.
+    async fn unwritten_of(&self, kept: &Mutex<HashMap<OwnedRoomId, OwnedEventId>>) -> usize {
+        let brought: Vec<(OwnedRoomId, OwnedEventId)> = kept
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
@@ -886,11 +900,7 @@ impl App {
                 None => true,
             };
             if written {
-                let mut brought = self
-                    .pausing
-                    .brought
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
+                let mut brought = kept.lock().unwrap_or_else(PoisonError::into_inner);
                 // (Unless sync has brought a later one meanwhile.)
                 if brought.get(&room_id) == Some(&event_id) {
                     brought.remove(&room_id);
