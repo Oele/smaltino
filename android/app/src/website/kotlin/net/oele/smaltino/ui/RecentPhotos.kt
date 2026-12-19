@@ -70,6 +70,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.oele.smaltino.PanelPhotos
 import net.oele.smaltino.PhotoPart
+import net.oele.smaltino.backOnMain
 import net.oele.smaltino.t
 import java.io.IOException
 
@@ -265,8 +266,13 @@ object RecentPhotos : PanelPhotos {
                 return@LaunchedEffect
             }
             val first = RecentMedia.page(context, 0)
-            part.items = first
-            part.more = first.size == RecentMedia.PAGE
+            // Put on the main thread: they are read in the sheet's own composition, made anew as
+            // its window comes, and in the tests they came back on the thread that read the
+            // photos (backOnMain); written there as the sheet was first composed, they were missed.
+            backOnMain {
+                part.items = first
+                part.more = first.size == RecentMedia.PAGE
+            }
         }
         LaunchedEffect(part, part.items) { part.picked = part.picked.filter { one -> part.items.any { it.id == one.id } } }
         return part
