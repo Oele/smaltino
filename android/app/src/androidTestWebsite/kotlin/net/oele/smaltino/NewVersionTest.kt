@@ -192,10 +192,10 @@ class NewVersionTest : AppTest() {
             assertEquals("fetched once, before any press", 1, site.fetched.get())
             assertEquals(listOf("99999-${site.offer.sha256}.apk"), kept())
             // Said as any offer is: nothing about the fetching.
-            waitFor("the offer", hasTestTag("new-version") and hasText("Smaltino 99999 (9.9.99999) is available."))
-            assertTrue("no Install now", app.onAllNodes(hasText("Install now")).fetchSemanticsNodes().isEmpty())
+            waitFor("the offer", hasTestTag("new-version") and hasText(t("Smaltino {name} is available.", "name" to "99999 (9.9.99999)")))
+            assertTrue("no Install now", app.onAllNodes(hasText(t("Install now"))).fetchSemanticsNodes().isEmpty())
 
-            press("Install")
+            press(t("Install"))
             // Android asks at once: nothing more to fetch.
             app.waitUntil(2_000) { handed.get() == 1 }
             waitFor("word that Android asks", hasTestTag("new-version-asking"))
@@ -207,7 +207,7 @@ class NewVersionTest : AppTest() {
             assertTrue("the site was asked again", Updater.look())
             waitUntil("the newer version fetched ahead") { Updater.progress.value == Updater.Progress.Fetched(site.offer, asked = false) }
             assertEquals("only the newer one is kept", listOf("100000-${site.offer.sha256}.apk"), kept())
-            waitFor("the newer offer", hasText("Smaltino 100000 (9.9.100000) is available."))
+            waitFor("the newer offer", hasText(t("Smaltino {name} is available.", "name" to "100000 (9.9.100000)")))
 
             // Installed: the site has nothing newer than this version, and nothing is kept.
             site.code = BuildConfig.VERSION_CODE
@@ -223,23 +223,23 @@ class NewVersionTest : AppTest() {
         Site(99_999, Random(3).nextBytes(1 shl 20), slow = true).use { site ->
             on(site, unmetered = false)
             assertTrue("the site was asked", Updater.look())
-            waitFor("the offer", hasTestTag("new-version") and hasText("Smaltino 99999 (9.9.99999) is available."))
+            waitFor("the offer", hasTestTag("new-version") and hasText(t("Smaltino {name} is available.", "name" to "99999 (9.9.99999)")))
             assertEquals("not fetched ahead over a network that costs", 0, site.fetched.get())
             assertEquals(Updater.Progress.Idle, Updater.progress.value)
 
-            press("Install")
+            press(t("Install"))
             waitFor("how far the fetching is", hasTestTag("new-version-fetching"))
             shot("new-version-fetching")
-            assertTrue("nothing to press while it is fetched", app.onAllNodes(hasText("Install")).fetchSemanticsNodes().isEmpty())
-            waitFor("word that it is fetched", hasTestTag("new-version-fetched") and hasText("Smaltino 99999 (9.9.99999) has been downloaded."))
-            waitFor("the way to install it", hasText("Install now") and hasClickAction())
+            assertTrue("nothing to press while it is fetched", app.onAllNodes(hasText(t("Install"))).fetchSemanticsNodes().isEmpty())
+            waitFor("word that it is fetched", hasTestTag("new-version-fetched") and hasText(t("Smaltino {name} has been downloaded.", "name" to "99999 (9.9.99999)")))
+            waitFor("the way to install it", hasText(t("Install now")) and hasClickAction())
             // Android is not asked by itself, not even a while later: the user may be typing.
             Thread.sleep(2_000)
             assertEquals("no installation by itself", 0, handed.get())
             assertEquals(Updater.Progress.Fetched(site.offer, asked = true), Updater.progress.value)
             shotInEach("banner-new-version-fetched")
 
-            press("Install now")
+            press(t("Install now"))
             app.waitUntil(2_000) { handed.get() == 1 }
             waitFor("word that Android asks", hasTestTag("new-version-asking"))
             assertEquals("fetched once", 1, site.fetched.get())
@@ -252,13 +252,13 @@ class NewVersionTest : AppTest() {
             on(site, unmetered = true)
             assertTrue("the site was asked", Updater.look())
             waitUntil("the new version fetched ahead") { Updater.progress.value is Updater.Progress.Fetched }
-            press("Install")
+            press(t("Install"))
             app.waitUntil(2_000) { handed.get() == 1 }
 
             // Put away with a touch beside it: Android says the installation was aborted.
             androidSays(PackageInstaller.STATUS_FAILURE_ABORTED)
             waitFor("word that it is fetched", hasTestTag("new-version-fetched"))
-            press("Install now")
+            press(t("Install now"))
             app.waitUntil(2_000) { handed.get() == 2 }
 
             // Gone without a word from Android: once the app is back in front, Android no
@@ -268,15 +268,15 @@ class NewVersionTest : AppTest() {
                 Updater.front(false)
                 Updater.front(true)
             }
-            press("Install now")
+            press(t("Install now"))
             app.waitUntil(2_000) { handed.get() == 3 }
             Updater.thereForTests = null
 
             // Android could not install it: said shortly, and the file is still there to try
             // again with.
             androidSays(PackageInstaller.STATUS_FAILURE, "INSTALL_FAILED_TEST")
-            waitFor("word that it failed", hasText("Android could not install the update."))
-            press("Install now")
+            waitFor("word that it failed", hasText(t("Android could not install the update.")))
+            press(t("Install now"))
             app.waitUntil(2_000) { handed.get() == 4 }
             assertEquals("fetched once for all of it", 1, site.fetched.get())
             assertEquals(listOf("99999-${site.offer.sha256}.apk"), kept())
@@ -298,14 +298,14 @@ class NewVersionTest : AppTest() {
             val there = AtomicBoolean(true)
             Updater.thereForTests = { there.get() }
             fun nothingToPress() = listOf("Install", "Install now", "Try again", "Later").all {
-                app.onAllNodes(hasText(it) and hasClickAction()).fetchSemanticsNodes().isEmpty()
+                app.onAllNodes(hasText(t(it)) and hasClickAction()).fetchSemanticsNodes().isEmpty()
             }
             fun asking() = Updater.progress.value as Updater.Progress.Asking
             assertTrue("the site was asked", Updater.look())
             waitUntil("the new version fetched ahead") { Updater.progress.value is Updater.Progress.Fetched }
-            press("Install")
+            press(t("Install"))
             app.waitUntil(2_000) { handed.get() == 1 }
-            waitFor("word that it is being installed", hasTestTag("new-version-asking") and hasText("Installing…"))
+            waitFor("word that it is being installed", hasTestTag("new-version-asking") and hasText(t("Installing…")))
             shotInEach("banner-new-version-installing")
             assertTrue("nothing to press", nothingToPress())
 
@@ -328,32 +328,32 @@ class NewVersionTest : AppTest() {
 
             // Put away: Android says so, and "Install now" stands again.
             androidSays(PackageInstaller.STATUS_FAILURE_ABORTED)
-            waitFor("the way to install it", hasText("Install now") and hasClickAction())
+            waitFor("the way to install it", hasText(t("Install now")) and hasClickAction())
 
             // Put away without a word: Android no longer has it, which the app sees in front.
-            press("Install now")
+            press(t("Install now"))
             app.waitUntil(2_000) { handed.get() == 2 }
-            waitFor("word that it is being installed", hasText("Installing…"))
+            waitFor("word that it is being installed", hasText(t("Installing…")))
             there.set(false)
-            waitFor("the way to install it again", hasText("Install now") and hasClickAction())
+            waitFor("the way to install it again", hasText(t("Install now")) and hasClickAction())
             assertTrue("nothing given up: Android had let it go", Updater.abandonedForTests.isEmpty())
 
             // Never answered, the question left behind somewhere: given up after a while in
             // front, so that Android cannot install it after another has begun.
             there.set(true)
             Updater.askingAtMost = 4_000
-            press("Install now")
+            press(t("Install now"))
             app.waitUntil(2_000) { handed.get() == 3 }
             val left = asking().sessionId
-            waitFor("the way to install it once more", hasText("Install now") and hasClickAction())
+            waitFor("the way to install it once more", hasText(t("Install now")) and hasClickAction())
             assertEquals("the one left behind given up", listOf(left), Updater.abandonedForTests.toList())
 
             // No room for it: said shortly, with the way to try again.
-            press("Install now")
+            press(t("Install now"))
             app.waitUntil(2_000) { handed.get() == 4 }
             androidSays(PackageInstaller.STATUS_FAILURE_STORAGE, "INSTALL_FAILED_INSUFFICIENT_STORAGE")
-            waitFor("word why", hasText("There is not enough room on this device for the new version."))
-            waitFor("the way to try again", hasText("Install now") and hasClickAction())
+            waitFor("word why", hasText(t("There is not enough room on this device for the new version.")))
+            waitFor("the way to try again", hasText(t("Install now")) and hasClickAction())
             assertEquals("fetched once for all of it", 1, site.fetched.get())
         }
     }
@@ -536,27 +536,27 @@ class NewVersionTest : AppTest() {
         Updater.offer.value = wanted
         Updater.progress.value = Updater.Progress.Idle
         waitFor("the offer", hasTestTag("new-version"))
-        waitFor("the way to take it", hasText("Install"))
+        waitFor("the way to take it", hasText(t("Install")))
         shotInEach("banner-new-version")
 
         Updater.progress.value = Updater.Progress.Asking(wanted, 21)
         waitFor("word that it is being installed", hasTestTag("new-version-asking"))
         shot("new-version-asking")
-        assertTrue("nothing to press", app.onAllNodes(hasText("Install")).fetchSemanticsNodes().isEmpty())
-        assertTrue("not put away either", app.onAllNodes(hasText("Later")).fetchSemanticsNodes().isEmpty())
+        assertTrue("nothing to press", app.onAllNodes(hasText(t("Install"))).fetchSemanticsNodes().isEmpty())
+        assertTrue("not put away either", app.onAllNodes(hasText(t("Later"))).fetchSemanticsNodes().isEmpty())
 
         // Android said no: the offer stands again.
         Updater.progress.value = Updater.Progress.Idle
-        waitFor("the way to take it again", hasText("Install"))
+        waitFor("the way to take it again", hasText(t("Install")))
 
         // It could not be fetched: said, with the way to try again.
-        Updater.progress.value = Updater.Progress.Failed(wanted.code, "The new version could not be fetched.")
-        waitFor("word that it failed", hasText("The new version could not be fetched."))
-        waitFor("the way to try again", hasText("Try again"))
+        Updater.progress.value = Updater.Progress.Failed(wanted.code, t("The new version could not be fetched."))
+        waitFor("word that it failed", hasText(t("The new version could not be fetched.")))
+        waitFor("the way to try again", hasText(t("Try again")))
         shotInEach("banner-new-version-failed")
         Updater.offer.value = wanted.copy(code = wanted.code + 1, name = "10.0")
-        waitFor("the next update can be installed", hasText("Install"))
-        waitFor("the next version is named", hasText("Smaltino 100000 (10.0) is available."))
+        waitFor("the next update can be installed", hasText(t("Install")))
+        waitFor("the next version is named", hasText(t("Smaltino {name} is available.", "name" to "100000 (10.0)")))
     }
 
     @Test

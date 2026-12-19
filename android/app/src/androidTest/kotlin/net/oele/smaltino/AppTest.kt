@@ -203,8 +203,8 @@ abstract class AppTest {
             .edit().putStringSet("rooms-folded", setOf("Low priority")).commit()
     }
 
-    /** How the sign-in form is known to be there; by its English, unless a test says otherwise. */
-    protected open val signedOutBy: SemanticsMatcher = hasText("Sign in")
+    /** How the sign-in form is known to be there; by its words in the app's language, unless a test says otherwise. */
+    protected open val signedOutBy: SemanticsMatcher = hasText(t("Sign in"))
 
     @After
     fun peersGone() {
@@ -240,7 +240,7 @@ abstract class AppTest {
         app.onNodeWithTag("server").performTextReplacement(server)
         app.onNodeWithTag("username").performTextReplacement(name)
         app.onNodeWithTag("password").performTextReplacement(password)
-        app.onNodeWithText("Sign in").performClick()
+        app.onNodeWithText(t("Sign in")).performClick()
     }
 
     /** Reveal the lower rows before measuring or tapping them. Short sheets already fit. */
@@ -319,7 +319,7 @@ abstract class AppTest {
         // the account's screen is gone already).
         waitUntil("the question, or signing out") {
             app.onAllNodes(answer).fetchSemanticsNodes().isNotEmpty() ||
-                app.onAllNodes(hasTestTag("sign-out") and hasText("Signing out…"))
+                app.onAllNodes(hasTestTag("sign-out") and hasText(t("Signing out…")))
                     .fetchSemanticsNodes().isNotEmpty() ||
                 app.onAllNodes(hasTestTag("sign-out")).fetchSemanticsNodes().isEmpty()
         }
@@ -360,10 +360,10 @@ abstract class AppTest {
      */
     protected fun send() {
         repeat(3) {
-            app.onNodeWithContentDescription("Send").performClick()
+            app.onNodeWithContentDescription(t("Send")).performClick()
             app.waitForIdle()
             Thread.sleep(1500)
-            if (app.onAllNodes(hasContentDescription("Send")).fetchSemanticsNodes().isEmpty()) return
+            if (app.onAllNodes(hasContentDescription(t("Send"))).fetchSemanticsNodes().isEmpty()) return
         }
     }
 

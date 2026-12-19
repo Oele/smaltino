@@ -33,8 +33,8 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class ParentalTest : AppTest() {
-    // The form is found by its tags, not by the English on its button: one test here runs in
-    // other languages too.
+    // The form is found by its tags, and everything else by the app's own words (`t`): both
+    // tests here run in other languages too (SMALTINO_ANDROID_LANGUAGE).
     override val signedOutBy = hasTestTag("server")
 
     @Test
@@ -51,15 +51,18 @@ class ParentalTest : AppTest() {
             waitFor("the offer to join $name", hasTestTag("accept"))
             app.onNodeWithTag("accept").performClick()
             waitFor("in $name", hasTestTag("composer"))
-            app.onNodeWithContentDescription("Back to rooms").performClick()
+            app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         }
         waitFor("both rooms joined", hasText("Elsewhere $run"))
 
         // The settings: the code in steps (two that differ lead back to the first), then on.
-        app.onNodeWithContentDescription("Account").performClick()
+        app.onNodeWithContentDescription(t("Account")).performClick()
         accountTab("settings")
         // Off, it says what it would do once it is on.
-        waitFor("what it does, said for when it is on", hasText("When parental control is on", substring = true))
+        val saidOff = t(
+            "When parental control is on, only the rooms and the people allowed are shown on this device, and only they can call or send notifications. Invitations from anyone else are not shown then. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code.",
+        )
+        waitFor("what it does, said for when it is on", hasText(saidOff))
         app.onNodeWithTag("parental-setup").performScrollTo().performClick()
         fun type(tag: String, code: String) {
             waitFor("the field $tag", hasTestTag(tag))
@@ -73,7 +76,7 @@ class ParentalTest : AppTest() {
         app.onNodeWithTag("parental-next").performClick()
         type("parental-new-code-again", "13579")
         app.onNodeWithTag("parental-set-code").performClick()
-        waitFor("back at the first step, told why", hasText("The two codes are not the same. Choose one again."))
+        waitFor("back at the first step, told why", hasText(t("The two codes are not the same. Choose one again.")))
         type("parental-new-code", "24680")
         app.onNodeWithTag("parental-next").performClick()
         type("parental-new-code-again", "24680")
@@ -81,13 +84,16 @@ class ParentalTest : AppTest() {
         waitFor("the code set, clearly", hasTestTag("parental-code-set"))
         shot("parental-code-set")
         app.onNodeWithTag("parental-done").performClick()
-        val parental = hasText("Use parental control")
-        val off = hasTestTag("parental-on") and parental and isOff() and hasText("Everything is shown.")
-        val on = hasTestTag("parental-off") and parental and isOn() and hasText("Only what is allowed is shown.")
+        val parental = hasText(t("Use parental control"))
+        val off = hasTestTag("parental-on") and parental and isOff() and hasText(t("Everything is shown."))
+        val on = hasTestTag("parental-off") and parental and isOn() and hasText(t("Only what is allowed is shown."))
         waitFor("the switch, off once there is a code", off)
         app.onNodeWithTag("parental-on").performScrollTo().performClick()
         waitFor("switched on", on)
-        waitFor("what it does, now that it is on", hasText("Parental control is on:", substring = true))
+        val saidOn = t(
+            "Parental control is on: on this device, only the rooms and the people allowed here are shown, and only they can call or send notifications. Invitations from anyone else are not shown. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code.",
+        )
+        waitFor("what it does, now that it is on", hasText(saidOn))
 
         // What is allowed, on a screen of its own: found by name, ordered with what is
         // allowed first, and kept when saved.
@@ -110,15 +116,15 @@ class ParentalTest : AppTest() {
         shot("parental-allowed")
         app.onNodeWithTag("parental-save").performClick()
         waitUntil("the dialog closed") { app.onAllNodes(hasTestTag("parental-allowed")).fetchSemanticsNodes().isEmpty() }
-        waitFor("one room allowed", hasText("1 room, 0 people"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("one room allowed", hasText(t("{rooms}, {people}", "rooms" to t("1 room"), "people" to t("{n} people", "n" to "0"))))
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // On: only the class; no new chat, no search.
         waitUntil("only the class listed") {
             app.onAllNodes(hasText("Elsewhere $run")).fetchSemanticsNodes().isEmpty() &&
                 app.onAllNodes(hasText("Class $run")).fetchSemanticsNodes().isNotEmpty()
         }
-        assertTrue("no new chat", app.onAllNodes(hasContentDescription("New chat, room or space")).fetchSemanticsNodes().isEmpty())
+        assertTrue("no new chat", app.onAllNodes(hasContentDescription(t("New chat, room or space"))).fetchSemanticsNodes().isEmpty())
         // The search finds conversations by name, only those allowed; no messages tab.
         app.onNodeWithTag("search-open").performClick()
         waitFor("the search", hasTestTag("search"))
@@ -127,7 +133,7 @@ class ParentalTest : AppTest() {
         assertTrue("not the other room", app.onAllNodes(hasText("Elsewhere $run")).fetchSemanticsNodes().isEmpty())
         assertTrue("no messages tab", app.onAllNodes(hasTestTag("search-tab-messages")).fetchSemanticsNodes().isEmpty())
         closeSoftKeyboard()
-        app.onNodeWithContentDescription("Back").performClick()
+        app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the room list", hasTestTag("search-open"))
         // An invitation from someone else does not show.
         runBlocking { odd.createRoom("Other $run", listOf(kid), false, null) }
@@ -135,7 +141,7 @@ class ParentalTest : AppTest() {
         assertTrue("no invitation", app.onAllNodes(hasText("Other $run")).fetchSemanticsNodes().isEmpty())
 
         // The account's screen asks for the code: a wrong one is refused, the right one opens it.
-        app.onNodeWithContentDescription("Account").performClick()
+        app.onNodeWithContentDescription(t("Account")).performClick()
         waitFor("the code asked for", hasTestTag("parental-code"))
         app.onNodeWithTag("parental-code").performTextReplacement("11111")
         closeSoftKeyboard()
@@ -148,10 +154,10 @@ class ParentalTest : AppTest() {
         // Off again: everything is back, the invitation too.
         app.onNodeWithTag("parental-off").performScrollTo().performClick()
         waitFor("switched off", off)
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("everything listed again", hasText("Elsewhere $run"))
         waitFor("the invitation shown", hasText("Other $run"))
-        waitFor("new chat again", hasContentDescription("New chat, room or space"))
+        waitFor("new chat again", hasContentDescription(t("New chat, room or space")))
     }
 
     /**

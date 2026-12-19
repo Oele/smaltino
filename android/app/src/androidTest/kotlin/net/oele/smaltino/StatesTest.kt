@@ -136,7 +136,7 @@ class StatesTest {
         assertTrue("the actions under the words: ${verify.top} against ${words.bottom}", verify.top >= words.bottom)
         near(long.right - 8.dp, verify.right, "the main action's end")
         near(long.bottom - 8.dp, verify.bottom, "the main action's foot, 8 over the banner's")
-        val notNow = compose.onNode(hasText("Not now") and hasClickAction()).getUnclippedBoundsInRoot()
+        val notNow = compose.onNode(hasText(t("Not now")) and hasClickAction()).getUnclippedBoundsInRoot()
         assertTrue("Not now before the main action", notNow.right <= verify.left)
         // The words start 16 after a drawing that starts 16 from the edge.
         near(long.left + 16.dp + 24.dp + 16.dp, words.left, "where the words start")
