@@ -2,7 +2,14 @@
 //! that every device and Element hold to it): whether pictures and videos in conversations
 //! show by themselves (always, in private rooms only, or never: then each shows when asked),
 //! and whether invitations show the pictures of the room and of who invited. Nothing chosen
-//! is in private rooms only (see `rules_of`).
+//! is in private rooms only (see `rules_of`); the apps then offer the choice, by a picture
+//! that waits, until it is made (`PictureRules::media_chosen`).
+//!
+//! Matrix 1.20 made the proposal stable as `m.media_preview_config`. The SDK reads that
+//! first and the proposal's `io.element.msc4278.media_preview_config` after it, but writes
+//! only the latter; a choice made here is written under both names, with the same content,
+//! so that clients of either age read the same (`store`). (The account's one config, not
+//! one per room.)
 
 use std::time::Duration;
 
@@ -10,6 +17,7 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     ruma::events::media_preview_config::{
         InviteAvatars, MediaPreviewConfigEventContent, MediaPreviews,
+        UnstableMediaPreviewConfigEventContent,
     },
     sleep::sleep,
 };
@@ -38,6 +46,10 @@ pub struct PictureRules {
     pub media: ShowMedia,
     /// Whether invitations show the pictures of the room and of who invited.
     pub invite_pictures: bool,
+    /// Whether the account keeps a choice of when pictures and videos show (made by any
+    /// client, under either name of the config). Until there is one, the apps offer it, by
+    /// the latest picture or video that waits to be asked for.
+    pub media_chosen: bool,
 }
 
 /// How long, and how often, a change is looked for in what the device holds.
@@ -60,6 +72,8 @@ fn rules_of(content: Option<&MediaPreviewConfigEventContent>) -> PictureRules {
             content.and_then(|c| c.invite_avatars.as_ref()),
             Some(InviteAvatars::Off)
         ),
+        // (What invitations show alone is no choice about pictures in conversations.)
+        media_chosen: content.is_some_and(|c| c.media_previews.is_some()),
     }
 }
 
@@ -81,11 +95,10 @@ impl App {
             ShowMedia::PrivateRooms => MediaPreviews::Private,
             ShowMedia::Never => MediaPreviews::Off,
         };
-        self.client
-            .account()
-            .set_media_previews_display_policy(policy)
+        self.store(|config| config.media_previews = Some(policy))
             .await?;
-        self.settled(|rules| rules.media == media).await
+        self.settled(|rules| rules.media_chosen && rules.media == media)
+            .await
     }
 
     /// Whether invitations show the pictures of the room and of who invited, for every
@@ -96,11 +109,27 @@ impl App {
         } else {
             InviteAvatars::Off
         };
-        self.client
-            .account()
-            .set_invite_avatars_display_policy(policy)
+        self.store(|config| config.invite_avatars = Some(policy))
             .await?;
         self.settled(|rules| rules.invite_pictures == shown).await
+    }
+
+    /// Changes the account's config as `change` does, the rest of it as the server has it
+    /// (stable name first, as the SDK reads it), and writes it under both names: Matrix
+    /// 1.20's first, which this and newer clients read first, then the proposal's, which
+    /// older ones read.
+    async fn store(&self, change: impl FnOnce(&mut MediaPreviewConfigEventContent)) -> Result<()> {
+        let account = self.client.account();
+        let mut config = account
+            .fetch_media_preview_config_event_content()
+            .await?
+            .unwrap_or_default();
+        change(&mut config);
+        account.set_account_data(config.clone()).await?;
+        account
+            .set_account_data(UnstableMediaPreviewConfigEventContent::from(config))
+            .await?;
+        Ok(())
     }
 
     /// The rules once `done` holds of them: what was set shows in what the device holds

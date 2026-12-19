@@ -8427,6 +8427,7 @@ async fn pictures_are_hidden_as_the_account_says() {
     let at_first = smaltino_core::PictureRules {
         media: smaltino_core::ShowMedia::PrivateRooms,
         invite_pictures: true,
+        media_chosen: false,
     };
     assert_eq!(laptop.picture_rules().await.unwrap(), at_first);
     let (on_rules, mut rules) = channel::<Option<smaltino_core::PictureRules>>();
@@ -8446,6 +8447,7 @@ async fn pictures_are_hidden_as_the_account_says() {
         smaltino_core::PictureRules {
             media: smaltino_core::ShowMedia::Always,
             invite_pictures: false,
+            media_chosen: true,
         }
     );
     wait_for(&mut rules, "the laptop told", |told| {
@@ -8459,6 +8461,178 @@ async fn pictures_are_hidden_as_the_account_says() {
         .unwrap();
     assert_eq!(never.media, smaltino_core::ShowMedia::Never);
     assert!(!never.invite_pictures);
+}
+
+/// The account's media preview config as the server keeps it, by its type: `None` where
+/// there is none.
+async fn media_config_kept(
+    lab: &str,
+    app: &App,
+    user: &str,
+    kind: &str,
+) -> Option<serde_json::Value> {
+    let response = reqwest::Client::new()
+        .get(format!(
+            "{lab}/_matrix/client/v3/user/{user}/account_data/{kind}"
+        ))
+        .bearer_auth(token(app))
+        .send()
+        .await
+        .expect("lab server reachable");
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return None;
+    }
+    let content: serde_json::Value = response.error_for_status().unwrap().json().await.unwrap();
+    // (A server may keep an emptied event as `{}`.)
+    (content != serde_json::json!({})).then_some(content)
+}
+
+/// Where nothing is chosen, the apps offer the choice of when pictures show once (by the
+/// first that waits); a choice made is kept under both of the config's names, Matrix 1.20's
+/// `m.media_preview_config` and the proposal's, with the same content, so that clients of
+/// either age read it, and what invitations show stays as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_picture_choice_is_kept_under_both_names() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("ysolde{}", common::run());
+    let ysolde = register(&lab, &name, "ysolde-secret-1").await;
+    let (app, _sub, _rooms) = syncing(&store, &lab, &name, "ysolde-secret-1").await;
+    let user = ysolde.as_str();
+    const STABLE: &str = "m.media_preview_config";
+    const UNSTABLE: &str = "io.element.msc4278.media_preview_config";
+
+    // Nothing chosen yet, by any client: the choice is to be offered.
+    let at_first = app.picture_rules().await.unwrap();
+    assert!(!at_first.media_chosen, "nothing chosen: {at_first:?}");
+    assert_eq!(at_first.media, smaltino_core::ShowMedia::PrivateRooms);
+
+    // What invitations show, chosen first, is kept under both names; pictures in
+    // conversations are still not chosen.
+    let rules = app.set_invite_pictures(false).await.unwrap();
+    assert!(!rules.media_chosen, "only invitations chosen: {rules:?}");
+    let invitations = serde_json::json!({ "invite_avatars": "off" });
+    assert_eq!(
+        media_config_kept(&lab, &app, user, STABLE).await,
+        Some(invitations.clone())
+    );
+    assert_eq!(
+        media_config_kept(&lab, &app, user, UNSTABLE).await,
+        Some(invitations)
+    );
+
+    // "Keep as is": private rooms, written out, under both names, invitations as they were.
+    let rules = app
+        .set_media_shown(smaltino_core::ShowMedia::PrivateRooms)
+        .await
+        .unwrap();
+    assert!(rules.media_chosen, "chosen now: {rules:?}");
+    assert_eq!(rules.media, smaltino_core::ShowMedia::PrivateRooms);
+    assert!(!rules.invite_pictures);
+    let kept = serde_json::json!({ "media_previews": "private", "invite_avatars": "off" });
+    assert_eq!(
+        media_config_kept(&lab, &app, user, STABLE).await,
+        Some(kept.clone())
+    );
+    assert_eq!(
+        media_config_kept(&lab, &app, user, UNSTABLE).await,
+        Some(kept)
+    );
+
+    // "Always show": the same, with pictures on.
+    let rules = app
+        .set_media_shown(smaltino_core::ShowMedia::Always)
+        .await
+        .unwrap();
+    assert_eq!(rules.media, smaltino_core::ShowMedia::Always);
+    assert!(rules.media_chosen && !rules.invite_pictures, "{rules:?}");
+    let kept = serde_json::json!({ "media_previews": "on", "invite_avatars": "off" });
+    assert_eq!(
+        media_config_kept(&lab, &app, user, STABLE).await,
+        Some(kept.clone())
+    );
+    assert_eq!(
+        media_config_kept(&lab, &app, user, UNSTABLE).await,
+        Some(kept)
+    );
+}
+
+/// A choice another client made (an older one under the proposal's name, a newer one under
+/// Matrix 1.20's) counts as made: the choice is not offered again; and a change made here
+/// keeps what that client chose for invitations.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_choice_made_elsewhere_counts() {
+    let Some(lab) = lab_url() else { return };
+    for (at, kind) in [
+        ("io.element.msc4278.media_preview_config", "unstable"),
+        ("m.media_preview_config", "stable"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StoreConfig {
+            base: dir.path().to_str().unwrap().to_owned(),
+            key: None,
+        };
+        let name = format!("xiomara{kind}{}", common::run());
+        let xiomara = register(&lab, &name, "xiomara-secret-1").await;
+        let (app, _sub, _rooms) = syncing(&store, &lab, &name, "xiomara-secret-1").await;
+        let (on_rules, mut rules) = channel::<Option<smaltino_core::PictureRules>>();
+        let _rules_sub = app
+            .subscribe_picture_rules(Box::new(move |told| on_rules(Some(told))))
+            .await
+            .unwrap();
+        wait_for(&mut rules, "nothing chosen at first", |told| {
+            told.filter(|r| !r.media_chosen).map(|_| ())
+        })
+        .await;
+        // Another client chooses "never", and no pictures on invitations.
+        let response = reqwest::Client::new()
+            .put(format!(
+                "{lab}/_matrix/client/v3/user/{}/account_data/{at}",
+                xiomara.as_str()
+            ))
+            .bearer_auth(token(&app))
+            .json(&serde_json::json!({ "media_previews": "off", "invite_avatars": "off" }))
+            .send()
+            .await
+            .expect("lab server reachable");
+        assert!(
+            response.status().is_success(),
+            "{kind}: {}",
+            response.status()
+        );
+        let heard = wait_for(&mut rules, "the other client's choice", |told| {
+            told.filter(|r| r.media_chosen)
+        })
+        .await;
+        assert_eq!(
+            heard,
+            smaltino_core::PictureRules {
+                media: smaltino_core::ShowMedia::Never,
+                invite_pictures: false,
+                media_chosen: true,
+            },
+            "{kind}"
+        );
+        // Changed here: under both names, what invitations show as that client chose.
+        app.set_media_shown(smaltino_core::ShowMedia::Always)
+            .await
+            .unwrap();
+        let kept = serde_json::json!({ "media_previews": "on", "invite_avatars": "off" });
+        for name in [
+            "m.media_preview_config",
+            "io.element.msc4278.media_preview_config",
+        ] {
+            assert_eq!(
+                media_config_kept(&lab, &app, xiomara.as_str(), name).await,
+                Some(kept.clone()),
+                "{kind}: {name}"
+            );
+        }
+    }
 }
 
 /// The community rules are agreed to once per account: not by a new account; agreed on one

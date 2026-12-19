@@ -8,4 +8,10 @@ export type PictureRules = { media: ShowMedia,
 /**
  * Whether invitations show the pictures of the room and of who invited.
  */
-invite_pictures: boolean, };
+invite_pictures: boolean, 
+/**
+ * Whether the account keeps a choice of when pictures and videos show (made by any
+ * client, under either name of the config). Until there is one, the apps offer it, by
+ * the latest picture or video that waits to be asked for.
+ */
+media_chosen: boolean, };
