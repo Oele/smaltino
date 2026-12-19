@@ -351,7 +351,11 @@ final class RoomInfoTests: RoomTest {
             XCTAssertTrue(date.exists, "the date field \(field), a button: \(element(field).debugDescription)")
             XCTAssertEqual(date.label, name, "what VoiceOver hears of \(field)")
             XCTAssertEqual(date.value as? String, written(day), "the day \(field) holds")
-            XCTAssertFalse(app.staticTexts[name].exists, "\(name) heard once, as the button's name: \(element(field).debugDescription)")
+            // (XCTest shows a button's words inside it, which VoiceOver does not visit: the name
+            // nowhere outside it.)
+            let named = NSPredicate(format: "label == %@", name)
+            XCTAssertEqual(app.staticTexts.matching(named).count, date.staticTexts.matching(named).count,
+                           "\(name) heard once, as the button's name: \(element(field).debugDescription)")
         }
         chooseDay(yesterday, in: "export-last-day", shown: today)
         exportWatched()
