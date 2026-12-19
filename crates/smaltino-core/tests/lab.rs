@@ -11088,6 +11088,123 @@ async fn paging_back_a_room_opened_from_the_list_stops_at_its_start() {
     .await;
 }
 
+/// Paging back after restarts goes over the empty chunks that the device's history gets when
+/// what it held comes again. Ann's device holds the newest of a room's messages, is closed
+/// while thirty more are said, and after a restart holds the newest of those, with a gap
+/// before them; after another restart only the newest chunk is loaded from the store. Paging
+/// back from there brings again from the server what the device held: the SDK takes it out of
+/// its old place, which leaves a chunk with nothing in it in the store (its log says
+/// "reloaded chunk from disk (0 items)", on both lab servers). A back-pagination that
+/// reloaded such a chunk said it brought nothing without being at the start, so that a caller
+/// could stop there (matrix-sdk before 0.21.0; #7620 skips them). Smaltino's callers ask
+/// again, so this passed without the skip too (tried on 0.21.0 with it taken out). The whole
+/// room is there once and in order, and paging back stops at its start.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn paging_back_after_restarts_goes_over_chunks_left_empty() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ann_name, bob_name) = (format!("chunkann{run}"), format!("chunkbob{run}"));
+    let ann = register(&lab, &ann_name, "ann-secret-1").await;
+    register(&lab, &bob_name, "bob-secret-1").await;
+    let ann_token = api_login(&lab, &ann_name, "ann-secret-1").await;
+    let bob_token = api_login(&lab, &bob_name, "bob-secret-1").await;
+    let created: serde_json::Value = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/createRoom"))
+        .bearer_auth(&bob_token)
+        .json(&serde_json::json!({ "name": "Chunks", "preset": "private_chat", "invite": [ann] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let room = created["room_id"].as_str().unwrap().to_owned();
+    api_join(&lab, &ann_token, &room).await;
+    let latest_is = |rooms: &[RoomSummary], text: &str| {
+        find(rooms, &room)
+            .and_then(|r| r.latest.as_ref())
+            .filter(|latest| latest.text == text)
+            .map(|_| ())
+    };
+
+    // The newest of thirty, alone, from the list.
+    for n in 1..=30 {
+        api_say(&lab, &bob_token, &room, &format!("line {n}")).await;
+    }
+    let (app, sub, mut rooms) = syncing(&store, &lab, &ann_name, "ann-secret-1").await;
+    wait_for(&mut rooms, "line 30 in the list", |rooms| {
+        latest_is(rooms, "line 30")
+    })
+    .await;
+    let session = put_away(app, sub).await;
+
+    // Thirty more while closed: after a restart the newest of those, alone, after a gap.
+    for n in 31..=60 {
+        api_say(&lab, &bob_token, &room, &format!("line {n}")).await;
+    }
+    let app = App::restore(session, None).await.unwrap();
+    let (on_rooms, mut rooms) = channel::<Vec<RoomSummary>>();
+    let sub = app.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    app.start_sync().await;
+    wait_for(&mut rooms, "line 60 in the list", |rooms| {
+        latest_is(rooms, "line 60")
+    })
+    .await;
+    let session = put_away(app, sub).await;
+
+    // Once more, so that only the newest chunk is loaded from the store.
+    let app = App::restore(session, None).await.unwrap();
+    let (on_rooms, mut rooms) = channel::<Vec<RoomSummary>>();
+    let _sub = app.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    app.start_sync().await;
+    wait_for(&mut rooms, "the room after the second restart", |rooms| {
+        latest_is(rooms, "line 60")
+    })
+    .await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = app.open_timeline(&room, on_items).await.unwrap();
+    wait_for(&mut items, "the latest line", |items| {
+        has_text(items, "line 60")
+    })
+    .await;
+
+    let wanted: Vec<String> = (1..=60).map(|n| format!("line {n}")).collect();
+    let in_order = |shown: &[String]| {
+        let place = |text: &String| wanted.iter().position(|w| w == text);
+        shown
+            .iter()
+            .map(place)
+            .collect::<Option<Vec<_>>>()
+            .is_some_and(|at| at.windows(2).all(|pair| pair[0] < pair[1]))
+    };
+    let mut steps = 0;
+    loop {
+        let at_start = timeline.paginate_backwards(20).await.unwrap();
+        // (What a page brought shows a moment after it is done.)
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let shown = texts_of(&items.borrow());
+        assert!(
+            in_order(&shown),
+            "out of order, or twice, after {steps} pages: {shown:?}"
+        );
+        if at_start {
+            break;
+        }
+        steps += 1;
+        assert!(steps < 20, "the start was never reached: {shown:?}");
+    }
+    wait_for(&mut items, "the whole room, once and in order", |items| {
+        (texts_of(items) == wanted).then_some(())
+    })
+    .await;
+}
+
 /// The conversation on screen, read back to its start, keeps what it holds, and the place the
 /// reader is at, through a burst of messages: sixty that come between two answers of the
 /// sync, of which the room's subscription brings the newest twenty, and says "limited". The
