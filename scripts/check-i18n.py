@@ -8,6 +8,8 @@ longer used. No text names one kind of device ("this phone"): the apps are on al
 No text writes the app's name in small letters ("smaltino is locked"): where it is shown it is
 "Smaltino", in the tables and in what the apps show outside them (their names on the device,
 the sign-in page, the tab, a theme, a device's name), and small only where it is technical.
+The entries of what changed (docs/changes, scripts/changes.py), which the apps show as they
+are, are held to the same rules, and to their own: each in all three languages, and short.
 With --list, prints the texts that are used, as JSON, one object to fill in.
 """
 
@@ -199,6 +201,15 @@ def name_in_small_letters(texts: dict[str, str]) -> list[str]:
     return found
 
 
+def changes_faults() -> list[str]:
+    """What is wrong with the entries of what changed (docs/changes): their words go to the
+    user as they are written, in each language, so the rules of the tables hold for them."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import changes
+
+    return changes.faults(one_kind_of_device, NAME_IN_SMALL)
+
+
 def main() -> int:
     texts = used()
     if "--list" in sys.argv:
@@ -212,6 +223,7 @@ def main() -> int:
         if NAME_IN_SMALL.search(text):
             faults.append(f"{where}: {text!r} writes the app's name in small letters: write \"Smaltino\"")
     faults += name_in_small_letters(texts)
+    faults += changes_faults()
     for table in sorted(TABLES.glob("*.json")):
         words = json.loads(table.read_text())
         for text, where in texts.items():

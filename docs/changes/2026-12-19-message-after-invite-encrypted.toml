@@ -1,0 +1,5 @@
+# Shipped before this file was written, in build 1949.
+build = 1949
+en = "A message sent right after inviting someone is now encrypted for them too."
+nl = "Een bericht dat je meteen na een uitnodiging stuurt, is nu ook voor de genodigde versleuteld."
+es = "Un mensaje enviado justo después de invitar a alguien ahora también se cifra para esa persona."

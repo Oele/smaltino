@@ -1,0 +1,6 @@
+# Shipped before this file was written, in build 1941.
+platforms = ["ios"]
+build = 1941
+en = "Empty fields show what goes in them in a readable colour, and VoiceOver says their name."
+nl = "Lege velden tonen in een leesbare kleur wat erin hoort, en VoiceOver noemt hun naam."
+es = "Los campos vacíos muestran en un color legible lo que va en ellos, y VoiceOver dice su nombre."

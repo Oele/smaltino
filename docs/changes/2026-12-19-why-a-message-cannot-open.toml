@@ -1,0 +1,5 @@
+# Shipped before this file was written, in build 1951.
+build = 1951
+en = "When a linked or pinned message cannot be opened, Smaltino says why in plain words."
+nl = "Als een gelinkt of vastgemaakt bericht niet kan worden geopend, zegt Smaltino in gewone woorden waarom."
+es = "Cuando no se puede abrir un mensaje enlazado o fijado, Smaltino explica el motivo con palabras sencillas."

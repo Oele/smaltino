@@ -1,0 +1,6 @@
+# Shipped before this file was written, in build 1930.
+platforms = ["android", "ios"]
+build = 1930
+en = "The first and last day of a conversation's export can no longer be after today."
+nl = "De eerste en laatste dag van het exporteren van een gesprek kunnen niet meer na vandaag liggen."
+es = "El primer y el último día de la exportación de una conversación ya no pueden ser posteriores a hoy."

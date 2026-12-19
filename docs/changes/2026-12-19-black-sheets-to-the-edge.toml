@@ -1,0 +1,6 @@
+# Shipped before this file was written, in build 1959.
+platforms = ["ios"]
+build = 1959
+en = "In the black theme, sheets stay black down to the bottom edge, also under the keyboard."
+nl = "In het zwarte thema blijven vensters zwart tot aan de onderrand, ook onder het toetsenbord."
+es = "En el tema negro, las hojas siguen negras hasta el borde inferior, también bajo el teclado."

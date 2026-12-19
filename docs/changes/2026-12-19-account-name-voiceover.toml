@@ -1,0 +1,6 @@
+# Shipped before this file was written, in build 1932.
+platforms = ["ios"]
+build = 1932
+en = "VoiceOver reads your whole name on the account button over the room list; holding it shows the name large."
+nl = "VoiceOver leest je hele naam voor op de accountknop boven de kamerlijst; vasthouden toont de naam groot."
+es = "VoiceOver lee tu nombre completo en el botón de la cuenta sobre la lista de salas; al mantenerlo se ve en grande."

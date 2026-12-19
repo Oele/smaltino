@@ -1,0 +1,6 @@
+# Shipped before this file was written: in builds 1952 and 1956.
+platforms = ["ios"]
+build = 1956
+en = "Forward and Send stay readable before a conversation is chosen."
+nl = "Doorsturen en Verzenden blijven leesbaar zolang er nog geen gesprek is gekozen."
+es = "Reenviar y Enviar siguen siendo legibles antes de elegir una conversación."

@@ -1,0 +1,6 @@
+# Shipped before this file was written, in build 1965.
+platforms = ["ios"]
+build = 1965
+en = "Coming back to Smaltino after a while in the background no longer shows a message twice."
+nl = "Terugkomen in Smaltino na een tijd op de achtergrond toont een bericht niet meer twee keer."
+es = "Volver a Smaltino tras un rato en segundo plano ya no muestra un mensaje dos veces."

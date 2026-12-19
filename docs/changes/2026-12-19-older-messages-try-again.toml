@@ -1,0 +1,6 @@
+# Shipped before this file was written, in build 1961.
+platforms = ["ios"]
+build = 1961
+en = "Try again, for older messages that could not be loaded, is easier to reach and to touch."
+nl = "Opnieuw proberen, voor oudere berichten die niet konden worden geladen, is makkelijker te bereiken en aan te raken."
+es = "Reintentar, para mensajes antiguos que no se pudieron cargar, es más fácil de alcanzar y de tocar."

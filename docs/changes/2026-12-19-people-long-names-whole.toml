@@ -1,0 +1,6 @@
+# Shipped before this file was written, in build 1953.
+platforms = ["ios"]
+build = 1953
+en = "Long names in a room's people list are shown whole at large text sizes."
+nl = "Lange namen in de personenlijst van een kamer worden bij grote tekst helemaal getoond."
+es = "Los nombres largos en la lista de personas de una sala se muestran enteros con texto grande."

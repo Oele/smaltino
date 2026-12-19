@@ -1,0 +1,6 @@
+# Shipped before this file was written: in builds 1929, 1938 and 1939.
+platforms = ["android"]
+build = 1939
+en = "Windows such as View source no longer stay on “Loading”, and recent photos show in the attach panel every time."
+nl = "Vensters zoals Bron bekijken blijven niet meer op “Laden” staan, en recente foto's verschijnen elke keer bij het bijvoegen."
+es = "Ventanas como Ver código fuente ya no se quedan en “Cargando”, y las fotos recientes aparecen siempre al adjuntar."

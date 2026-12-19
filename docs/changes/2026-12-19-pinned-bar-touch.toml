@@ -1,0 +1,6 @@
+# Shipped before this file was written, in build 1931.
+platforms = ["ios"]
+build = 1931
+en = "The pinned messages bar and “Jump to first unread” no longer take each other's touches."
+nl = "De balk met vastgemaakte berichten en “Naar eerste ongelezen” vangen elkaars aanrakingen niet meer op."
+es = "La barra de mensajes fijados e “Ir al primero sin leer” ya no se quitan los toques la una a la otra."

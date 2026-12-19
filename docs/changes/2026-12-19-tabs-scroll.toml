@@ -1,0 +1,6 @@
+# Shipped before this file was written, in build 1940.
+platforms = ["android"]
+build = 1940
+en = "Tabs whose names do not fit scroll sideways instead of cutting a name short."
+nl = "Tabbladen waarvan de namen niet passen, schuiven opzij in plaats van een naam af te kappen."
+es = "Las pestañas cuyos nombres no caben se desplazan de lado en vez de cortar un nombre."
