@@ -5,7 +5,7 @@ import { Button } from "./Button";
 import { Icon, IconButton } from "./Icon";
 import { useAvatar } from "./media";
 import { hasAddress } from "./MessageText";
-import { useMediaHidden } from "./pictures";
+import { MediaAskedContext, useMediaHidden } from "./pictures";
 
 // Previews of links: what a page says of itself, under the message that names it.
 //
@@ -56,7 +56,8 @@ export const RoomContext = createContext("");
  * The preview of the first link in a message: the one its sender sent along (`bundled`), or
  * else, once the homeserver has given one, of the first link its formatting (`html`) shows,
  * where it has formatting. None where the sender wanted none. `own` is whether the message is
- * the user's: a picture sent along by someone else waits where the account hides pictures.
+ * the user's: a picture sent along by someone else waits where the account hides pictures,
+ * until it is asked for.
  */
 export function LinkCard({
   client,
@@ -103,7 +104,9 @@ export function LinkCard({
  * leads (a page can call itself anything, and a preview sent along can say anything), its
  * title and what it says of itself, and its picture. A link to the page, in a message; in the
  * box (`onRemove`), with the way to take it away. A picture that waits (`pictureHidden`) shows
- * when asked for, as others do.
+ * when asked for, as others do: it is one of the account's list of pictures asked for, by where
+ * it is kept (pictures.ts), so the same picture shows on every card that has it (the same link
+ * sent again) and in a message, for as long as the page is open, as on Android and iOS.
  */
 function PreviewCard({
   client,
@@ -116,8 +119,9 @@ function PreviewCard({
   pictureHidden?: boolean;
   onRemove?: () => void;
 }) {
-  const [shown, setShown] = useState(false);
-  const waits = pictureHidden && !shown;
+  const image = preview.image;
+  const mediaAsked = useContext(MediaAskedContext);
+  const waits = pictureHidden && !!image && !mediaAsked.asked.has(image);
   const picture = useAvatar(client, waits ? undefined : preview.image, 192);
   const site = preview.site && preview.site.toLowerCase() !== preview.host ? `${preview.site} · ${preview.host}` : preview.host;
   const label = t("Preview: {title}", { title: preview.title ?? site });
@@ -140,11 +144,11 @@ function PreviewCard({
       </div>
     );
   }
-  if (waits && preview.image) {
+  if (waits && image) {
     // A link cannot hold a button: the card holds both side by side.
     return (
       <div className="link-card">
-        <button type="button" className="link-card-picture link-card-waiting" aria-label={t("Show the picture")} onClick={() => setShown(true)}>
+        <button type="button" className="link-card-picture link-card-waiting" aria-label={t("Show the picture")} onClick={() => mediaAsked.ask(image)}>
           <Icon name="photo" />
         </button>
         <a className="link-card-link" href={preview.url} target="_blank" rel="noreferrer noopener" aria-label={label}>

@@ -12715,7 +12715,10 @@ test("a link's preview is shown in the box, goes along, and needs no reader's se
 
 // A preview another app sent along shows the host its link leads to beside whatever it calls
 // itself; one of a link the message does not hold is not shown. Neither asks the server. Its
-// picture, from someone else, waits as other pictures do where the account hides them.
+// picture, from someone else, waits as other pictures do where the account hides them. Asked
+// for, it is one of the account's list of pictures asked for, by where it is kept, as on
+// Android and iOS: it shows on every card that has it (the same link sent again), another
+// card's picture still waits, and so it stays when another room was opened in between.
 test("a preview sent along names the link's host, is only of a link in the message, and its picture waits", async ({ browser }) => {
   const run = runId();
   const ann = await register(`ann${run}`);
@@ -12724,23 +12727,21 @@ test("a preview sent along names the link's host, is only of a link in the messa
   const boToken = await apiToken(bo);
   const roomId = await createPlainRoom(boToken, `False cards ${run}`, [ann]);
   await joinRoom(annToken, roomId);
-  const uploaded = await fetch(`${LAB}/_matrix/media/v3/upload`, {
-    method: "POST",
-    headers: { "Content-Type": "image/png", Authorization: `Bearer ${boToken}` },
-    body: new Uint8Array(readFileSync(PICTURE)),
-  });
-  const picture = ((await uploaded.json()) as { content_uri: string }).content_uri;
-  await sendRaw(boToken, roomId, {
-    msgtype: "m.text",
-    body: `log in at https://glass.example.org/login${run}`,
-    "m.url_previews": [
-      { "matrix:matched_url": `https://glass.example.org/login${run}`, "og:title": "Your bank", "og:site_name": "bank.example.org", "og:image": picture },
-    ],
-  });
+  await createPlainRoom(annToken, `Glaze notes ${run}`);
+  const picture = await uploadPng(boToken, readFileSync(PICTURE));
+  const other = await uploadPng(boToken, readFileSync(STICKER));
+  const bank = { "matrix:matched_url": `https://glass.example.org/login${run}`, "og:title": "Your bank", "og:site_name": "bank.example.org", "og:image": picture };
+  await sendRaw(boToken, roomId, { msgtype: "m.text", body: `log in at https://glass.example.org/login${run}`, "m.url_previews": [bank] });
   await sendRaw(boToken, roomId, {
     msgtype: "m.text",
     body: `nothing but words, and https://kiln.example.net/real${run}`,
     "m.url_previews": [{ "matrix:matched_url": "https://bank.example.org", "og:title": "Not in the message" }],
+  });
+  await sendRaw(boToken, roomId, { msgtype: "m.text", body: `once more: https://glass.example.org/login${run}`, "m.url_previews": [bank] });
+  await sendRaw(boToken, roomId, {
+    msgtype: "m.text",
+    body: `the shelf: https://kiln.example.net/shelf${run}`,
+    "m.url_previews": [{ "matrix:matched_url": `https://kiln.example.net/shelf${run}`, "og:title": "The shelf", "og:image": other }],
   });
   const a = await openPage(browser);
   const asked: string[] = [];
@@ -12753,22 +12754,38 @@ test("a preview sent along names the link's host, is only of a link in the messa
   await a.getByRole("tab", { name: "Settings" }).click();
   await a.getByRole("radiogroup", { name: "Show pictures and videos" }).getByRole("radio", { name: "Never" }).click();
   await a.getByRole("button", { name: "Close" }).click();
-  await row(a, `False cards ${run}`).click();
+  await openRow(a, `False cards ${run}`);
+  const message = (text: string) => messages(a).getByRole("listitem").filter({ has: a.locator(".text", { hasText: text }) });
 
-  const card = messages(a).getByRole("link", { name: "Preview: Your bank" });
+  const card = message("log in at").getByRole("link", { name: "Preview: Your bank" });
   await expect(card).toBeVisible();
   await expect(card).toContainText("bank.example.org · glass.example.org");
   await expect(card).toHaveAttribute("href", `https://glass.example.org/login${run}`);
-  // The picture waits, and shows when asked for.
-  const waiting = messages(a).getByRole("button", { name: "Show the picture" });
-  await expect(waiting).toBeVisible();
-  await expect(messages(a).locator(".link-card-picture img")).toHaveCount(0);
-  await waiting.click();
-  await expect(messages(a).locator(".link-card-picture img")).toBeVisible();
+  await expect(message("the shelf:").getByRole("link", { name: "Preview: The shelf" })).toBeVisible();
+  // Every picture waits.
+  const waiting = messages(a).getByRole("button", { name: "Show the picture", exact: true });
+  const shown = messages(a).locator(".link-card-picture img");
+  await expect(waiting).toHaveCount(3);
+  await expect(shown).toHaveCount(0);
+  // Asked for on one card, the picture shows on both cards that have it; the shelf's waits.
+  await message("log in at").getByRole("button", { name: "Show the picture", exact: true }).click();
+  await expect(message("log in at").locator(".link-card-picture img")).toBeVisible();
+  await expect(message("once more:").locator(".link-card-picture img")).toBeVisible();
+  await expect(message("the shelf:").getByRole("button", { name: "Show the picture", exact: true })).toBeVisible();
+  await expect(waiting).toHaveCount(1);
+  await expect(shown).toHaveCount(2);
+  // Kept while the page is open: to another room and back, the same.
+  await openRow(a, `Glaze notes ${run}`);
+  await openRow(a, `False cards ${run}`);
+  await expect(message("once more:").locator(".link-card-picture img")).toBeVisible();
+  await expect(message("the shelf:").getByRole("button", { name: "Show the picture", exact: true })).toBeVisible();
+  await expect(waiting).toHaveCount(1);
+  await expect(shown).toHaveCount(2);
 
   await expect(messages(a).getByText(`nothing but words, and https://kiln.example.net/real${run}`)).toBeVisible();
   await a.waitForTimeout(1500);
-  await expect(messages(a).getByRole("link", { name: /^Preview:/ })).toHaveCount(1);
+  await expect(messages(a).getByRole("link", { name: /^Preview:/ })).toHaveCount(3);
+  await expect(messages(a).getByRole("link", { name: "Preview: Not in the message" })).toHaveCount(0);
   expect(asked).toHaveLength(0);
 });
 

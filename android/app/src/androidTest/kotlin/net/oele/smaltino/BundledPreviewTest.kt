@@ -2,7 +2,9 @@ package net.oele.smaltino
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -60,13 +62,21 @@ class BundledPreviewTest : AppTest() {
     }
 
     /** A small picture to stand for a page's own: a square of cobalt blue (as ConversationLookTest's). */
-    private fun cobalt(): ByteArray {
-        val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(0, 71, 171)) }
+    private fun cobalt(): ByteArray = square(Color.rgb(0, 71, 171))
+
+    /** Another page's picture: a square of ochre. */
+    private fun ochre(): ByteArray = square(Color.rgb(204, 119, 34))
+
+    private fun square(color: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
         return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
     }
 
-    /** Whether something with this tag is on the screen, merged into its parent or not. */
-    private fun shown(tag: String) = app.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    /** How many such are on the screen, merged into their parent or not. */
+    private fun count(matcher: SemanticsMatcher) = app.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes().size
+
+    /** In the card under a message whose preview has this title. */
+    private fun onCard(title: String) = hasAnyAncestor(hasTestTag("link-card") and hasAnyDescendant(hasText(title)))
 
     /** How often a server was asked for a preview of these pages. */
     private fun asked(pages: String) = JSONArray(post("/_proxy/log", JSONObject().put("path", pages))).length()
@@ -191,7 +201,11 @@ class BundledPreviewTest : AppTest() {
     /**
      * A preview another app sent along is shown as it came, without asking the server, with
      * the host the link really leads to beside the name the preview gives the site. One of a
-     * link the message does not hold is not shown, and nothing is asked about it either.
+     * link the message does not hold is not shown, and nothing is asked about it either. Its
+     * picture, from someone else, waits where the account hides pictures; asked for, it is one
+     * of the account's list of pictures asked for, by where it is kept, as on the web and iOS:
+     * it shows on every card that has it (the same link sent again), another card's picture
+     * still waits, and so it stays when the conversation is left and opened again.
      */
     @Test
     fun aPreviewSentAlongIsShownWithoutAskingTheServer() {
@@ -202,6 +216,7 @@ class BundledPreviewTest : AppTest() {
         val una = peer("una$run", "una-secret-1")
         val token = JSONObject(una.session()).getString("access_token")
         val picture = runBlocking { una.uploadForPack("image/png", cobalt()) }
+        val other = runBlocking { una.uploadForPack("image/png", ochre()) }
         // Tom's account shows no pictures by themselves: the one sent along waits too.
         runBlocking { peer("tom$run", "tom-secret-1").setMediaShown(ShowMedia.NEVER) }
         signIn("tom$run", "tom-secret-1")
@@ -211,35 +226,43 @@ class BundledPreviewTest : AppTest() {
 
         val link = "https://kiln.example.net/bundled-$run"
         val real = "the notes are at $link"
-        send(
+        val again = "once more: $link"
+        val shelf = "https://kiln.example.net/bundled-$run/shelf"
+        val shelfWords = "the shelf: $shelf"
+        fun along(id: String, words: String, preview: JSONObject) = send(
             "PUT",
-            "${path(room)}/send/m.room.message/along-$run",
-            JSONObject()
-                .put("msgtype", "m.text")
-                .put("body", real)
-                .put(
-                    "m.url_previews",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("matrix:matched_url", link)
-                            .put("og:title", "Kiln notes")
-                            .put("og:site_name", "Your Bank")
-                            .put("og:image", picture),
-                    ),
-                ),
+            "${path(room)}/send/m.room.message/$id-$run",
+            JSONObject().put("msgtype", "m.text").put("body", words).put("m.url_previews", JSONArray().put(preview)),
             token,
         )
+        val notes = { JSONObject().put("matrix:matched_url", link).put("og:title", "Kiln notes").put("og:site_name", "Your Bank").put("og:image", picture) }
+        along("along", real, notes())
+        along("again", again, notes())
+        along("shelf", shelfWords, JSONObject().put("matrix:matched_url", shelf).put("og:title", "The shelf").put("og:image", other))
         waitFor("the message", hasText(real))
-        waitFor("the card that came with it", hasTestTag("link-card"))
+        waitFor("the same link once more", hasText(again))
+        waitFor("the shelf's message", hasText(shelfWords))
+        waitUntil("the three cards that came with them") { app.onAllNodes(hasTestTag("link-card")).fetchSemanticsNodes().size == 3 }
         waitFor("its title", hasText("Kiln notes"))
         // Whatever the preview calls the site, the host the link leads to stands beside it.
         waitFor("the link's own host beside the name given", hasText("Your Bank · kiln.example.net"))
-        // Its picture, from someone else, waits as other pictures do, and shows when asked for.
-        waitUntil("the picture, waiting") { shown("link-picture-hidden") }
-        assertTrue("a picture shown that the account hides", !shown("link-picture"))
+        // Their pictures, from someone else, wait as other pictures do.
+        waitUntil("the pictures, waiting") { count(hasTestTag("link-picture-hidden")) == 3 }
+        assertEquals("a picture shown that the account hides", 0, count(hasTestTag("link-picture")))
         shot("bundled-preview")
-        app.onNode(hasContentDescription("Show the picture")).performClick()
-        waitUntil("the picture, asked for") { shown("link-picture") && !shown("link-picture-hidden") }
+        // Asked for on one card, the picture shows on both cards that have it; the shelf's waits.
+        app.onAllNodes(hasTestTag("link-picture-hidden") and onCard("Kiln notes"), useUnmergedTree = true)[0].performClick()
+        waitUntil("the picture, asked for, on both cards") { count(hasTestTag("link-picture") and onCard("Kiln notes")) == 2 }
+        assertEquals("the picture asked for, still waiting", 0, count(hasTestTag("link-picture-hidden") and onCard("Kiln notes")))
+        assertEquals("the shelf's picture, waiting", 1, count(hasTestTag("link-picture-hidden") and onCard("The shelf")))
+        // Kept while the app runs: the conversation left and opened again, the same.
+        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("the room list", hasContentDescription("Account"))
+        app.onNodeWithText("Kiln").performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
+        waitUntil("the picture asked for, still on both cards") { count(hasTestTag("link-picture") and onCard("Kiln notes")) == 2 }
+        assertEquals("the picture asked for, waiting again", 0, count(hasTestTag("link-picture-hidden") and onCard("Kiln notes")))
+        assertEquals("the shelf's picture, still waiting", 1, count(hasTestTag("link-picture-hidden") and onCard("The shelf")))
 
         // A preview of a link that is not in the message: no card.
         val words = "nothing to see at https://kiln.example.net/bundled-$run/other"
@@ -262,7 +285,7 @@ class BundledPreviewTest : AppTest() {
         waitFor("the second message", hasText(words))
         Thread.sleep(2000)
         assertTrue("a preview of a link the message does not hold", app.onAllNodes(hasText("Sign in to your bank")).fetchSemanticsNodes().isEmpty())
-        assertEquals("one card, the first message's", 1, app.onAllNodes(hasTestTag("link-card")).fetchSemanticsNodes().size)
+        assertEquals("three cards, of the messages that hold their links", 3, app.onAllNodes(hasTestTag("link-card")).fetchSemanticsNodes().size)
         assertEquals("the server was asked about neither", 0, asked(pages))
     }
 

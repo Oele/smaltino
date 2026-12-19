@@ -18,7 +18,9 @@ export type MediaAsked = { asked: ReadonlySet<string>; ask: (source: string) => 
  * What was asked for: one list for the account, kept by the chat (Chat.tsx) for as long as
  * the page is open. A picture or video asked for in a conversation or thread shows there, in
  * the room's files and in the viewer, and one opened from the files shows in the
- * conversation, as on Android (PictureRules.kt) and iOS (PictureRules.swift).
+ * conversation, as on Android (PictureRules.kt) and iOS (PictureRules.swift). So does the
+ * picture of a link's preview that came with a message (LinkCard.tsx): asked for on one card,
+ * it shows on every card that has it.
  */
 export const MediaAskedContext = createContext<MediaAsked>({ asked: new Set(), ask: () => {} });
 

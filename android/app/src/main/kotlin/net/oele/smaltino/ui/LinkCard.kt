@@ -23,10 +23,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -190,7 +187,10 @@ fun PreviewFailed(onRetry: () -> Unit, modifier: Modifier = Modifier) {
  * A preview as a card: the page's picture beside what the page calls itself and where the
  * link really leads, its title and what it says of itself. One that `opens` leads to the
  * link when touched; `end` stands at its end (the composer's way to take it away). A
- * picture that `waits` is shown when asked for.
+ * picture that `waits` is shown when asked for, as others are: it is one of the account's
+ * list of pictures asked for, by where it is kept ([MediaAsked]), so the same picture shows on
+ * every card that has it (the same link sent again) and in a message, for as long as the app
+ * runs, as on the web and iOS.
  */
 @Composable
 private fun PreviewCard(
@@ -203,8 +203,8 @@ private fun PreviewCard(
     waits: Boolean = false,
     end: (@Composable () -> Unit)? = null,
 ) {
-    var asked by remember(shown.image) { mutableStateOf(false) }
-    val hidden = waits && !asked
+    val (asked, ask) = askedFor(shown.image.orEmpty())
+    val hidden = waits && shown.image != null && !asked
     val picture by produceState<ImageBitmap?>(Pictures.avatarAtHand(shown.image), client, shown.image, hidden) {
         if (!hidden) value = Pictures.avatarAtHand(shown.image) ?: shown.image?.let { Pictures.avatar(client, it) }
     }
@@ -237,7 +237,7 @@ private fun PreviewCard(
                     .then(
                         if (hidden) {
                             Modifier
-                                .clickable(onClickLabel = t("Show the picture")) { asked = true }
+                                .clickable(onClickLabel = t("Show the picture"), onClick = ask)
                                 .semantics { contentDescription = t("Show the picture") }
                                 .testTag("link-picture-hidden")
                         } else {

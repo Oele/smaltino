@@ -70,8 +70,10 @@ fun mediaHidden(rules: PictureRules, roomIsPublic: Boolean, own: Boolean): Boole
  * The pictures and videos the user asked for one by one, by where they are kept (their
  * source): one list for each signed-in account, for as long as the app runs. One asked for in
  * a conversation or thread shows there, among the room's files and in the viewer; one opened
- * from the files shows in the conversation too. As on iOS (PictureRules.swift, `Shown.asked`)
- * and the web (pictures.ts). A new sign-in starts with an empty list.
+ * from the files shows in the conversation too. So does the picture of a link's preview that
+ * came with a message (LinkCard.kt): asked for on one card, it shows on every card that has it.
+ * As on iOS (PictureRules.swift, `Shown.asked`) and the web (pictures.ts). A new sign-in starts
+ * with an empty list.
  */
 object MediaAsked {
     // (By the very client: one signed out and let go of takes its list with it.)
