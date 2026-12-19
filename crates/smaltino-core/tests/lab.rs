@@ -8125,8 +8125,8 @@ async fn a_ban_and_a_renewed_invitation_while_closed_stay_distinct_after_restore
 }
 
 /// A room left stands among the rooms left, not in the list; forgotten, it is gone from
-/// there too, and from the device. Invited again later, the user joins and reads it as
-/// before, without starting the app again.
+/// there too, and from the device, also when it is forgotten the moment it is left. Invited
+/// again later, the user joins and reads it as before, without starting the app again.
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, told in order
 async fn a_room_left_is_listed_and_forgotten() {
@@ -8189,6 +8189,23 @@ async fn a_room_left_is_listed_and_forgotten() {
     assert!(
         matches!(again, Err(smaltino_core::Error::UnknownRoom(_))),
         "{again:?}"
+    );
+    // Nor does what sync brings next set it up again. Forgotten before sync had brought the
+    // leave, it was back on the device, among the rooms left, once the leave came: on Synapse
+    // every time, on asaroton now and then; and while the SDK took that answer in, it was
+    // there as joined, and the forgetting once more above failed (2026-12-19).
+    let id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let back = yuk.client().get_room(&id).map(|r| r.state());
+        assert!(back.is_none(), "the room forgotten is back, {back:?}");
+    }
+    assert!(
+        !yuk.left_rooms()
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.room_id == room)
     );
 
     // Invited again: joined, and the conversation there to read.

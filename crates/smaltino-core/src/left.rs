@@ -11,7 +11,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use matrix_sdk::{RoomState, sleep::sleep};
+use matrix_sdk::{Room, RoomState, ruma::events::room::member::MembershipState, sleep::sleep};
 use matrix_sdk_ui::room_list_service::State;
 use serde::Serialize;
 
@@ -130,8 +130,42 @@ impl App {
         if !matches!(room.state(), RoomState::Left | RoomState::Banned) {
             return Err(Error::NotLeft);
         }
+        told_of_the_leave(&room).await;
         room.forget().await?;
         crate::rooms::note_gone(&room);
         Ok(())
     }
+}
+
+/// How often, and how long apart, a room left a moment ago is looked at until sync has said
+/// so too, before it is forgotten: ten seconds in all.
+const LEAVE_CHECKS: u32 = 200;
+const LEAVE_CHECK_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Returns once sync has told this device that the user is out of `room`.
+///
+/// The SDK marks a room as left when the server accepts the leave, before sync brings the
+/// leave. A sync answer that brings it after the room was forgotten here sets the room up on
+/// the device again: the SDK takes a room it does not know for joined while it takes the
+/// answer in (a second forgetting then failed with "not left"), and for left once it has.
+/// The room the user had forgotten was back among the rooms left, on Synapse every time it
+/// was forgotten right after leaving it, on asaroton when the answer crossed the forgetting
+/// (3 runs in 4, 2026-12-19). The user's own leave arriving through sync is the sign that the
+/// answer has come. After ten seconds the room is forgotten as it is: sync is only late.
+async fn told_of_the_leave(room: &Room) {
+    for _ in 0..LEAVE_CHECKS {
+        match room.get_member_no_sync(room.own_user_id()).await {
+            Ok(Some(own))
+                if matches!(
+                    own.membership(),
+                    MembershipState::Join | MembershipState::Invite | MembershipState::Knock
+                ) => {}
+            _ => return,
+        }
+        sleep(LEAVE_CHECK_INTERVAL).await;
+    }
+    tracing::warn!(
+        room = %room.room_id(),
+        "sync has not told of the leave after ten seconds; forgotten all the same"
+    );
 }
