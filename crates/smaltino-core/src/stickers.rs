@@ -42,8 +42,11 @@ const EVERYWHERE_BEFORE: &str = "im.ponies.emote_rooms";
 const OWN_BEFORE: &str = "im.ponies.user_emotes";
 
 /// How often, and how far apart, a change to what the account keeps is looked for in
-/// what sync has brought.
-const KEPT_CHECKS: u32 = 50;
+/// what sync has brought: ten seconds in all. (Five were too few on lab asaroton with the
+/// whole lab program beside it: the change came back 5.7 s after it was kept, and
+/// `a_pack_of_stickers_is_filled_used_and_taken_along` found the pack not yet taken along,
+/// 2026-12-19.)
+const KEPT_CHECKS: u32 = 100;
 const KEPT_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// How long the name of a picture in a pack may be, in bytes.
