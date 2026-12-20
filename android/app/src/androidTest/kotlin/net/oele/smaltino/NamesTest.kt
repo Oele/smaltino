@@ -8,6 +8,8 @@ import org.junit.runner.RunWith
 /**
  * Names (of people, rooms and files) put into the app's own sentences, `t("{name} left")`:
  * what is in a name stays inside it. Without a server: these are the app's words alone.
+ * Each is held against the sentence in the language the app speaks (`t` with nothing to
+ * fill in gives it with its places), filled in here by hand.
  */
 @RunWith(AndroidJUnit4::class)
 class NamesTest {
@@ -21,12 +23,13 @@ class NamesTest {
      */
     @Test
     fun aNameCannotTurnTheSentenceAround() {
-        assertEquals("\u2068\u202Eevil\u2069 left", t("{name} left", "name" to "\u202Eevil"))
-        assertEquals("\u2068שרה\u2069 left", t("{name} left", "name" to "שרה"))
-        assertEquals("\u2068سارا\u2069 left", t("{name} left", "name" to "سارا"))
-        assertEquals("\u2068ada\u2066\u2069 left", t("{name} left", "name" to "ada\u2066"))
-        assertEquals("Ada left", t("{name} left", "name" to "Ada"))
-        assertEquals("12 replies", t("{n} replies", "n" to 12))
+        val left = t("{name} left")
+        assertEquals(left.replace("{name}", "\u2068\u202Eevil\u2069"), t("{name} left", "name" to "\u202Eevil"))
+        assertEquals(left.replace("{name}", "\u2068שרה\u2069"), t("{name} left", "name" to "שרה"))
+        assertEquals(left.replace("{name}", "\u2068سارا\u2069"), t("{name} left", "name" to "سارا"))
+        assertEquals(left.replace("{name}", "\u2068ada\u2066\u2069"), t("{name} left", "name" to "ada\u2066"))
+        assertEquals(left.replace("{name}", "Ada"), t("{name} left", "name" to "Ada"))
+        assertEquals(t("{n} replies").replace("{n}", "12"), t("{n} replies", "n" to 12))
     }
 
     /**
@@ -35,9 +38,11 @@ class NamesTest {
      */
     @Test
     fun aNameIsNotFilledInItself() {
-        assertEquals("{room} invited you to Kiln", t("{name} invited you to {room}", "name" to "{room}", "room" to "Kiln"))
-        assertEquals("Kiln invited you to {name}", t("{name} invited you to {room}", "name" to "Kiln", "room" to "{name}"))
+        val invited = t("{name} invited you to {room}")
+        // (By hand in the one order that is right for these values.)
+        assertEquals(invited.replace("{room}", "Kiln").replace("{name}", "{room}"), t("{name} invited you to {room}", "name" to "{room}", "room" to "Kiln"))
+        assertEquals(invited.replace("{name}", "Kiln").replace("{room}", "{name}"), t("{name} invited you to {room}", "name" to "Kiln", "room" to "{name}"))
         // What is not given stays as it is written.
-        assertEquals("{who} left", t("{who} left", "name" to "Ada"))
+        assertEquals(t("{who} left"), t("{who} left", "name" to "Ada"))
     }
 }
