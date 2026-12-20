@@ -6,6 +6,7 @@ import { localpart } from "./format";
 import { RoomContext } from "./LinkCard";
 import { ListRow } from "./ListRow";
 import { ReactionKey, reactionName } from "./PackPicture";
+import { emojiWords } from "./emojiNames";
 
 // Who gave which reaction to a message, as on Android (MessageActions.kt, `ReactionsList`)
 // and iOS (MessageActions.swift): a dialog with tabs, "All" first and then one for each
@@ -21,14 +22,9 @@ import { ReactionKey, reactionName } from "./PackPicture";
 // it opens. A reaction's tab keeps the room "All" had, its rows at the top; a list longer than
 // there is room for scrolls under the title and the tabs. As on Android and iOS.
 
-/** Unicode's names of the emoji (emoji-data.ts, which the picker reads too), read once. */
-let emojiNames: Promise<Map<string, string>> | undefined;
-
-/** An emoji with and without its variation selector is the same emoji. */
-const plain = (emoji: string) => emoji.replaceAll("️", "");
-
 /**
- * What each reaction is called: an emoji by its name in Unicode's tables, an emoji of the
+ * What each reaction is called: an emoji by its name in Unicode's tables, in the app's
+ * language (emojiNames.ts, which the picker reads too), an emoji of the
  * room's own (a picture) by its `:name:` in a pack the room or the user has, and otherwise
  * as `reactionName` says it.
  */
@@ -39,15 +35,12 @@ function useReactionNames(client: Client, keys: string[]): Map<string, string> {
   useEffect(() => {
     let current = true;
     const custom = keys.some((key) => key.startsWith("mxc://"));
-    emojiNames ??= import("./emoji-data").then(
-      (data) => new Map(data.EMOJI.flatMap((group) => group.emoji.map(([emoji, name]) => [plain(emoji), name] as const))),
-    );
     const packs: Promise<ImagePack[]> = custom && roomId ? client.emoticonPacks(roomId).catch(() => []) : Promise.resolve([]);
-    Promise.all([emojiNames, packs]).then(([named, packs]) => {
+    Promise.all([emojiWords(), packs]).then(([named, packs]) => {
       if (!current) return;
       const byUrl = new Map<string, string>();
       for (const pack of packs) for (const image of pack.images) if (!byUrl.has(image.url)) byUrl.set(image.url, `:${image.name}:`);
-      setNames(new Map(keys.map((key) => [key, key.startsWith("mxc://") ? (byUrl.get(key) ?? reactionName(key)) : (named.get(plain(key)) ?? key)])));
+      setNames(new Map(keys.map((key) => [key, key.startsWith("mxc://") ? (byUrl.get(key) ?? reactionName(key)) : (named.name(key) ?? key)])));
     });
     return () => {
       current = false;

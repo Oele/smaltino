@@ -2411,6 +2411,99 @@ test("replies, edits, reactions and deleting", async ({ browser }) => {
 // picked as often, the latest first), then the usual ones: six, each once. A reaction from
 // them counts as picked, as one from all the emoji does; and those picked are the account's,
 // from every device. (As Android's QuickReactionsTest and iOS's QuickReactionTests.)
+// The emoji are called by their names in the app's language, as Unicode's CLDR has them
+// (emojiNames.ts): in the picker, where a search finds them by those names, by the words they
+// are known by, and by their English names and words as well; and in who reacted, where an
+// emoji in a skin tone is called by its tone too. English stays as it was, its search with
+// English words; Dutch words find nothing there. As on Android (EmojiWordsTest.kt) and iOS
+// (EmojiWordsTests.swift).
+test("emoji are named and found in the app's language, and by their English names too", async ({ browser }) => {
+  const run = runId();
+  const ria = await register(`ria${run}`);
+  const sol = await register(`sol${run}`);
+  const solToken = await apiToken(sol);
+  const roomId = await createPlainRoom(solToken, `Glazuur ${run}`, [ria]);
+  await joinRoom(await apiToken(ria), roomId);
+  const said = await sendRaw(solToken, roomId, { msgtype: "m.text", body: "het seladon is mooi geworden" });
+  // Sol's reaction in a skin tone, from another app.
+  const reacted = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/send/m.reaction/r-${runId()}`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${solToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ "m.relates_to": { rel_type: "m.annotation", event_id: said, key: "👍🏽" } }),
+  });
+  expect(reacted.ok).toBe(true);
+
+  // Ria's browser speaks Dutch, and so does the app.
+  const a = await openPage(browser, undefined, { locale: "nl-NL" });
+  await openSignInForm(a);
+  await a.getByLabel("Server").fill(LAB);
+  await a.getByLabel("Gebruikersnaam").fill(ria.name);
+  await a.getByLabel("Wachtwoord").fill(ria.password);
+  await a.getByRole("button", { name: "Aanmelden" }).click();
+  const rooms = a.getByRole("navigation", { name: "Kamers" });
+  await expect(rooms).toBeVisible();
+  await rooms.locator("button.room-row").filter({ hasText: `Glazuur ${run}` }).click();
+  const message = a.getByRole("list", { name: "Berichten" }).locator("li.message").filter({ hasText: "het seladon is mooi geworden" });
+  await expect(message).toBeVisible();
+  await message.locator(".text").first().hover();
+  await message.getByRole("button", { name: "Reageren", exact: true }).click();
+  await message.getByRole("button", { name: "Meer reacties" }).click();
+  const emoji = a.getByRole("dialog", { name: "Emoji" });
+  // Each emoji by its Dutch name, what a screen reader reads and a pointer shows.
+  const grinning = emoji.getByRole("button", { name: "grijnzend gezicht", exact: true });
+  await expect(grinning).toBeVisible();
+  await expect(grinning).toHaveAttribute("title", "grijnzend gezicht");
+  await expect(emoji.getByRole("button", { name: "grinning face", exact: true })).toHaveCount(0);
+  // Found by its Dutch name, by a word it is known by in Dutch, and by its English name and
+  // an English word.
+  const search = emoji.getByLabel("Emoji zoeken");
+  const thumbsUp = emoji.getByRole("button", { name: "duim omhoog", exact: true });
+  for (const sought of ["duim", "leuk", "thumbs", "good"]) {
+    await search.fill(sought);
+    await expect(thumbsUp, `found by "${sought}"`).toBeVisible();
+  }
+  // A word written without its accents finds a name with them: "pinguin", the penguin.
+  await search.fill("pinguin");
+  await expect(emoji.getByRole("button", { name: "pinguïn", exact: true })).toBeVisible();
+  await search.fill("duim");
+  await thumbsUp.click();
+  await expect(emoji).toHaveCount(0);
+  const mine = message.getByRole("button", { name: "👍, 1" });
+  await expect(mine).toBeVisible();
+  // Who reacted: by the reactions' Dutch names, the one in a skin tone with its tone.
+  await mine.click({ button: "right" });
+  const who = a.getByRole("dialog", { name: "Reacties" });
+  const all = who.getByRole("tabpanel", { name: "Alles" });
+  await expect(all.getByRole("button", { name: new RegExp(`^${ria.name} duim omhoog Jij$`) })).toBeVisible();
+  await expect(all.getByRole("button", { name: new RegExp(`^${sol.name} duim omhoog: getinte huidskleur$`) })).toBeVisible();
+  await expect(who).not.toContainText("thumbs up");
+  await who.getByRole("button", { name: "Sluiten" }).click();
+  await expect(who).toHaveCount(0);
+
+  // Sol's browser speaks English: the names as they always were, the tone in English.
+  const b = await openPage(browser);
+  await signIn(b, sol);
+  await openRow(b, `Glazuur ${run}`);
+  const his = messages(b).locator("li.message").filter({ hasText: "het seladon is mooi geworden" });
+  await his.getByRole("button", { name: "👍, 1" }).click({ button: "right" });
+  const whoB = b.getByRole("dialog", { name: "Reactions" });
+  const allB = whoB.getByRole("tabpanel", { name: "All" });
+  await expect(allB.getByRole("button", { name: new RegExp(`^${ria.name} thumbs up$`) })).toBeVisible();
+  await expect(allB.getByRole("button", { name: new RegExp(`^${sol.name} thumbs up: medium skin tone You$`) })).toBeVisible();
+  await whoB.getByRole("button", { name: "Close" }).click();
+  await his.locator(".text").first().hover();
+  await his.getByRole("button", { name: "React", exact: true }).click();
+  await his.getByRole("button", { name: "More reactions" }).click();
+  const emojiB = b.getByRole("dialog", { name: "Emoji" });
+  await expect(emojiB.getByRole("button", { name: "grinning face", exact: true })).toBeVisible();
+  await emojiB.getByLabel("Search emoji").fill("duim");
+  await expect(emojiB.getByText("No emoji by that name.")).toBeVisible();
+  for (const sought of ["thumbs", "good"]) {
+    await emojiB.getByLabel("Search emoji").fill(sought);
+    await expect(emojiB.getByRole("button", { name: "thumbs up", exact: true }), `found by "${sought}"`).toBeVisible();
+  }
+});
+
 test("the reactions one touch away are those picked most often, then the usual ones", async ({ browser }) => {
   const run = runId();
   const ria = await register(`ria${run}`);

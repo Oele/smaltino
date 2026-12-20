@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import type { Client, EmojiPermissions, EmojiZipPreview, ImagePack, PackImage, PackUse } from "./core";
 import type { EmojiGroup } from "./emoji-data";
 import { drawnOnly } from "./emojiDrawn";
+import { type EmojiWords, emojiWords, folded } from "./emojiNames";
 import { Sticker } from "./PackPicture";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
@@ -48,10 +49,20 @@ const GROUP_NAMES: Record<string, string> = {
 /** The name of the tab with the emoji picked before. */
 const MOST_OFTEN = "Picked most often";
 
-/** The emoji on offer, read and looked over once: what this browser cannot draw is left out (emojiDrawn.ts). */
-let offering: Promise<EmojiGroup[]> | undefined;
-function offered(): Promise<EmojiGroup[]> {
-  offering ??= import("./emoji-data").then((data) => drawnOnly(data.EMOJI, data.SINCE, getComputedStyle(document.body).fontFamily));
+/**
+ * The emoji on offer, read and looked over once: what this browser cannot draw is left out
+ * (emojiDrawn.ts). Each by its name in the app's language, with what a search finds them by
+ * (emojiNames.ts).
+ */
+let offering: Promise<[EmojiGroup[], EmojiWords]> | undefined;
+function offered(): Promise<[EmojiGroup[], EmojiWords]> {
+  offering ??= Promise.all([
+    import("./emoji-data").then((data) => drawnOnly(data.EMOJI, data.SINCE, getComputedStyle(document.body).fontFamily)),
+    emojiWords(),
+  ]).then(([groups, known]) => [
+    groups.map((group) => ({ ...group, emoji: group.emoji.map(([emoji, name]): [string, string] => [emoji, known.name(emoji) ?? name]) })),
+    known,
+  ]);
   return offering;
 }
 
@@ -163,6 +174,8 @@ function EmojiPicture({ client, image, watch }: { client: Client; image: PackIma
  */
 export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { onPick: (emoji: string) => void; custom?: CustomEmoji; userId?: string }) {
   const [groups, setGroups] = useState<EmojiGroup[]>();
+  // What a search finds each by: its name and the words it is known by, in the app's language and in English.
+  const [known, setKnown] = useState<EmojiWords>();
   // The room's own emoji, first, pack by pack, where there are any.
   const [packs, setPacks] = useState<ImagePack[]>([]);
   const client = custom?.client;
@@ -184,7 +197,11 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
   }, [client, roomId, added]);
   useEffect(() => {
     let current = true;
-    void offered().then((groups) => current && setGroups(groups));
+    void offered().then(([groups, known]) => {
+      if (!current) return;
+      setGroups(groups);
+      setKnown(known);
+    });
     return () => {
       current = false;
     };
@@ -193,13 +210,13 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
   // Those picked before this picker opened.
   const often = usePickedMostOften(client, userId);
   const names = useMemo(() => new Map(groups?.flatMap((g) => g.emoji)), [groups]);
-  const words = useMemo(() => sought.toLowerCase().split(/\s+/).filter(Boolean), [sought]);
+  const words = useMemo(() => folded(sought).split(/\s+/).filter(Boolean), [sought]);
   const found = useMemo(() => {
-    if (words.length === 0 || !groups) return undefined;
-    return groups.flatMap((g) => g.emoji).filter(([, name]) => words.every((word) => name.includes(word)));
-  }, [groups, words]);
+    if (words.length === 0 || !groups || !known) return undefined;
+    return groups.flatMap((g) => g.emoji).filter(([emoji]) => known.found(emoji, words));
+  }, [groups, known, words]);
   const foundOwn = useMemo(
-    () => (words.length === 0 ? [] : packs.flatMap((pack) => pack.images).filter((image) => words.every((word) => image.name.toLowerCase().includes(word)))),
+    () => (words.length === 0 ? [] : packs.flatMap((pack) => pack.images).filter((image) => words.every((word) => folded(image.name).includes(word)))),
     [packs, words],
   );
   // The groups in the order they are listed.
