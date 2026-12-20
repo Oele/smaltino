@@ -71,11 +71,13 @@ MATERIAL = {
         ("Noto Color Emoji (a part of it)", "", "OFL-1.1"),
         ("OpenMoji (stickers)", "16.0.0", "CC-BY-SA-4.0"),
         ("Unicode emoji data", "18.0", "Unicode-3.0"),
+        ("Unicode CLDR (emoji names and search words)", "49", "Unicode-3.0"),
     ],
     "android": [(name, "", licence) for name, licence in FONTS] + [
         ("Fixedsys Excelsior", "3.02", "CC0-1.0"),
         ("OpenMoji (stickers)", "16.0.0", "CC-BY-SA-4.0"),
         ("Unicode emoji data", "18.0", "Unicode-3.0"),
+        ("Unicode CLDR (emoji names and search words)", "49", "Unicode-3.0"),
     ],
 }
 MATERIAL["ios"] = MATERIAL["android"]

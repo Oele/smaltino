@@ -35,6 +35,12 @@ android/app/src/main/assets/emoji.txt, web/src/emoji-data.ts
   Unicode's emoji-test.txt, version 18.0, © 2026 Unicode®, Inc., under the Unicode
   License V3, below. Source: https://www.unicode.org/Public/18.0.0/emoji/emoji-test.txt
 
+android/app/src/main/assets/emoji-en.txt, emoji-nl.txt and emoji-es.txt, web/src/emoji-names
+  The emoji's names and the words a search finds them by, in each of the apps' languages,
+  are made (by scripts/make-emoji-names.py) from Unicode's CLDR 49, its annotations and
+  derived annotations, © 1991-2026 Unicode®, Inc., under the Unicode License V3, below.
+  Source: https://unicode.org/Public/cldr/49/cldr-common-49.zip
+
 android/gradlew, android/gradlew.bat, android/gradle/wrapper
   Gradle's wrapper, Copyright © 2015 the original authors, under the Apache License,
   Version 2.0.

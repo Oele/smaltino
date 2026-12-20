@@ -12,7 +12,9 @@ variants in a skin tone, which would more than double the list. The result is co
 run this again only for a newer Unicode version. Each app leaves out what its device cannot
 draw: Android and iOS ask the device's font about each emoji; the web, for the emoji of
 Emoji 13.0 and later, by the version written beside them here (EmojiPicker.tsx). Mind
-that the web's own emoji font (scripts/emoji-font.py) should be at least as new."""
+that the web's own emoji font (scripts/emoji-font.py) should be at least as new, and that
+the names in the apps' other languages come from a CLDR of the same Emoji version: run
+scripts/make-emoji-names.py after this."""
 import json
 import sys
 from pathlib import Path
