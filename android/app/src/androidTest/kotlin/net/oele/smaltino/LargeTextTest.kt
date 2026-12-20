@@ -136,7 +136,7 @@ class LargeTextTest {
     @Test
     fun theAttachPanelsButtonsKeepTheirNamesWhole() {
         var scale by mutableStateOf(1f)
-        val names = listOf("Gallery", "Camera", "Video", "File", "Poll", "Location", "Formatting")
+        val names = listOf("Gallery", "Camera", "Video", "File", "Poll", "Location", "Formatting").map { t(it) }
         val tags = listOf("attach-gallery", "attach-photo", "attach-video", "attach-files", "attach-poll", "attach-location", "attach-formatting")
         compose.setContent {
             SmaltinoTheme {
@@ -239,14 +239,14 @@ class LargeTextTest {
             }
         }
         val usualName = words(name)
-        val usualSave = words("Save")
+        val usualSave = words(t("Save"))
         assertTrue("Save beside the name at the usual size: $usualSave, the name $usualName", usualSave.left >= usualName.right)
         shot("large-sound-usual")
         scale = 2f
         compose.waitForIdle()
         shot("large-sound-large")
         val said = words(name)
-        val save = words("Save")
+        val save = words(t("Save"))
         val box = bounds("sound")
         assertTrue("the name whole", wholeWords(name))
         assertEquals("the name on one line", 1, layout(name).lineCount)
