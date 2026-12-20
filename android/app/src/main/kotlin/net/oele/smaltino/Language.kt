@@ -43,10 +43,15 @@ object Language {
     private fun wanted(context: Context): String =
         chosen(context) ?: Locale.getDefault().language.takeIf { code -> ALL.any { it.first == code } } ?: "en"
 
-    /** Reads the table of the language to speak. Called once, before anything is shown. */
+    /**
+     * Reads the table of the language to speak, and gives it to the core, which says some
+     * things itself (why something could not be done) and looks them up in it
+     * (crates/smaltino-core/src/words.rs). Called once, before anything is shown.
+     */
     fun start(context: Context) {
         current = wanted(context)
         table = if (current == "en") emptyMap() else read(context, current)
+        useWords(table)
     }
 
     private fun read(context: Context, code: String): Map<String, String> = try {

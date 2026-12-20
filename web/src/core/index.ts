@@ -27,6 +27,7 @@ import {
 } from "./accounts";
 import { forgetDrafts, forgetLaidReady } from "../drafts";
 import { forgetOwnList } from "../emojiKept";
+import { spokenWords } from "../i18n";
 import type { Announcement } from "./generated/Announcement";
 import type { Ring } from "./generated/Ring";
 import type { CallSfu } from "./generated/CallSfu";
@@ -293,7 +294,7 @@ let loading: Promise<void> | undefined;
 
 /** Downloads and starts the WebAssembly module; safe to call more than once. */
 export function loadCore(): Promise<void> {
-  return (loading ??= ask({ op: "init", log: localStorage.getItem(LOG_KEY) }));
+  return (loading ??= ask({ op: "init", log: localStorage.getItem(LOG_KEY), words: spokenWords() }));
 }
 
 /**

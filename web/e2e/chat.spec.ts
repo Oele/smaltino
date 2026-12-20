@@ -17072,6 +17072,76 @@ test("the app speaks the browser's language, or the one chosen in the settings",
   await expect(m.locator(".messages li.message", { hasText: "hoe laat is het" }).locator("time.stamp")).toHaveText(/^\d\d:\d\d$/);
 });
 
+// What the core says itself is in the page's language too (crates/smaltino-core/src/words.rs):
+// in Dutch, why a command cannot be done, what a place shared as it changes is in the list of
+// rooms, and what a notification says of a message this browser cannot read.
+test("the core's own words are in the page's language: an error, the list of rooms, a notification", async ({ browser }) => {
+  const words = JSON.parse(readFileSync(resolve(import.meta.dirname, "../src/i18n/nl.json"), "utf8")) as Record<string, string>;
+  const L = (english: string, values: Record<string, string> = {}) =>
+    (words[english] ?? english).replace(/\{(\w+)\}/g, (whole, name: string) => values[name] ?? whole);
+  const run = runId();
+  const ann = await register(`ann${run}`);
+  const ben = await register(`ben${run}`);
+  const annToken = await apiToken(ann);
+  const benToken = await apiToken(ben);
+  // Ben's rooms with Ann in them; in one he shares where he is, as it changes.
+  const walk = await createPlainRoom(benToken, `Walk ${run}`, [ann]);
+  const kiln = await createPlainRoom(benToken, `Kiln ${run}`, [ann]);
+  await joinRoom(annToken, walk);
+  await joinRoom(annToken, kiln);
+  await sendState(benToken, walk, "org.matrix.msc3672.beacon_info", ben.userId, {
+    live: true,
+    "org.matrix.msc3488.ts": Date.now(),
+    timeout: 3_600_000,
+    "org.matrix.msc3488.asset": { type: "m.self" },
+  });
+
+  const a = await openPage(browser, undefined, { locale: "nl-NL" });
+  await recordNotifications(a);
+  await openSignInForm(a, L("Server"));
+  await a.getByLabel(L("Server")).fill(LAB);
+  await a.getByLabel(L("Username")).fill(ann.name);
+  await a.getByLabel(L("Password")).fill(ann.password);
+  await a.getByRole("button", { name: L("Sign in") }).click();
+  const rooms = a.getByRole("navigation", { name: L("Rooms") });
+  await expect(rooms).toBeVisible();
+  await a.getByRole("button", { name: L("Turn on") }).click();
+
+  // The list of rooms: what the latest in Walk is, in Dutch.
+  const walkRow = rooms.locator("button.room-row").filter({ hasText: `Walk ${run}` });
+  await expect(walkRow).toContainText(`${ben.name}: [${L("Live location")}]`, { timeout: 30_000 });
+  expect(L("Live location")).not.toBe("Live location");
+
+  // A command that is not known: why it is not sent, in Dutch, with what was typed in it.
+  await walkRow.click();
+  const box = a.getByRole("textbox", { name: L("Message") });
+  await expect(box).toBeEnabled();
+  await box.fill("/frobnicate de oven");
+  await box.press("Enter");
+  const refused = L("/{command} is not a command here. To send it as a message, start it with two slashes: //{command}", { command: "frobnicate" });
+  expect(refused).toContain("opdracht");
+  await expect(a.getByText(refused)).toBeVisible();
+  await expect(box).toHaveValue("/frobnicate de oven");
+
+  // A message in Kiln that this browser has no key for: "New message", in Dutch.
+  const before = (await shownNotifications(a)).length;
+  const locked = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(kiln)}/send/m.room.encrypted/locked-${run}`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${benToken}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      algorithm: "m.megolm.v1.aes-sha2",
+      ciphertext: "AwgAEnACgAkLmt6qF84IK++J7UDH2Za1YVchHyprqTqsg",
+      device_id: "NOSUCHDEVICE",
+      sender_key: "Ah07Ae/0Pv+OUrkzbPw9RzVYZmLDDXu6smDvgLXtfS4",
+      session_id: "NoSuchSessionForThisTestXXXXXXXXXXXXXXXXXXX",
+    }),
+  });
+  expect(locked.ok, `the locked message: ${locked.status}`).toBe(true);
+  await expect
+    .poll(async () => (await shownNotifications(a)).slice(before), { timeout: 30_000 })
+    .toContainEqual({ title: L("{who} in {room}", { who: ben.name, room: `Kiln ${run}` }), body: L("New message") });
+});
+
 /**
  * Holds `page`'s requests for its account's email addresses (asked for as the profile opens)
  * until the server has answered the next sign-out, and then sends them on, to be refused

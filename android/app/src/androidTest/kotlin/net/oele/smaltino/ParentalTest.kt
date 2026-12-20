@@ -146,7 +146,7 @@ class ParentalTest : AppTest() {
         app.onNodeWithTag("parental-code").performTextReplacement("11111")
         closeSoftKeyboard()
         app.onNodeWithTag("parental-open").performClick()
-        waitFor("the wrong code refused", hasText("that is not the code"))
+        waitFor("the wrong code refused", hasText(t("that is not the code")))
         app.onNodeWithTag("parental-code").performTextReplacement("24680")
         closeSoftKeyboard()
         app.onNodeWithTag("parental-open").performClick()

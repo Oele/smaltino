@@ -110,6 +110,9 @@ final class Account {
     @ObservationIgnored private var keychainWatch: [NSObjectProtocol] = []
 
     init() {
+        // What the core says itself, in the language the app speaks: told before it says
+        // anything, and again whenever another language is chosen.
+        Language.heard = { useWords(words: $0) }
         // Every request of the core names the app (UserAgent): told before its first client.
         _ = UserAgent.value
         // What an earlier run fetched to be looked at and left (Session.file).

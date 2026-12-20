@@ -162,6 +162,18 @@ impl RoomListSubscription {
     }
 }
 
+/// The words of the language the page speaks, for what the core says itself (why something
+/// could not be done, and the like): its table of that language, by English wording
+/// (web/src/i18n), as an object; empty for English. Given by the worker as it starts, before
+/// the core says anything. See `smaltino_core::words`.
+#[wasm_bindgen(js_name = useWords)]
+pub fn use_words(words: JsValue) -> Result<(), JsError> {
+    let words: std::collections::HashMap<String, String> =
+        serde_wasm_bindgen::from_value(words).map_err(shape_error)?;
+    smaltino_core::use_words(words);
+    Ok(())
+}
+
 /// Resolves to a `SignInWays`: how one can sign in at a server.
 #[wasm_bindgen(js_name = signInWays)]
 pub async fn sign_in_ways(homeserver: String) -> Result<JsValue, JsError> {
@@ -368,7 +380,7 @@ impl OAuthSignIn {
         let begun = self.0.borrow();
         let begun = begun
             .as_ref()
-            .ok_or_else(|| JsError::new("this sign-in is over"))?;
+            .ok_or_else(|| JsError::new(&smaltino_core::words::t("this sign-in is over")))?;
         Ok(begun.url().to_owned())
     }
 
@@ -389,7 +401,8 @@ impl OAuthSignIn {
             return Err(js_error(smaltino_core::Error::NotTheAnswer));
         }
         let begun = self.0.borrow_mut().take();
-        let begun = begun.ok_or_else(|| JsError::new("this sign-in is over"))?;
+        let begun =
+            begun.ok_or_else(|| JsError::new(&smaltino_core::words::t("this sign-in is over")))?;
         let app = begun.finish(&came_back_with).await.map_err(js_error)?;
         Ok(Client { app: Rc::new(app) })
     }
@@ -2205,7 +2218,7 @@ impl Call {
         self.handle
             .borrow()
             .clone()
-            .ok_or_else(|| JsError::new("this call is over"))
+            .ok_or_else(|| JsError::new(&smaltino_core::words::t("this call is over")))
     }
 }
 
@@ -2250,7 +2263,7 @@ impl Timeline {
         self.handle
             .borrow()
             .clone()
-            .ok_or_else(|| JsError::new("this timeline is closed"))
+            .ok_or_else(|| JsError::new(&smaltino_core::words::t("this timeline is closed")))
     }
 }
 

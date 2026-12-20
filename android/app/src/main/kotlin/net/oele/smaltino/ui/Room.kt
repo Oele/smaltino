@@ -1026,11 +1026,12 @@ private class OpenTimeline {
  * the room goes on.
  */
 fun openingFailure(reason: String?, around: Boolean): String = when (reason) {
-    "your account is locked" -> t("Your account is locked")
-    "your account is suspended: you can read, but not send" -> suspendedWords()
-    "parental control does not allow that" -> t("Parental control on")
-    "not signed in" -> t("This account is not signed in here.")
-    "you are not in this room" -> t("Not in this room.")
+    // (The core's words, in the language the app speaks: see crates/smaltino-core/src/words.rs.)
+    t("your account is locked") -> t("Your account is locked")
+    t("your account is suspended: you can read, but not send") -> suspendedWords()
+    t("parental control does not allow that") -> t("Parental control on")
+    t("not signed in") -> t("This account is not signed in here.")
+    t("you are not in this room") -> t("Not in this room.")
     else -> if (around) t("That message cannot be shown.") else t("Something went wrong")
 }
 

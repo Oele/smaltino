@@ -1038,6 +1038,44 @@ final class ComposerTests: RoomTest {
         XCTAssertTrue(all.exists, "Select All, in iOS's menu: \(app.menuItems.allElementsBoundByIndex.map(\.label))")
         all.tap()
     }
+
+    /// What the core says itself is in the app's language too (crates/smaltino-core/src/words.rs):
+    /// in Dutch, what a place shared as it changes is in the list of rooms, and why a command
+    /// cannot be done. As on Android and the web.
+    func testTheCoresOwnWordsAreInTheLanguageOfTheApp() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ann\(run)"
+        let ann = try await lab.register(me, "ann-secret-1", signedIn: true)
+        let ben = try await lab.register("ben\(run)", "ben-secret-1", signedIn: true)
+        let room = "Walk \(run)"
+        let walk = try await ben.createRoom(named: room, invite: [ann.userId])
+        try await ann.join(walk)
+        // Ben shares where he is there, as it changes.
+        try await ben.setState("org.matrix.msc3672.beacon_info", key: ben.userId, [
+            "live": true,
+            "org.matrix.msc3488.ts": Int(Date().timeIntervalSince1970 * 1000),
+            "timeout": 3_600_000,
+            "org.matrix.msc3488.asset": ["type": "m.self"],
+        ], in: walk)
+
+        app.launchArguments += ["-AppleLanguages", "(nl)"]
+        signIn(lab, me, "ann-secret-1")
+        // In the list: what the latest there is, in Dutch.
+        XCTAssertTrue(showing("[Live locatie]").waitForExistence(timeout: 60), "the share in the list, in Dutch")
+        XCTAssertFalse(showing("[Live location]").exists, "not in English")
+        shot("core-words-list-nl")
+
+        // A command that is not known: why it is not sent, in Dutch.
+        touch(app.buttons["room \(room)"], until: element("composer"), "the conversation")
+        let composer = element("composer")
+        composer.tap()
+        composer.typeText("/frobnicate de oven")
+        app.buttons["send"].tap()
+        XCTAssertTrue(showing("/frobnicate is hier geen opdracht").waitForExistence(timeout: 30), "why it was not sent, in Dutch")
+        XCTAssertFalse(showing("is not a command here").exists, "not in English")
+        shot("core-words-refused-nl")
+    }
 }
 
 /// The formatted form of a message, as it was sent; empty for one without.

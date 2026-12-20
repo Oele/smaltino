@@ -3,7 +3,7 @@
 
 Every text given to t("…") or tx("…") in the web client, the Android app or the iOS app must have a translation in each
 table of web/src/i18n, with the same {names} in it (as must what a command does, which the
-core says, and what a notification says on Apple's devices, which the push gateway names); a table must hold nothing that is no
+core says, what the core says itself with t("…") in its Rust, and what a notification says on Apple's devices, which the push gateway names); a table must hold nothing that is no
 longer used. No text names one kind of device ("this phone"): the apps are on all kinds.
 No text writes the app's name in small letters ("smaltino is locked"): where it is shown it is
 "Smaltino", in the tables and in what the apps show outside them (their names on the device,
@@ -22,6 +22,8 @@ ROOT = Path(__file__).resolve().parent.parent
 TABLES = ROOT / "web" / "src" / "i18n"
 USED = re.compile(r'\bt[x]?\(\s*("(?:[^"\\]|\\.)*")')
 NAMES = re.compile(r"\{(\w+)\}")
+# What the core says to the user, in its Rust: `t("…")` or `t_with("…", …)`, the text maybe on the next line.
+CORE_SAYS = re.compile(r'\bt(?:_with)?\(\s*("(?:[^"\\]|\\.)*")')
 
 
 def swift() -> list[Path]:
@@ -51,6 +53,19 @@ def used() -> dict[str, str]:
     for source in swift():
         for number, line in enumerate(source.read_text().splitlines(), 1):
             for match in USED.finditer(line):
+                found.setdefault(json.loads(match.group(1)), f"{source.relative_to(ROOT)}:{number}")
+    # What the core says itself (why something could not be done, and the like): in English,
+    # by `t("…")` or `t_with("…", …)` (crates/smaltino-core/src/words.rs), translated by these
+    # tables, which each app hands the core as it starts; the core's bindings say a few such
+    # things too. A call can take more than one line.
+    for crate in ("smaltino-core", "smaltino-ffi", "smaltino-web"):
+        for source in sorted((ROOT / "crates" / crate / "src").rglob("*.rs")):
+            text = source.read_text()
+            # (Not the tests of words.rs itself, which make up words of their own.)
+            if source.name == "words.rs":
+                text = text.split("#[cfg(test)]")[0]
+            for match in CORE_SAYS.finditer(text):
+                number = text.count("\n", 0, match.start()) + 1
                 found.setdefault(json.loads(match.group(1)), f"{source.relative_to(ROOT)}:{number}")
     # What each command does, which the core says in English and the clients translate.
     commands = ROOT / "crates" / "smaltino-core" / "src" / "commands.rs"

@@ -1587,15 +1587,16 @@ const Pinning = createContext<{
 function openingFailure(e: unknown, around: boolean): string {
   const reason = e instanceof Error ? e.message : String(e);
   switch (reason) {
-    case "your account is locked":
+    // (The core's words, in the language the page speaks: see crates/smaltino-core/src/words.rs.)
+    case t("your account is locked"):
       return t("Your account is locked");
-    case "your account is suspended: you can read, but not send":
+    case t("your account is suspended: you can read, but not send"):
       return suspendedWords();
-    case "parental control does not allow that":
+    case t("parental control does not allow that"):
       return t("Parental control on");
-    case "not signed in":
+    case t("not signed in"):
       return t("This account is not signed in here.");
-    case "you are not in this room":
+    case t("you are not in this room"):
       return t("Not in this room.");
   }
   return around ? t("That message cannot be shown.") : t("Something went wrong");
@@ -1608,15 +1609,16 @@ function openingFailure(e: unknown, around: boolean): string {
 function pinFailure(e: unknown, pinning: boolean): string {
   const reason = e instanceof Error ? e.message : String(e);
   switch (reason) {
-    case "your account is locked":
+    // (The core's words, in the language the page speaks: see crates/smaltino-core/src/words.rs.)
+    case t("your account is locked"):
       return t("Your account is locked");
-    case "your account is suspended: you can read, but not send":
+    case t("your account is suspended: you can read, but not send"):
       return suspendedWords();
-    case "parental control does not allow that":
+    case t("parental control does not allow that"):
       return t("Parental control on");
-    case "not signed in":
+    case t("not signed in"):
       return t("This account is not signed in here.");
-    case "you are not in this room":
+    case t("you are not in this room"):
       return t("Not in this room.");
   }
   if (reason.includes("M_FORBIDDEN") || reason.includes("[403]")) {

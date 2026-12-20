@@ -814,8 +814,12 @@ impl App {
                     .senders
                     .iter()
                     .map(|sender| {
-                        OwnedUserId::try_from(sender.as_str())
-                            .map_err(|_| Error::Search(format!("not a Matrix ID: {sender}")))
+                        OwnedUserId::try_from(sender.as_str()).map_err(|_| {
+                            Error::Search(crate::words::t_with(
+                                "not a Matrix ID: {id}",
+                                &[("id", sender)],
+                            ))
+                        })
                     })
                     .collect::<Result<_>>()?,
             );
@@ -835,15 +839,15 @@ impl App {
         criteria.keys = Some(vec![SearchKeys::ContentBody]);
         criteria.event_context = around;
         if query.is_empty() && !self.server_takes(SEARCH_WITHOUT_WORDS).await {
-            return Err(Error::Search(
-                "the server cannot search without words".to_owned(),
-            ));
+            return Err(Error::Search(crate::words::t(
+                "the server cannot search without words",
+            )));
         }
         let answer = if filter.needs_extension() {
             if !self.server_takes(SEARCH_FILTERS).await {
-                return Err(Error::Search(
-                    "the server cannot search by period, kind of message or link".to_owned(),
-                ));
+                return Err(Error::Search(crate::words::t(
+                    "the server cannot search by period, kind of message or link",
+                )));
             }
             self.search_with_extension(criteria, filter, more).await?
         } else {
@@ -916,7 +920,7 @@ impl App {
         let told = criteria
             .get_mut("filter")
             .and_then(serde_json::Value::as_object_mut)
-            .ok_or_else(|| Error::Search("the search had no filter".to_owned()))?;
+            .ok_or_else(|| Error::Search(crate::words::t("the search had no filter")))?;
         if let Some(after) = filter.after {
             told.insert("net.oele.after".to_owned(), after.into());
         }
@@ -955,7 +959,7 @@ impl App {
             let token = self
                 .client
                 .access_token()
-                .ok_or_else(|| Error::Search("not signed in".to_owned()))?;
+                .ok_or_else(|| Error::Search(crate::words::t("not signed in")))?;
             let response = self
                 .client
                 .http_client()
@@ -987,7 +991,7 @@ impl App {
             let said = answer
                 .get("error")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("the search failed");
+                .map_or_else(|| crate::words::t("the search failed"), ToOwned::to_owned);
             return Err(Error::Search(format!("{status}: {said}")));
         }
     }

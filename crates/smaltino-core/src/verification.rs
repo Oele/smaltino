@@ -139,12 +139,8 @@ const NUDGE_BACK: Duration = Duration::from_secs(2);
 /// smaltino that asked does so by itself (see [`Verifier::read_late`]).
 const UNREAD: &str = "net.oele.smaltino.unread";
 
-/// The same in words, for the cancellation and for the user.
+/// The same in words, for the cancellation (the user is told it in their own language).
 const UNREAD_REASON: &str = "A message of the verification could not be read when it arrived";
-
-/// What the user is told when both devices began the comparison in the same instant and
-/// the SDK gave up both beginnings.
-const COLLIDED_REASON: &str = "Both devices began comparing at the same moment";
 
 /// How often a verification with a person is asked for again without the user doing it.
 const ASK_AGAIN: u32 = 2;
@@ -845,8 +841,10 @@ impl Verifier {
             let reason = content["reason"]
                 .as_str()
                 .filter(|reason| !reason.is_empty())
-                .unwrap_or("The other side ended the verification")
-                .to_owned();
+                .map_or_else(
+                    || crate::words::t("The other side ended the verification"),
+                    ToOwned::to_owned,
+                );
             self.flow().told = Some(Verification::Cancelled {
                 reason,
                 by_us: false,
@@ -955,7 +953,9 @@ impl Verifier {
         }
         let user = request.other_user_id().to_owned();
         let gave_up = || Verification::Cancelled {
-            reason: format!("{UNREAD_REASON}. Ask again"),
+            reason: crate::words::t(
+                "A message of the verification could not be read when it arrived. Ask again",
+            ),
             by_us: false,
         };
         if request.room_id().is_none() {
@@ -1009,7 +1009,9 @@ impl Verifier {
             "both devices began the comparison at once"
         );
         self.flow().told = Some(Verification::Cancelled {
-            reason: format!("{COLLIDED_REASON}. Ask again"),
+            // (What the user is told when both devices began the comparison in the same
+            // instant and the SDK gave up both beginnings.)
+            reason: crate::words::t("Both devices began comparing at the same moment. Ask again"),
             by_us: false,
         });
         if let Err(e) = request.cancel().await {

@@ -169,7 +169,10 @@ impl App {
                 return Err(if answer.status().is_client_error() {
                     Error::WrongEmailCode
                 } else {
-                    Error::Email(format!("the server answered {}", answer.status()))
+                    Error::Email(crate::words::t_with(
+                        "the server answered {status}",
+                        &[("status", &answer.status())],
+                    ))
                 });
             }
             if let Some(kept) = self.mailings.lock().unwrap().get_mut(address) {

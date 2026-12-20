@@ -399,7 +399,7 @@ async fn outcome(
                 }
             }
             Err(RecvError::Closed) => {
-                let stopped = "the client has stopped".to_owned();
+                let stopped = crate::words::t("the client has stopped");
                 return SentTo::failed(room_id, NotSent::Other, stopped, &pending);
             }
         };
@@ -431,7 +431,7 @@ async fn outcome(
         }
     }
     if taken_back {
-        let deleted = "it was deleted before it was sent".to_owned();
+        let deleted = crate::words::t("it was deleted before it was sent");
         SentTo::failed(room_id, NotSent::Other, deleted, &[])
     } else {
         SentTo::sent(room_id)

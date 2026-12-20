@@ -85,6 +85,15 @@ export function isolated(value: string | number): string {
   return typeof value === "string" && TURNS.test(value) ? `\u2068${value}\u2069` : String(value);
 }
 
+/**
+ * The table of the language the page speaks, by English wording; empty for English. For the
+ * core, which says some things itself (why something could not be done) and looks them up
+ * in it (crates/smaltino-core/src/words.rs).
+ */
+export function spokenWords(): Record<string, string> {
+  return TABLES[language] ?? {};
+}
+
 /** A text in the user's language, with `{name}` in it replaced by `values.name` (isolated). */
 export function t(text: string, values?: Record<string, string | number>): string {
   const found = TABLES[language]?.[text] ?? text;

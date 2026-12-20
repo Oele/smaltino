@@ -267,6 +267,7 @@ export function oneLine(text: string): string {
   if (text.startsWith("Poll: ")) return t("Poll: {question}", { question: text.slice(6) });
   if (text === "[Location]") return `[${t("Location")}]`;
   if (text.startsWith("[Location] ")) return `[${t("Location")}] ${text.slice(11)}`;
+  if (text === "[Live location]") return `[${t("Live location")}]`;
   return text;
 }
 
@@ -277,6 +278,10 @@ const ONE_LINERS: Record<string, () => string> = {
   "Room updated": () => t("Room updated"),
   Call: () => t("Call"),
   "Unsupported message": () => t("Unsupported message"),
+  // What a notification says of a sticker, a poll, or a message this device cannot read yet.
+  Sticker: () => t("Sticker"),
+  Poll: () => t("Poll"),
+  "New message": () => t("New message"),
 };
 
 const MEDIA_KINDS: Record<string, () => string> = {

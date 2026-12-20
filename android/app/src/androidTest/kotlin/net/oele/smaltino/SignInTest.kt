@@ -162,7 +162,7 @@ class SignInTest : AppTest() {
         assertEquals(before, said())
         comeBack(back)
         waitUntil("the expected return reached SSO token validation") {
-            said()?.contains("the server sent no token back") == true
+            said()?.contains(t("the server sent no token back")) == true
         }
     }
 

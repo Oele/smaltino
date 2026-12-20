@@ -217,10 +217,10 @@ impl CallHandle {
         let (answer, answered) = oneshot::channel();
         self.asked
             .send(Asked::OwnSfu(answer))
-            .map_err(|_| Error::Call("the call is over".to_owned()))?;
+            .map_err(|_| Error::Call(crate::words::t("the call is over")))?;
         answered
             .await
-            .map_err(|_| Error::Call("the call is over".to_owned()))?
+            .map_err(|_| Error::Call(crate::words::t("the call is over")))?
     }
 
     /// How to get into the SFU that a member's media comes from: `None` when it is on
@@ -230,10 +230,10 @@ impl CallHandle {
         let (answer, answered) = oneshot::channel();
         self.asked
             .send(Asked::SfuOf(member_id.to_owned(), answer))
-            .map_err(|_| Error::Call("the call is over".to_owned()))?;
+            .map_err(|_| Error::Call(crate::words::t("the call is over")))?;
         answered
             .await
-            .map_err(|_| Error::Call("the call is over".to_owned()))?
+            .map_err(|_| Error::Call(crate::words::t("the call is over")))?
     }
 
     /// Leaves the call. What follows is told to the listener: leaving, left, ended.
@@ -412,7 +412,7 @@ impl App {
             // In words for the user where it is known what happened.
             let problem = problem.map(|told| {
                 if told.contains("Permanent") {
-                    "The homeserver refused. In this room, not everyone may take part in calls: someone who runs it has to allow that.".to_owned()
+                    crate::words::t("The homeserver refused. In this room, not everyone may take part in calls: someone who runs it has to allow that.")
                 } else {
                     told
                 }

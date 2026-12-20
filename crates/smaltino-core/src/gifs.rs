@@ -133,9 +133,9 @@ impl App {
             .map_err(|e| Error::Gifs(e.without_url().to_string()))?;
         if !answer.status().is_success() {
             return Err(Error::Gifs(match answer.status().as_u16() {
-                401 | 403 => "Giphy does not take this app's key".to_owned(),
-                429 => "too many searches for now; Giphy takes more in a while".to_owned(),
-                status => format!("Giphy answered {status}"),
+                401 | 403 => crate::words::t("Giphy does not take this app's key"),
+                429 => crate::words::t("too many searches for now; Giphy takes more in a while"),
+                status => crate::words::t_with("Giphy answered {status}", &[("status", &status)]),
             }));
         }
         let answer = answer
@@ -143,7 +143,7 @@ impl App {
             .await
             .map_err(|e| Error::Gifs(e.without_url().to_string()))?;
         let answer: Value = serde_json::from_slice(&answer)
-            .map_err(|_| Error::Gifs("Giphy's answer could not be read".to_owned()))?;
+            .map_err(|_| Error::Gifs(crate::words::t("Giphy's answer could not be read")))?;
         Ok(read(&answer))
     }
 
@@ -151,7 +151,9 @@ impl App {
     /// is fetched from anywhere else.
     pub async fn gif_bytes(&self, url: &str) -> Result<Vec<u8>> {
         if !at_giphy(url) {
-            return Err(Error::Gifs("that is not a picture at Giphy".to_owned()));
+            return Err(Error::Gifs(crate::words::t(
+                "that is not a picture at Giphy",
+            )));
         }
         let answer = self
             .client
@@ -167,7 +169,9 @@ impl App {
             .await
             .map_err(|e| Error::Gifs(e.without_url().to_string()))?;
         if bytes.len() > AT_MOST {
-            return Err(Error::Gifs("that picture is too large to send".to_owned()));
+            return Err(Error::Gifs(crate::words::t(
+                "that picture is too large to send",
+            )));
         }
         Ok(bytes.to_vec())
     }

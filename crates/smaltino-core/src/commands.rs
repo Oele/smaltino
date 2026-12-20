@@ -197,7 +197,7 @@ fn person<'a>(command: &str, rest: &'a str) -> Result<(&'a UserId, Option<&'a st
     let who = <&UserId>::try_from(who).map_err(|_| {
         Error::CommandNeeds(
             command.to_owned(),
-            "who it is about, by their Matrix ID: @name:server".to_owned(),
+            crate::words::t("who it is about, by their Matrix ID: @name:server"),
         )
     })?;
     Ok((who, (!then.is_empty()).then_some(then)))
@@ -260,7 +260,9 @@ impl App {
                 let (Some(question), true) = (question, (2..=20).contains(&answers.len())) else {
                     return Err(Error::CommandNeeds(
                         command,
-                        "a question and two to twenty answers, with | between them".to_owned(),
+                        crate::words::t(
+                            "a question and two to twenty answers, with | between them",
+                        ),
                     ));
                 };
                 // An open poll of one answer each: who chose what is seen as the votes come in.

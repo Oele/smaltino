@@ -1,188 +1,258 @@
 use matrix_sdk::ruma::{IdParseError, api::error::ErrorKind};
 
-/// Anything that can go wrong in the core, flattened to a message a user interface can show.
+use crate::words::{t, t_with};
+
+/// Anything that can go wrong in the core, flattened to a message a user interface can show:
+/// in the user's language (see the `Display` below).
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("could not set up the client: {0}")]
     Build(#[from] matrix_sdk::ClientBuildError),
-    #[error("{0}")]
     Sdk(#[from] matrix_sdk::Error),
-    #[error("{0}")]
     Http(#[from] matrix_sdk::HttpError),
-    #[error("this device's keys: {0}")]
     CryptoStore(#[from] matrix_sdk::encryption::CryptoStoreError),
-    #[error("sync could not be started: {0}")]
     Sync(#[from] matrix_sdk_ui::sync_service::Error),
-    #[error("room list: {0}")]
     RoomList(#[from] matrix_sdk_ui::room_list_service::Error),
-    #[error("timeline: {0}")]
     Timeline(#[from] matrix_sdk_ui::timeline::Error),
-    #[error("could not set up the connection: {0}")]
     Tls(String),
-    #[error("could not search this device's messages: {0}")]
     Search(String),
-    #[error("invalid identifier: {0}")]
     Id(#[from] IdParseError),
-    #[error("the stored session is not valid: {0}")]
     Session(#[from] serde_json::Error),
-    #[error("what this device kept of the sign-in is not there any more")]
     StoreGone,
-    #[error("that address is not the answer to this sign-in")]
     NotTheAnswer,
-    #[error("{0}")]
     Recovery(#[from] matrix_sdk::encryption::recovery::RecoveryError),
-    #[error("{0}")]
     RequestVerification(#[from] matrix_sdk::encryption::identities::RequestVerificationError),
-    #[error("the call: {0}")]
     Call(String),
-    #[error("failed to log out: {0}")]
     SignOut(String),
-    #[error("this account has no identity to verify against yet")]
     NoIdentity,
-    #[error("no verification is going on")]
     NoVerification,
-    #[error("{0} has no verifiable identity: their app has not set up cross-signing")]
     NoIdentityOf(String),
-    #[error("this device is not verified itself, so it cannot vouch for anyone")]
     CannotVouch,
-    #[error("that is this account itself; verify its devices instead")]
     OwnAccount,
-    #[error("that is not this account's recovery key")]
     WrongRecoveryKey,
-    #[error(
-        "the recovery key is right, but the server did not hand over this account's identity with it, so it verified nothing: verify this device with another one"
-    )]
     RecoveryWithoutIdentity,
-    #[error("that is not this account's password")]
     WrongPassword,
-    #[error("that is not an email address")]
     NotAnEmail,
-    #[error("that email address is on another account already")]
     EmailInUse,
-    #[error("the server does not take that email address")]
     EmailDenied,
-    #[error(
-        "the address is not confirmed yet: give the code from the mail, or open its link first"
-    )]
     EmailNotConfirmed,
-    #[error("a mail was sent to that address a moment ago; ask again in a minute")]
     EmailTooSoon,
-    #[error("no code was mailed to that address yet")]
     NoEmailCode,
-    #[error(
-        "this server confirms an address by the link in its mail, not by a code: open the link, then go on without a code"
-    )]
     EmailLinkOnly,
-    #[error(
-        "that is not the code from the mail, or it has run out; ask for a new mail if it keeps failing"
-    )]
     WrongEmailCode,
-    #[error("the email address: {0}")]
     Email(String),
-    #[error("no reset of the identity is going on")]
     NoIdentityReset,
-    #[error(
-        "the new identity is in place, but the old backup and recovery key are not all switched off yet: try again"
-    )]
     IdentityResetUnfinished(#[source] Box<Error>),
-    #[error("{0}")]
     ManualVerify(#[from] matrix_sdk::encryption::identities::ManualVerifyError),
-    #[error("that is no place on earth: latitude -90 to 90, longitude -180 to 180")]
     NotAPlace,
-    #[error("a place is shared for a minute at least")]
     NotLongEnough,
-    #[error("only a room the user is no longer in can be forgotten")]
     NotLeft,
-    #[error("the place is not shared in this room now: {0}")]
     NotSharingLocation(String),
-    #[error("a status is one emoji, or none, and words of at most 256 bytes")]
     StatusShape,
-    #[error("this room has not been replaced by another")]
     NotReplaced,
-    #[error("the check code is the two digits the other device shows")]
     CheckCodeForm,
-    #[error("no check code is asked for now")]
     NotAskedForCheckCode,
-    #[error("nothing waits for an approval now")]
     NotAskedForApproval,
-    #[error("that is not a code for signing in")]
     NotASignInCode,
-    #[error("a poll needs a question and two to twenty answers")]
     PollShape,
-    #[error("who sent this invitation is not known yet")]
     UnknownInviter,
-    #[error("the code is five digits")]
     CodeForm,
-    #[error("that is not the code")]
     WrongCode,
-    #[error("too many wrong codes: try again in {0} seconds")]
     TooManyTries(u64),
-    #[error("parental control does not allow that")]
     ParentalControl,
-    #[error("set a code first")]
     NoCode,
-    #[error("this account has no device {0} with keys")]
     UnknownDevice(String),
-    #[error("that message is no longer in this conversation")]
     UnknownMessage,
-    #[error("that message has not been sent yet")]
     NotSentYet,
-    #[error("that is not a reference to a picture or file")]
     BadMediaSource,
-    #[error("{0} is not a media type")]
     BadMime(String),
-    #[error("room {0} was created, but this device could not confirm that it is encrypted")]
     EncryptionUnconfirmed(String),
-    #[error("room {0} is not known to this client")]
     UnknownRoom(String),
-    #[error("you are not in this room")]
     NotInRoom,
-    #[error("there is nothing to send")]
     NothingToSend,
-    #[error(
-        "/{0} is not a command here. To send it as a message, start it with two slashes: //{0}"
-    )]
     UnknownCommand(String),
-    #[error("the notification settings could not be changed: {0}")]
     Notifications(#[from] matrix_sdk::NotificationSettingsError),
-    #[error(
-        "the server took the choice, but this device has not heard it back yet: it shows here once it has"
-    )]
     ChoiceNotBack,
-    #[error("\"{0}\" is not the address of a room. One looks like #room:server")]
     NotARoomAddress(String),
     /// A new room was to have an address that another room has (`M_ROOM_IN_USE`): said
     /// beside the address, which can be changed.
-    #[error("another room has the address {0} already: choose another")]
     RoomAddressTaken(String),
     /// A new room was to have an address that cannot be one, as the core or the server
     /// (`M_INVALID_PARAM`) found: said beside the address too.
-    #[error("{0} cannot be a room's address")]
     RoomAddressInvalid(String),
-    #[error("/{0} needs {1}")]
     CommandNeeds(String, String),
-    #[error("nothing was written after /{0}")]
     NothingSaid(String),
-    #[error("that is not something a room can be set to")]
     NotASetting,
-    #[error("that is not an address")]
     NotAnAddress,
-    #[error("signing in at the server's page did not work: {0}")]
     SignIn(String),
-    #[error("GIFs: {0}")]
     Gifs(String),
-    #[error("that pack of stickers is not there (any more)")]
     NoSuchPack,
-    #[error("a sticker needs a name of letters or digits")]
     StickerNeedsAName,
-    #[error("cannot read this emoji archive or it is too large")]
     BadEmojiZip,
-    #[error("check the emoji preview again before importing")]
     EmojiPreviewChanged,
-    #[error("you cannot add emoji to this room")]
     CannotAddEmoji,
-    #[error("not signed in")]
     NotSignedIn,
+}
+
+/// What the error says, in the user's language (`words.rs`): each in English here, which is
+/// what the apps' tables translate it by; what the SDK or the server said, in their words.
+impl std::fmt::Display for Error {
+    #[allow(clippy::too_many_lines)]
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let said = match self {
+            Self::Build(e) => t_with("could not set up the client: {problem}", &[("problem", e)]),
+            Self::Sdk(e) => e.to_string(),
+            Self::Http(e) => e.to_string(),
+            Self::CryptoStore(e) => t_with("this device's keys: {problem}", &[("problem", e)]),
+            Self::Sync(e) => t_with("sync could not be started: {problem}", &[("problem", e)]),
+            Self::RoomList(e) => t_with("room list: {problem}", &[("problem", e)]),
+            Self::Timeline(e) => t_with("timeline: {problem}", &[("problem", e)]),
+            Self::Tls(e) => t_with(
+                "could not set up the connection: {problem}",
+                &[("problem", e)],
+            ),
+            Self::Search(e) => t_with(
+                "could not search this device's messages: {problem}",
+                &[("problem", e)],
+            ),
+            Self::Id(e) => t_with("invalid identifier: {problem}", &[("problem", e)]),
+            Self::Session(e) => t_with(
+                "the stored session is not valid: {problem}",
+                &[("problem", e)],
+            ),
+            Self::StoreGone => t("what this device kept of the sign-in is not there any more"),
+            Self::NotTheAnswer => t("that address is not the answer to this sign-in"),
+            Self::Recovery(e) => e.to_string(),
+            Self::RequestVerification(e) => e.to_string(),
+            Self::Call(e) => t_with("the call: {problem}", &[("problem", e)]),
+            Self::SignOut(e) => t_with("failed to log out: {problem}", &[("problem", e)]),
+            Self::NoIdentity => t("this account has no identity to verify against yet"),
+            Self::NoVerification => t("no verification is going on"),
+            Self::NoIdentityOf(user) => t_with(
+                "{user} has no verifiable identity: their app has not set up cross-signing",
+                &[("user", user)],
+            ),
+            Self::CannotVouch => {
+                t("this device is not verified itself, so it cannot vouch for anyone")
+            }
+            Self::OwnAccount => t("that is this account itself; verify its devices instead"),
+            Self::WrongRecoveryKey => t("that is not this account's recovery key"),
+            Self::RecoveryWithoutIdentity => t(
+                "the recovery key is right, but the server did not hand over this account's identity with it, so it verified nothing: verify this device with another one",
+            ),
+            Self::WrongPassword => t("that is not this account's password"),
+            Self::NotAnEmail => t("that is not an email address"),
+            Self::EmailInUse => t("that email address is on another account already"),
+            Self::EmailDenied => t("the server does not take that email address"),
+            Self::EmailNotConfirmed => t(
+                "the address is not confirmed yet: give the code from the mail, or open its link first",
+            ),
+            Self::EmailTooSoon => {
+                t("a mail was sent to that address a moment ago; ask again in a minute")
+            }
+            Self::NoEmailCode => t("no code was mailed to that address yet"),
+            Self::EmailLinkOnly => t(
+                "this server confirms an address by the link in its mail, not by a code: open the link, then go on without a code",
+            ),
+            Self::WrongEmailCode => t(
+                "that is not the code from the mail, or it has run out; ask for a new mail if it keeps failing",
+            ),
+            Self::Email(e) => t_with("the email address: {problem}", &[("problem", e)]),
+            Self::NoIdentityReset => t("no reset of the identity is going on"),
+            Self::IdentityResetUnfinished(_) => t(
+                "the new identity is in place, but the old backup and recovery key are not all switched off yet: try again",
+            ),
+            Self::ManualVerify(e) => e.to_string(),
+            Self::NotAPlace => {
+                t("that is no place on earth: latitude -90 to 90, longitude -180 to 180")
+            }
+            Self::NotLongEnough => t("a place is shared for a minute at least"),
+            Self::NotLeft => t("only a room the user is no longer in can be forgotten"),
+            Self::NotSharingLocation(e) => t_with(
+                "the place is not shared in this room now: {problem}",
+                &[("problem", e)],
+            ),
+            Self::StatusShape => {
+                t("a status is one emoji, or none, and words of at most 256 bytes")
+            }
+            Self::NotReplaced => t("this room has not been replaced by another"),
+            Self::CheckCodeForm => t("the check code is the two digits the other device shows"),
+            Self::NotAskedForCheckCode => t("no check code is asked for now"),
+            Self::NotAskedForApproval => t("nothing waits for an approval now"),
+            Self::NotASignInCode => t("that is not a code for signing in"),
+            Self::PollShape => t("a poll needs a question and two to twenty answers"),
+            Self::UnknownInviter => t("who sent this invitation is not known yet"),
+            Self::CodeForm => t("the code is five digits"),
+            Self::WrongCode => t("that is not the code"),
+            Self::TooManyTries(seconds) => t_with(
+                "too many wrong codes: try again in {seconds} seconds",
+                &[("seconds", seconds)],
+            ),
+            Self::ParentalControl => t("parental control does not allow that"),
+            Self::NoCode => t("set a code first"),
+            Self::UnknownDevice(device) => t_with(
+                "this account has no device {device} with keys",
+                &[("device", device)],
+            ),
+            Self::UnknownMessage => t("that message is no longer in this conversation"),
+            Self::NotSentYet => t("that message has not been sent yet"),
+            Self::BadMediaSource => t("that is not a reference to a picture or file"),
+            Self::BadMime(kind) => t_with("{kind} is not a media type", &[("kind", kind)]),
+            Self::EncryptionUnconfirmed(room) => t_with(
+                "room {room} was created, but this device could not confirm that it is encrypted",
+                &[("room", room)],
+            ),
+            Self::UnknownRoom(room) => {
+                t_with("room {room} is not known to this client", &[("room", room)])
+            }
+            Self::NotInRoom => t("you are not in this room"),
+            Self::NothingToSend => t("there is nothing to send"),
+            Self::UnknownCommand(command) => t_with(
+                "/{command} is not a command here. To send it as a message, start it with two slashes: //{command}",
+                &[("command", command)],
+            ),
+            Self::Notifications(e) => t_with(
+                "the notification settings could not be changed: {problem}",
+                &[("problem", e)],
+            ),
+            Self::ChoiceNotBack => t(
+                "the server took the choice, but this device has not heard it back yet: it shows here once it has",
+            ),
+            Self::NotARoomAddress(address) => t_with(
+                "\"{address}\" is not the address of a room. One looks like #room:server",
+                &[("address", address)],
+            ),
+            Self::RoomAddressTaken(address) => t_with(
+                "another room has the address {address} already: choose another",
+                &[("address", address)],
+            ),
+            Self::RoomAddressInvalid(address) => t_with(
+                "{address} cannot be a room's address",
+                &[("address", address)],
+            ),
+            Self::CommandNeeds(command, what) => t_with(
+                "/{command} needs {what}",
+                &[("command", command), ("what", what)],
+            ),
+            Self::NothingSaid(command) => t_with(
+                "nothing was written after /{command}",
+                &[("command", command)],
+            ),
+            Self::NotASetting => t("that is not something a room can be set to"),
+            Self::NotAnAddress => t("that is not an address"),
+            Self::SignIn(e) => t_with(
+                "signing in at the server's page did not work: {problem}",
+                &[("problem", e)],
+            ),
+            Self::Gifs(e) => t_with("GIFs: {problem}", &[("problem", e)]),
+            Self::NoSuchPack => t("that pack of stickers is not there (any more)"),
+            Self::StickerNeedsAName => t("a sticker needs a name of letters or digits"),
+            Self::BadEmojiZip => t("cannot read this emoji archive or it is too large"),
+            Self::EmojiPreviewChanged => t("check the emoji preview again before importing"),
+            Self::CannotAddEmoji => t("you cannot add emoji to this room"),
+            Self::NotSignedIn => t("not signed in"),
+        };
+        f.write_str(&said)
+    }
 }
 
 impl Error {
@@ -194,7 +264,7 @@ impl Error {
         // Refused because of what the server's admin did to the account (`restricted.rs`):
         // that, rather than what was being done.
         if let Some(words) = self.refused_as().and_then(words_for) {
-            return words.to_owned();
+            return words;
         }
         let mut message = self.to_string();
         let mut cause = std::error::Error::source(self);
@@ -211,13 +281,18 @@ impl Error {
 }
 
 /// What is said of an action refused because the account is suspended or locked.
-const SUSPENDED: &str = "your account is suspended: you can read, but not send";
-const LOCKED: &str = "your account is locked";
+fn suspended() -> String {
+    t("your account is suspended: you can read, but not send")
+}
 
-fn words_for(kind: &ErrorKind) -> Option<&'static str> {
+fn locked() -> String {
+    t("your account is locked")
+}
+
+fn words_for(kind: &ErrorKind) -> Option<String> {
     match kind {
-        ErrorKind::UserSuspended => Some(SUSPENDED),
-        ErrorKind::UserLocked => Some(LOCKED),
+        ErrorKind::UserSuspended => Some(suspended()),
+        ErrorKind::UserLocked => Some(locked()),
         _ => None,
     }
 }
@@ -225,20 +300,20 @@ fn words_for(kind: &ErrorKind) -> Option<&'static str> {
 /// The words for a message that could not be sent because the account is suspended or
 /// locked (`restricted.rs`), rather than the server's: also once the refusal is only text, as
 /// it is kept for a message that waits to be sent again after a new start.
-pub(crate) fn refused_words(error: &matrix_sdk::Error) -> Option<&'static str> {
+pub(crate) fn refused_words(error: &matrix_sdk::Error) -> Option<String> {
     if let Some(kind) = error.client_api_error_kind() {
         return match kind {
-            ErrorKind::TooLarge => Some(TOO_LARGE),
+            ErrorKind::TooLarge => Some(too_large()),
             kind => words_for(kind),
         };
     }
     let text = error.to_string();
     if text.contains("M_USER_SUSPENDED") {
-        Some(SUSPENDED)
+        Some(suspended())
     } else if text.contains("M_USER_LOCKED") {
-        Some(LOCKED)
+        Some(locked())
     } else if text.contains("M_TOO_LARGE") {
-        Some(TOO_LARGE)
+        Some(too_large())
     } else {
         None
     }
@@ -249,7 +324,9 @@ pub(crate) fn refused_words(error: &matrix_sdk::Error) -> Option<&'static str> {
 /// Synapse 65,536 with all around it. Written words come nowhere near that (a message of 20 kB
 /// in an encrypted room does: the formatting repeats the words, and encryption makes them a
 /// third larger again).
-const TOO_LARGE: &str = "this message is too large for the server to take: send it in parts";
+fn too_large() -> String {
+    t("this message is too large for the server to take: send it in parts")
+}
 
 impl Error {
     /// What the server refused this for, where it said so in a Matrix error.

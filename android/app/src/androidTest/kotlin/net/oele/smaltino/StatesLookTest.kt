@@ -433,8 +433,8 @@ class StatesLookTest : AppTest() {
         app.onNodeWithTag("password-again").performTextReplacement("ivo-secret-2")
         waitUntil("the field's error gone") { app.onAllNodes(hasText(words)).fetchSemanticsNodes().isEmpty() }
         app.onNodeWithTag("password-change").performClick()
-        waitFor("a wrong one refused", hasText("not this account's password", substring = true))
-        val refused = bounds(hasText("not this account's password", substring = true))
+        waitFor("a wrong one refused", hasText(t("that is not this account's password"), substring = true))
+        val refused = bounds(hasText(t("that is not this account's password"), substring = true))
         val answer = bounds(hasTestTag("password-change"))
         assertTrue("over the answers", refused.bottom <= answer.top)
         shotInEach("states-dialog-error")

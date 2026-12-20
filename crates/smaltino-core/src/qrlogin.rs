@@ -329,8 +329,9 @@ impl QrLogin {
             .take();
         match (done, elsewhere) {
             (Ok(()), _) => Ok(()),
-            (Err(_), Some(page)) => Err(Error::SignIn(format!(
-                "the new device asked for approval at {page}, which is not your server's"
+            (Err(_), Some(page)) => Err(Error::SignIn(crate::words::t_with(
+                "the new device asked for approval at {page}, which is not your server's",
+                &[("page", &page)],
             ))),
             (Err(e), None) => Err(Error::SignIn(e.to_string())),
         }

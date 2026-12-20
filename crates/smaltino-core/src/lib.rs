@@ -88,6 +88,7 @@ mod unread_gaps;
 mod upgrades;
 mod verification;
 mod woken;
+pub mod words;
 
 pub use announcements::Announcement;
 pub use app::{App, StoreConfig, SyncState};
@@ -153,3 +154,4 @@ pub use woken::Woken;
 pub use woken::{Answer, answer_in_browser};
 #[cfg(not(target_family = "wasm"))]
 pub use woken::{announcement_for, pictures_for};
+pub use words::use_words;

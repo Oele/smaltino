@@ -468,12 +468,14 @@ impl App {
         if matrix.meta.user_id != before.matrix.meta.user_id
             || matrix.meta.device_id != before.matrix.meta.device_id
         {
-            return Err(Error::SignIn(format!(
-                "signed in as {} ({}), not again as {} ({})",
-                matrix.meta.user_id,
-                matrix.meta.device_id,
-                before.matrix.meta.user_id,
-                before.matrix.meta.device_id
+            return Err(Error::SignIn(crate::words::t_with(
+                "signed in as {user} ({device}), not again as {before} ({device_before})",
+                &[
+                    ("user", &matrix.meta.user_id),
+                    ("device", &matrix.meta.device_id),
+                    ("before", &before.matrix.meta.user_id),
+                    ("device_before", &before.matrix.meta.device_id),
+                ],
             )));
         }
         let session = Session {
@@ -782,8 +784,9 @@ impl App {
                                 "the server refused the tokens of this process; another one kept newer ones"
                             );
                             on_change(SyncState::Error {
-                                message: "the sign-in was renewed elsewhere; start the app again"
-                                    .to_owned(),
+                                message: crate::words::t(
+                                    "the sign-in was renewed elsewhere; start the app again",
+                                ),
                             });
                         }
                         Ok(_) | Err(RecvError::Lagged(_)) => {}
@@ -866,9 +869,9 @@ impl App {
             .await
             .map_err(|e| Error::SignOut(e.to_string()))?;
         if !answer.status().is_success() {
-            return Err(Error::SignOut(format!(
-                "the server did not take the session back: {}",
-                answer.status()
+            return Err(Error::SignOut(crate::words::t_with(
+                "the server did not take the session back: {status}",
+                &[("status", &answer.status())],
             )));
         }
         Ok(())

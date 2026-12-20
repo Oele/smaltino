@@ -12,9 +12,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.ui.GifSearch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -90,5 +92,40 @@ class LanguageWalkTest : AppTest() {
         // And where the language is chosen, the one it runs in is the one marked.
         app.onNodeWithTag("tab-settings").performClick()
         waitFor("the choice of language", hasTestTag("language"))
+    }
+
+    /**
+     * What the core says itself is in the app's language too (crates/smaltino-core/src/words.rs):
+     * what a place shared as it changes is in the list of rooms, and why a command cannot be
+     * done. As on the web and iOS.
+     */
+    @Test
+    fun theCoresOwnWordsAreInTheLanguageOfTheApp() {
+        assumeTrue("the app runs in the language of the tests", language != null)
+        val ann = register("ann$run", "ann-secret-1")
+        register("ben$run", "ben-secret-1")
+        // Ben's room with Ann in it, where he shares where he is, as it changes.
+        val bens = peer("ben$run", "ben-secret-1")
+        val walk = runBlocking { bens.createRoom("Walk", listOf(ann), false, null) }
+        runBlocking { peer("ann$run", "ann-secret-1").joinRoom(walk) }
+        runBlocking { bens.startSharingLocation(walk, 15u) }
+        app.onNodeWithTag("server").performTextReplacement(lab)
+        app.onNodeWithTag("username").performTextReplacement("ann$run")
+        app.onNodeWithTag("password").performTextReplacement("ann-secret-1")
+        app.onNodeWithText(t("Sign in")).performClick()
+
+        // In the list: what the latest in Walk is, in the app's language.
+        val shared = "[${t("Live location")}]"
+        assertTrue("$language has its own words for it", shared != "[Live location]")
+        waitFor("the share in the list, in its language", hasText(shared, substring = true))
+        app.onNodeWithText("Walk").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+
+        // A command that is not known: why it is not sent, in the app's language.
+        app.onNodeWithTag("composer").performTextReplacement("/frobnicate de oven")
+        app.onNodeWithContentDescription(t("Send")).performClick()
+        val refused = t("/{command} is not a command here. To send it as a message, start it with two slashes: //{command}", "command" to "frobnicate")
+        assertTrue("$language has its own words for it", !refused.startsWith("/frobnicate is not a command"))
+        waitFor("why it was not sent, in its language", hasText(refused))
     }
 }

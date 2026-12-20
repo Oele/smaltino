@@ -15,6 +15,7 @@ import init, {
   signInWays,
   type Subscription as WasmSubscription,
   type Timeline as WasmTimeline,
+  useWords,
 } from "../wasm/smaltino_web";
 import { limitRequests } from "./patience";
 
@@ -22,7 +23,8 @@ limitRequests(self as unknown as { fetch: typeof fetch });
 
 /** What the page asks for. */
 export type Request = { id: number } & (
-  | { op: "init"; log: string | null }
+  // `words`: the table of the language the page speaks (i18n.ts), for what the core says itself.
+  | { op: "init"; log: string | null; words: Record<string, string> }
   | { op: "login"; args: [homeserver: string, username: string, password: string, deviceName: string] }
   | { op: "restore"; session: string }
   | { op: "loginAgain"; session: string; password: string }
@@ -118,8 +120,19 @@ function signedIn(inner: WasmClient): SignedIn {
   return { session: inner.session, storeName: inner.storeName, userId: inner.userId, deviceId: inner.deviceId };
 }
 
+/**
+ * The words of the language the page speaks, by English wording (i18n.ts): handed to the core,
+ * and for what this worker says itself, as the core would (`said`).
+ */
+let words: Record<string, string> = {};
+
+/** A text of the core's, which the page knows by its words, in the page's language. */
+function said(text: string): string {
+  return Object.hasOwn(words, text) ? words[text]! : text;
+}
+
 function theClient(): WasmClient {
-  if (!client) throw new Error("not signed in");
+  if (!client) throw new Error(said("not signed in"));
   return client;
 }
 
@@ -154,7 +167,9 @@ async function handle(request: Request): Promise<unknown> {
     case "init":
       // The core reads its log filter from here when it starts; a worker has no localStorage.
       if (request.log) scope.smaltinoLog = request.log;
+      words = request.words;
       await Promise.all([init(), holdStores()]);
+      useWords(words);
       return undefined;
     case "login":
       return signedIn(await WasmClient.login(...request.args));
@@ -244,13 +259,13 @@ async function handle(request: Request): Promise<unknown> {
     }
     case "timeline": {
       const timeline = timelines.get(request.handle);
-      if (!timeline) throw new Error("this timeline is closed");
+      if (!timeline) throw new Error(said("this timeline is closed"));
       return invoke(timeline, request.method, request.args);
     }
     case "timelineTelling": {
       // A call that tells how it goes in each room as it comes (forwarding to several).
       const timeline = timelines.get(request.handle);
-      if (!timeline) throw new Error("this timeline is closed");
+      if (!timeline) throw new Error(said("this timeline is closed"));
       return invoke(timeline, request.method, [...request.args, publish(request.listener)]);
     }
     case "closeTimeline":

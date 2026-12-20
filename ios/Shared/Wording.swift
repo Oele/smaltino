@@ -16,7 +16,10 @@ func localpart(_ userId: String) -> String {
 func oneLine(_ text: String) -> String {
     switch text {
     case "Voice message", "Message deleted", "Waiting for this message", "Room updated", "Call", "Unsupported message": return t(text)
+    // What a notification says of a sticker, a poll, or a message this device cannot read yet.
+    case "Sticker", "Poll", "New message": return t(text)
     case "[Location]": return "[\(t("Location"))]"
+    case "[Live location]": return "[\(t("Live location"))]"
     default: break
     }
     for (kind, name) in [("image", "picture"), ("video", "video"), ("audio", "sound"), ("file", "file")] {

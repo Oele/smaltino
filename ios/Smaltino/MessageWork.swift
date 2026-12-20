@@ -286,12 +286,13 @@ final class MessageWork {
 
     /// The server's explanation can include technical details and private identifiers.
     private func pinFailure(_ reason: String, pinning: Bool) -> String {
+        // (The core's words, in the language the app speaks: see crates/smaltino-core/src/words.rs.)
         switch reason {
-        case "your account is locked": t("Your account is locked")
-        case "your account is suspended: you can read, but not send": suspendedWords()
-        case "parental control does not allow that": t("Parental control on")
-        case "not signed in": t("This account is not signed in here.")
-        case "you are not in this room": t("Not in this room.")
+        case t("your account is locked"): t("Your account is locked")
+        case t("your account is suspended: you can read, but not send"): suspendedWords()
+        case t("parental control does not allow that"): t("Parental control on")
+        case t("not signed in"): t("This account is not signed in here.")
+        case t("you are not in this room"): t("Not in this room.")
         case _ where reason.contains("M_FORBIDDEN") || reason.contains("[403]"):
             pinning ? t("You do not have permission to pin messages here.")
                 : t("You do not have permission to unpin messages here.")

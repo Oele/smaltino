@@ -1224,7 +1224,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                         is_recoverable,
                     } => SendState::Failed {
                         message: crate::error::refused_words(error)
-                            .map_or_else(|| error.to_string(), ToOwned::to_owned),
+                            .unwrap_or_else(|| error.to_string()),
                         recoverable: *is_recoverable,
                     },
                     EventSendState::Sent { .. } => SendState::Sent,

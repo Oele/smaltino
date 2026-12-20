@@ -382,6 +382,18 @@ pub fn voice_message(recording: Vec<u8>) -> Result<VoiceMessage, ClientError> {
     })
 }
 
+/// The words of the language the app speaks, for what the core says itself (why something
+/// could not be done, and the like): the app's table of that language, by English wording,
+/// as it reads it (web/src/i18n); empty for English. Called as the app starts, before the
+/// core says anything, and again when the user chooses another language. See
+/// `smaltino_core::words`.
+// (UniFFI hands over what it owns, as a map of its own kind: no other hasher.)
+#[allow(clippy::needless_pass_by_value, clippy::implicit_hasher)]
+#[uniffi::export]
+pub fn use_words(words: std::collections::HashMap<String, String>) {
+    smaltino_core::use_words(words);
+}
+
 /// What is typed as a new room's address, made into one as it is typed: see
 /// `smaltino_core::room_address_part`.
 // (UniFFI hands over what it owns.)
@@ -2683,7 +2695,9 @@ impl Call {
             .ok()
             .and_then(|handle| handle.clone())
             .ok_or_else(|| {
-                ClientError::from(smaltino_core::Error::Call("the call is over".to_owned()))
+                ClientError::from(smaltino_core::Error::Call(smaltino_core::words::t(
+                    "the call is over",
+                )))
             })
     }
 }

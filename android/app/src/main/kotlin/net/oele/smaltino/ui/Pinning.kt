@@ -72,11 +72,12 @@ class Pinning(private val client: Client, private val roomId: String, private va
  * technical details and private identifiers (as on the web and iOS).
  */
 fun pinFailure(reason: String?, pinning: Boolean): String = when {
-    reason == "your account is locked" -> t("Your account is locked")
-    reason == "your account is suspended: you can read, but not send" -> suspendedWords()
-    reason == "parental control does not allow that" -> t("Parental control on")
-    reason == "not signed in" -> t("This account is not signed in here.")
-    reason == "you are not in this room" -> t("Not in this room.")
+    // (The core's words, in the language the app speaks: see crates/smaltino-core/src/words.rs.)
+    reason == t("your account is locked") -> t("Your account is locked")
+    reason == t("your account is suspended: you can read, but not send") -> suspendedWords()
+    reason == t("parental control does not allow that") -> t("Parental control on")
+    reason == t("not signed in") -> t("This account is not signed in here.")
+    reason == t("you are not in this room") -> t("Not in this room.")
     reason != null && ("M_FORBIDDEN" in reason || "[403]" in reason) ->
         if (pinning) t("You do not have permission to pin messages here.") else t("You do not have permission to unpin messages here.")
     else -> if (pinning) t("Could not pin this message.") else t("Could not unpin this message.")

@@ -343,7 +343,7 @@ impl OAuthSignIn {
                 .query_pairs()
                 .find(|(name, _)| name == "loginToken")
                 .map(|(_, token)| token.into_owned())
-                .ok_or_else(|| Error::SignIn("the server sent no token back".to_owned()))?;
+                .ok_or_else(|| Error::SignIn(crate::words::t("the server sent no token back")))?;
             let login = self.client.matrix_auth().login_token(&token);
             let login = match (&self.again, &self.device_name) {
                 (Some(again), _) => login.device_id(again.matrix.meta.device_id.as_str()),

@@ -36,7 +36,10 @@
    core grows a function or a field.
 2. **The core speaks in view models.** Plain data (`RoomSummary`, `TimelineItem`, …) that
    serialises to every binding. No SDK types cross the boundary. Structure, not prose: the
-   core says `membership / joined`, the interface chooses the words (and later the language).
+   core says `membership / joined`, the interface chooses the words and the language. Where
+   the core does word something itself (why something could not be done: `Error`), it writes
+   it in English and looks it up in the interface's own tables, which each app hands it as it
+   starts (`words.rs`); what the server or the SDK said stays in their words.
 3. **Snapshots through callbacks.** A subscription (`subscribe_rooms`, `open_timeline`) calls
    back with the complete current list on every change; dropping the returned handle stops
    it. Items carry stable `id`s so interfaces can diff cheaply. A timeline, whose lists run

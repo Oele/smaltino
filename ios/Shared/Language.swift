@@ -54,6 +54,13 @@ enum Language {
         spoken.read()
     }
 
+    /// Told each table as it is read, the one read already at once: the app hands it to the
+    /// core, which says some things itself (why something could not be done) and looks them
+    /// up in it (crates/smaltino-core/src/words.rs). The extension has no core to tell.
+    nonisolated(unsafe) static var heard: (([String: String]) -> Void)? {
+        didSet { heard?(spoken.words) }
+    }
+
     /// Looks at the choice again, and reads the other table if it changed: for the
     /// extension, a process that may live on from one notification to the next while the
     /// app, another process, is where the language is chosen.
@@ -109,6 +116,9 @@ private final class Spoken: Observable, @unchecked Sendable {
         return lock.withLock { table[text] } ?? text
     }
 
+    /// The whole table: empty for English.
+    var words: [String: String] { lock.withLock { table } }
+
     /// Reads the table of the language to speak, and has every text drawn again.
     func read() {
         let code = Language.wanted
@@ -124,6 +134,7 @@ private final class Spoken: Observable, @unchecked Sendable {
                 table = words
             }
         }
+        Language.heard?(words)
     }
 }
 

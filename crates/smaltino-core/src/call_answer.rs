@@ -87,9 +87,9 @@ pub(crate) async fn must_start_stably(room: &Room) -> Result<bool> {
     {
         return Ok(true);
     }
-    Err(Error::Call(
-        "You don’t have permission to start a call in this room.".to_owned(),
-    ))
+    Err(Error::Call(crate::words::t(
+        "You don’t have permission to start a call in this room.",
+    )))
 }
 
 /// Answer in the stable format, whatever the ring references, where current room
@@ -299,7 +299,9 @@ pub(crate) async fn server_versions(client: &Client) -> Result<Versions> {
 /// transport or the well-known names). As Vermiculatum decides.
 fn eligible_room(slot: &Value, encryption: &EncryptionState, stable_members: bool) -> Result<bool> {
     if slot["status"] != "open" || slot["application"]["type"] != "m.call" {
-        return Err(Error::Call("Calls are disabled in this room.".to_owned()));
+        return Err(Error::Call(crate::words::t(
+            "Calls are disabled in this room.",
+        )));
     }
     Ok(matches!(encryption, EncryptionState::NotEncrypted) && stable_members)
 }
