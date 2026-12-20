@@ -217,8 +217,24 @@ def android(flavor: str) -> list[dict]:
     kept = ROOT / "target/licences" / f"android-{key}.json"
     if kept.is_file():
         return json.loads(kept.read_text())
-    found = [part(f"{group}:{name}", version, pom_licence(group, name, version) or MAVEN.get(f"{group}:{name}"))
-             for group, name, version in gradle_list(flavor)]
+    # What each POM said, remembered beside Gradle's cache: Gradle prunes POMs it has not used for
+    # a while, and a fresh checkout (or one whose target/ was cleared) must not then find nothing.
+    memory_file = pathlib.Path(os.environ.get("XDG_CACHE_HOME", pathlib.Path.home() / ".cache")) / "smaltino/pom-licences.json"
+    try:
+        memory = json.loads(memory_file.read_text())
+    except (OSError, ValueError):
+        memory = {}
+    found = []
+    for group, name, version in gradle_list(flavor):
+        coordinate = f"{group}:{name}:{version}"
+        licence = pom_licence(group, name, version) or memory.get(coordinate)
+        if licence:
+            memory[coordinate] = licence
+        found.append(part(f"{group}:{name}", version, licence or MAVEN.get(f"{group}:{name}")))
+    memory_file.parent.mkdir(parents=True, exist_ok=True)
+    fresh = memory_file.with_suffix(f".{os.getpid()}")
+    fresh.write_text(json.dumps(memory, indent=0, sort_keys=True))
+    fresh.replace(memory_file)
     # An answer with a licence not found is not kept: once Gradle's cache has the POMs again
     # (they can be pruned), the next run must ask again rather than repeat the failure.
     if all(p["licence"] != "unknown" for p in found):
