@@ -11099,6 +11099,18 @@ async fn paging_back_a_room_opened_from_the_list_stops_at_its_start() {
 /// could stop there (matrix-sdk before 0.21.0; #7620 skips them). Smaltino's callers ask
 /// again, so this passed without the skip too (tried on 0.21.0 with it taken out). The whole
 /// room is there once and in order, and paging back stops at its start.
+///
+/// The device is put away each time only once it has filled the gap before what is unread
+/// (`unread_gaps.rs`), the page back that follows the limited answer a start brings: the
+/// page of the first restart is what takes "line 30" out of its chunk. Put away while that
+/// page was on its way, the closed device's event cache wrote it to the store a moment after
+/// the restarted one had loaded the room's newest chunk from there, and the restarted one's
+/// first page back failed with `CannotConnectTwoChunks` (that chunk's place in the store was
+/// no longer what it had loaded). Under the whole lab program's load the page took long
+/// enough for that on the lab Synapse in seven runs of ten (2026-12-20). Two clients that
+/// write one store at the same time are not something the SDK allows for: its lock between
+/// processes tells them apart by their holder's name, and both are the app. An app that
+/// starts again is a new process, and the page dies with the old one.
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, told in order
 async fn paging_back_after_restarts_goes_over_chunks_left_empty() {
@@ -11142,6 +11154,7 @@ async fn paging_back_after_restarts_goes_over_chunks_left_empty() {
         latest_is(rooms, "line 30")
     })
     .await;
+    gap_before_unread_filled(&app, "the gap after the sign-in filled").await;
     let session = put_away(app, sub).await;
 
     // Thirty more while closed: after a restart the newest of those, alone, after a gap.
@@ -11156,6 +11169,7 @@ async fn paging_back_after_restarts_goes_over_chunks_left_empty() {
         latest_is(rooms, "line 60")
     })
     .await;
+    gap_before_unread_filled(&app, "the gap after the restart filled").await;
     let session = put_away(app, sub).await;
 
     // Once more, so that only the newest chunk is loaded from the store.
@@ -15631,6 +15645,20 @@ async fn put_away(app: App, rooms: RoomListHandle) -> Session {
     app.stop_sync().await;
     drop(app);
     session
+}
+
+/// Waits until `app` has filled the gap that the first limited answer of its sync left before
+/// what is unread (`unread_gaps.rs`): its page back is written to the store by then. (One
+/// still on its way when the app is put away is written by its event cache all the same, a
+/// moment later, beside an app restored on the same store: see
+/// `paging_back_after_restarts_goes_over_chunks_left_empty`.)
+async fn gap_before_unread_filled(app: &App, what: &str) {
+    let started = std::time::Instant::now();
+    while app.gaps_filled().0 == 0 {
+        assert!(started.elapsed() < TIMEOUT, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    eprintln!("{:>6} ms  {what}", started.elapsed().as_millis());
 }
 
 /// Asks what a process woken for this event would ask, and says how long the answer took.
