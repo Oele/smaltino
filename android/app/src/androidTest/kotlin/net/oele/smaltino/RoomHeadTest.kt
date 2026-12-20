@@ -261,7 +261,7 @@ class RoomHeadTest : AppTest() {
         waitFor("word that jan is asked", hasText(t("Waiting for {name} to accept. The request shows in their Matrix app, in the conversation with you.", "name" to "jan$run"), substring = true))
         waitUntil("the request at jan") { hisVerification.get() is Verification.Requested }
         runBlocking { jan.acceptVerification() }
-        waitFor("the emoji", hasText("Do you and jan$run see these, in the same order?", substring = true))
+        waitFor("the emoji", hasText(t("Do you and {name} see these, in the same order? Compare over a call, or in person.", "name" to "jan$run"), substring = true))
         waitUntil("the emoji at jan") { hisVerification.get() is Verification.Comparing }
         app.onNodeWithText(t("They match")).performScrollTo().performClick()
         runBlocking { jan.confirmVerification() }

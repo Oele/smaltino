@@ -396,7 +396,7 @@ class TrustTest : AppTest() {
         runBlocking { jan.client.acceptVerification() }
 
         // Both see the same emoji, and say so.
-        waitFor("the emoji", hasText("Do you and jan$run see these, in the same order?", substring = true))
+        waitFor("the emoji", hasText(t("Do you and {name} see these, in the same order? Compare over a call, or in person.", "name" to "jan$run"), substring = true))
         waitUntil("the emoji at jan") { jan.verification.get() is Verification.Comparing }
         val theirs = (jan.verification.get() as Verification.Comparing).emoji
         for ((description, times) in theirs.groupingBy { it.description }.eachCount()) {
