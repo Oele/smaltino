@@ -193,6 +193,12 @@ impl NotSent {
     /// for a file too large or a server not reached. Kept so, a refusal says
     /// `[403 / M_FORBIDDEN] …`, and one without a Matrix error `[413] …`.
     fn of_words(said: &str) -> Self {
+        Self::of_words_where(said, &crate::words::t("you are not in this room"))
+    }
+
+    /// As [`Self::of_words`], with `Error::NotInRoom`'s words as the app's language says them
+    /// (`crate::words`) given as `not_in_room`.
+    fn of_words_where(said: &str, not_in_room: &str) -> Self {
         const KINDS: &[(&str, NotSent)] = &[
             ("M_USER_SUSPENDED", NotSent::Suspended),
             ("M_USER_LOCKED", NotSent::NotAllowed),
@@ -210,6 +216,10 @@ impl NotSent {
             ("you are not in this room", NotSent::NotAllowed),
             ("wrong room state", NotSent::NotAllowed),
         ];
+        // `Error::NotInRoom` speaks the app's language: its words as said, in any.
+        if said.contains(not_in_room) {
+            return NotSent::NotAllowed;
+        }
         KINDS
             .iter()
             .find(|(code, _)| said.contains(code))
@@ -665,6 +675,9 @@ mod tests {
         // Put out of the room meanwhile: refused before it went out, by the core or the SDK.
         let left = NotSent::of_message(&Error::NotInRoom.message());
         assert_eq!((left.why, left.server_said), (NotSent::NotAllowed, None));
+        // In another language too (the table is the process's: given here, not set).
+        let dutch = "je bent niet in deze kamer";
+        assert_eq!(NotSent::of_words_where(dutch, dutch), NotSent::NotAllowed);
         let state = NotSent::of_message("wrong room state: expected: Joined, got: Left");
         assert_eq!(state.why, NotSent::NotAllowed);
         // A server's own code, and a bracket that is no refusal before the one that is.
