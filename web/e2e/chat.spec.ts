@@ -5128,16 +5128,183 @@ test("themes: each in its own ground and accent, and the same on another device 
   await expect(other.locator("html")).toHaveAttribute("data-palette", "solarized");
 });
 
+/**
+ * The contrast of `element`'s words on the ground under them, as the browser draws it: each
+ * background from it up, laid over the ones under it to the first that is whole (a hover's
+ * layer of the accent over a message's ground), with the layer of what is pressed over its
+ * own (styles.css, "Pressed": --pressed-layer, as the ground's image); and its words' colour,
+ * and the accent's. Run in the page.
+ */
+const wordsOnGround = (element: Element) => {
+  const parts = (colour: string): number[] => {
+    const srgb = colour.match(/^color\(srgb ([-\d.e]+) ([-\d.e]+) ([-\d.e]+)(?: \/ ([-\d.e]+))?\)$/);
+    if (srgb) return [Number(srgb[1]) * 255, Number(srgb[2]) * 255, Number(srgb[3]) * 255, srgb[4] === undefined ? 1 : Number(srgb[4])];
+    const rgb = colour.match(/^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/);
+    if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 1 : Number(rgb[4])];
+    throw new Error(`a colour not understood: ${colour}`);
+  };
+  // A colour as the browser draws it where the words are `colour` (the pressed layer is
+  // kept as written, its currentColor not yet the words').
+  const drawn = (value: string, colour: string) => {
+    const probe = document.createElement("span");
+    probe.style.color = colour;
+    probe.style.backgroundColor = value;
+    document.body.append(probe);
+    const seen = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return seen;
+  };
+  const layers: number[][] = [];
+  for (let at: Element | null = element; at; at = at.parentElement) {
+    const style = getComputedStyle(at);
+    const pressed = style.getPropertyValue("--pressed-layer").trim();
+    if (pressed && style.backgroundImage !== "none") {
+      const layer = parts(drawn(pressed, style.color));
+      if (layer[3]! > 0) layers.unshift(layer);
+    }
+    const layer = parts(style.backgroundColor);
+    if (layer[3]! > 0) layers.unshift(layer);
+    if (layer[3]! >= 1) break;
+  }
+  let ground = [255, 255, 255];
+  for (const [r, g, b, alpha] of layers) ground = [r!, g!, b!].map((c, i) => c * alpha! + ground[i]! * (1 - alpha!));
+  ground = ground.map(Math.round);
+  const ink = parts(getComputedStyle(element).color).slice(0, 3).map(Math.round);
+  const luminance = (rgb: number[]) => {
+    const [r, g, b] = rgb.map((c) => {
+      const v = c / 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  };
+  const [light, dark] = [luminance(ink), luminance(ground)].sort((x, y) => y - x);
+  const hex = (rgb: number[]) => `#${rgb.map((c) => c.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+  const accent = getComputedStyle(document.documentElement).getPropertyValue("--md-sys-color-primary").trim().toUpperCase();
+  return { ratio: (light! + 0.05) / (dark! + 0.05), ink: hex(ink), ground: hex(ground), accent };
+};
+
+/** How a button is when its words are measured: as it is, under the pointer, or pressed (with the pointer on it, or by a touch, with none). */
+type Held = "hovered" | "pressed" | "pressed under the pointer";
+
+/**
+ * Holds `target` (or `pressing`, the button it is in) in a state while `look` measures it: under
+ * the pointer by the mouse; pressed (CSS's :active) by DevTools' own way, as its Styles pane
+ * has it, which a click would let go of. Then lets go, the pointer in the corner. (Hovering
+ * and pressing change a button's colours at `short`, 150 ms: measured twice that after.)
+ */
+async function holding<T>(page: Page, held: Held | undefined, target: Locator, look: () => Promise<T>, pressing: Locator = target): Promise<T> {
+  if (!held) return look();
+  // (Forced by a DevTools session of its own, for as long as it is open.)
+  const devtools = held === "hovered" ? undefined : await page.context().newCDPSession(page);
+  let nodeId: number | undefined;
+  try {
+    if (held === "pressed") await page.mouse.move(0, 0);
+    else await pressing.hover();
+    if (devtools) {
+      await pressing.evaluate((e) => e.setAttribute("data-held", ""));
+      const { root } = await devtools.send("DOM.getDocument", { depth: 0 });
+      ({ nodeId } = await devtools.send("DOM.querySelector", { nodeId: root.nodeId, selector: "[data-held]" }));
+      await pressing.evaluate((e) => e.removeAttribute("data-held"));
+      await devtools.send("CSS.enable");
+      await devtools.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: ["active"] });
+    }
+    await page.waitForTimeout(300);
+    if (held !== "pressed") expect(await pressing.evaluate((e) => e.matches(":hover")), `${held}: the pointer on it`).toBe(true);
+    if (held !== "hovered") {
+      const layer = await pressing.evaluate((e) => getComputedStyle(e).getPropertyValue("--pressed-layer").trim());
+      expect(layer, `${held}: its pressed layer`).not.toMatch(/^(|transparent|rgba\(0, 0, 0, 0\))$/);
+    }
+    return await look();
+  } finally {
+    if (devtools) {
+      if (nodeId !== undefined) await devtools.send("CSS.forcePseudoState", { nodeId, forcedPseudoClasses: [] });
+      await devtools.detach();
+    }
+    await page.mouse.move(0, 0);
+  }
+}
+
+/** A look: a theme in light, dark or (smaltino's own only) black, by its name in the pictures. */
+type Look = [name: string, theme: string, scheme: "light" | "dark" | "black"];
+/** Every look the settings offer: smaltino's own in black, light and dark; each other theme in light and dark, or dark only. */
+const LOOKS: Look[] = [
+  ["smaltino-black", "smaltino", "black"],
+  ["smaltino-light", "smaltino", "light"],
+  ["smaltino-dark", "smaltino", "dark"],
+  ...THEMES.slice(1).flatMap((theme): Look[] =>
+    theme.light
+      ? [
+          [`${theme.id}-light`, theme.id, "light"],
+          [`${theme.id}-dark`, theme.id, "dark"],
+        ]
+      : [[theme.id, theme.id, "dark"]],
+  ),
+];
+
+/** The page in `look`, as appearance.ts puts it there (smaltino's with its gold), once its accent is the theme's. */
+async function wearing(page: Page, [, theme, scheme]: Look) {
+  await page.evaluate(
+    ({ theme, scheme }) => {
+      const root = document.documentElement;
+      root.dataset.theme = scheme === "black" ? "dark" : scheme;
+      if (scheme === "black") root.dataset.black = "";
+      else delete root.dataset.black;
+      if (theme === "smaltino") delete root.dataset.palette;
+      else root.dataset.palette = theme;
+      delete root.dataset.accent;
+    },
+    { theme, scheme },
+  );
+  const accent = (THEMES.find((offered) => offered.id === theme)!.sample[scheme === "light" ? "light" : "dark"] ?? THEMES[0]!.sample.dark).accent;
+  await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--md-sys-color-primary").trim())).toBe(accent);
+  // (Its colours change at `short`.)
+  await page.waitForTimeout(300);
+}
+
+/** With SHOTS=1, a picture of `pressing` as it is held, and of 16 around it, as held-<look>-<what>-<state>.png. */
+async function heldPicture(pressing: Locator, look: string, what: string, held: Held | undefined) {
+  if (!process.env.SHOTS) return;
+  const name = `held-${look}-${what}-${held ?? "at rest"}`.replace(/[^A-Za-z0-9]+/g, "-").toLowerCase();
+  const seen = (await pressing.boundingBox())!;
+  const [x, y] = [Math.max(0, seen.x - 16), Math.max(0, seen.y - 16)];
+  await pressing.page().screenshot({ path: test.info().outputPath(`${name}.png`), clip: { x, y, width: seen.x + seen.width + 16 - x, height: seen.y + seen.height + 16 - y } });
+}
+
+/**
+ * `what`'s words (`target`, in the button `pressing`) on the ground under them, in every state
+ * a pointer or a finger can put it in: as it is, under the pointer, pressed by a touch and
+ * pressed under the pointer (holding). Says each; one under 4.5:1 is put in `short`.
+ */
+async function readsHeld(page: Page, look: string, what: string, target: Locator, short: string[], pressing: Locator = target) {
+  for (const held of [undefined, "hovered", "pressed", "pressed under the pointer"] as const) {
+    const seen = await holding(
+      page,
+      held,
+      target,
+      async () => {
+        await heldPicture(pressing, look, what, held);
+        return target.evaluate(wordsOnGround);
+      },
+      pressing,
+    );
+    const said = `${look}: ${what}${held ? `, ${held}` : ""}, ${seen.ratio.toFixed(2)}:1, ${seen.ink} on ${seen.ground}`;
+    console.log(`measured ${said}`);
+    if (seen.ratio < 4.5) short.push(said);
+  }
+}
+
 // Words in the accent on the ground of a message that names the reader (in.mention) and of
 // one a search led to (tertiary-container), in every look: a link, a voice message's speed, a
 // picture that waits (its words the accent's, as on Android and iOS: docs/STYLE.md); 4.5:1
 // or more on the ground under them, and so under the pointer, where a button lays a layer of
-// the accent over its ground (theme.css's --hover-accent, pairs.json's `hover`), on someone's
-// message and on one's own as well. A link stood at 3.97:1 on Nord's mention ground and at
-// 4.31:1 on Dracula's; hovered, a voice message's speed fell to 3.5:1 there. Each look kept as
+// the accent over its ground (theme.css's --hover-accent, pairs.json's `states`), and pressed,
+// where it lays a layer of its words over that, or over the ground alone where nothing hovers
+// (--pressed-accent), on someone's message and on one's own as well. A link stood at 3.97:1
+// on Nord's mention ground and at 4.31:1 on Dracula's; hovered, a voice message's speed fell
+// to 3.5:1 there; pressed, to 3.75:1 on one's own message in Nord. Each look kept as
 // accent-<look>.png with SHOTS=1.
-test("accent words read on a message that names the reader and on one a search led to, in every look, hovered too", async ({ browser }) => {
-  test.setTimeout(240_000);
+test("accent words read on a message that names the reader and on one a search led to, in every look, hovered and pressed too", async ({ browser }) => {
+  test.setTimeout(360_000);
   const run = runId();
   const ada = await register(`adaa${run}`);
   const bo = await register(`boa${run}`);
@@ -5224,59 +5391,9 @@ test("accent words read on a message that names the reader and on one a search l
   await expect(a.locator("html")).toHaveAttribute("data-black", "");
   await ready();
 
-  /**
-   * The contrast of `element`'s words on the ground under them: each background from it up,
-   * laid over the ones under it to the first that is whole (a hover's layer of the accent over
-   * a message's ground), as the browser has it; and its words' colour.
-   */
-  const reads = (element: Element) => {
-    const parts = (colour: string): number[] => {
-      const srgb = colour.match(/^color\(srgb ([-\d.e]+) ([-\d.e]+) ([-\d.e]+)(?: \/ ([-\d.e]+))?\)$/);
-      if (srgb) return [Number(srgb[1]) * 255, Number(srgb[2]) * 255, Number(srgb[3]) * 255, srgb[4] === undefined ? 1 : Number(srgb[4])];
-      const rgb = colour.match(/^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/);
-      if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 1 : Number(rgb[4])];
-      throw new Error(`a colour not understood: ${colour}`);
-    };
-    const layers: number[][] = [];
-    for (let at: Element | null = element; at; at = at.parentElement) {
-      const layer = parts(getComputedStyle(at).backgroundColor);
-      if (layer[3]! > 0) layers.unshift(layer);
-      if (layer[3]! >= 1) break;
-    }
-    let ground = [255, 255, 255];
-    for (const [r, g, b, alpha] of layers) ground = [r!, g!, b!].map((c, i) => c * alpha! + ground[i]! * (1 - alpha!));
-    ground = ground.map(Math.round);
-    const ink = parts(getComputedStyle(element).color).slice(0, 3).map(Math.round);
-    const luminance = (rgb: number[]) => {
-      const [r, g, b] = rgb.map((c) => {
-        const v = c / 255;
-        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-      });
-      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
-    };
-    const [light, dark] = [luminance(ink), luminance(ground)].sort((x, y) => y - x);
-    const hex = (rgb: number[]) => `#${rgb.map((c) => c.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
-    const accent = getComputedStyle(document.documentElement).getPropertyValue("--md-sys-color-primary").trim().toUpperCase();
-    return { ratio: (light! + 0.05) / (dark! + 0.05), ink: hex(ink), ground: hex(ground), accent };
-  };
-
-  type Look = [name: string, theme: string, scheme: "light" | "dark" | "black"];
-  const looks: Look[] = [
-    ["smaltino-black", "smaltino", "black"],
-    ["smaltino-light", "smaltino", "light"],
-    ["smaltino-dark", "smaltino", "dark"],
-    ...THEMES.slice(1).flatMap((theme): Look[] =>
-      theme.light
-        ? [
-            [`${theme.id}-light`, theme.id, "light"],
-            [`${theme.id}-dark`, theme.id, "dark"],
-          ]
-        : [[theme.id, theme.id, "dark"]],
-    ),
-  ];
   const short: string[] = [];
   const notAccent: string[] = [];
-  for (const [look, theme, scheme] of looks) {
+  for (const [look, theme, scheme] of LOOKS) {
     if (scheme !== "black" && (await a.locator("html").getAttribute("data-black")) !== null) {
       // As the browser has it from here on: the page loaded anew without black.
       await a.evaluate(() => localStorage.removeItem("smaltino.appearance"));
@@ -5293,30 +5410,119 @@ test("accent words read on a message that names the reader and on one a search l
     await expect(a.locator(".message.found .text a")).toBeVisible();
     await a.mouse.move(0, 0);
     await a.waitForTimeout(300);
-    const measure = async (what: string, target: Locator, hovered = false) => {
-      if (hovered) {
-        await target.hover();
-        await a.waitForTimeout(150);
-      }
-      const seen = await target.evaluate(reads);
-      if (hovered) await a.mouse.move(0, 0);
-      const said = `${look}: ${what}${hovered ? ", hovered" : ""}, ${seen.ratio.toFixed(2)}:1, ${seen.ink} on ${seen.ground}`;
+    const measure = async (what: string, target: Locator, held?: Held, pressing?: Locator) => {
+      const seen = await holding(
+        a,
+        held,
+        target,
+        async () => {
+          if (held) await heldPicture(pressing ?? target, look, what, held);
+          return target.evaluate(wordsOnGround);
+        },
+        pressing,
+      );
+      const said = `${look}: ${what}${held ? `, ${held}` : ""}, ${seen.ratio.toFixed(2)}:1, ${seen.ink} on ${seen.ground}`;
       console.log(`measured ${said}`);
       if (seen.ratio < 4.5) short.push(said);
       return seen;
     };
     await measure("a link in a message that names the reader", marked.locator(".text a").first());
     await measure("a link in a message a search led to", a.locator(".message.found .text a").first());
-    await measure("a voice message's speed in a message that names the reader", marked.locator("button.voice-speed"));
-    await measure("a voice message's speed in a message that names the reader", marked.locator("button.voice-speed"), true);
-    const waiting = await measure("Show the picture, in a message that names the reader", marked.locator(".media-hidden > span").first());
+    const speeds: [string, Locator][] = [
+      ["in a message that names the reader", marked.locator("button.voice-speed")],
+      ["in someone's message", bos.locator("button.voice-speed")],
+      ["in one's own message", own.locator("button.voice-speed")],
+    ];
+    await measure(`a voice message's speed ${speeds[0]![0]}`, speeds[0]![1]);
+    for (const [where, speed] of speeds) {
+      for (const held of ["hovered", "pressed", "pressed under the pointer"] as const) await measure(`a voice message's speed ${where}`, speed, held);
+    }
+    const picture = marked.locator(".media-hidden").first();
+    const showing = marked.locator(".media-hidden > span").first();
+    const waiting = await measure("Show the picture, in a message that names the reader", showing);
     if (waiting.ink !== waiting.accent) notAccent.push(`${look}: Show the picture in ${waiting.ink}, the accent ${waiting.accent}`);
-    await measure("a voice message's speed in someone's message", bos.locator("button.voice-speed"), true);
-    await measure("a voice message's speed in one's own message", own.locator("button.voice-speed"), true);
+    for (const held of ["pressed", "pressed under the pointer"] as const) await measure("Show the picture, in a message that names the reader", showing, held, picture);
     if (process.env.SHOTS) await a.screenshot({ path: test.info().outputPath(`accent-${look}.png`) });
   }
   expect(short, "accent words under 4.5:1").toEqual([]);
   expect(notAccent, "a picture that waits says so in the accent's words").toEqual([]);
+});
+
+// Words in the error colour, and a banner's actions, under the pointer and pressed, in every
+// look: a danger text button (an invitation's "Decline and ignore", a dialog's "Ban"), a row
+// that takes someone out (in their panel, and in their menu, marked under the pointer), and
+// the actions of a banner that says something to know (info) and of one that asks for
+// something to be done (warning), over the list. Each lays a layer of its words' colour over
+// its ground under the pointer and pressed (styles.css, "Pressed"); under them the words are
+// that colour as the theme holds it there (theme.css's --hover-* and --pressed-*, pairs.json's
+// `states`). Hovered, the error colour fell to 3.98:1 on a dialog in Catppuccin Latte, a
+// warning banner's action to 3.97:1 in Gruvbox and an info banner's to 3.98:1 in Tokyo Night;
+// pressed under the pointer, the error colour to 3.37:1, a warning banner's action to 3.39:1 and
+// an info banner's to 3.41:1. (An error banner's: "banners are one band in three tones".)
+test("danger words and a banner's actions read under the pointer and pressed, in every look", async ({ browser }) => {
+  test.setTimeout(420_000);
+  const run = runId();
+  const ada = await register(`adad${run}`);
+  const bo = await register(`bod${run}`);
+  const adaToken = await apiToken(ada);
+  const boToken = await apiToken(bo);
+  // Kiln: Ada's, Bo in it, who says something; and an invitation from him.
+  const kiln = await createPlainRoom(adaToken, `Kiln ${run}`, [bo]);
+  await joinRoom(boToken, kiln);
+  await sendRaw(boToken, kiln, { msgtype: "m.text", body: "the kiln is at 1200 degrees" });
+  await createPlainRoom(boToken, `Glaze ${run}`, [ada]);
+  const a = await openPage(browser, undefined, { viewport: { width: 1400, height: 1000 } });
+  // (A browser that has not been asked about notifications yet: the offer is there.)
+  await recordNotifications(a);
+  await signIn(a, ada);
+  const short: string[] = [];
+  const everyLook = async (what: string, target: () => Locator, pressing?: () => Locator) => {
+    for (const look of LOOKS) {
+      await wearing(a, look);
+      await readsHeld(a, look[0], what, target(), short, pressing?.());
+    }
+    await wearing(a, LOOKS[1]!);
+  };
+
+  // Over the list, the offer of notifications (info) and the advice to set up recovery
+  // (warning); the invitation open beside them, its sender ignored in red words.
+  const offer = a.locator(".banner.notify-offer");
+  const advice = a.locator(".banner.security-advice");
+  await expect(offer).toBeVisible();
+  await expect(advice).toBeVisible({ timeout: 30_000 });
+  await expandSection(a, "Invites");
+  await row(a, `Glaze ${run}`).click();
+  const ignoring = a.getByRole("button", { name: "Decline and ignore", exact: true });
+  await expect(ignoring).toBeVisible();
+  await everyLook("the offer's Turn on (an info banner)", () => offer.getByRole("button", { name: "Turn on" }));
+  await everyLook("the advice's Set up recovery (a warning banner)", () => advice.getByRole("button", { name: "Set up recovery" }));
+  await everyLook("an invitation's Decline and ignore", () => ignoring);
+
+  // Bo's panel: banning him and taking him out of the room in red rows; asked in a dialog,
+  // its answer red.
+  await row(a, `Kiln ${run}`).click();
+  await expect(messages(a).getByText("the kiln is at 1200 degrees")).toBeVisible();
+  await (await roomInfo(a, "People")).getByRole("listitem").filter({ hasText: bo.userId }).click();
+  const about = a.getByRole("complementary", { name: `About ${bo.name}` });
+  const banRow = about.getByRole("button", { name: "Ban from room" });
+  await expect(banRow).toBeVisible();
+  await everyLook("Ban from room, in someone's panel", () => banRow.locator(".list-row-headline"), () => banRow);
+  await banRow.click();
+  const banning = a.getByRole("alertdialog", { name: `Ban from room: ${bo.name}?` });
+  await everyLook("a dialog's Ban", () => banning.getByRole("button", { name: "Ban", exact: true }));
+  await banning.getByRole("button", { name: "Cancel" }).click();
+  await expect(banning).toHaveCount(0);
+  await about.getByRole("button", { name: "Close" }).click();
+
+  // His menu, from his picture by what he said: Report, marked under the pointer.
+  const menu = a.getByRole("menu", { name: `Actions for ${bo.name}` });
+  const report = menu.getByRole("menuitem", { name: "Report", exact: true });
+  await messages(a).getByRole("button", { name: `About ${bo.name}` }).first().click({ button: "right" });
+  await expect(report).toBeVisible();
+  await everyLook("Report, in someone's menu", () => report.locator(".list-row-headline"), () => report);
+  await a.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  expect(short, "words under 4.5:1").toEqual([]);
 });
 
 test("room details: its name and topic, and the people in it", async ({ browser }) => {
@@ -15680,7 +15886,7 @@ test("buttons and dialogs: answers last at the end, red ones in words, drawings 
 // polite status to a screen reader, its actions in it; each in an Unfold; every action 48 px to
 // a finger.
 test("banners are one band in three tones", async ({ browser }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(240_000);
   const run = runId();
   const una = await register(`una${run}`);
   const vic = await register(`vic${run}`);
@@ -15888,6 +16094,17 @@ test("banners are one band in three tones", async ({ browser }) => {
   await acting(changed, ["Withdraw verification"], "the changed identity");
   expect((await box(changed.locator(".banner-actions"))).y, "the changed identity: its action under its words").toBeGreaterThanOrEqual(bottom(await box(changed.locator(".banner-words"))) - 1);
   await toned(u, changed, "error", "the changed identity");
+  // Its action read under the pointer and pressed too, in every look (theme.css's
+  // --hover-on-error-container and --pressed-on-error-container): hovered, it fell to 3.97:1
+  // in Nord, and pressed under the pointer to 3.39:1. (The other tones' actions: "danger words
+  // and a banner's actions read under the pointer and pressed, in every look".)
+  const short: string[] = [];
+  for (const look of LOOKS) {
+    await wearing(u, look);
+    await readsHeld(u, look[0], "the changed identity's Withdraw verification (an error banner)", changed.getByRole("button", { name: "Withdraw verification" }), short);
+  }
+  await wearing(u, LOOKS[1]!);
+  expect(short, "words under 4.5:1").toEqual([]);
   expect(await missed(changed.getByRole("button", { name: "Withdraw verification" })), "Withdraw verification: 48 px to a finger").toEqual([]);
 });
 
