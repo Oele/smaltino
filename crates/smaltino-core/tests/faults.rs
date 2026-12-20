@@ -7974,7 +7974,11 @@ async fn an_agreement_made_offline_reaches_the_account_later() {
     assert_eq!(kept().await, None, "not in the account's data yet");
 
     // A new start, the server still out of reach: agreed all the same, not written yet.
+    // (Put away, as a new start leaves nothing of the old app running: it is the new one
+    // that brings the agreement to the account. One app on a store at a time,
+    // docs/ARCHITECTURE.md.)
     let session = app.session().clone();
+    app.put_away().await.unwrap();
     drop(app);
     let again = App::restore(session, None).await.unwrap();
     assert!(again.rules_agreed().await, "agreed, after a new start");
