@@ -1017,7 +1017,7 @@ private fun PersonDialog(
                             }
                         },
                         label = t("Role"),
-                        tag = { option -> "role-${names.first { it.first == option }.second}" },
+                        tag = { option -> "role-${option.name.lowercase()}" },
                     )
                     roleRefused?.let { ErrorText(it, urgent = true, textAlign = TextAlign.Center) }
                 }

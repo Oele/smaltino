@@ -83,7 +83,7 @@ class PersonMenuTest : AppTest() {
         for (entry in order) waitFor("$entry in jan's menu", hasTestTag("person-menu-$entry"))
         val tops = order.map { app.onNodeWithTag("person-menu-$it").fetchSemanticsNode().boundsInRoot.top }
         assertTrue("in the order of the sheet: $order at $tops", tops.zipWithNext().all { (a, b) -> a < b })
-        for (absent in listOf("role-Member", "remove", "ban", "unban")) {
+        for (absent in listOf("role-member", "remove", "ban", "unban")) {
             assertTrue("no $absent for one who keeps no order", app.onAllNodes(hasTestTag("person-menu-$absent")).fetchSemanticsNodes().isEmpty())
         }
         assertTrue("the words of the sheet", app.onAllNodes(hasText(t("About {name}", "name" to "jan$run"))).fetchSemanticsNodes().isNotEmpty())

@@ -357,11 +357,11 @@ class ActionsLookTest : AppTest() {
         // Ada's menu, by her name over what she said: Material's menu, its words in line,
         // also those of her roles, and taking her out and banning her in the error colour.
         holdUntilMenu("ada's menu", hasText("Ada Vermeer"))
-        waitFor("her roles", hasTestTag("person-menu-role-${t("Member")}"))
+        waitFor("her roles", hasTestTag("person-menu-role-member"))
         waitFor("the way to ban her", hasTestTag("person-menu-ban"))
         still("person-menu")
         if (checking) {
-            for (entry in listOf("about", "role-${t("Member")}", "remove", "ban", "report")) row("the menu's $entry", hasTestTag("person-menu-$entry"), 48)
+            for (entry in listOf("about", "role-member", "remove", "ban", "report")) row("the menu's $entry", hasTestTag("person-menu-$entry"), 48)
             inLine("the menu's words", (listOf(t("About {name}", "name" to "Ada Vermeer")) + listOf("Member", "Moderator", "Remove from room", "Ban from room", "Report").map { t(it) }).map { hasText(it) })
             danger("taking her out, in the menu", hasText(t("Remove from room")))
             danger("banning her, in the menu", hasText(t("Ban from room")))

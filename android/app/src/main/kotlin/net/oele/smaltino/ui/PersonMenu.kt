@@ -166,7 +166,7 @@ fun PersonMenu(client: Client, roomId: String, userId: String, name: String, exp
         if (member != null && !isOwn && !invited && member.role != Role.CREATOR && givesRoles) {
             HorizontalDivider()
             for ((role, word) in listOf(Role.MEMBER to t("Member"), Role.MODERATOR to t("Moderator"), Role.ADMIN to t("Admin"))) {
-                entry(word, "role-$word", null, false, member.role == role) {
+                entry(word, "role-${role.name.lowercase()}", null, false, member.role == role) {
                     if (member.role != role) ways.run { client.setRole(roomId, userId, role) }
                 }
             }
