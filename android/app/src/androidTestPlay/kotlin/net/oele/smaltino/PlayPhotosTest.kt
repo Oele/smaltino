@@ -98,8 +98,8 @@ class PlayPhotosTest : PanelTest() {
         val room = inARoom("Kiln", listOf(ben))
         Seen(room).use { seen ->
             openPanel()
-            waitFor("the camera's tile", hasTestTag("recent-camera") and hasContentDescription("Take a photo"))
-            waitFor("the tile that opens Android's picker", hasTestTag("recent-pick") and hasText("Choose photos and videos"))
+            waitFor("the camera's tile", hasTestTag("recent-camera") and hasContentDescription(t("Take a photo")))
+            waitFor("the tile that opens Android's picker", hasTestTag("recent-pick") and hasText(t("Choose photos and videos")))
             for (tag in listOf("recent-allow", "recent-strip", "recent-grid", "photo-picker")) {
                 assertTrue("no $tag", app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty())
             }
@@ -154,11 +154,11 @@ class PlayPhotosTest : PanelTest() {
             fun on(what: () -> Unit) = instrumentation.runOnMainSync(what)
             on { provider.notifySelectedUris(session, listOf<Uri>(second)) }
             on { provider.notifySelectedUris(session, listOf<Uri>(first)) }
-            waitFor("the way to add them", hasTestTag("recent-add") and hasText("Add 2"))
+            waitFor("the way to add them", hasTestTag("recent-add") and hasText(t("Add {count}", "count" to 2)))
             on { provider.notifyDeselectedUris(session, listOf<Uri>(first)) }
-            waitFor("one", hasTestTag("recent-add") and hasText("Add 1"))
+            waitFor("one", hasTestTag("recent-add") and hasText(t("Add {count}", "count" to 1)))
             on { provider.notifySelectedUris(session, listOf<Uri>(first)) }
-            waitFor("two again", hasTestTag("recent-add") and hasText("Add 2"))
+            waitFor("two again", hasTestTag("recent-add") and hasText(t("Add {count}", "count" to 2)))
             on { provider.notifySelectionComplete(session) }
             panelGone("after the picker's done")
             waitFor("the first chosen, ready to go", hasText("picked-b-$run.png", substring = true))
