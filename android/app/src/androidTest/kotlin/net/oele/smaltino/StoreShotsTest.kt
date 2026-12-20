@@ -103,12 +103,12 @@ class StoreShotsTest : AppTest() {
 
         // Signed in, and let in with the recovery key: the account's security, verified.
         signIn(user!!, password)
-        waitFor("word that this device is not verified", hasText("Confirm it is you to read your message history on this device."))
-        app.onNodeWithText("Verify").performClick()
+        waitFor("word that this device is not verified", hasText(t("Confirm it is you to read your message history on this device.")))
+        app.onNodeWithText(t("Verify")).performClick()
         waitFor("the field for the key", hasTestTag("recovery-key-entry"))
         app.onNodeWithTag("recovery-key-entry").performTextReplacement(key)
-        app.onNodeWithText("Verify this device").performScrollTo().performClick()
-        waitFor("this device verified", hasText("This device is verified", substring = true))
+        app.onNodeWithText(t("Verify this device")).performScrollTo().performClick()
+        waitFor("this device verified", hasText(t("This device is verified.").removeSuffix("."), substring = true))
         closeKeyboard()
         both("05-security")
         back()
@@ -119,9 +119,9 @@ class StoreShotsTest : AppTest() {
         // (The list keeps the row that was at its top in view as rooms move up above it: scrolled
         // back to the top. And notifications not asked about: the question would stand above it.)
         waitLong("the voice message in the list", 5) {
-            if (shown(hasTestTag("notify-offer"))) app.onNodeWithText("Not now").performClick()
+            if (shown(hasTestTag("notify-offer"))) app.onNodeWithText(t("Not now")).performClick()
             app.onNodeWithTag("conversation-list").performScrollToIndex(0)
-            shown(hasText("Voice message", substring = true)) && !shown(hasTestTag("notify-offer"))
+            shown(hasText(t("Voice message"), substring = true)) && !shown(hasTestTag("notify-offer"))
         }
         Thread.sleep(6000)
         app.waitForIdle()
@@ -132,14 +132,15 @@ class StoreShotsTest : AppTest() {
         waitFor("the newest picture", hasText("Our street, by the way", substring = true))
         Thread.sleep(3000)
         both("02-conversation")
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // The book club's thread, opened from under its message.
         waitFor("the list of rooms", hasText("Book club"))
         app.onNodeWithText("Book club").performClick()
         waitFor("the newest message", hasText("Perfect, see you all there!", substring = true))
-        app.onNodeWithTag("messages").performScrollToNode(hasText("4 replies", substring = true))
-        app.onAllNodes(hasText("4 replies", substring = true) and hasAnyAncestor(hasTestTag("thread-under")), useUnmergedTree = true)
+        val fourReplies = t("{n} replies", "n" to 4)
+        app.onNodeWithTag("messages").performScrollToNode(hasText(fourReplies, substring = true))
+        app.onAllNodes(hasText(fourReplies, substring = true) and hasAnyAncestor(hasTestTag("thread-under")), useUnmergedTree = true)
             .onFirst().performClick()
         waitFor("the thread", hasText("No spoilers please", substring = true))
         Thread.sleep(2000)
