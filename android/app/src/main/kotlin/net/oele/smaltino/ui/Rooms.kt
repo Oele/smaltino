@@ -599,6 +599,7 @@ private class SpaceRooms(val space: String, val rooms: List<PublicRoom>)
  * them, or to forget, after which the server lets go of it for them, history and all. As on
  * the web. A list to look at, in a sheet as the other lists are ([ListSheet]).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LeftRoomsSheet(
     client: Client,
@@ -649,26 +650,36 @@ private fun LeftRoomsSheet(
                         density = RowDensity.Compact,
                     )
                     // What can be done about it: under the row, in line with its words, the
-                    // main thing last. Forgetting lets its history go: red words. Kept from the
-                    // edge of the screen while the sheet is halfway ([keptFromEdge]).
-                    val (answers, cut) = keptFromEdge(Modifier.padding(start = Space.l + RowDensity.Compact.words, end = Space.l))
-                    Answers(answers) {
+                    // main thing last, at the end; one under the other where they do not fit
+                    // side by side, as an invitation's answers. Forgetting lets its history go:
+                    // red words. Each kept from the edge of the screen while the sheet is
+                    // halfway ([keptFromEdge]) by itself: kept as a row, at twice the size of
+                    // text in Dutch, the row stood as tall as "Opnieuw deelnemen" in two lines
+                    // and 48dp of it showed 36 of "Vergeten" beside it.
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(start = Space.l + RowDensity.Compact.words, end = Space.l),
+                        horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(Space.xs),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val (forget, forgetCut) = keptFromEdge(Modifier.testTag("forget-room"))
                         DangerTextButton(
-                            enabled = !busy && !cut,
+                            enabled = !busy && !forgetCut,
                             onClick = {
                                 act({
                                     client.forgetRoom(room.roomId)
                                     Drafts.left(context, client.userId(), room.roomId)
                                 }) { onForgotten(room.roomId) }
                             },
-                            modifier = Modifier.testTag("forget-room").semantics { contentDescription = t("Forget: {name}", "name" to room.name) },
+                            modifier = forget.semantics { contentDescription = t("Forget: {name}", "name" to room.name) },
                         ) { Text(t("Forget")) }
                         // Joining: filled, wherever a room is offered to join.
                         if (!room.banned) {
+                            val (join, joinCut) = keptFromEdge()
                             Button(
-                                enabled = !busy && !cut && !LocalSuspended.current,
+                                enabled = !busy && !joinCut && !LocalSuspended.current,
                                 onClick = { act({ client.joinRoom(room.roomId) }) { onJoined(room.roomId) } },
-                                modifier = Modifier.semantics { contentDescription = t("Join again: {name}", "name" to room.name) },
+                                modifier = join.semantics { contentDescription = t("Join again: {name}", "name" to room.name) },
                             ) { Text(t("Join again")) }
                         }
                     }

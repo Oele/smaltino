@@ -71,7 +71,7 @@ differs, its Android cell says so.
 | The people of a room in groups by role, searched by name; ban and unban | yes | yes: on a screen of their own | yes: on a page of their own |
 | Invitations and low-priority rooms can be collapsed in All conversations | yes | yes | yes |
 | Mark a conversation as a favourite and find it with the Favourites filter | yes: from the dots on a room's row, or the switch in its info | yes: after a long press on the room, or the switch in its info | yes: after a long press on the room, or the switch in its info |
-| Rooms one left (or was banned from), at the end of the list: joined again where the room lets one, or forgotten (the server lets go of it, history and all) | yes | yes | yes |
+| Rooms one left (or was banned from), at the end of the list: joined again where the room lets one, or forgotten (the server lets go of it, history and all); “Forget” and “Join again” side by side, or one under the other where they do not fit (large text, longer words) | yes | yes | yes |
 | Low-priority rooms (`m.lowpriority`) appear at the end of All conversations and in any filter they match. Marking a favourite room as low priority clears its favourite status. | yes: from the dots on a room's row | yes: after a long press on the room | yes: after a long press on the room |
 | Mark a room as unread or read: from the room's menu in the list, and from a row in the room's info ("Mark as unread" leaves the conversation for the list, where it stays so; "Mark as read" where something waits) | yes | yes | yes |
 | How much to hear of a room: all, mentions only, nothing | yes | yes | yes: in the room's info |

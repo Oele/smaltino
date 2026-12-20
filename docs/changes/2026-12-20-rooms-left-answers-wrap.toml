@@ -1,0 +1,4 @@
+platforms = ["android", "ios"]
+en = "Under a room you left, “Forget” and “Join again” go one under the other at large text instead of squeezing their words or being cut off."
+nl = "Onder een kamer die je verlaten hebt staan “Vergeten” en “Opnieuw deelnemen” bij grote tekst onder elkaar, niet samengeperst of afgesneden."
+es = "Bajo una sala que dejaste, “Olvidar” y “Volver a unirte” van uno debajo del otro con texto grande, sin apretarse ni quedar cortados."

@@ -124,7 +124,8 @@ At those sizes:
   words).
   Buttons side by side that do not fit go one under the other (the profile's “Change name”
   and “Change picture” on Android; how many devices are chosen and the way to sign them out,
-  in iOS's bar under the list; an invitation's answers, the tools over a picture looked at,
+  in iOS's bar under the list; a room left's “Forget” and “Join again” in all three, where
+  side by side iOS had “Verget”, “en” and “Opni”, “euw”, “deeln”, “emen” in Dutch at AX5; an invitation's answers, the tools over a picture looked at,
   a message's actions, as many to a line as fit, on the web, where one's own six reached past
   a device's conversation at 200 %; Android and iOS offer them in a sheet, a row each). The
   attach panel puts as many of its round buttons to a line as fit whole, two at least,
