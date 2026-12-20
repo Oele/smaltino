@@ -106,6 +106,12 @@ final class Account {
     /// What is being done with an account that is not on screen (`aside`), one thing after
     /// another: the last of it, to wait for.
     @ObservationIgnored private var asideWork: [String: Task<Void, Never>] = [:]
+    /// The clients of accounts that are to sign in again, being put away (`setAside`), by
+    /// Matrix ID: their stores closed for good (the core's `Client.putAway`), so that nothing
+    /// of them writes there once the device opens its store anew to sign in again, in this
+    /// process (one client on a store at a time: docs/ARCHITECTURE.md). Waited for by
+    /// `putAwayFirst`. As on Android (`puttingAway`, Account.kt).
+    @ObservationIgnored private var puttingAway: [String: Task<Void, Never>] = [:]
     /// What the app listens to while it waits for the keychain to open (`waitForTheKeychain`).
     @ObservationIgnored private var keychainWatch: [NSObjectProtocol] = []
 
@@ -408,6 +414,7 @@ final class Account {
         guard let kept = AccountsHere.all().first(where: { $0.userId == again.userId })?.kept else {
             throw ClientError.Failed(message: t("A sign-in kept on this device could not be read. Sign in again."))
         }
+        await putAwayFirst(again.userId)
         let client = try await Client.loginAgain(session: kept.session, storeKey: kept.storeKey,
                                                  storeDir: Self.stores.path, password: password)
         try await took(client, storeKey: kept.storeKey)
@@ -419,6 +426,8 @@ final class Account {
     /// not be brought back (`Unread`), as the user chooses: only then is that let go of (its
     /// device stays at the server, which this cannot tell; its store, where it is, goes).
     func forgetWaiting(_ userId: String) async {
+        // (Its client put away first: its store goes.)
+        await putAwayFirst(userId)
         forget(userId, store: nil)
         await showNext()
     }
@@ -438,6 +447,8 @@ final class Account {
     func signInInBrowser(server: String, sso: Bool, again: Again? = nil) async throws -> URL {
         // Again as the device of an account whose server ended its sign-in (`Again`): on its store.
         if let again, let kept = AccountsHere.all().first(where: { $0.userId == again.userId })?.kept {
+            // (Its store is opened anew for it: see `putAwayFirst`.)
+            await putAwayFirst(again.userId)
             let begun = if again.oauth {
                 try await beginOauthAgain(session: kept.session, storeKey: kept.storeKey, storeDir: Self.stores.path,
                                           comesBackTo: BrowserSignIn.redirect, home: BrowserSignIn.clientURI)
@@ -513,6 +524,7 @@ final class Account {
             let kept = here.first { $0.userId == userId }?.kept
             if let before = kept.flatMap(Self.store(of:)),
                before.standardizedFileURL.path != URL(fileURLWithPath: client.storeDir()).standardizedFileURL.path {
+                await putAwayFirst(userId)
                 try? FileManager.default.removeItem(at: before)
             }
         } else if accounts.contains(userId) || clients[userId] != nil || here.contains(where: { $0.userId == userId }) {
@@ -525,7 +537,12 @@ final class Account {
         }
         adopt(client)
         // (One that signed in again keeps its place among the accounts.)
-        if again { AccountsHere.toSignInAgain.remove(userId) } else { AccountsHere.added(userId) }
+        if again {
+            AccountsHere.toSignInAgain.remove(userId)
+            puttingAway[userId] = nil
+        } else {
+            AccountsHere.added(userId)
+        }
         accounts = AccountsHere.all().map(\.userId)
         if let session = await session(for: userId) { present(session) }
     }
@@ -823,12 +840,42 @@ final class Account {
         Calls.shared.forget(userId)
         if wasShown { Ringing.shared.stop() }
         if awake == userId { awake = nil }
-        // Its stores closed: signed in again, the device opens them anew.
-        if let client = clients[userId] { putAside(client) }
+        // Its stores closed for good: signed in again, the device opens them anew.
+        if let client = clients[userId] { putAway(userId, client) }
         clients[userId] = nil
         sessions[userId] = nil
         started.remove(userId)
         if wasShown { showAgainForm(userId, back: nil) }
+    }
+
+    /// Puts away the client of an account that is to sign in again (`puttingAway`): begun
+    /// now, in time asked of iOS for it, in half a second as a rule. The client is let go of
+    /// already; it could still write to its store (a page of a room's events on its way), as
+    /// the device does again once it signs in again.
+    private func putAway(_ userId: String, _ client: Client) {
+        let time = TimeAsked("put away")
+        puttingAway[userId] = Task {
+            let began = Date()
+            do {
+                try await client.putAway()
+                NSLog("smaltino: an account to sign in again was put away, in \(Int(Date().timeIntervalSince(began) * 1000)) ms")
+            } catch {
+                // (Not seen to happen: the core closes the stores without ever being refused.)
+                NSLog("smaltino: an account to sign in again could not be put away: \(said(error))")
+            }
+            time.done()
+        }
+    }
+
+    /// Waits until the client of `userId`, set aside to sign in again, is put away
+    /// (`puttingAway`), before its store is opened anew or deleted: done long before, as a
+    /// rule; else within the core's own limits for it (`App::put_away`). At once where there
+    /// is none, as after a start of the app.
+    private func putAwayFirst(_ userId: String) async {
+        guard let putting = puttingAway[userId] else { return }
+        let began = Date()
+        await putting.value
+        NSLog("smaltino: the client of an account to sign in again is put away, its store free (waited \(Int(Date().timeIntervalSince(began) * 1000)) ms)")
     }
 
     /// Forgets what was kept of an account here: what brings it back, its store (at `store`,
@@ -846,6 +893,7 @@ final class Account {
         UserDefaults.standard.set(names, forKey: Self.namesKey)
         clients[userId] = nil
         sessions[userId] = nil
+        puttingAway[userId] = nil
         started.remove(userId)
         accounts = AccountsHere.all().map(\.userId)
         // What is kept by room, not by account: only once no account is left.

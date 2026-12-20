@@ -81,15 +81,21 @@ program or browser run, is not run again.
 An `App` is one device on one store, and a process has one `App` on a store at a time: the
 SDK keeps two clients of one store apart only by the name each holds its locks under, and
 both are the app's. In the apps a restart is a new process. Where an app is made again on
-the store of one in the same process, as the lab tests do to restart a device, the old one
-is put away first with `App::put_away` (the tests' `put_away` helper does that, where the
-old app may still have something under way). Dropping an app does not end what the SDK
-began in tasks of its own, such as a page of a room's events on its way or the event cache
-filling a hole; they write to the store when they are done, after the new app has loaded
-from it (`CannotConnectTwoChunks` at the next page back, 2026-12-20). `put_away` stops
-syncing, lets what is under way finish as a pause does (`pause.rs`), and closes the stores,
-so that whatever comes later is refused. The process woken for a notification (`woken.rs`)
-holds its locks under a name of its own, and may run beside the app.
+the store of one in the same process, the old one is put away first with `App::put_away`:
+in the lab tests, to restart a device (the tests' `put_away` helper, where the old app may
+still have something under way); in the Android and iOS apps, when a device signs in again
+after its server ended its sign-in (`SyncState::SignInAgain`): the account's client is put
+away as it is set aside, and signing in again (`Client.loginAgain`, `beginOauthAgain`,
+`beginSsoAgain`, which open the store anew) or letting the account go waits for that
+(`putAwayFirst` in Account.kt and Account.swift). A browser tab never makes a second
+client: every change of account, signing in again among them, loads the page anew. Dropping
+an app does not end what the SDK began in tasks of its own, such as a page of a room's
+events on its way or the event cache filling a hole; they write to the store when they are
+done, after the new app has loaded from it (`CannotConnectTwoChunks` at the next page back,
+2026-12-20). `put_away` stops syncing, lets what is under way finish as a pause does
+(`pause.rs`), and closes the stores, so that whatever comes later is refused. The process
+woken for a notification (`woken.rs`) holds its locks under a name of its own, and may run
+beside the app.
 
 Use `scripts/loop.sh` for repeated runs of a frozen build. For an overnight
 comparison, `scripts/soak.sh` writes its report under `.lab/soak/`. Tests wait for

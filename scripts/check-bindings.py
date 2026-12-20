@@ -39,6 +39,9 @@ ONLY_MOBILE = {
     # An app that iOS suspends closes its databases first; nothing suspends a tab that way.
     ("Client", "pause"): "letting go of the databases before the system suspends the app",
     ("Client", "resume"): "taking the databases up again after a pause",
+    # A tab never makes a second client on the databases of one it has: every change of
+    # account, signing in again among them, loads the page anew (web/src/App.tsx).
+    ("Client", "put_away"): "closing the databases for good before a new client opens them in the same process",
     ("Client", "rings_looked_at"): "the rings still on once looked at after a resume from a pause",
     # Renewing tokens beside another process of the app on the same stores (iOS: its
     # extension for notifications); a browser's tab is one process.

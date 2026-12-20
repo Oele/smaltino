@@ -589,10 +589,12 @@ impl App {
     /// (a page back failed with `CannotConnectTwoChunks`, 2026-12-20). The SDK keeps two
     /// clients on one store apart only by the name each holds its locks under, and both
     /// are the app's. A start of the app is a new process, in which nothing of the old one
-    /// runs: only where an app is made again in the same process (the tests do, between a
-    /// put away and a restore) is this needed. The SDK has no way to wait for those tasks
-    /// or end them; closing the stores keeps them out: what they still write is refused,
-    /// and a write under way is waited for.
+    /// runs: only where an app is made again in the same process is this needed. The apps
+    /// do that when a device signs in again after its server ended its sign-in
+    /// ([`crate::SyncState::SignInAgain`]: [`App::login_again`] and its siblings open the
+    /// store anew), and the tests between a put away and a restore. The SDK has no way to
+    /// wait for those tasks or end them; closing the stores keeps them out: what they still
+    /// write is refused, and a write under way is waited for.
     ///
     /// The app is of no use after this: a resume does nothing, and what needs a store
     /// fails. Calling it twice does no harm.

@@ -1,5 +1,6 @@
 package net.oele.smaltino
 
+import android.os.ParcelFileDescriptor
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
@@ -103,6 +104,16 @@ class SignInAgainTest : AppTest() {
 
     private fun shown(words: String) = app.onAllNodes(hasText(words, substring = true)).fetchSemanticsNodes().isNotEmpty()
 
+    /** What the app said in Android's log under its name, in order, since the line `mark` the test wrote there. */
+    private fun saidSince(mark: String): List<String> {
+        val command = "logcat -d -v raw -s smaltino:I --pid=${android.os.Process.myPid()}"
+        val lines = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .use { it.readBytes() }.decodeToString().lines().map(String::trim)
+        val from = lines.lastIndexOf(mark)
+        assertTrue("the test's mark in the log", from >= 0)
+        return lines.drop(from + 1)
+    }
+
     @Test
     fun aSoftLogoutAsksForThePasswordAndSignsInAgainAsTheSameDevice() {
         assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
@@ -115,6 +126,8 @@ class SignInAgainTest : AppTest() {
         waitUntil("the device's keys at the server") { key(me, deviceId, looker) != null }
         val signingKey = key(me, deviceId, looker)
 
+        val mark = "a test ends the sign-in softly ($run)"
+        android.util.Log.i("smaltino", mark)
         answerNow(refused, softLogout())
         waitFor("the form, to sign in again", hasText(t("Sign in again to go on. This device keeps its messages and keys."), substring = true))
         val username = app.onNodeWithTag("username").fetchSemanticsNode()
@@ -148,6 +161,14 @@ class SignInAgainTest : AppTest() {
         assertNotEquals("a new sign-in", refused, after.getString("access_token"))
         assertEquals("the device's keys, as they were", signingKey, key(me, deviceId, looker))
         assertTrue("no longer to sign in again", account.accounts.value == listOf(me))
+        // The client before was put away, its stores closed, before the device opened them
+        // anew in this process to sign in again (Account.putAwayFirst; one client on a store
+        // at a time, docs/ARCHITECTURE.md).
+        val said = saidSince(mark)
+        val putAway = said.indexOfFirst { "an account to sign in again was put away" in it }
+        val opened = said.indexOfFirst { "is put away, its store free" in it }
+        assertTrue("the client before, put away: $said", putAway >= 0)
+        assertTrue("its store opened anew after that: $said", opened > putAway)
         shot("signed-in-again")
         asksNothingMore(refused, "signed in again")
     }

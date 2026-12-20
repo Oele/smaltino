@@ -35,6 +35,15 @@ final class SignInAgainTests: AppTest {
         }
     }
 
+    /// Cuts off the requests with `token` under way (the sync's long poll), which the app asks
+    /// again at once: so it hears now what the proxy answers. As Android's `answerNow`.
+    private func cutOff(_ proxy: String, _ token: String) async throws {
+        let created = try await askProxy(proxy, "POST", "/_proxy/rules", ["action": "fail", "token": token]) as? [String: Any]
+        let id = try XCTUnwrap(created?["id"] as? Int, "the new proxy rule's ID")
+        try await Task.sleep(for: .milliseconds(1500))
+        _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)")
+    }
+
     /// The access tokens that asked through the proxy for something of `name`'s, or were
     /// answered with it (their profile, their own membership): the app's sign-ins of that
     /// account.
@@ -153,6 +162,35 @@ final class SignInAgainTests: AppTest {
         startAgain()
         XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 60), "the room list, after a start")
         XCTAssertFalse(notice("Sign in again to go on").exists, "no form")
+        try await asksNothingMore(proxy, with: refused, "signed in again")
+    }
+
+    /// Signed in again right away, in the run of the app that heard the server end the sign-in:
+    /// the client before is put away first, its stores closed, before the device opens them
+    /// anew (Account.putAwayFirst; one client on a store at a time, docs/ARCHITECTURE.md). The
+    /// same device, and nothing more asked with the refused sign-in. (Android's
+    /// SignInAgainTest signs in again in the same run, and checks the order in the log.)
+    func testSigningInAgainRightAwayIsTheSameDevice() async throws {
+        let proxy = try labProxy()
+        let lab = try Lab()
+        let me = "vim\(Lab.run)"
+        try await lab.register(me, "vim-secret-1")
+        signIn(Lab(through: proxy), me, "vim-secret-1")
+        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 60), "the room list")
+        let refused = try await newToken(proxy, of: me)
+        let deviceId = try await device(lab, of: refused)
+        try await endSoftly(proxy, refused)
+        try await cutOff(proxy, refused)
+        XCTAssertTrue(notice("Sign in again to go on").waitForExistence(timeout: 60), "the form, to sign in again, without a start")
+        let password = app.secureTextFields["password"]
+        password.tap()
+        password.typeText("vim-secret-1")
+        app.buttons["sign-in"].tap()
+        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 60), "the room list, signed in again")
+        notNowToSavingThePassword()
+        let again = try await newToken(proxy, of: me, besides: [refused])
+        let deviceAgain = try await device(lab, of: again)
+        XCTAssertEqual(deviceAgain, deviceId, "the same device")
         try await asksNothingMore(proxy, with: refused, "signed in again")
     }
 

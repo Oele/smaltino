@@ -4,8 +4,10 @@ import android.content.Context
 import android.os.Build
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,6 +95,15 @@ class Account(context: Context, private val notifier: Notifier) {
      * after a start of the app, which brings them back as this (kept in [settings]).
      */
     private val waiting = LinkedHashMap<String, Again>()
+
+    /**
+     * The clients of accounts that are to sign in again, being put away ([setAside]), by
+     * Matrix ID: their stores closed for good (the core's `Client.putAway`), so that nothing
+     * of them writes there once the device opens its store anew to sign in again, in this
+     * process (one client on a store at a time: docs/ARCHITECTURE.md). Waited for by
+     * [putAwayFirst]. Read and written on the main thread.
+     */
+    private val puttingAway = HashMap<String, Deferred<Unit>>()
 
     /** The accounts whose kept sessions could not be read ([Unread]), by Matrix ID. */
     private val unread = LinkedHashMap<String, Unread>()
@@ -423,6 +434,7 @@ class Account(context: Context, private val notifier: Notifier) {
      */
     suspend fun signInAgain(again: Again, password: String) {
         val held = keptOf(again)
+        putAwayFirst(again.userId)
         take(Client.loginAgain(held.session, held.storeKey, null, password), held.storeKey)
     }
 
@@ -438,8 +450,11 @@ class Account(context: Context, private val notifier: Notifier) {
         val store = runCatching {
             org.json.JSONObject(keptOf(Again(userId, "")).session).optString("store")
         }.getOrNull()
+        // (Its client put away first: its store goes.)
+        putAwayFirst(userId)
         onScreen {
             waiting.remove(userId)
+            puttingAway.remove(userId)
             unread.remove(userId)
             noteWaiting()
             signedIn.value = listed()
@@ -476,10 +491,12 @@ class Account(context: Context, private val notifier: Notifier) {
                 org.json.JSONObject(keptOf(Again(client.userId(), "")).session).optString("store")
             }.getOrNull()
             if (!before.isNullOrEmpty() && before != client.storeDir()) {
+                putAwayFirst(client.userId())
                 withContext(Dispatchers.IO) { File(before).deleteRecursively() }
             }
             onScreen {
                 waiting.remove(client.userId())
+                puttingAway.remove(client.userId())
                 noteWaiting()
             }
         }
@@ -520,6 +537,8 @@ class Account(context: Context, private val notifier: Notifier) {
     ): String {
         // Again as the device of an account whose server ended its sign-in ([Again]): with its store.
         val held = again?.let { keptOf(it) }
+        // (Its store is opened anew for it: see [putAwayFirst].)
+        if (again != null && held != null) putAwayFirst(again.userId)
         val storeKey = if (held != null) held.storeKey else withContext(Dispatchers.IO) { Vault.newStoreKey() }
         // The newer way where the server has it; the older one ("single sign-on") where that is all there is.
         val begun = when {
@@ -741,6 +760,7 @@ class Account(context: Context, private val notifier: Notifier) {
             noteWaiting()
         }
         drop(client)
+        putAway(client)
         onScreen {
             if (was || current.value !is Stage.SignedIn) {
                 current.value = againForm(user, clients.keys.firstOrNull())
@@ -748,6 +768,40 @@ class Account(context: Context, private val notifier: Notifier) {
             }
             follow()
         }
+    }
+
+    /**
+     * Puts away the client of an account that is to sign in again ([puttingAway]): begun now,
+     * done in the background, in half a second as a rule. The client is let go of already,
+     * and nothing asks anything of it any more; it could still write to its store (a page of
+     * a room's events on its way), as the device does again once it signs in again.
+     */
+    private suspend fun putAway(client: Client) {
+        val user = client.userId()
+        val putting = scope.async<Unit> {
+            val began = System.nanoTime()
+            try {
+                client.putAway()
+                android.util.Log.i("smaltino", "an account to sign in again was put away, in ${(System.nanoTime() - began) / 1_000_000} ms")
+            } catch (e: ClientException) {
+                // (Not seen to happen: the core closes the stores without ever being refused.)
+                android.util.Log.w("smaltino", "an account to sign in again could not be put away: ${e.message}")
+            }
+        }
+        onScreen { puttingAway[user] = putting }
+    }
+
+    /**
+     * Waits until the client of `userId`, set aside to sign in again, is put away
+     * ([puttingAway]), before its store is opened anew or deleted: done long before, as a
+     * rule; else within the core's own limits for it (`App::put_away`). At once where there
+     * is none, as after a start of the app.
+     */
+    private suspend fun putAwayFirst(userId: String) {
+        val putting = onScreen { puttingAway[userId] } ?: return
+        val began = System.nanoTime()
+        putting.await()
+        android.util.Log.i("smaltino", "the client of an account to sign in again is put away, its store free (waited ${(System.nanoTime() - began) / 1_000_000} ms)")
     }
 
     /** Nothing said of a connection while no account is on screen. */

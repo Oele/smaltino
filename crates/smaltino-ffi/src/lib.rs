@@ -944,6 +944,17 @@ impl Client {
         in_runtime(async move { Ok(self.app.resume().await?) }).await
     }
 
+    /// Puts the device away for good, before another client is made on its store in this
+    /// process (`login_again`, `begin_oauth_again`, `begin_sso_again` after the server ended
+    /// its sign-in): syncing stops, what is under way gets its time as for `pause`, and the
+    /// databases are closed, so that nothing of this client writes to them after (see
+    /// `App::put_away`). Returns when that is done: half a second as a rule, each wait with
+    /// a limit of its own in the core. The client is of no use after it: `resume` does
+    /// nothing, and most calls fail. Calling it twice does no harm.
+    pub async fn put_away(self: Arc<Self>) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.put_away().await?) }).await
+    }
+
     /// Tells of every renewal of the session's tokens: see `SessionListener`.
     pub fn subscribe_session(&self, listener: Arc<dyn SessionListener>) -> Arc<Subscription> {
         let _runtime = RUNTIME.enter();
