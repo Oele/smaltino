@@ -11219,6 +11219,155 @@ async fn paging_back_after_restarts_goes_over_chunks_left_empty() {
     .await;
 }
 
+/// An app put away writes nothing to its store after `App::put_away` has returned: what it
+/// had under way is written before, or not at all. Ann's device fills the gap before what is
+/// unread as it signs in (`unread_gaps.rs`), and the page it asks for is held at the lab
+/// proxy while the device is put away. Let go of half a second later, the page is in the
+/// store when `put_away` returns. After a restart, with thirty more said while closed, the
+/// next page is held longer than a put away waits for it: the device is put away without it,
+/// and when it comes, its write is refused. Before, the device was only dropped, and the
+/// SDK's task that asked for the page wrote it to the store when it came, beside a device
+/// restored on the store (`paging_back_after_restarts_goes_over_chunks_left_empty`,
+/// 2026-12-20). In the end the room reads back to its start, once and in order.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn an_app_put_away_writes_nothing_to_its_store_after() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ann_name, bob_name) = (format!("awayann{run}"), format!("awaybob{run}"));
+    let ann = register(&lab, &ann_name, "ann-secret-1").await;
+    register(&lab, &bob_name, "bob-secret-1").await;
+    let ann_token = api_login(&lab, &ann_name, "ann-secret-1").await;
+    let bob_token = api_login(&lab, &bob_name, "bob-secret-1").await;
+    let created: serde_json::Value = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/createRoom"))
+        .bearer_auth(&bob_token)
+        .json(&serde_json::json!({ "name": "Away", "preset": "private_chat", "invite": [ann] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let room = created["room_id"].as_str().unwrap().to_owned();
+    api_join(&lab, &ann_token, &room).await;
+    let latest_is = |rooms: &[RoomSummary], text: &str| {
+        find(rooms, &room)
+            .and_then(|r| r.latest.as_ref())
+            .filter(|latest| latest.text == text)
+            .map(|_| ())
+    };
+    for n in 1..=30 {
+        api_say(&lab, &bob_token, &room, &format!("line {n}")).await;
+    }
+
+    // Ann through the proxy, which holds the pages her device asks for.
+    let proxy = Proxy::start(&lab);
+    let pages = serde_json::json!({ "path": "/messages" });
+    let one_held = |passed: &[Passed]| passed.iter().any(|p| p.state == "held").then_some(());
+    let hold = proxy
+        .add(&serde_json::json!({ "action": "hold", "path": "/messages" }))
+        .await;
+    let (app, sub, mut rooms) = syncing(&store, proxy.url(), &ann_name, "ann-secret-1").await;
+    wait_for(&mut rooms, "line 30 in the list", |rooms| {
+        latest_is(rooms, "line 30")
+    })
+    .await;
+    proxy
+        .wait_for("the page that fills the gap, held", &pages, one_held)
+        .await;
+    let dir_of_store = app.session().store.clone();
+    let (in_store, at_return) = {
+        let room = room.clone();
+        let putting = tokio::spawn(async move {
+            let session = put_away(app, sub).await;
+            let at_return = events_in_store(&session.store, &room).await;
+            (session, at_return)
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        proxy.remove(hold).await;
+        let (session, at_return) = putting.await.unwrap();
+        assert_eq!(session.store, dir_of_store);
+        (session, at_return)
+    };
+    // (What the page brings is written a moment after it came, if at all.)
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let later = events_in_store(&in_store.store, &room).await;
+    eprintln!("after the first put away: {at_return} events in the store, {later} later");
+    assert_eq!(
+        later, at_return,
+        "the store was written after put_away returned"
+    );
+    assert!(
+        at_return > 2,
+        "the page was not written before put_away returned"
+    );
+
+    // Thirty more while closed; the page after the restart is held past the put away.
+    for n in 31..=60 {
+        api_say(&lab, &bob_token, &room, &format!("line {n}")).await;
+    }
+    let hold = proxy
+        .add(&serde_json::json!({ "action": "hold", "path": "/messages" }))
+        .await;
+    let since = proxy.log(&pages).await.len();
+    let app = App::restore(in_store, None).await.unwrap();
+    let (on_rooms, mut rooms) = channel::<Vec<RoomSummary>>();
+    let sub = app.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    app.start_sync().await;
+    wait_for(&mut rooms, "line 60 in the list", |rooms| {
+        latest_is(rooms, "line 60")
+    })
+    .await;
+    proxy
+        .wait_for("the page after the restart, held", &pages, |passed| {
+            one_held(&passed[since.min(passed.len())..])
+        })
+        .await;
+    let session = put_away(app, sub).await;
+    let at_return = events_in_store(&session.store, &room).await;
+    proxy.remove(hold).await;
+    proxy
+        .wait_for("the page let go of", &pages, |passed| {
+            passed.iter().all(|p| p.state != "held").then_some(())
+        })
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let later = events_in_store(&session.store, &room).await;
+    eprintln!("after the second put away: {at_return} events in the store, {later} later");
+    assert_eq!(
+        later, at_return,
+        "the store was written after put_away returned"
+    );
+
+    // The room, read back from the store and the server, is all there, once and in order.
+    let app = App::restore(session, None).await.unwrap();
+    let (on_rooms, mut rooms) = channel::<Vec<RoomSummary>>();
+    let _sub = app.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    app.start_sync().await;
+    wait_for(&mut rooms, "the room after the second restart", |rooms| {
+        latest_is(rooms, "line 60")
+    })
+    .await;
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = app.open_timeline(&room, on_items).await.unwrap();
+    let mut steps = 0;
+    while !timeline.paginate_backwards(20).await.unwrap() {
+        steps += 1;
+        assert!(steps < 20, "the start was never reached");
+    }
+    let wanted: Vec<String> = (1..=60).map(|n| format!("line {n}")).collect();
+    wait_for(&mut items, "the whole room, once and in order", |items| {
+        (texts_of(items) == wanted).then_some(())
+    })
+    .await;
+}
+
 /// The conversation on screen, read back to its start, keeps what it holds, and the place the
 /// reader is at, through a burst of messages: sixty that come between two answers of the
 /// sync, of which the room's subscription brings the newest twenty, and says "limited". The
@@ -15638,13 +15787,40 @@ async fn writer_and_reader(
 }
 
 /// Puts the app away as a device does: it no longer syncs and nothing of it is left,
-/// only its store and what it kept to come back with, which is returned.
+/// only its store and what it kept to come back with, which is returned. A device does by
+/// ending the process; here the app is put away first ([`App::put_away`]), so that nothing
+/// of it writes to the store after an app restored on it has loaded from there (see
+/// `an_app_put_away_writes_nothing_to_its_store_after`).
 async fn put_away(app: App, rooms: RoomListHandle) -> Session {
     let session = app.session().clone();
     drop(rooms);
-    app.stop_sync().await;
+    app.put_away().await.unwrap();
     drop(app);
     session
+}
+
+/// How many events the store at `dir` holds of `room`, in its event cache: what is there
+/// now, read apart from any app.
+async fn events_in_store(dir: &str, room: &str) -> usize {
+    use matrix_sdk_base::{
+        event_cache::store::EventCacheStore as _,
+        linked_chunk::{ChunkContent, LinkedChunkId},
+    };
+    let room = <&matrix_sdk::ruma::RoomId>::try_from(room).unwrap();
+    let store = matrix_sdk::SqliteEventCacheStore::open(dir, None)
+        .await
+        .unwrap();
+    let chunks = store
+        .load_all_chunks(LinkedChunkId::Room(room))
+        .await
+        .unwrap();
+    chunks
+        .iter()
+        .map(|chunk| match &chunk.content {
+            ChunkContent::Items(events) => events.len(),
+            ChunkContent::Gap(_) => 0,
+        })
+        .sum()
 }
 
 /// Waits until `app` has filled the gap that the first limited answer of its sync left before

@@ -56,7 +56,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -131,6 +131,25 @@ pub(crate) struct Filling {
     handled: AtomicU64,
     /// How many pages of events were asked for, of the store or of the server.
     pages: AtomicU64,
+    /// Whether a gap is being filled this moment: its pages are on their way, or being
+    /// written to the store ([`App::put_away`](crate::App::put_away) waits for them).
+    busy: AtomicBool,
+}
+
+/// Says that a gap is being filled, for as long as it lives.
+struct Busy<'a>(&'a AtomicBool);
+
+impl<'a> Busy<'a> {
+    fn new(busy: &'a AtomicBool) -> Self {
+        busy.store(true, Ordering::SeqCst);
+        Self(busy)
+    }
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Filling {
@@ -140,6 +159,13 @@ impl Filling {
             self.handled.load(Ordering::SeqCst),
             self.pages.load(Ordering::SeqCst),
         )
+    }
+
+    /// Whether a gap is being filled this moment. (The next one waits while the app is
+    /// paused, or being put away: see [`Pausing::through`].)
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
     }
 
     fn given_up(&self) -> std::sync::MutexGuard<'_, HashMap<OwnedRoomId, GivenUp>> {
@@ -241,6 +267,7 @@ async fn fill_gap(
     room_id: &RoomId,
     last: &EventId,
 ) -> Result<()> {
+    let _busy = Busy::new(&filling.busy);
     let Some(room) = client.get_room(room_id) else {
         return Ok(());
     };

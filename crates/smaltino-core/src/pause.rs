@@ -92,6 +92,12 @@
 //!   user do things.
 //!
 //! In the browser there is no such thing: nothing suspends a tab that way.
+//!
+//! [`App::put_away`] is a pause for good, for an app that another is to take the place of
+//! in the same process, on the same store: the same steps, with the gap before what is
+//! unread that is being filled waited for too, and no resume after. The stores closed, what
+//! the SDK still has going for the old app (tasks of its own, which nothing ends or waits
+//! for) cannot write to them under the new one.
 
 #[cfg(not(target_family = "wasm"))]
 use std::{
@@ -143,6 +149,13 @@ const TAKEN_IN_WITHIN: Duration = Duration::from_secs(10);
 /// milliseconds; a first answer with hundreds of rooms in it takes longer.
 #[cfg(not(target_family = "wasm"))]
 const WRITTEN_WITHIN: Duration = Duration::from_secs(3);
+
+/// How long putting the app away waits for the gap before what is unread that is being
+/// filled (`unread_gaps.rs`): a page or a few, which take well under a second each as a
+/// rule. Should one take longer, it is cut off by the closing of the stores, and the gap is
+/// filled by the app that comes next.
+#[cfg(not(target_family = "wasm"))]
+const FILLED_WITHIN: Duration = Duration::from_secs(5);
 
 /// How often a pause looks whether what it waits for is done.
 #[cfg(not(target_family = "wasm"))]
@@ -212,6 +225,8 @@ enum Stage {
     Leaving,
     /// The stores are closed.
     Paused,
+    /// Put away for good ([`App::put_away`]): the stores are closed, and stay so.
+    PutAway,
 }
 
 /// Where an app stands between awake and paused, shared with the conversations it opened.
@@ -220,6 +235,8 @@ enum Stage {
 pub(crate) struct Pausing {
     /// What was asked for last: true for a pause.
     wanted: watch::Sender<bool>,
+    /// Whether the app is being put away, or was ([`App::put_away`]): no resume follows.
+    away: AtomicBool,
     stage: watch::Sender<Stage>,
     /// One change at a time, and no syncing started or stopped in the middle of one.
     turn: tokio::sync::Mutex<()>,
@@ -252,6 +269,7 @@ impl Pausing {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             wanted: watch::Sender::new(false),
+            away: AtomicBool::new(false),
             stage: watch::Sender::new(Stage::Awake),
             turn: tokio::sync::Mutex::new(()),
             sync_after: AtomicBool::new(false),
@@ -293,13 +311,14 @@ impl Pausing {
         self.stage() == Stage::Awake
     }
 
-    /// Returns once no pause is on or under way: at once, most of the time.
+    /// Returns once no pause is on or under way: at once, most of the time. And once the app
+    /// is put away ([`App::put_away`]): what waited then fails, with the stores closed.
     pub(crate) async fn over(&self) {
-        if self.is_awake() {
+        if matches!(self.stage(), Stage::Awake | Stage::PutAway) {
             return;
         }
         let mut stage = self.stage.subscribe();
-        while *stage.borrow_and_update() != Stage::Awake {
+        while !matches!(*stage.borrow_and_update(), Stage::Awake | Stage::PutAway) {
             if stage.changed().await.is_err() {
                 return;
             }
@@ -456,8 +475,8 @@ impl App {
         let pausing = &self.pausing;
         pausing.wanted.send_replace(true);
         let _turn = pausing.turn.lock().await;
-        // Called off, or done already, while this waited its turn.
-        if !*pausing.wanted.borrow() || pausing.stage() == Stage::Paused {
+        // Called off, or done already, while this waited its turn; or put away for good.
+        if !*pausing.wanted.borrow() || matches!(pausing.stage(), Stage::Paused | Stage::PutAway) {
             return Ok(());
         }
         let started = Instant::now();
@@ -501,10 +520,17 @@ impl App {
     /// when the app is not paused. An error leaves it paused, to be tried again.
     pub async fn resume(&self) -> Result<()> {
         let pausing = &self.pausing;
+        // (An app put away is not taken up again.)
+        if pausing.away.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         pausing.wanted.send_replace(false);
         let _turn = pausing.turn.lock().await;
         // A pause asked for since goes first; or there is nothing to resume from.
-        if *pausing.wanted.borrow() || pausing.stage() == Stage::Awake {
+        if *pausing.wanted.borrow()
+            || matches!(pausing.stage(), Stage::Awake | Stage::PutAway)
+            || pausing.away.load(Ordering::SeqCst)
+        {
             return Ok(());
         }
         let started = Instant::now();
@@ -542,9 +568,80 @@ impl App {
     }
 
     /// Whether the stores are closed, or being closed: between a [`App::pause`] and the
-    /// [`App::resume`] that ends it.
+    /// [`App::resume`] that ends it, and once the app is put away ([`App::put_away`]).
     pub fn is_paused(&self) -> bool {
         !self.pausing.is_awake()
+    }
+
+    /// Puts the app away for good, before another one is made on the same store in this
+    /// process ([`App::restore`] and the like): syncing stops, what is under way is given
+    /// its time as for a pause ([`App::pause`]; and the gap before what is unread that is
+    /// being filled, five seconds), and the databases are closed, so that nothing of this
+    /// app writes to them any more. Returns when that is done: half a second as a rule,
+    /// and each thing it waits for has a limit of its own (`pause.rs`). Nothing is lost, as
+    /// with a pause: what was not done in time is done by the app that comes next.
+    ///
+    /// Dropping an app does not do this. The SDK goes on with what it began in tasks of its
+    /// own (a page of a room's events asked for; the event cache filling a hole, or trying
+    /// keys on what waited for them), which hold the room's event cache and its store, and
+    /// write to the store when they are done: after a new app has loaded from it what that
+    /// write changes. That new app's event cache then holds what the store no longer has
+    /// (a page back failed with `CannotConnectTwoChunks`, 2026-12-20). The SDK keeps two
+    /// clients on one store apart only by the name each holds its locks under, and both
+    /// are the app's. A start of the app is a new process, in which nothing of the old one
+    /// runs: only where an app is made again in the same process (the tests do, between a
+    /// put away and a restore) is this needed. The SDK has no way to wait for those tasks
+    /// or end them; closing the stores keeps them out: what they still write is refused,
+    /// and a write under way is waited for.
+    ///
+    /// The app is of no use after this: a resume does nothing, and what needs a store
+    /// fails. Calling it twice does no harm.
+    pub async fn put_away(&self) -> Result<()> {
+        let pausing = &self.pausing;
+        pausing.away.store(true, Ordering::SeqCst);
+        // (A pause under way is not called off: it closes the stores for this.)
+        pausing.wanted.send_replace(true);
+        let _turn = pausing.turn.lock().await;
+        pausing.sync_after.store(false, Ordering::SeqCst);
+        match pausing.stage() {
+            Stage::PutAway => return Ok(()),
+            // A pause closed the stores already.
+            Stage::Paused => {
+                pausing.stage.send_replace(Stage::PutAway);
+                return Ok(());
+            }
+            Stage::Awake | Stage::Leaving => {}
+        }
+        let started = Instant::now();
+        pausing.begun.fetch_add(1, Ordering::SeqCst);
+        pausing.stage.send_replace(Stage::Leaving);
+        self.stop_syncing().await;
+        // The gap being filled is filled: the next waits for the pause to be over, which
+        // it is not before the stores are closed.
+        let began = Instant::now();
+        let filling = self.gaps.busy();
+        while self.gaps.busy() {
+            if began.elapsed() >= FILLED_WITHIN {
+                tracing::warn!("put away while a gap before what is unread was being filled");
+                break;
+            }
+            sleep(LOOK_EVERY).await;
+        }
+        if filling {
+            tracing::debug!(waited = ?began.elapsed(), "a gap before what is unread was being filled as the app was put away");
+        }
+        // (On the heap: the SDK's futures are large.)
+        Box::pin(self.quiet()).await;
+        let closed = self.client.pause().await;
+        sleep(CLOSING_TAKES).await;
+        pausing.stage.send_replace(Stage::PutAway);
+        if let Err(e) = closed {
+            // Not seen to happen: the SQLite stores close without ever refusing.
+            tracing::error!("the stores could not be closed as the app was put away: {e}");
+            return Err(e.into());
+        }
+        tracing::info!("put away, the stores closed, in {:?}", started.elapsed());
+        Ok(())
     }
 
     /// As if sync had brought this event of this room and the event cache never got it:
