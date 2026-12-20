@@ -163,8 +163,8 @@ private fun ReactionTab(label: String, selected: Boolean, onClick: () -> Unit, c
 }
 
 /**
- * What each reaction is called: an emoji by its name in Unicode's tables ([Emojis.names], the
- * picker's list), one of a room's own emoji by its `:name:` in a pack the room or the user
+ * What each reaction is called: an emoji by its name in Unicode's tables, in the app's
+ * language ([Emojis.names], the picker's list), one of a room's own emoji by its `:name:` in a pack the room or the user
  * has; else as [reactionName] says it.
  */
 @Composable
@@ -184,7 +184,7 @@ private fun reactionNames(client: Client, roomId: String, keys: List<String>): M
         val byUrl = HashMap<String, String>()
         for (pack in packs) for (image in pack.images) byUrl.putIfAbsent(image.url, ":${image.name}:")
         value = keys.associateWith { key ->
-            if (key.startsWith("mxc://")) byUrl[key] ?: reactionName(key) else emoji[Emojis.plain(key)] ?: key
+            if (key.startsWith("mxc://")) byUrl[key] ?: reactionName(key) else emoji.name(key) ?: key
         }
     }
     return names

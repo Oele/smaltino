@@ -1,5 +1,6 @@
 package net.oele.smaltino.ui
 
+import net.oele.smaltino.Language
 import net.oele.smaltino.t
 import android.content.Context
 import android.graphics.Paint
@@ -81,8 +82,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 
-/** One emoji with the name Unicode gives it. */
-data class Emoji(val symbol: String, val name: String)
+/**
+ * One emoji with the name Unicode gives it, in the app's language, and what a search finds it
+ * by ([Emojis.folded]): that name, the words it is known by, and its English name and words.
+ */
+data class Emoji(val symbol: String, val name: String, val sought: String = Emojis.folded(name))
 
 /** The emoji of one of Unicode's groups, in Unicode's order. */
 data class EmojiGroup(val name: String, val emoji: List<Emoji>)
@@ -114,28 +118,58 @@ object Emojis {
     private var read: List<EmojiGroup>? = null
 
     @Volatile
-    private var named: Map<String, String>? = null
+    private var named: EmojiNames? = null
 
     /** An emoji with and without its variation selectors is the same emoji: the key of [names]. */
     fun plain(emoji: String): String = emoji.replace("\uFE0F", "")
 
+    private val MARKS = Regex("\\p{M}+")
+
+    /** Words as a search compares them: in small letters, without accents ("corazón" is found by "corazon"). */
+    fun folded(words: String): String = MARKS.replace(java.text.Normalizer.normalize(words.lowercase(), java.text.Normalizer.Form.NFD), "")
+
     /**
-     * Every emoji's name in Unicode's tables (the list that comes with the app), by the emoji
-     * without its variation selectors ([plain]), whether this device draws it or not: what a
-     * reaction is called, in who reacted.
+     * Every emoji's name in the app's language and what a search finds it by, from the lists
+     * that come with the app: Unicode's English names (emoji.txt, scripts/make-emoji.py), and
+     * from Unicode's CLDR (scripts/make-emoji-names.py) each one's name in the app's language
+     * and the words it is known by, in that language and in English (emoji-LANG.txt). By the
+     * emoji without its variation selectors ([plain]), whether this device draws it or not:
+     * what a reaction is called, in who reacted. Read once: the app's language is chosen
+     * before it starts. As on the web (emojiNames.ts) and iOS (EmojiPicker.swift).
      */
-    suspend fun names(context: Context): Map<String, String> = named ?: withContext(Dispatchers.IO) {
-        val found = HashMap<String, String>()
+    suspend fun names(context: Context): EmojiNames = named ?: withContext(Dispatchers.IO) {
+        fun table(file: String): Map<String, Pair<String, String>> = try {
+            context.assets.open(file).bufferedReader().useLines { lines ->
+                lines.mapNotNull { line ->
+                    val parts = line.split('\t')
+                    if (parts.size < 3 || parts[0].isEmpty()) null else plain(parts[0]) to (parts[1] to parts[2])
+                }.toMap()
+            }
+        } catch (_: java.io.IOException) {
+            emptyMap()
+        }
+        val english = table("emoji-en.txt")
+        val own = if (Language.current == "en") null else table("emoji-${Language.current}.txt")
+        val names = HashMap<String, String>()
+        val sought = HashMap<String, String>()
         context.assets.open("emoji.txt").bufferedReader().useLines { lines ->
             for (line in lines) {
                 val tab = line.indexOf('\t')
-                if (tab > 0 && !line.startsWith("# ")) found.putIfAbsent(plain(line.substring(0, tab)), line.substring(tab + 1))
+                if (tab <= 0 || line.startsWith("# ")) continue
+                val key = plain(line.substring(0, tab))
+                val unicode = line.substring(tab + 1)
+                val (ownName, ownWords) = own?.get(key) ?: ("" to "")
+                names.putIfAbsent(key, ownName.ifEmpty { unicode })
+                sought.putIfAbsent(key, folded(listOf(ownName, ownWords, unicode, english[key]?.second.orEmpty()).joinToString("\n")))
             }
         }
-        found.also { named = it }
+        // The tones, by their names in the app's language (English's in its own table).
+        for ((key, value) in english) if (EmojiNames.isToneKey(key)) names[key] = own?.get(key)?.first?.ifEmpty { null } ?: value.first
+        EmojiNames(names, sought).also { named = it }
     }
 
     suspend fun groups(context: Context): List<EmojiGroup> = read ?: withContext(Dispatchers.Default) {
+        val named = names(context)
         val paint = Paint()
         val compat = Compat.now()
         val groups = mutableListOf<Pair<String, MutableList<Emoji>>>()
@@ -148,7 +182,10 @@ object Emojis {
                     if (tab <= 0 || groups.isEmpty()) continue
                     val symbol = line.substring(0, tab)
                     // An emoji that neither draws would show as an empty box.
-                    if (Compat.drawn(symbol, paint, compat)) groups.last().second += Emoji(symbol, line.substring(tab + 1))
+                    if (Compat.drawn(symbol, paint, compat)) {
+                        val unicode = line.substring(tab + 1)
+                        groups.last().second += Emoji(symbol, named.name(symbol) ?: unicode, named.sought(symbol) ?: folded(unicode))
+                    }
                 }
             }
         }
@@ -250,6 +287,37 @@ object Emojis {
 }
 
 /**
+ * The emoji's names in the app's language ([Emojis.names]), and what a search finds each by,
+ * by the emoji without its variation selectors.
+ */
+class EmojiNames(private val names: Map<String, String>, private val sought: Map<String, String>) {
+    /**
+     * An emoji's name in the app's language (Unicode's English where it has none); one in a
+     * skin tone (or two, as people holding hands) by its emoji's and its tones', as CLDR names
+     * them: "thumbs up: medium skin tone".
+     */
+    fun name(emoji: String): String? {
+        val key = Emojis.plain(emoji)
+        names[key]?.let { return it }
+        val points = key.codePoints().toArray()
+        val tones = points.filter(::isTone)
+        if (tones.isEmpty()) return null
+        val bare = names[String(points.filterNot(::isTone).toIntArray(), 0, points.size - tones.size)] ?: return null
+        return "$bare: " + tones.joinToString(", ") { tone -> String(Character.toChars(tone)).let { names[it] ?: it } }
+    }
+
+    /** What a search finds the emoji by ([Emojis.folded]): its name and words, in the app's language and in English. */
+    fun sought(emoji: String): String? = sought[Emojis.plain(emoji)]
+
+    companion object {
+        /** One of the five skin tones, U+1F3FB to U+1F3FF. */
+        fun isTone(point: Int): Boolean = point in 0x1F3FB..0x1F3FF
+
+        fun isToneKey(key: String): Boolean = key.codePointCount(0, key.length) == 1 && isTone(key.codePointAt(0))
+    }
+}
+
+/**
  * The emoji picked, the most often picked first (of those picked as often, the latest), as
  * they were when what offers them opened: they do not shift while one picks. The account's,
  * which every device shares (and Element), once they are read; this device's own for [user]'s
@@ -326,12 +394,12 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
     var sought by rememberSaveable { mutableStateOf("") }
     val all = groups
     val names = remember(all) { all.orEmpty().flatMap { it.emoji }.associate { it.symbol to it.name } }
-    val words = sought.lowercase().split(' ').filter(String::isNotEmpty)
+    val words = Emojis.folded(sought).split(' ').filter(String::isNotEmpty)
     val found = remember(all, sought) {
-        if (words.isEmpty() || all == null) null else all.flatMap { it.emoji }.filter { emoji -> words.all { it in emoji.name } }
+        if (words.isEmpty() || all == null) null else all.flatMap { it.emoji }.filter { emoji -> words.all { it in emoji.sought } }
     }
     val foundOwn = remember(packs, sought) {
-        if (words.isEmpty()) emptyList() else packs.flatMap { it.images }.filter { image -> words.all { it in image.name.lowercase() } }
+        if (words.isEmpty()) emptyList() else packs.flatMap { it.images }.filter { image -> words.all { it in Emojis.folded(image.name) } }
     }
     // The groups in the order they are listed, and where in the list each begins (its name).
     val sections = remember(all, often) {
