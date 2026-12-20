@@ -57,6 +57,10 @@ class StayConnected : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setShowWhen(false)
+            // In a group of its own, so that Android does not bundle it with a message's
+            // notification under a summary of its own making (it does with two ungrouped
+            // ones): that summary has no actions, and Android Auto complains of it.
+            .setGroup(GROUP)
             // At once: Android would otherwise wait ten seconds before it shows this.
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(open)
@@ -95,6 +99,7 @@ class StayConnected : Service() {
 
     companion object : Staying {
         private const val CHANNEL = "connection"
+        private const val GROUP = "net.oele.smaltino.connection"
         private const val NOTIFICATION = 1
         private const val WANTED = "stay-connected"
 
