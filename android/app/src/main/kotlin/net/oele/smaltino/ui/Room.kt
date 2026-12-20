@@ -2774,14 +2774,23 @@ private fun EventRow(
                         Stamped(ending == Ending.FAILED, stamp) {
                             Column {
                                 Text(t("Not sent"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                                // Why, as the server or the core said it (as on the web).
-                                (item.sendState as? SendState.Failed)?.message?.takeIf(String::isNotBlank)?.let {
+                                // Why, in the app's words for the kind of failure; then, quieter,
+                                // what the server said (as on the web and iOS).
+                                (item.sendState as? SendState.Failed)?.let { failure ->
                                     Text(
-                                        it,
+                                        unsentWords(failure.why),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.error,
                                         modifier = Modifier.testTag("not-sent-why"),
                                     )
+                                    unsentDetail(failure)?.let {
+                                        Text(
+                                            it,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.testTag("not-sent-detail"),
+                                        )
+                                    }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                                     TextButton(onClick = { onUnsent(true) }, modifier = Modifier.testTag("send-again")) { Text(t("Try again")) }

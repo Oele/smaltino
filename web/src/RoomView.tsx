@@ -7,7 +7,7 @@ import { CallBar, CallsContext, CallStage } from "./CallBar";
 import { EmojiPicker, picked, quickReactions, usePickedMostOften } from "./EmojiPicker";
 import { Picker, Sticker } from "./StickerPicker";
 import { ReactionKey, reactionName } from "./PackPicture";
-import type { Client, CommandHelp, Commanded, EventBody, ForwardedFrom, IdentityChange, Member, Mention, MessageVersion, Person, Pins, Reader, RoomSummary, SentTo, Shield, Timeline, TimelineItem } from "./core";
+import type { Client, CommandHelp, Commanded, EventBody, ForwardedFrom, IdentityChange, Member, Mention, MessageVersion, NotSent, Person, Pins, Reader, RoomSummary, SendState, SentTo, Shield, Timeline, TimelineItem } from "./core";
 import { ContextMenu, type MenuItem, type MenuPoint, menuPoint } from "./ContextMenu";
 import { copyWhenReady } from "./clipboard";
 import { Button } from "./Button";
@@ -3494,14 +3494,51 @@ const EventRow = memo(function EventRow({
         />
       )}
       {/* Why it was not sent, in place under it, in the error role. */}
-      {failed && item.send_state?.state === "failed" && (
-        <span className="error-text" role="alert">
-          {item.send_state.message}
-        </span>
-      )}
+      {failed && item.send_state?.state === "failed" && <NotSentWhy state={item.send_state} />}
     </li>
   );
 });
+
+/**
+ * Why a message was not sent, in the same words on all three apps: the app's own for the
+ * kind of failure the core tells apart (`NotSent`, several.rs), then, smaller and quieter,
+ * what the server said where it refused it; where it said nothing and the kind has no words
+ * of its own, how the core put it. Never the refusal as the core passes it on ("[403 /
+ * M_FORBIDDEN] …").
+ */
+function NotSentWhy({ state }: { state: Extract<SendState, { state: "failed" }> }) {
+  const unexplained = state.why === "other" || state.why === "unreadable";
+  const detail = state.server_said !== null
+    ? t("The server said: {words}", { words: state.server_said })
+    : unexplained && state.message.trim() ? state.message : null;
+  return (
+    <div className="not-sent-why" role="alert">
+      <span className="error-text">{unsentWords(state.why)}</span>
+      {detail && <span className="not-sent-detail">{detail}</span>}
+    </div>
+  );
+}
+
+/** What a message not sent says of why, by the kind of failure (as on Android and iOS). */
+export function unsentWords(why: NotSent): string {
+  switch (why) {
+    case "not_allowed":
+      return t("You may not write in this conversation.");
+    case "room_gone":
+      return t("This conversation is gone or was replaced.");
+    case "too_large":
+      return t("It is too large for the server.");
+    case "too_many":
+      return t("Too many at once. Try again in a moment.");
+    case "no_connection":
+      return t("No connection to the server.");
+    case "suspended":
+      return t("Your account is suspended: you can read, but not send.");
+    case "unreadable":
+    case "other":
+      return t("Something went wrong while sending.");
+  }
+}
 
 /** A picture in the conversation; a click shows it by itself, as large as the window allows. */
 function Picture({ client, body, onView }: { client: Client; body: MediaBody; onView: () => void }) {

@@ -187,7 +187,7 @@ struct MessageStamp: View {
         var said = [clockTime(message.timestamp)]
         switch message.sendState {
         case .sending: said.append(t("Sending…"))
-        case let .failed(why, _): said.append(why)
+        case let .failed(_, _, why, _): said.append(unsentWords(why))
         default: break
         }
         return said.joined(separator: " ")

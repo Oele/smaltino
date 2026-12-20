@@ -100,6 +100,45 @@ pub struct NotSentSaid {
     pub server_said: Option<String>,
 }
 
+impl NotSentSaid {
+    /// Why a message in a room's timeline is not sent, from what the send queue failed with
+    /// (`EventSendState::SendingFailed`), and what the server said of it where it refused it:
+    /// in a room that has been `replaced` by a new one, what it refuses is refused because of
+    /// that, as in [`NotSent::in_room`].
+    pub(crate) fn of_sending(error: &matrix_sdk::Error, replaced: bool) -> Self {
+        let why = match NotSent::of_sdk(error) {
+            NotSent::NotAllowed if replaced => NotSent::RoomGone,
+            why => why,
+        };
+        Self {
+            why,
+            server_said: server_words(error),
+        }
+    }
+}
+
+/// What the server said in refusing what the SDK sent: the words of its Matrix error, also
+/// once that is only text (what the send queue keeps across a new start of the app). None
+/// for a failure the server did not answer with words of its own.
+fn server_words(error: &matrix_sdk::Error) -> Option<String> {
+    use matrix_sdk::ruma::api::error::ErrorBody;
+    let words = match error.as_client_api_error() {
+        Some(refused) => match &refused.body {
+            ErrorBody::Standard(body) => Some(body.message.clone()),
+            // (A body of the server's own shape: its "error", where it has one.)
+            ErrorBody::Json(body) => body
+                .get("error")
+                .and_then(|words| words.as_str())
+                .map(ToOwned::to_owned),
+            ErrorBody::NotJson { .. } => None,
+        },
+        None => refusal_words(&error.to_string()).filter(|words| !words.starts_with('{')),
+    };
+    words
+        .map(|words| words.trim().to_owned())
+        .filter(|words| !words.is_empty())
+}
+
 /// The server's words in a message with its refusal: what follows `[403 / M_FORBIDDEN]`, or
 /// `[413]` where it gave no Matrix error. None where there is no such bracket, or nothing
 /// after it.
@@ -563,7 +602,7 @@ mod tests {
         store::QueueWedgeError,
     };
 
-    use super::NotSent;
+    use super::{NotSent, NotSentSaid};
     use crate::Error;
 
     /// The server's refusal with `status` and, where it said one, the Matrix error `kind`.
@@ -684,6 +723,76 @@ mod tests {
         let custom = NotSent::of_message("[see below] [400 / ORG_EXAMPLE_LIMIT] Slow down");
         assert_eq!(custom.server_said.as_deref(), Some("Slow down"));
         assert_eq!(NotSent::of_message("[403 / M_FORBIDDEN]").server_said, None);
+    }
+
+    /// A message in a room's timeline that the server refused: why, and what the server said,
+    /// also once the refusal is only text; a room that has been replaced is gone.
+    #[test]
+    fn a_message_in_the_timeline_is_told_with_the_servers_words() {
+        for (status, kind, why) in [
+            (403, ErrorKind::Forbidden, NotSent::NotAllowed),
+            (413, ErrorKind::TooLarge, NotSent::TooLarge),
+            (
+                429,
+                ErrorKind::LimitExceeded(LimitExceededErrorData::new()),
+                NotSent::TooMany,
+            ),
+            (403, ErrorKind::UserSuspended, NotSent::Suspended),
+            (500, ErrorKind::Unknown, NotSent::Other),
+        ] {
+            let error = refused(status, Some(kind));
+            let told = NotSentSaid::of_sending(&error, false);
+            assert_eq!(told.why, why, "{error}");
+            assert_eq!(told.server_said.as_deref(), Some("no"), "{error}");
+            let kept = matrix_sdk::Error::SendQueueWedgeError(Box::new(
+                QueueWedgeError::GenericApiError {
+                    msg: error.to_string(),
+                },
+            ));
+            assert_eq!(NotSentSaid::of_sending(&kept, false), told, "{kept}");
+        }
+        // Replaced by a new room: refused because of that.
+        let forbidden = refused(403, Some(ErrorKind::Forbidden));
+        assert_eq!(
+            NotSentSaid::of_sending(&forbidden, true).why,
+            NotSent::RoomGone
+        );
+        // A body of the server's own shape: its "error", where it has one; else no words.
+        let shaped = |body: serde_json::Value| -> matrix_sdk::Error {
+            let refusal = Refusal::new(StatusCode::FORBIDDEN, ErrorBody::Json(body));
+            HttpError::Api(Box::new(FromHttpResponseError::Server(
+                RumaApiError::MatrixError(refusal),
+            )))
+            .into()
+        };
+        let worded =
+            NotSentSaid::of_sending(&shaped(serde_json::json!({ "error": " Go away " })), false);
+        assert_eq!(
+            (worded.why, worded.server_said.as_deref()),
+            (NotSent::NotAllowed, Some("Go away"))
+        );
+        let bare = refused(403, None);
+        assert_eq!(NotSentSaid::of_sending(&bare, false).server_said, None);
+        let kept =
+            matrix_sdk::Error::SendQueueWedgeError(Box::new(QueueWedgeError::GenericApiError {
+                msg: bare.to_string(),
+            }));
+        assert_eq!(
+            NotSentSaid::of_sending(&kept, false).server_said,
+            None,
+            "{kept}"
+        );
+        // Not refused by the server: none of its words.
+        let unreached = NotSentSaid::of_sending(
+            &matrix_sdk::Error::Media(MediaError::FetchMaxUploadSizeFailed(
+                "error sending request for url (http://localhost:1/)".to_owned(),
+            )),
+            false,
+        );
+        assert_eq!(
+            (unreached.why, unreached.server_said),
+            (NotSent::NoConnection, None)
+        );
     }
 
     #[test]

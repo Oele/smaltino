@@ -122,6 +122,7 @@ export type { ExportPeriod } from "./generated/ExportPeriod";
 export type { ExportProgress } from "./generated/ExportProgress";
 export type { SentTo } from "./generated/SentTo";
 export type { NotSent } from "./generated/NotSent";
+export type { SendState } from "./generated/SendState";
 export type { QrStep } from "./generated/QrStep";
 export type { Presence } from "./generated/Presence";
 export type { MessageVersion } from "./generated/MessageVersion";

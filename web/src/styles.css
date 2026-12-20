@@ -426,7 +426,12 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 /* A message not sent says so in place, in the error role, as older messages that did not come do. */
 .state.failed { color: var(--md-sys-color-error); }
 .state.failed button { margin-left: 0.5em; font-size: inherit; }
-.message > .reactions, .message > .error-text { margin: var(--space-xs) 0 var(--space-xs) var(--gutter); }
+.message > .reactions, .message > .error-text, .message > .not-sent-why { margin: var(--space-xs) 0 var(--space-xs) var(--gutter); }
+/* Why it was not sent: the app's words, then what the server said, smaller and quieter. */
+.not-sent-why { display: flex; flex-direction: column; gap: var(--space-xxs); }
+/* Under one's own message, on its side, as on Android and iOS. */
+.message.own > .not-sent-why { align-items: flex-end; text-align: end; }
+.not-sent-detail { font: var(--md-sys-typescale-body-small); color: var(--muted); overflow-wrap: anywhere; }
 /* A day, and where the new begins: alike, a small grey word between two lines, as on Android. */
 .divider { display: flex; align-items: center; gap: var(--space-s); margin: var(--space-s) 0; font: var(--md-sys-typescale-body-small); color: var(--muted); }
 .divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--line); }

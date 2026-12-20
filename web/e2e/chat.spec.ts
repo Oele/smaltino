@@ -3437,7 +3437,9 @@ test("pasted words come in plain, a long text goes, and one too large says so", 
   await composer(p).fill(huge);
   await composer(p).press("Enter");
   const refused = messages(p).getByRole("listitem").filter({ hasText: "line 1499 of a very long text" });
-  await expect(refused.getByRole("alert")).toHaveText("this message is too large for the server to take: send it in parts", { timeout: 30_000 });
+  const why = refused.getByRole("alert");
+  await expect(why.locator(".error-text")).toHaveText("It is too large for the server.", { timeout: 30_000 });
+  await expect(why).not.toContainText("M_TOO_LARGE");
 });
 
 test("verifying another person: asked from the room's people, compared on both screens", async ({ browser }) => {
@@ -10122,6 +10124,11 @@ test("a message that was not sent is tried again or deleted", async ({ browser }
   const unsent = messages(b).getByRole("group", { name: "This message was not sent" });
   await expect(unsent).toBeVisible();
   await expect(unsent).toContainText("Not sent");
+  // Why, in plain words, for a refusal of no kind the app knows; then what the server said.
+  const why = messages(b).getByRole("listitem").filter({ hasText: "is the kiln on?" }).getByRole("alert");
+  await expect(why).toContainText("Something went wrong while sending.");
+  await expect(why).toContainText("The server said: Internal server error");
+  await expect(why).not.toContainText("M_UNKNOWN");
   // The server takes messages again, and the user does not wait for the next try.
   refusing = false;
   await unsent.getByRole("button", { name: "Try again" }).click();
@@ -10138,6 +10145,58 @@ test("a message that was not sent is tried again or deleted", async ({ browser }
   await say(b, "and on we go");
   await expect(sent("and on we go")).toBeVisible();
 });
+
+// Why a message was not sent, in the page's language: a sentence for the kind of refusal
+// (here, only moderators may write in the room), then what the server said, smaller; not
+// the refusal as the core passes it on ("[403 / M_FORBIDDEN] …"). As on Android and iOS.
+for (const locale of ["en-GB", "nl-NL"]) {
+  test(`why a message was not sent is said in plain words, the server's after them (${locale})`, async ({ browser }) => {
+    const table = locale === "nl-NL" ? (JSON.parse(readFileSync(resolve(import.meta.dirname, "../src/i18n/nl.json"), "utf8")) as Record<string, string>) : {};
+    const L = (english: string, values: Record<string, string> = {}) =>
+      (table[english] ?? english).replace(/\{(\w+)\}/g, (whole, name: string) => values[name] ?? whole);
+    const run = runId();
+    const [ana, bo] = await Promise.all([register(`ana${run}`), register(`bo${run}`)]);
+    const [anaToken, boToken] = await Promise.all([apiToken(ana), apiToken(bo)]);
+    // Bo's hall, where only moderators may write; Ana is in it.
+    const hall = await createPlainRoom(boToken, `Hall ${run}`, [ana]);
+    await joinRoom(anaToken, hall);
+    const at = `${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(hall)}/state/m.room.power_levels/`;
+    const levels = (await (await fetch(at, { headers: { authorization: `Bearer ${boToken}` } })).json()) as Record<string, unknown>;
+    await sendState(boToken, hall, "m.room.power_levels", "", { ...levels, events_default: 50 });
+
+    const a = await openPage(browser, undefined, { locale });
+    await openSignInForm(a, L("Server"));
+    await a.getByLabel(L("Server")).fill(LAB);
+    await a.getByLabel(L("Username")).fill(ana.name);
+    await a.getByLabel(L("Password")).fill(ana.password);
+    await a.getByRole("button", { name: L("Sign in") }).click();
+    const rooms = a.getByRole("navigation", { name: L("Rooms") });
+    await rooms.locator("button.room-row").filter({ hasText: `Hall ${run}` }).click();
+    const box = a.getByRole("textbox", { name: L("Message") });
+    await expect(box).toBeEnabled();
+    await box.fill("is the kiln on?");
+    await box.press("Enter");
+
+    const list = a.getByRole("list", { name: L("Messages") });
+    const item = list.getByRole("listitem").filter({ hasText: "is the kiln on?" });
+    await expect(item.getByRole("group", { name: L("This message was not sent") })).toBeVisible({ timeout: 30_000 });
+    const why = item.getByRole("alert");
+    await expect(why).toContainText(L("You may not write in this conversation."));
+    // What the server said, after its own words, smaller and in the quieter colour.
+    const serverSaid = L("The server said: {words}", { words: "" }).trim();
+    await expect(why).toContainText(serverSaid);
+    const said = (await why.textContent()) ?? "";
+    expect(said.slice(said.indexOf(serverSaid) + serverSaid.length).trim().length, `the server's words: ${said}`).toBeGreaterThan(5);
+    for (const code of ["M_FORBIDDEN", "[403", "the server returned an error"]) expect(said).not.toContain(code);
+    if (locale === "nl-NL") expect(L("You may not write in this conversation.")).not.toBe("You may not write in this conversation.");
+    // Both buttons stay as they were.
+    await expect(item.getByRole("button", { name: L("Try again") })).toBeVisible();
+    await expect(item.getByRole("button", { name: L("Delete") })).toBeVisible();
+    await themedShots(a, `not-sent-why-${locale}`);
+    await item.screenshot({ path: test.info().outputPath("not-sent.png") });
+    await a.screenshot({ path: test.info().outputPath("not-sent-page.png") });
+  });
+}
 
 // Much was said while the reader was elsewhere: a button leads up to where the new begins.
 test("a button leads to the first unread message", async ({ browser }) => {
@@ -20815,7 +20874,12 @@ test("a suspended or locked account is told so, and what still works keeps worki
   await expect(inPlaceOfComposer).toHaveText(words);
   await expect(composer(a)).toHaveCount(0);
   const unsent = messages(a).getByRole("group", { name: "This message was not sent" });
-  if (sentWhileSuspended) await expect(unsent).toBeVisible();
+  if (sentWhileSuspended) {
+    await expect(unsent).toBeVisible();
+    // Under it, why, in the same words.
+    const why = messages(a).getByRole("listitem").filter({ hasText: "while suspended" }).getByRole("alert");
+    await expect(why.locator(".error-text")).toHaveText(`${words}.`);
+  }
   await expect(a.getByRole("button", { name: "New chat, room or space" })).toHaveCount(0);
   await messages(a).getByRole("listitem").filter({ hasText: "before" }).hover();
   await expect(a.getByRole("group", { name: "Message actions" }).getByRole("button", { name: "React" })).toHaveCount(0);

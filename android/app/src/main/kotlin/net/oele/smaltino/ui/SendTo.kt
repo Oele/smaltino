@@ -40,6 +40,7 @@ import net.oele.smaltino.core.NotSent
 import net.oele.smaltino.core.Outgoing
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.RoomSummary
+import net.oele.smaltino.core.SendState
 import net.oele.smaltino.core.SentTo
 import net.oele.smaltino.onMain
 import net.oele.smaltino.t
@@ -158,6 +159,29 @@ fun notSentWords(why: NotSent?): String = when (why) {
     NotSent.UNREADABLE -> t("What was shared could not be read.")
     NotSent.OTHER, null -> t("Could not be sent.")
 }
+
+/**
+ * What a message not sent says under it of why, in the same words as on the web and iOS: by
+ * the kind of failure the core tells apart (`NotSent`, several.rs).
+ */
+fun unsentWords(why: NotSent): String = when (why) {
+    NotSent.NOT_ALLOWED -> t("You may not write in this conversation.")
+    NotSent.ROOM_GONE -> t("This conversation is gone or was replaced.")
+    NotSent.TOO_LARGE -> t("It is too large for the server.")
+    NotSent.TOO_MANY -> t("Too many at once. Try again in a moment.")
+    NotSent.NO_CONNECTION -> t("No connection to the server.")
+    NotSent.SUSPENDED -> t("Your account is suspended: you can read, but not send.")
+    NotSent.UNREADABLE, NotSent.OTHER -> t("Something went wrong while sending.")
+}
+
+/**
+ * What a message not sent says after [unsentWords], quieter: what the server said where it
+ * refused it; where it said nothing and the kind has no words of its own, how the core put it.
+ * Never the refusal as the core passes it on ("[403 / M_FORBIDDEN] …").
+ */
+fun unsentDetail(failure: SendState.Failed): String? =
+    failure.serverSaid?.let { t("The server said: {words}", "words" to it) }
+        ?: failure.message.takeIf { it.isNotBlank() && (failure.why == NotSent.OTHER || failure.why == NotSent.UNREADABLE) }
 
 /** What the dialog that says how it went is headed with. */
 private fun headed(sending: SendingTo): String {

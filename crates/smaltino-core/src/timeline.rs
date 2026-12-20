@@ -269,7 +269,16 @@ impl EventBody {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SendState {
     Sending,
-    Failed { message: String, recoverable: bool },
+    /// Not sent. What the apps say of it is `why`, in their own words for that kind of
+    /// failure, with `server_said` after them where the server refused it in words of its
+    /// own (`NotSent`, several.rs); `message` is how the core or the SDK put it, for what has
+    /// neither (and for the logs).
+    Failed {
+        message: String,
+        recoverable: bool,
+        why: crate::NotSent,
+        server_said: Option<String>,
+    },
     Sent,
 }
 
@@ -1222,11 +1231,16 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                     EventSendState::SendingFailed {
                         error,
                         is_recoverable,
-                    } => SendState::Failed {
-                        message: crate::error::refused_words(error)
-                            .unwrap_or_else(|| error.to_string()),
-                        recoverable: *is_recoverable,
-                    },
+                    } => {
+                        let said = crate::NotSentSaid::of_sending(error, known.replaced);
+                        SendState::Failed {
+                            message: crate::error::refused_words(error)
+                                .unwrap_or_else(|| error.to_string()),
+                            recoverable: *is_recoverable,
+                            why: said.why,
+                            server_said: said.server_said,
+                        }
+                    }
                     EventSendState::Sent { .. } => SendState::Sent,
                 }),
                 reactions,
@@ -1404,14 +1418,16 @@ fn readers<'a>(
 }
 
 /// What a timeline has learned beyond what its items say: those who read or reacted to
-/// them, where its forwarded messages were first written, and how the calls stand that its
-/// words of calls started.
+/// them, where its forwarded messages were first written, how the calls stand that its
+/// words of calls started, and whether its room has been replaced by a new one (what is
+/// refused there is refused because of that: `NotSentSaid::of_sending`).
 #[derive(Default)]
 pub(crate) struct Known {
     people: HashMap<OwnedUserId, Person>,
     origins: Origins,
     calls: CallItems,
     sending: crate::bundled::Sending,
+    replaced: bool,
 }
 
 /// The rendered rows of one open timeline. The SDK replaces an item's `Arc` on every edit,
@@ -1443,7 +1459,10 @@ impl Views {
         let previous_people = known.people.len();
         learn_readers(room, items, &self.own_user, &mut known.people).await;
         let origins_changed = known.origins.learn(room, items).await;
-        if known.people.len() != previous_people || origins_changed {
+        let replaced = room.is_tombstoned();
+        let replaced_now = replaced != known.replaced;
+        known.replaced = replaced;
+        if known.people.len() != previous_people || origins_changed || replaced_now {
             self.rows.clear();
         }
         known.calls.learn(room, items).await;

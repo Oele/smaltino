@@ -873,6 +873,9 @@ final class MessageActionTests: RoomTest {
         XCTAssertTrue(unsent.waitForExistence(timeout: 60), "said not to be sent")
         XCTAssertTrue(showing("Not sent").exists, "in words")
         XCTAssertTrue(app.buttons["send-again"].exists && app.buttons["send-delete"].exists, "with the two things to do about it")
+        // Why, in the app's words for the kind of refusal, then what the server said; not the
+        // refusal as the core passes it on ("[403 / M_FORBIDDEN] …"). As on Android and the web.
+        notSentWhy(is: "You may not write in this conversation.", serverSaid: "The server said: ")
         shot("not-sent")
         let withServer = try await kit.messages(in: roomId)
         XCTAssertFalse(withServer.contains("is the kiln on?"), "the server did not take it")
@@ -895,6 +898,49 @@ final class MessageActionTests: RoomTest {
         try await eventually("the conversation goes on") { try await kit.messages(in: roomId).contains("and on we go") }
         let kept = try await kit.messages(in: roomId)
         XCTAssertFalse(kept.contains("never mind this one"), "what was given up never went")
+    }
+
+    /// Why a message was not sent is said in the app's language: in Dutch, the words for a
+    /// room where only those who keep order may write, then what the server said. As on
+    /// Android and the web.
+    func testWhyAMessageWasNotSentIsSaidInTheAppsLanguage() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("jan\(run)", "jan-secret-1", signedIn: true)
+        let kit = try await lab.register("kit\(run)", "kit-secret-1", signedIn: true)
+        let room = "Wheel \(run)"
+        let roomId = try await kit.createRoom(named: room, invite: [me.userId])
+        try await me.join(roomId)
+        try await kit.letWrite(from: 50, in: roomId)
+
+        app.launchArguments += ["-AppleLanguages", "(nl)"]
+        signIn(lab, "jan\(run)", "jan-secret-1")
+        touch(app.buttons["room \(room)"], until: element("composer"), "the conversation")
+        let composer = element("composer")
+        composer.tap()
+        composer.typeText("staat de oven aan?")
+        app.buttons["send"].tap()
+        XCTAssertTrue(element("not-sent").waitForExistence(timeout: 60), "said not to be sent")
+        XCTAssertTrue(showing("Niet verzonden").exists, "in Dutch")
+        notSentWhy(is: "Je mag in dit gesprek niet schrijven.", serverSaid: "De server zei: ")
+        XCTAssertTrue(app.buttons["send-again"].exists && app.buttons["send-delete"].exists, "with the two things to do about it")
+        shot("not-sent-why-nl")
+    }
+
+    /// That the message not sent says why in the words `why`, and under them what the server
+    /// said, after `serverSaid`; and nowhere the refusal as the core passes it on.
+    private func notSentWhy(is why: String, serverSaid: String) {
+        let words = element("not-sent-why")
+        XCTAssertTrue(words.waitForExistence(timeout: 15), "why it was not sent")
+        XCTAssertEqual(words.label, why, "why, in plain words")
+        let detail = element("not-sent-detail")
+        XCTAssertTrue(detail.waitForExistence(timeout: 15), "what the server said")
+        XCTAssertTrue(detail.label.hasPrefix(serverSaid) && detail.label.count > serverSaid.count + 5,
+                      "the server's words, after the app's: \(detail.label)")
+        XCTAssertGreaterThanOrEqual(detail.frame.minY, words.frame.maxY - 1, "under the app's words")
+        for code in ["M_FORBIDDEN", "[403", "the server returned an error"] {
+            XCTAssertFalse(showing(code).exists, "the refusal as the core passes it on: \(code)")
+        }
     }
 
     /// A block of code keeps the lines its writer wrote, and breaks one too long for the

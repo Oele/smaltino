@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
@@ -446,6 +447,53 @@ class ChatTest : AppTest() {
         } finally {
             own.delete()
         }
+    }
+
+    /**
+     * A message the server refuses (in a room where only moderators write) says why under it,
+     * in the app's words for that kind of refusal and in the app's language, and then, quieter,
+     * what the server said; not the refusal as the core passes it on ("[403 / M_FORBIDDEN] …").
+     * "Try again" and "Delete" stay as they were. As on the web and iOS. Run in Dutch too
+     * (SMALTINO_ANDROID_LANGUAGE=nl).
+     */
+    @Test
+    fun whyAMessageWasNotSentIsSaidInPlainWords() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("jon$run", "jon-secret-1")
+        val jon = peer("jon$run", "jon-secret-1")
+        val hall = runBlocking { jon.createRoom("Hall", listOf(ida), false, null) }
+        runBlocking {
+            peer("ida$run", "ida-secret-1").joinRoom(hall)
+            jon.setLevels(hall, jon.roomSettings(hall).levels.copy(say = Role.MODERATOR))
+        }
+        signIn("ida$run", "ida-secret-1")
+        waitFor("the room in the list", hasText("Hall"))
+        app.onNodeWithText("Hall").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        app.onNodeWithTag("composer").performTextInput("is the kiln on?")
+        send()
+        waitFor("the message, not sent", hasTestTag("send-again"))
+        val sentence = t("You may not write in this conversation.")
+        if (Language.current == "nl") assertTrue("in Dutch: $sentence", sentence != "You may not write in this conversation.")
+        // (The message reads as one: its parts are found in the tree as it is laid out.)
+        fun unmerged(matcher: SemanticsMatcher) = app.onAllNodes(matcher, useUnmergedTree = true).fetchSemanticsNodes()
+        val why = hasTestTag("not-sent-why")
+        runCatching { waitUntil("why, in plain words") { unmerged(why and hasText(sentence)).isNotEmpty() } }.onFailure {
+            throw AssertionError("why, in plain words; said: " + unmerged(why).map { node -> node.config.getOrNull(SemanticsProperties.Text) }, it)
+        }
+        val serverSaid = t("The server said: {words}", "words" to "").trim()
+        val detailed = hasTestTag("not-sent-detail")
+        waitUntil("what the server said, after them") { unmerged(detailed and hasText(serverSaid, substring = true)).isNotEmpty() }
+        val detail = unmerged(detailed).single().config[SemanticsProperties.Text].joinToString { it.text }
+        assertTrue("the server's words: $detail", detail.removePrefix(serverSaid).trim().length > 5)
+        assertTrue("the server's words under the app's", unmerged(detailed).single().boundsInWindow.top >= unmerged(why).single().boundsInWindow.bottom - 1)
+        for (code in listOf("M_FORBIDDEN", "[403", "the server returned an error")) {
+            assertTrue("the refusal as the core passes it on: $code", app.onAllNodes(hasText(code, substring = true)).fetchSemanticsNodes().isEmpty())
+        }
+        // Under the words, the two things to do about it, as they were.
+        assertTrue("try again", app.onAllNodes(hasTestTag("send-again") and hasText(t("Try again"))).fetchSemanticsNodes().isNotEmpty())
+        assertTrue("delete", app.onAllNodes(hasTestTag("unsent-delete") and hasText(t("Delete"))).fetchSemanticsNodes().isNotEmpty())
+        themedShots("not-sent-why")
     }
 
     /**

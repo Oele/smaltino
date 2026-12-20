@@ -592,8 +592,9 @@ private struct MessageWorked<Row: View>: View {
                 .choosable(choosing ? message : nil, chosen: message.map { work.chosen?.contains($0.id) == true } ?? false) {
                     if let message { work.toggle(message.id) }
                 }
-            if let message, case let .failed(why, _) = message.sendState {
-                UnsentRow(why: why, again: { work.unsent(message, again: true) }, delete: { work.unsent(message, again: false) })
+            if let message, case let .failed(said, _, why, serverSaid) = message.sendState {
+                UnsentRow(why: unsentWords(why), detail: unsentDetail(why: why, serverSaid: serverSaid, message: said),
+                          again: { work.unsent(message, again: true) }, delete: { work.unsent(message, again: false) })
             }
             // Where the message stands, under it on the right, off its ground, as in Element X
             // and on Android: who has read up to it, else whether one's own is on its way or
