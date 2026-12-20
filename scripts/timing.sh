@@ -22,6 +22,9 @@ timing_note() {
         | awk '{ print $3 }' | sed 's|^scripts/||; s|\.sh$||' | sort -u \
         | grep -vx "$(basename "$0" .sh)" | paste -sd, - || true)
     mkdir -p .lab
-    printf '%s %6ds exit %-3d %s  beside: %s  memory: %s\n' "$(date -d "@$timing_began" '+%F %T')" \
-        "$(($(date +%s) - timing_began))" "$status" "$timing_what" "${beside:--}" "${timing_memory:--}" >> .lab/rounds.log
+    # SMALTINO_RUN_PURPOSE says why a run was made where that matters for counting it, e.g. "red"
+    # for a run meant to fail before a fix, so that it is not counted as a fault.
+    printf '%s %6ds exit %-3d %s  beside: %s  memory: %s%s\n' "$(date -d "@$timing_began" '+%F %T')" \
+        "$(($(date +%s) - timing_began))" "$status" "$timing_what" "${beside:--}" "${timing_memory:--}" \
+        "${SMALTINO_RUN_PURPOSE:+  purpose: ${SMALTINO_RUN_PURPOSE//[^a-z0-9-]/}}" >> .lab/rounds.log
 }
