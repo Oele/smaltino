@@ -73,6 +73,63 @@ final class RoomsLookTests: RoomListTest {
         }
     }
 
+    /// The rooms left at the largest size of text, in English, Dutch and Spanish: what can be
+    /// done about a room, "Forget" and then "Join again", stands side by side at the row's end
+    /// where both fit there, and one under the other where they do not (`WrappingAnswers`),
+    /// ending 16 from the edge, every word of each read whole on the screen by Vision's text
+    /// recognition. Side by side at AX5 they had "Verget", "en" beside "Opni", "euw", "deeln",
+    /// "emen" in Dutch, and "Volv", "er a", "unirt", "e" in Spanish. As Android's and the web's.
+    /// Pictures: `rooms-left-<language>-ax5`.
+    func testTheRoomsLeftsAnswersReadWholeInEveryLanguageAtTheLargestText() async throws {
+        // (Every language looked at, even where one before it was not as it should be.)
+        continueAfterFailure = true
+        let lab = try Lab()
+        let name = "lena\(Lab.run)"
+        let lena = try await lab.register(name, "lena-secret-1", signedIn: true)
+        signIn(lab, name, "lena-secret-1")
+        // (Left once the app is signed in: the first sync tells of no room left before.)
+        let studio = try await lena.createRoom(named: "Old studio", invite: [])
+        XCTAssertTrue(app.buttons["room Old studio"].waitForExistence(timeout: 60), "the room, in the list")
+        try await lena.leave(studio)
+        XCTAssertTrue(app.buttons["rooms-left"].waitForExistence(timeout: 60), "the way to the rooms left")
+        let languages: [(code: String, answers: [String])] = [
+            ("en", ["Forget", "Join again"]),
+            ("nl", ["Vergeten", "Opnieuw deelnemen"]),
+            ("es", ["Olvidar", "Volver a unirte"]),
+        ]
+        for language in languages {
+            let what = "\(language.code) at AX5"
+            app.terminate()
+            app.launchArguments = ["--mute", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+                                   "-AppleLanguages", "(\(language.code))"]
+            app.launch()
+            let away = app.buttons["rooms-left"]
+            XCTAssertTrue(away.waitForExistence(timeout: 60), "\(what): the way to the rooms left")
+            for _ in 0..<6 where !away.isHittable { app.swipeUp() }
+            let forget = app.buttons["forget Old studio"]
+            let join = app.buttons["join-again Old studio"]
+            tap(away, until: forget, "\(what): the rooms left")
+            settle()
+            shot("rooms-left-\(language.code)-ax5")
+            let row = element("left Old studio").frame
+            note("\(what): row \(row), forget \(forget.frame), join \(join.frame)")
+            XCTAssertEqual(join.frame.maxX, row.maxX - 16, accuracy: 1, "\(what): the main answer ends the row, 16 from its edge")
+            XCTAssertGreaterThanOrEqual(forget.frame.minX, row.minX + 16, "\(what): forgetting, within the row")
+            if forget.frame.maxY > join.frame.minY {
+                XCTAssertLessThanOrEqual(forget.frame.maxX, join.frame.minX, "\(what): side by side, forgetting first")
+            }
+            for (button, words) in zip([forget, join], language.answers) {
+                let read = recognised(in: button.frame.insetBy(dx: -4, dy: -4))
+                let seen = read.split(whereSeparator: \.isWhitespace)
+                for word in words.split(separator: " ") {
+                    XCTAssertTrue(seen.contains(word), "\(what): “\(word)” whole on the screen, read as \(read.debugDescription)")
+                }
+            }
+            app.buttons["close"].tap()
+            XCTAssertTrue(forget.waitForNonExistence(timeout: 30), "\(what): the rooms left, closed")
+        }
+    }
+
     func testEveryListOfRooms() async throws {
         let lab = try Lab()
         let run = Lab.run

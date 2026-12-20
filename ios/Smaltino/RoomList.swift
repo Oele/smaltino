@@ -737,8 +737,9 @@ private struct LeftRooms: View {
                                 leading: .picture(session, id: room.roomId, name: room.name, mxc: room.avatarUrl),
                                 density: .compact, highlight: .bleed)
                             .accessibilityIdentifier("left-room \(room.name)")
-                        HStack(spacing: Space.s) {
-                            Spacer(minLength: 0)
+                        // (Side by side at the end, the main one last; one under the other
+                        // where they do not fit side by side: `WrappingAnswers`.)
+                        WrappingAnswers {
                             Button(role: .destructive) {
                                 act({ try await session.client.forgetRoom(roomId: room.roomId) }) {
                                     left.removeAll { $0.roomId == room.roomId }

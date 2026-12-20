@@ -165,6 +165,76 @@ struct Answers<Content: View>: View {
     }
 }
 
+/// Answers as `Answers` has them, side by side at the line's end, where they fit there; where
+/// they do not (an accessibility size of text, a language with longer words), one under the
+/// other, each line at the end, rather than squeezing each other's words to a few letters a
+/// line (docs/STYLE.md, "Large text": the rooms left at AX5 had "Verget", "en" beside "Opni",
+/// "euw", "deeln", "emen"). One wider than the line by itself wraps its words there. As
+/// Android's FlowRow and the web's wrapping row; one layout, not a `ViewThatFits`
+/// (LargeText.swift).
+struct WrappingAnswers: Layout {
+    var spacing: CGFloat = Space.s
+    /// Between a line of them and the next.
+    var lineSpacing: CGFloat = Space.xs
+
+    /// Each one's size: as it would be, or as wide as the line where it would be wider.
+    private func sizes(_ subviews: Subviews, within width: CGFloat?) -> [CGSize] {
+        subviews.map { subview in
+            let whole = subview.sizeThatFits(.unspecified)
+            guard let width, whole.width > width else { return whole }
+            return subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        }
+    }
+
+    /// Which of them stand on each line, in their order.
+    private func lines(_ sizes: [CGSize], within width: CGFloat?) -> [Range<Int>] {
+        var lines: [Range<Int>] = []
+        var start = 0
+        var used: CGFloat = 0
+        for (index, size) in sizes.enumerated() {
+            if let width, index > start, used + spacing + size.width > width {
+                lines.append(start..<index)
+                start = index
+                used = size.width
+            } else {
+                used += (index > start ? spacing : 0) + size.width
+            }
+        }
+        if start < sizes.count { lines.append(start..<sizes.count) }
+        return lines
+    }
+
+    private func width(of line: Range<Int>, _ sizes: [CGSize]) -> CGFloat {
+        line.map { sizes[$0].width }.reduce(0, +) + spacing * CGFloat(max(line.count - 1, 0))
+    }
+
+    private func height(of line: Range<Int>, _ sizes: [CGSize]) -> CGFloat {
+        line.map { sizes[$0].height }.max() ?? 0
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let sizes = self.sizes(subviews, within: width)
+        let lines = self.lines(sizes, within: width)
+        let height = lines.map { self.height(of: $0, sizes) }.reduce(0, +) + lineSpacing * CGFloat(max(lines.count - 1, 0))
+        return CGSize(width: width ?? lines.map { self.width(of: $0, sizes) }.max() ?? 0, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let sizes = self.sizes(subviews, within: bounds.width)
+        var y = bounds.minY
+        for line in self.lines(sizes, within: bounds.width) {
+            let high = self.height(of: line, sizes)
+            var x = bounds.maxX - self.width(of: line, sizes)
+            for index in line {
+                subviews[index].place(at: CGPoint(x: x, y: y + high / 2), anchor: .leading, proposal: ProposedViewSize(sizes[index]))
+                x += sizes[index].width + spacing
+            }
+            y += high + lineSpacing
+        }
+    }
+}
+
 /// The main answer of a sheet that asks for something, for its bar's end
 /// (`ToolbarItem(placement: .confirmationAction)`, as iOS has it: in bold up to iOS 18, a
 /// capsule of glass like Cancel's from iOS 26 on): what it says,

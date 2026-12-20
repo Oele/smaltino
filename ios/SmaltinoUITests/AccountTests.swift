@@ -398,10 +398,20 @@ final class AccountTests: AppTest {
         signOutHere()
         XCTAssertTrue(app.textFields["username"].waitForExistence(timeout: 30), "the sign-in form after signing out")
     }
+}
 
+/// A picture's width and height in pixels.
+private func size(of picture: Data) -> (Int, Int) {
+    guard let source = CGImageSourceCreateWithData(picture as CFData, nil),
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return (0, 0) }
+    return (properties[kCGImagePropertyPixelWidth] as? Int ?? 0, properties[kCGImagePropertyPixelHeight] as? Int ?? 0)
+}
+
+// What the tests of the account's screen and of the settings share.
+extension AppTest {
     /// The words that Vision's text recognition reads in `frame` (points) of the screen now,
-    /// line after line.
-    private func recognised(in frame: CGRect) -> String {
+    /// line after line. (Also for the answers of the rooms left: RoomsLookTests.)
+    func recognised(in frame: CGRect) -> String {
         let screen = XCUIScreen.main.screenshot()
         guard let image = screen.image.cgImage else { return "" }
         let scale = CGFloat(image.width) / app.windows.firstMatch.frame.width
@@ -421,17 +431,7 @@ final class AccountTests: AppTest {
         return (request.results ?? []).sorted { $0.boundingBox.midY > $1.boundingBox.midY }
             .compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
     }
-}
 
-/// A picture's width and height in pixels.
-private func size(of picture: Data) -> (Int, Int) {
-    guard let source = CGImageSourceCreateWithData(picture as CFData, nil),
-          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return (0, 0) }
-    return (properties[kCGImagePropertyPixelWidth] as? Int ?? 0, properties[kCGImagePropertyPixelHeight] as? Int ?? 0)
-}
-
-// What the tests of the account's screen and of the settings share.
-extension AppTest {
     /// Opens the account's screen, from the person over the rooms: known by its way out, which
     /// is in its bar at every size of text. (Not by its foot, "Sign out": on an iPhone SE at
     /// the accessibility sizes it is below the screen, and a list has no row there until the
