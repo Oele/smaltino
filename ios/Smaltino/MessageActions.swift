@@ -750,8 +750,8 @@ struct ReactionsList: View {
         person.userId == session.userId ? .meta(t("You")) : .none
     }
 
-    /// What each reaction is called: an emoji by its name in Unicode's tables (`Emojis.names`,
-    /// the picker's list), one of a room's own emoji by its `:name:` in a pack the room or the
+    /// What each reaction is called: an emoji by its name in Unicode's tables, in the app's
+    /// language (`Emojis.names`, the picker's list), one of a room's own emoji by its `:name:` in a pack the room or the
     /// user has; else as `reactionName` says it.
     private func reactionNames(_ keys: [String]) async -> [String: String] {
         let emoji = await Emojis.names()
@@ -763,7 +763,7 @@ struct ReactionsList: View {
             }
         }
         return Dictionary(uniqueKeysWithValues: Set(keys).map { key in
-            (key, key.hasPrefix("mxc://") ? byUrl[key] ?? reactionName(key) : emoji[Emojis.plain(key)] ?? key)
+            (key, key.hasPrefix("mxc://") ? byUrl[key] ?? reactionName(key) : emoji.name(key) ?? key)
         })
     }
 }

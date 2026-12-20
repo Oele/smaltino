@@ -8,10 +8,46 @@ import UniformTypeIdentifiers
 // name, those picked most often first and before them the room's own; a row of signs above
 // goes to each group; a search in their names shows only what it finds.
 
-/// One emoji with the name Unicode gives it.
+/// One emoji with the name Unicode gives it, in the app's language, and what a search finds
+/// it by (`Emojis.folded`): that name, the words it is known by, and its English name and words.
 struct EmojiEntry: Hashable {
     let symbol: String
     let name: String
+    let sought: String
+
+    init(symbol: String, name: String, sought: String? = nil) {
+        self.symbol = symbol
+        self.name = name
+        self.sought = sought ?? Emojis.folded(name)
+    }
+}
+
+/// The emoji's names in the app's language (`Emojis.names`), and what a search finds each by,
+/// by the emoji without its variation selectors.
+struct EmojiNames: Sendable {
+    fileprivate var names: [String: String] = [:]
+    fileprivate var words: [String: String] = [:]
+
+    /// An emoji's name in the app's language (Unicode's English where it has none); one in a
+    /// skin tone (or two, as people holding hands) by its emoji's and its tones', as CLDR
+    /// names them: "thumbs up: medium skin tone".
+    func name(_ emoji: String) -> String? {
+        let key = Emojis.plain(emoji)
+        if let named = names[key] { return named }
+        let scalars = key.unicodeScalars
+        let tones = scalars.filter(Self.isTone)
+        guard !tones.isEmpty else { return nil }
+        var bare = String.UnicodeScalarView()
+        bare.append(contentsOf: scalars.filter { !Self.isTone($0) })
+        guard let named = names[String(bare)] else { return nil }
+        return "\(named): " + tones.map { names[String($0)] ?? String($0) }.joined(separator: ", ")
+    }
+
+    /// What a search finds the emoji by (`Emojis.folded`): its name and words, in the app's language and in English.
+    func sought(_ emoji: String) -> String? { words[Emojis.plain(emoji)] }
+
+    /// One of the five skin tones, U+1F3FB to U+1F3FF.
+    static func isTone(_ scalar: Unicode.Scalar) -> Bool { (0x1F3FB...0x1F3FF).contains(scalar.value) }
 }
 
 /// The emoji of one of Unicode's groups, in Unicode's order.
@@ -34,42 +70,81 @@ enum Emojis {
         "Symbols": "🔣", "Flags": "🏁",
     ]
 
-    @MainActor private static var read: [EmojiGroup]?
-    @MainActor private static var named: [String: String]?
+    /// The groups and the names as they were read, and in which language: another language
+    /// chosen reads them again.
+    @MainActor private static var read: (language: String, groups: [EmojiGroup])?
+    @MainActor private static var named: (language: String, names: EmojiNames)?
 
     /// An emoji with and without its variation selectors is the same emoji: the key of `names`.
     static func plain(_ emoji: String) -> String {
         emoji.replacingOccurrences(of: "\u{FE0F}", with: "")
     }
 
-    /// Every emoji's name in Unicode's tables (the list that comes with the app), by the emoji
-    /// without its variation selectors (`plain`), whether this device draws it or not: what a
-    /// reaction is called, in who reacted.
-    @MainActor static func names() async -> [String: String] {
-        if let named { return named }
-        let made = await Task.detached(priority: .userInitiated) { () -> [String: String] in
-            guard let url = Bundle.main.url(forResource: "emoji", withExtension: "txt"),
-                  let listed = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
-            var found: [String: String] = [:]
-            for line in listed.split(separator: "\n") where !line.hasPrefix("# ") {
-                guard let tab = line.firstIndex(of: "\t") else { continue }
-                let symbol = plain(String(line[..<tab]))
-                if found[symbol] == nil { found[symbol] = String(line[line.index(after: tab)...]) }
+    /// Words as a search compares them: in small letters, without accents ("corazón" is found by "corazon").
+    static func folded(_ words: String) -> String {
+        words.lowercased().folding(options: .diacriticInsensitive, locale: nil)
+    }
+
+    /// Every emoji's name in the app's language and what a search finds it by, from the lists
+    /// that come with the app: Unicode's English names (emoji.txt, scripts/make-emoji.py), and
+    /// from Unicode's CLDR (scripts/make-emoji-names.py) each one's name in the app's language
+    /// and the words it is known by, in that language and in English (emoji-LANG.txt). By the
+    /// emoji without its variation selectors (`plain`), whether this device draws it or not:
+    /// what a reaction is called, in who reacted. Read once for each language. As on Android
+    /// (Emoji.kt) and the web (emojiNames.ts).
+    @MainActor static func names() async -> EmojiNames {
+        let language = Language.current
+        if let named, named.language == language { return named.names }
+        let made = await Task.detached(priority: .userInitiated) { readNames(language) }.value
+        named = (language, made)
+        return made
+    }
+
+    private static func readNames(_ language: String) -> EmojiNames {
+        func lines(_ name: String) -> [Substring] {
+            guard let url = Bundle.main.url(forResource: name, withExtension: "txt"),
+                  let listed = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+            return listed.split(separator: "\n")
+        }
+        /// Lines of `emoji<TAB>name<TAB>words|words`.
+        func table(_ name: String) -> [String: (name: String, words: String)] {
+            var read: [String: (name: String, words: String)] = [:]
+            for line in lines(name) {
+                let parts = line.split(separator: "\t", omittingEmptySubsequences: false)
+                guard parts.count >= 3, !parts[0].isEmpty else { continue }
+                read[plain(String(parts[0]))] = (String(parts[1]), String(parts[2]))
             }
-            return found
-        }.value
-        named = made
+            return read
+        }
+        let english = table("emoji-en")
+        let own = language == "en" ? [:] : table("emoji-\(language)")
+        var made = EmojiNames()
+        for line in lines("emoji") where !line.hasPrefix("# ") {
+            guard let tab = line.firstIndex(of: "\t") else { continue }
+            let key = plain(String(line[..<tab]))
+            guard made.names[key] == nil else { continue }
+            let unicode = String(line[line.index(after: tab)...])
+            let mine = own[key] ?? ("", "")
+            made.names[key] = mine.name.isEmpty ? unicode : mine.name
+            made.words[key] = folded([mine.name, mine.words, unicode, english[key]?.words ?? ""].joined(separator: "\n"))
+        }
+        // The tones, by their names in the app's language (English's in its own table).
+        for (key, value) in english where key.unicodeScalars.count == 1 && EmojiNames.isTone(key.unicodeScalars.first!) {
+            made.names[key] = own[key].flatMap { $0.name.isEmpty ? nil : $0.name } ?? value.name
+        }
         return made
     }
 
     @MainActor static func groups() async -> [EmojiGroup] {
-        if let read { return read }
-        let made = await Task.detached(priority: .userInitiated) { parsed() }.value
-        read = made
+        let language = Language.current
+        if let read, read.language == language { return read.groups }
+        let named = await names()
+        let made = await Task.detached(priority: .userInitiated) { parsed(named) }.value
+        read = (language, made)
         return made
     }
 
-    private static func parsed() -> [EmojiGroup] {
+    private static func parsed(_ named: EmojiNames) -> [EmojiGroup] {
         guard let url = Bundle.main.url(forResource: "emoji", withExtension: "txt"),
               let listed = try? String(contentsOf: url, encoding: .utf8) else { return [] }
         let font = CTFontCreateWithName("AppleColorEmoji" as CFString, 20, nil)
@@ -81,7 +156,8 @@ enum Emojis {
                 let symbol = String(line[..<tab])
                 // An emoji newer than this device's font would show as an empty box, or in parts.
                 if drawn(symbol, font) {
-                    groups[groups.count - 1].1.append(EmojiEntry(symbol: symbol, name: String(line[line.index(after: tab)...])))
+                    let unicode = String(line[line.index(after: tab)...])
+                    groups[groups.count - 1].1.append(EmojiEntry(symbol: symbol, name: named.name(symbol) ?? unicode, sought: named.sought(symbol)))
                 }
             }
         }
@@ -267,7 +343,7 @@ struct EmojiBody: View {
         }
     }
 
-    private var words: [String] { sought.lowercased().split(separator: " ").map(String.init) }
+    private var words: [String] { Emojis.folded(sought).split(separator: " ").map(String.init) }
 
     var body: some View {
         let words = words
@@ -380,8 +456,8 @@ struct EmojiBody: View {
 
     /// What the search found, the room's own first.
     @ViewBuilder private func found(_ words: [String]) -> some View {
-        let own = packs.flatMap(\.images).filter { image in words.allSatisfy { image.name.lowercased().contains($0) } }
-        let emoji = (groups ?? []).flatMap(\.emoji).filter { emoji in words.allSatisfy { emoji.name.contains($0) } }.uniqued()
+        let own = packs.flatMap(\.images).filter { image in words.allSatisfy { Emojis.folded(image.name).contains($0) } }
+        let emoji = (groups ?? []).flatMap(\.emoji).filter { emoji in words.allSatisfy { emoji.sought.contains($0) } }.uniqued()
         if own.isEmpty && emoji.isEmpty {
             EmptyState(text: t("No emoji by that name."), inset: false)
             Spacer(minLength: 0)
