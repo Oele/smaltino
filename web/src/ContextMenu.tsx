@@ -36,11 +36,6 @@ export interface MenuItem {
   apart?: boolean;
   /** One of several of which one holds: said, and whether it is this one. */
   chosen?: boolean;
-  /**
-   * Something on or off by itself (the reading view): said as a box to tick
-   * (`menuitemcheckbox`), and whether it is on; ticked where it is, as `chosen` is.
-   */
-  checked?: boolean;
   /** Out of reach for now (a change of the pins while another is on its way): drawn faded, does nothing. */
   disabled?: boolean;
   onSelect: () => void;
@@ -238,7 +233,7 @@ export function ContextMenu({ at, label, items, onClose }: { at: MenuPoint; labe
     },
     [],
   );
-  const drawn = items.some((item) => item.icon !== undefined || item.chosen !== undefined || item.checked !== undefined);
+  const drawn = items.some((item) => item.icon !== undefined || item.chosen !== undefined);
 
   return createPortal(
     <div
@@ -255,11 +250,11 @@ export function ContextMenu({ at, label, items, onClose }: { at: MenuPoint; labe
           <Fragment key={item.label}>
             {item.apart && <div role="separator" />}
             <ListRow
-              role={item.chosen !== undefined ? "menuitemradio" : item.checked !== undefined ? "menuitemcheckbox" : "menuitem"}
-              aria-checked={item.chosen ?? item.checked}
+              role={item.chosen === undefined ? "menuitem" : "menuitemradio"}
+              aria-checked={item.chosen}
               headline={item.label}
-              // (The one that holds, or what is on, ticked, as Android's menus have it: "save" is the tick.)
-              leading={item.chosen || item.checked ? { icon: "save" } : item.icon ? { icon: item.icon } : drawn ? { icon: null } : undefined}
+              // (The one that holds ticked, as Android's menus have it: "save" is the tick.)
+              leading={item.chosen ? { icon: "save" } : item.icon ? { icon: item.icon } : drawn ? { icon: null } : undefined}
               density="compact"
               highlight="bleed"
               danger={item.danger}

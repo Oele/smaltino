@@ -32,7 +32,6 @@ import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.longClick
@@ -1966,63 +1965,6 @@ class ChatTest : AppTest() {
         assertTrue("ben followed", newRoom != null)
         app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
         waitUntil("the old room left out of the list") { app.onAllNodes(hasText("Old kiln")).fetchSemanticsNodes().size == 1 }
-    }
-
-    /**
-     * The reading view: the conversation as one column of words, without grounds, lines of
-     * narration or the box to write in; switched in the room's bar, kept for the room over a
-     * new start of the app, and switched off again there. As on the web.
-     */
-    @Test
-    fun theReadingViewShowsTheConversationAsAColumnOfWords() {
-        val eve = register("eve$run", "eve-secret-1")
-        register("fay$run", "fay-secret-1")
-        val fay = peer("fay$run", "fay-secret-1")
-        signIn("eve$run", "eve-secret-1")
-        waitFor("an empty room list", hasText(t("No conversations yet.")))
-        val room = runBlocking { fay.createRoom("Glaze", listOf(eve), true, null) }
-        waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "fay$run")))
-        app.onNodeWithText("Glaze").performClick()
-        waitFor("the offer to join", hasTestTag("accept"))
-        app.onNodeWithTag("accept").performClick()
-        waitFor("the conversation", hasTestTag("composer"))
-        val fays = runBlocking {
-            fay.openTimeline(
-                room,
-                object : TimelineListener {
-                    override fun onUpdate(items: List<TimelineItem>) = Unit
-                },
-            )
-        }
-        runBlocking {
-            fays.sendText("the glaze came out blue")
-            fays.sendText("and the rim crazed")
-        }
-        waitFor("fay's messages", hasText("and the rim crazed"))
-        app.onNodeWithTag("composer").performTextReplacement("show me tomorrow")
-        send()
-        waitFor("eve's answer", hasText("show me tomorrow"))
-
-        // Off at first; the book in the bar switches it on.
-        app.onNodeWithTag("reading-view").assertIsNotSelected()
-        app.onNodeWithTag("reading-view").performClick()
-        waitFor("the reading view", hasTestTag("reading-entry"))
-        app.onNodeWithTag("reading-view").assertIsSelected()
-        // Who speaks, once for each turn; no line of narration; nothing to write in.
-        val speakers = app.onAllNodesWithTag("reading-who", useUnmergedTree = true).fetchSemanticsNodes()
-            .map { node -> node.config[SemanticsProperties.Text].joinToString("") }
-        assertEquals(setOf("fay$run", "eve$run"), speakers.toSet())
-        assertEquals(2, speakers.size)
-        assertEquals(0, app.onAllNodes(hasText(t("{who} joined", "who" to "eve$run"))).fetchSemanticsNodes().size)
-        assertEquals(0, app.onAllNodesWithTag("composer").fetchSemanticsNodes().size)
-        shot("reading")
-
-        // Kept for the room over a new start (which opens it again); off again with the
-        // same button.
-        startAgain()
-        waitFor("the reading view, still", hasTestTag("reading-entry"))
-        app.onNodeWithTag("reading-view").performClick()
-        waitFor("the box again", hasTestTag("composer"))
     }
 
     /**

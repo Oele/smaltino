@@ -14,18 +14,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.paneTitle
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import net.oele.smaltino.t
 
 /*
  * The buttons at the end of the bar over a conversation (Room.kt): what is pinned, the call,
- * the reading view, the search. At an accessibility size of text (LargeText.kt) the bar is one
+ * the search. At an accessibility size of text (LargeText.kt) the bar is one
  * row, as at the usual sizes (the owner's choice, 2026-12-11; as the web's RoomView.tsx and
  * iOS's RoomBarButtons.swift have it): the way back, the room's picture, its name on one line,
  * and "More" in the place of these, a menu that holds them, in their order, and the room's info
@@ -34,16 +30,14 @@ import net.oele.smaltino.t
  */
 
 /**
- * One button of the bar over a conversation: [drawing] and [label], [selected] where it is on
- * or off (the reading view), [tag] for the tests, as a button ([buttonTag], where it has one)
- * and as an item of the menu ("room-more-[tag]").
+ * One button of the bar over a conversation: [drawing] and [label], [tag] for the tests, as a
+ * button ([buttonTag], where it has one) and as an item of the menu ("room-more-[tag]").
  */
 internal class BarAction(
     val drawing: Drawing,
     val label: String,
     val tag: String,
     val buttonTag: String? = null,
-    val selected: Boolean? = null,
     val onClick: () -> Unit,
 )
 
@@ -60,7 +54,6 @@ internal fun RoomBarActions(actions: List<BarAction>, large: Boolean, info: (() 
                 action.drawing,
                 action.label,
                 onClick = action.onClick,
-                selected = action.selected,
                 modifier = action.buttonTag?.let { Modifier.testTag(it) } ?: Modifier,
             )
         }
@@ -77,14 +70,14 @@ internal fun RoomBarActions(actions: List<BarAction>, large: Boolean, info: (() 
             modifier = Modifier.semantics { paneTitle = more }.testTag("room-more-menu"),
         ) {
             for (action in actions) {
-                BarEntry(action.label, action.tag, action.drawing, action.selected) {
+                BarEntry(action.label, action.tag, action.drawing) {
                     open = false
                     action.onClick()
                 }
             }
             if (info != null) {
                 if (actions.isNotEmpty()) HorizontalDivider()
-                BarEntry(t("Room info"), "info", Drawing.Info, null) {
+                BarEntry(t("Room info"), "info", Drawing.Info) {
                     open = false
                     info()
                 }
@@ -93,33 +86,16 @@ internal fun RoomBarActions(actions: List<BarAction>, large: Boolean, info: (() 
     }
 }
 
-/**
- * One item of the bar's menu: Material's menu item, its drawing at 24 as a list row's is; one
- * that is on or off ([on]: the reading view) is a box to tick to a screen reader, ticked where
- * it is on, in the place of its drawing, as a chosen one is in a person's menu (PersonMenu.kt).
- */
+/** One item of the bar's menu: Material's menu item, its drawing at 24 as a list row's is. */
 @Composable
-private fun BarEntry(text: String, tag: String, drawing: Drawing, on: Boolean?, onClick: () -> Unit) {
+private fun BarEntry(text: String, tag: String, drawing: Drawing, onClick: () -> Unit) {
     DropdownMenuItem(
         text = { Text(text) },
         leadingIcon = {
-            if (on == true) {
-                Icon(Drawing.Save.image, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(ICON))
-            } else {
-                Icon(drawing.image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(ICON))
-            }
+            Icon(drawing.image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(ICON))
         },
         onClick = onClick,
-        modifier = Modifier.testTag("room-more-$tag").then(
-            if (on != null) {
-                Modifier.semantics {
-                    role = Role.Checkbox
-                    toggleableState = ToggleableState(on)
-                }
-            } else {
-                Modifier
-            },
-        ),
+        modifier = Modifier.testTag("room-more-$tag"),
     )
 }
 

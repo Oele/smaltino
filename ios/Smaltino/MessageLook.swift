@@ -34,10 +34,8 @@ enum MessageMeasure {
     /// stood on the message's ground, as measured (Android's `NAME_DROP`, the web's
     /// `--name-drop`).
     static let nameDrop: CGFloat = 1
-    /// Above the first message of a run, and above a speaker's first words in the reading
-    /// view (Android's `RUN_GAP`, the web's `--run-gap`); between two grounds of one.
+    /// Above the first message of a run (Android's `RUN_GAP`, the web's `--run-gap`).
     static let runGap: CGFloat = 14
-    static let between: CGFloat = 2
     /// The least room between the end of a message's last line and its time beside it.
     static let stampGap: CGFloat = 10
     /// The tallest a picture or a video in a message is shown.

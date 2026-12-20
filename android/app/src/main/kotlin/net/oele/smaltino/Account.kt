@@ -447,7 +447,6 @@ class Account(context: Context, private val notifier: Notifier) {
             net.oele.smaltino.ui.Emojis.forget(context, userId)
             if (clients.isEmpty() && waiting.isEmpty() && unread.isEmpty()) {
                 net.oele.smaltino.ui.Drafts.forget(context)
-                net.oele.smaltino.ui.Reading.forget(context)
             }
         }
         withContext(Dispatchers.IO) {
@@ -717,7 +716,6 @@ class Account(context: Context, private val notifier: Notifier) {
         onScreen {
             if (clients.isEmpty() && waiting.isEmpty() && unread.isEmpty()) {
                 net.oele.smaltino.ui.Drafts.forget(context)
-                net.oele.smaltino.ui.Reading.forget(context)
             }
             if (was || current.value !is Stage.SignedIn) {
                 val next = clients.keys.firstOrNull()

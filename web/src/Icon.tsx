@@ -116,7 +116,7 @@ const DRAWINGS = {
     </>
   ),
   pin: <path d="M12 17v5M9 3h6l-1 6 3 3v2H7v-2l3-3Z" />,
-  // The reading view: an open book.
+  // An open book (the licences, the community rules).
   book: <path d="M12 7v14M12 7a4 4 0 0 0-4-4H3v15h6a3 3 0 0 1 3 3M12 7a4 4 0 0 1 4-4h5v15h-6a3 3 0 0 0-3 3" />,
   edit: <path d="M13 20h8M16.5 3.6a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />,
   more: <path d="M5 12h.01M12 12h.01M19 12h.01" strokeWidth="3" />,
@@ -288,22 +288,19 @@ function SwappedIcon({ name }: { name: IconName }) {
 /**
  * A button that is a drawing. `label` is what it does: read out by a screen reader, and
  * shown when the pointer rests on it. With `swap`, a drawing that changes changes over
- * rather than at once (the composer's microphone that becomes the way to send). With
- * `selected`, a switch: pressed, and on the tonal ground while it is on (the reading view),
- * as Android's DrawnButton(selected). `filled` in its class is the composer's main drawing
- * (send, record, save) and a voice message's play.
+ * rather than at once (the composer's microphone that becomes the way to send). `filled` in
+ * its class is the composer's main drawing (send, record, save) and a voice message's play.
  */
 export function IconButton({
   icon,
   label,
   className,
   swap,
-  selected,
   ...button
-}: { icon: IconName; label: string; swap?: boolean; selected?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
-  const classes = ["icon-button", className, selected && "on"].filter(Boolean).join(" ");
+}: { icon: IconName; label: string; swap?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  const classes = ["icon-button", className].filter(Boolean).join(" ");
   return (
-    <button type="button" {...button} className={classes} aria-label={label} title={label} aria-pressed={selected ?? button["aria-pressed"]}>
+    <button type="button" {...button} className={classes} aria-label={label} title={label}>
       {swap ? <SwappedIcon name={icon} /> : <Icon name={icon} />}
     </button>
   );

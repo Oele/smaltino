@@ -374,12 +374,6 @@ final class LookAlikeTests: FurnitureTest {
         // A quote and words under it: the time beside the words' last line.
         let answered = message("and answered")
         XCTAssertLessThan(answered.frame.height, 75, "the quote, 16 points, and one line with the time beside it: \(answered.frame)")
-        // And so in the reading view, kept as a picture.
-        let book = app.buttons["reading-view"]
-        tap(book, until: element("reading-entry"), "the reading view")
-        XCTAssertTrue(showing("let glaze = 1;").waitForExistence(timeout: 10), "the block of code in the reading view")
-        shot("code-quote-reading")
-        tap(book, until: element("composer"), "the conversation again")
 
         back()
         lookAs("Dark")

@@ -4933,7 +4933,7 @@ test("at an accessibility size a setting's switch stands under its words, and th
   await openRow(page, name);
   await expect(messages(page).getByText("The cobalt glass arrived this morning.")).toBeVisible();
   await expect(header.getByRole("button", { name: "Search", exact: true })).toBeVisible();
-  await expect(header.getByRole("button", { name: "Reading view" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Start a call" })).toBeVisible();
   await expect(header.getByRole("button", { name: "1 pinned message" })).toBeVisible();
   await expect(more).toBeHidden();
   await page.getByRole("button", { name: "Back to rooms" }).click();
@@ -4993,31 +4993,23 @@ test("at an accessibility size a setting's switch stands under its words, and th
   expect(title.lines, "the name on one line").toBeLessThan(1.5);
   expect(title.cut, "a long name cut short").toBe(true);
   await expect(header.locator(".room-about")).toBeHidden();
-  for (const button of ["Search", "Reading view", "Start a call", "1 pinned message"]) await expect(header.getByRole("button", { name: button, exact: true })).toBeHidden();
+  for (const button of ["Search", "Start a call", "1 pinned message"]) await expect(header.getByRole("button", { name: button, exact: true })).toBeHidden();
 
-  // Its menu: what is pinned, the call, the reading view, the search, and the room's info.
+  // Its menu: what is pinned, the call, the search, and the room's info.
   const menu = page.getByRole("menu", { name: "More" });
   const pick = async (item: string) => {
     await more.click();
-    await menu.getByRole(item === "Reading view" ? "menuitemcheckbox" : "menuitem", { name: item, exact: true }).click();
+    await menu.getByRole("menuitem", { name: item, exact: true }).click();
     await expect(menu).toHaveCount(0);
   };
   await more.click();
-  await expect(menu.getByRole("menuitem").or(menu.getByRole("menuitemcheckbox"))).toHaveText(["1 pinned message", "Start a call", "Reading view", "Search", "Room info"]);
-  await expect(menu.getByRole("menuitemcheckbox", { name: "Reading view" })).toHaveAttribute("aria-checked", "false");
+  await expect(menu.getByRole("menuitem")).toHaveText(["1 pinned message", "Start a call", "Search", "Room info"]);
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await pick("1 pinned message");
   const pinned = page.getByRole("complementary", { name: "Pinned messages" });
   await expect(pinned.getByText("The cobalt glass arrived this morning.")).toBeVisible();
   await pinned.getByRole("button", { name: "Close" }).click();
-  await pick("Reading view");
-  await expect(page.locator(".messages.reading")).toHaveCount(1);
-  await more.click();
-  await expect(menu.getByRole("menuitemcheckbox", { name: "Reading view" })).toHaveAttribute("aria-checked", "true");
-  await page.keyboard.press("Escape");
-  await pick("Reading view");
-  await expect(page.locator(".messages.reading")).toHaveCount(0);
   await pick("Search");
   const search = page.getByRole("complementary", { name: "Search" });
   await expect(search.getByRole("searchbox")).toBeVisible();
@@ -16876,10 +16868,6 @@ test("a message of emoji and nothing else is shown large", async ({ browser }) =
   // Words with an emoji among them, and a digit, are words.
   expect(await size("fine 👍")).toBe(plain);
   expect(await size("5")).toBe(plain);
-  // The same in the reading view, where a message is a paragraph.
-  await a.getByRole("button", { name: "Reading view" }).click();
-  const read = a.locator(".text.emoji-only");
-  await expect(read).toHaveCount(2);
 });
 
 test("refreshing a room centers its turning opening indicator while the room and messages arrive", async ({ browser }) => {
@@ -20215,53 +20203,24 @@ test("with no tab open, a ring whose caller gives up is a missed call at once, a
   }
 });
 
-test("the reading view: the conversation as one column of words, chosen per room and kept", async ({ browser }) => {
-  const run = runId();
-  const ann = await register(`readann${run}`);
-  const ben = await register(`readben${run}`);
+test("the reading view is gone: no way to it, and the rooms once chosen for it are forgotten", async ({ browser }) => {
+  const ann = await register(`readann${runId()}`);
+  const token = await apiToken(ann);
+  const room = await createPlainRoom(token, "Glaze notes");
+  await sendRaw(token, room, { msgtype: "m.text", body: "the glaze came out blue" });
   const a = await openPage(browser);
-  const b = await openPage(browser);
   await signIn(a, ann);
-  await signIn(b, ben);
-  await startNew(a, "Chat with someone");
-  await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
-  await a.getByRole("button", { name: ben.userId }).click();
-  await expandSection(b, "Invites");
-  await row(b, /Invitation from/).click();
-  await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
-  await say(a, "the glaze came out **blue**");
-  await say(a, "and the rim crazed");
-  await expect(messages(b).getByText("and the rim crazed")).toBeVisible();
-  await say(b, "show me tomorrow");
-  await expect(messages(a).getByText("show me tomorrow")).toBeVisible();
-
-  // Off at first; the book in the room's header switches it on.
-  const reading = a.getByRole("button", { name: "Reading view" });
-  await expect(reading).toHaveAttribute("aria-pressed", "false");
-  await reading.click();
-  await expect(reading).toHaveAttribute("aria-pressed", "true");
-  const view = a.locator(".messages.reading");
-  await expect(view).toBeVisible();
-  // Words, with their formatting; who speaks once for each turn; no grounds, no pictures of
-  // the senders, no lines of narration; nothing to write in.
-  await expect(view.locator("strong", { hasText: "blue" })).toBeVisible();
-  await expect(view.locator(".reading-who")).toHaveText([ann.name, ben.name]);
-  await expect(view.locator(".bubble, .avatar")).toHaveCount(0);
-  await expect(view.getByText(`${ben.name} joined`)).toHaveCount(0);
-  await expect(composer(a)).toHaveCount(0);
-  if (process.env.SHOTS) await a.screenshot({ path: "../.lab/shots/reading-view.png" });
-  // What is said meanwhile comes into it.
-  await say(b, "bring the tongs");
-  await expect(view.getByText("bring the tongs")).toBeVisible();
-  await expect(view.locator(".reading-who")).toHaveText([ann.name, ben.name]);
-
-  // Kept for the room: on after a reload, and off again with the same button.
+  // As a browser that had it on for this room keeps it.
+  await a.evaluate((id) => localStorage.setItem("smaltino.reading", JSON.stringify([id])), room);
   await a.reload();
-  await expect(a.locator(".messages.reading")).toBeVisible();
-  await a.getByRole("button", { name: "Reading view" }).click();
+  await expect.poll(() => a.evaluate(() => localStorage.getItem("smaltino.reading"))).toBeNull();
+  await openRow(a, "Glaze notes");
+  // The conversation as ever: its messages, and the box to write in.
+  await expect(messages(a).getByText("the glaze came out blue")).toBeVisible();
   await expect(composer(a)).toBeVisible();
-  await expect(a.locator(".messages.reading")).toHaveCount(0);
+  const header = a.locator(".room > header");
+  await expect(header.getByRole("button", { name: "Search", exact: true })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Reading view" })).toHaveCount(0);
 });
 
 /** One sliding sync request of a page: its connection, when it went out and when it was done. */

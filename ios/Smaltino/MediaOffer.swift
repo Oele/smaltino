@@ -14,14 +14,13 @@ import SwiftUI
 }
 
 /// Whether `message` has a picture or a video of someone else's that waits to be asked for,
-/// or the picture of a link's preview sent along with it (LinkCard.swift). In the reading view,
-/// pictures and videos only, as it shows them.
-@MainActor func waitsInMessage(_ message: Message, roomIsPublic: Bool, reading: Bool) -> Bool {
+/// or the picture of a link's preview sent along with it (LinkCard.swift).
+@MainActor func waitsInMessage(_ message: Message, roomIsPublic: Bool) -> Bool {
     guard !message.isOwn, mediaHidden(Shown.shared.rules, roomIsPublic: roomIsPublic, own: false) else { return false }
     if case let .media(kind, _, _, _, source, _, _, _, _, _, _, _, _) = message.body {
         return (kind == .image || kind == .video) && !Shown.shared.asked.contains(source)
     }
-    guard !reading, case let .given(preview) = message.linkPreview, let image = preview.image else { return false }
+    guard case let .given(preview) = message.linkPreview, let image = preview.image else { return false }
     return !Shown.shared.asked.contains(image)
 }
 

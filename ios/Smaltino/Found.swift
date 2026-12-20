@@ -275,21 +275,12 @@ struct NewerMessages: View {
 
 extension View {
     /// Marks a message that a link, a search or what is pinned has led to, on the colour
-    /// Android has for it: behind it; or, `onItsGround`, as its ground itself (MessageView),
-    /// as Android has a message of the conversation. `away` is called once the reader has
-    /// scrolled it out of sight (`LeavesSight`), which takes the mark off (as does writing:
-    /// RoomView).
-    func found(_ marked: Bool, onItsGround: Bool = false, away: @escaping () -> Void = {}) -> some View {
-        Group {
-            if onItsGround {
-                self
-            } else {
-                // (Corners of 4, as Android's and the web's in the reading view.)
-                background(marked ? Theme.tertiaryContainer : .clear, in: RoundedRectangle(cornerRadius: Radius.xs))
-            }
-        }
-        .environment(\.foundHere, marked)
-        .modifier(LeavesSight(marked: marked, away: away))
+    /// Android has for it, as its ground itself (MessageView), as Android has a message of the
+    /// conversation. `away` is called once the reader has scrolled it out of sight
+    /// (`LeavesSight`), which takes the mark off (as does writing: RoomView).
+    func found(_ marked: Bool, away: @escaping () -> Void = {}) -> some View {
+        environment(\.foundHere, marked)
+            .modifier(LeavesSight(marked: marked, away: away))
     }
 }
 
@@ -347,7 +338,7 @@ private struct LeavesSight: ViewModifier {
 }
 
 /// What a message gone to says of itself first, to VoiceOver, among what the message says
-/// (MessageView, ReaderRow): "Linked message", as on the web and Android. Nothing is seen of it.
+/// (MessageView): "Linked message", as on the web and Android. Nothing is seen of it.
 struct FoundSaid: View {
     var body: some View {
         Color.clear

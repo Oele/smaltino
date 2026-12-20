@@ -38,10 +38,6 @@ struct MessageWords: View {
     let dark: Bool
     var before = ""
     var after: Text?
-    /// How large the words are drawn and how far apart their lines are, where it is not as in
-    /// the conversation (the reading view).
-    var drawnAt: CGFloat?
-    var between: CGFloat?
     /// The body's size as this window has it: the device's, and the app's own larger text on
     /// top of it (Looks.swift), which the words grow with (`InChatWords`).
     @ScaledMetric(relativeTo: .body) private var body17: CGFloat = 17
@@ -53,14 +49,14 @@ struct MessageWords: View {
     @Environment(\.tell) private var tell
 
     /// `size`, grown with the app's own larger text as the words are: code and the pictures
-    /// among the words grow with them. (Not in the reading view, whose sizes are fixed.)
+    /// among the words grow with them.
     private var grown: CGFloat {
-        drawnAt == nil ? size * body17 / UIFont.preferredFont(forTextStyle: .body).pointSize : size
+        size * body17 / UIFont.preferredFont(forTextStyle: .body).pointSize
     }
 
     var body: some View {
         let set = ChatSet(Typefaces.shared.chat, body: grown)
-        let drawn = drawnAt ?? set.size
+        let drawn = set.size
         let parts = formatted(of, people: people.byId, me: people.me, shown: shown, size: drawn)
         // The code among the words that copies itself (`codeScheme`): VoiceOver offers an
         // action for each piece among the message's, as a touch on it copies it. Named "Copy
@@ -74,7 +70,7 @@ struct MessageWords: View {
                 // Most messages: words and nothing else.
                 words(said, before: before, after: after)
             } else {
-                column(parts, top: true, trimmed: (true, true), drawn: drawn, lead: between ?? set.between)
+                column(parts, top: true, trimmed: (true, true), drawn: drawn, lead: set.between)
             }
         }
         // In the conversation's words' colour: black or white in smaltino's own, as iOS's

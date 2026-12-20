@@ -324,7 +324,6 @@ export function RoomView({
     else sayInConversation.current?.(text);
   };
   sayNow.current = say;
-  const [reading, setReading] = useReading(room.id);
   const joined = room.membership === "joined";
   const name = room.name || t("Unnamed room");
   // An invitation's picture is someone else's choice: shown as the user wants (pictures.ts).
@@ -430,9 +429,8 @@ export function RoomView({
             {calls.state?.roomId !== room.id && (
               <IconButton icon="call" label={room.in_call.length > 0 ? t("Join the call") : t("Start a call")} onClick={() => calls.join(room)} />
             )}
-            {/* Pins, call, reading view, search: in Android's order. (Inviting, leaving and the
-                rest are in the room's info, behind its name.) */}
-            <IconButton icon="book" label={t("Reading view")} selected={reading} onClick={() => setReading(!reading)} />
+            {/* Pins, call, search: in Android's order. (Inviting, leaving and the rest are in
+                the room's info, behind its name.) */}
             <IconButton
               icon="search"
               label={t("Search")}
@@ -480,7 +478,6 @@ export function RoomView({
               ...(calls.state?.roomId !== room.id
                 ? [{ label: room.in_call.length > 0 ? t("Join the call") : t("Start a call"), icon: "call" as const, onSelect: () => calls.join(room) }]
                 : []),
-              { label: t("Reading view"), icon: "book", checked: reading, onSelect: () => setReading(!reading) },
               {
                 label: t("Search"),
                 icon: "search",
@@ -569,7 +566,6 @@ export function RoomView({
             {joined && <JoinRequests client={client} roomId={room.id} />}
             {/* The way back to an older room this one replaced, where the user is in it. */}
             <Unfold>{joined && room.replaces && known.some((r) => r.id === room.replaces) && <Continues onOlder={() => onOpenRoom(room.replaces!)} />}</Unfold>
-            <Reading.Provider value={reading}>
             <JoinTimelineCall.Provider value={joined && calls.state?.roomId !== room.id ? () => calls.join(room) : undefined}>
             <Conversation
               client={client}
@@ -589,7 +585,6 @@ export function RoomView({
               }}
             />
             </JoinTimelineCall.Provider>
-            </Reading.Provider>
             </>
           )}
         </div>
@@ -900,17 +895,6 @@ function useRoomPeople(client: Client, roomId: string) {
   }, [client, members]);
 }
 
-/**
- * Messages being chosen to be forwarded together: which ones (by item ID), and the way to
- * choose one or let go of it. Absent while none are being chosen.
- */
-/**
- * Whether the room's conversation is shown as the reading view: its words in one column, as
- * an article, without grounds, pictures of the senders, reactions or receipts; and without
- * the box to write in. Only the room's own conversation.
- */
-const Reading = createContext(false);
-
 // Only the room's main conversation offers this action, as its call bar does.
 const JoinTimelineCall = createContext<(() => void) | undefined>(undefined);
 
@@ -919,38 +903,10 @@ function TimelineCallJoin() {
   return join ? <button type="button" className="call-join" onClick={join}>{t("Join")}</button> : null;
 }
 
-const READING_KEY = "smaltino.reading";
-
-/** The rooms the reader chose the reading view for, kept in this browser. */
-function readingRooms(): string[] {
-  try {
-    return JSON.parse(localStorage.getItem(READING_KEY) ?? "[]") as string[];
-  } catch {
-    return [];
-  }
-}
-
-/** Whether a room is read in the reading view, and the way to switch it. */
-function useReading(roomId: string): [boolean, (on: boolean) => void] {
-  const [on, setOn] = useState(() => readingRooms().includes(roomId));
-  useEffect(() => setOn(readingRooms().includes(roomId)), [roomId]);
-  const set = useCallback(
-    (now: boolean) => {
-      setOn(now);
-      const rooms = new Set(readingRooms());
-      if (now) rooms.add(roomId);
-      else rooms.delete(roomId);
-      try {
-        localStorage.setItem(READING_KEY, JSON.stringify([...rooms]));
-      } catch {
-        // Kept for as long as the page is open, then.
-      }
-    },
-    [roomId],
-  );
-  return [on, set];
-}
-
+/**
+ * Messages being chosen to be forwarded together: which ones (by item ID), and the way to
+ * choose one or let go of it. Absent while none are being chosen.
+ */
 const Choosing = createContext<{ chosen?: Set<string>; toggle: (id: string) => void; begin: (id: string) => void }>({
   toggle: () => undefined,
   begin: () => undefined,
@@ -1012,7 +968,6 @@ function Conversation({
   const [around, setAround] = useState<Timeline>();
   const items = at === undefined ? liveItems : aroundItems;
   const timeline = at === undefined ? live : around;
-  const reading = useContext(Reading);
   // The room that replaced this one, if one did.
   const replacedBy = useContext(KnownRooms).find((r) => r.id === roomId)?.replaced_by ?? undefined;
   const [problem, setProblem] = useState<string>();
@@ -1270,7 +1225,7 @@ function Conversation({
   // the latest; unless something is written there: an answer or a correction chosen in it,
   // or what was in the box already. Then the box is there, as in Element X, without the view
   // moving; the way back is the button over the messages, and what is sent leads there.
-  const writable = !(replacedBy && !thread) && !reading;
+  const writable = !(replacedBy && !thread);
   const older = at !== undefined && !(writable && (draft.kind !== "new" || filled));
   // Whether there is a box to write in under the messages, and the way to name someone in
   // it from their menu among the messages (PersonMenu.tsx), which the box keeps here.
@@ -1910,7 +1865,6 @@ function Messages({
   /** Where the way to take the mark off the message gone to is kept, for the box: writing does. */
   unmark?: { current: (() => void) | undefined };
 }) {
-  const reading = useContext(Reading);
   const scroller = useRef<HTMLDivElement>(null);
   // The menu of a day's line, where one is open.
   const [dayMenuAt, setDayMenuAt] = useState<MenuPoint>();
@@ -2562,15 +2516,11 @@ function Messages({
   const mediaAsked = useContext(MediaAskedContext);
   const [viewing, setViewing] = useState<string>();
   // The choice of when pictures show, offered once by the latest message drawn of which
-  // something waits to be asked for, until it is made (MediaOffer.tsx). (In the reading view,
-  // a picture or video: it has no link previews.)
+  // something waits to be asked for, until it is made (MediaOffer.tsx).
   const offered = useMediaOffered();
   const offerBy =
     offered && hidden
-      ? visible.slice(first).findLast(
-          (i): i is EventItem =>
-            i.kind === "event" && waitsInMessage(i, mediaAsked.asked) && (!reading || (i.body.type === "media" && narration(i.body, "") === undefined)),
-        )?.id
+      ? visible.slice(first).findLast((i): i is EventItem => i.kind === "event" && waitsInMessage(i, mediaAsked.asked))?.id
       : undefined;
   const media = useMemo(() => ({
     hidden: (item: EventItem) => hidden && !item.is_own && !(item.body.type === "media" && mediaAsked.asked.has(item.body.source)),
@@ -2624,7 +2574,7 @@ function Messages({
   );
   return (
     <div
-      className={reading ? "messages reading" : "messages"}
+      className="messages"
       ref={scroller}
       tabIndex={-1}
       onWheel={(e) => {
@@ -2810,23 +2760,6 @@ function Messages({
                   <MediaOffer client={client} focusAfter={() => list.current?.querySelector<HTMLElement>(`:scope > [data-item="${CSS.escape(item.id)}"]`)} />
                 </li>
               );
-              if (reading) {
-                // Lines of narration (who joined, what changed) are not part of the read.
-                if (narration(item.body, "") !== undefined) return null;
-                const said = visible.slice(0, index).findLast((i): i is EventItem => i.kind === "event" && narration(i.body, "") === undefined);
-                return (
-                  <Fragment key={item.id}>
-                    <ReaderRow
-                      client={client}
-                      item={item}
-                      previous={said}
-                      found={item.event_id !== null && item.event_id === shown}
-                      onPerson={onPerson}
-                    />
-                    {offer}
-                  </Fragment>
-                );
-              }
               return (
                 <Fragment key={item.id}>
                   <EventRow
@@ -2886,80 +2819,6 @@ function Messages({
         </div>
       )}
     </div>
-  );
-}
-
-/** A pause after which the reading view says the time again. */
-const READING_PAUSE = 30 * 60_000;
-
-/**
- * A message as the reading view shows it: its words in the column, with pictures and files
- * among them. Who said it stands over it where someone else begins to speak, and the time
- * where the conversation was quiet for a while; nothing else.
- */
-function ReaderRow({
-  client,
-  item,
-  previous,
-  found,
-  onPerson,
-}: {
-  client: Client;
-  item: EventItem;
-  /** The message before it in the conversation, if there is one. */
-  previous?: EventItem;
-  found: boolean;
-  onPerson: (userId: string) => void;
-}) {
-  const media = useContext(RoomMedia);
-  const sender = senderShown(item);
-  const { text, quiet } = messageText(item.body);
-  const paused = previous !== undefined && item.timestamp - previous.timestamp > READING_PAUSE;
-  const speaks = previous === undefined || previous.sender !== item.sender || paused;
-  const body = item.body;
-  return (
-    <li className={found ? "reading-entry found" : "reading-entry"} data-event={item.event_id ?? undefined} data-item={item.id}>
-      {found && <span className="sr-only">{t("Linked message")}</span>}
-      {paused && (
-        <time className="reading-time" dateTime={new Date(item.timestamp).toISOString()} title={fullTime(item.timestamp)}>
-          {clockTime(item.timestamp)}
-        </time>
-      )}
-      {speaks && <h3 className={`reading-who ${hueOf(item.sender)}`}>{sender}</h3>}
-      {body.type === "media" && (body.media === "image" || body.media === "video") && media.hidden(item) ? (
-        <button type="button" className="media-hidden" onClick={() => media.reveal(item)}>
-          <Icon name={body.media === "image" ? "photo" : "play"} />
-          <span>{body.media === "image" ? t("Show the picture") : t("Show the video")}</span>
-        </button>
-      ) : (
-        body.type === "media" &&
-        (body.media === "image" ? (
-          <Picture client={client} body={body} onView={() => media.open(item.id)} />
-        ) : body.media === "file" ? (
-          <FileChip client={client} body={body} />
-        ) : body.voice ? (
-          <Voice client={client} body={body} />
-        ) : body.media === "audio" ? (
-          <Sound key={body.source} client={client} body={body} />
-        ) : (
-          <Player client={client} body={body} onView={() => media.open(item.id)} />
-        ))
-      )}
-      {body.type === "poll" && <p className="muted">{t("Poll: {question}", { question: body.question })}</p>}
-      {body.type === "location" && body.place && <PlaceCard body={body} />}
-      {text &&
-        (quiet ? (
-          <p className="muted">{text}</p>
-        ) : (
-          <MessageText
-            text={text}
-            html={"html" in body ? body.html : undefined}
-            lead={body.type === "emote" ? sender : undefined}
-            large={item.emoji_only}
-            onPerson={onPerson}
-          />
-        ))}
-    </li>
   );
 }
 

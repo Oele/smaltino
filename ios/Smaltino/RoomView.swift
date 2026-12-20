@@ -522,9 +522,6 @@ struct RoomView: View {
     /// gone, from a button touched in it.
     @State private var attaching = false
     @State private var afterAttaching: (() -> Void)?
-    /// The reading view of this room's conversation, as chosen
-    /// on this device.
-    @State private var reading: Bool
 
     /// Whether the room's info is shown, over the conversation: from its name in the bar.
     @State private var showingInfo = false
@@ -592,8 +589,6 @@ struct RoomView: View {
         self.onPlace = onPlace
         self.onAt = onAt
         self.thread = thread
-        // (Not in a thread, which is read as it is.)
-        _reading = State(initialValue: thread == nil && Reading.isOn(roomId))
         _looking = State(initialValue: sought != nil)
         let draftWords = Drafts.of(draftPlace(roomId, thread: thread), for: session.userId)
         _words = State(initialValue: draftWords)
@@ -690,7 +685,7 @@ struct RoomView: View {
                         .opacity(conversation.opening && conversation.isEmpty ? 0 : 1)
                         .modifier(AsksForOlder(conversation: conversation, inThread: thread != nil, looking: looking))
                 }
-                ConversationRows(session: session, conversation: conversation, reading: reading, suspended: suspended,
+                ConversationRows(session: session, conversation: conversation, suspended: suspended,
                                  work: work, marked: $marked) { acting = $0 }
                 // In a part of the room around an older message, newer ones are fetched as
                 // the reader moves down; at the latest, the room as it goes on takes over.
@@ -817,14 +812,10 @@ struct RoomView: View {
                 // over it, RoomLock.swift. The name stays in the middle of it.)
                 title(room, oneLine: typeSize.isAccessibilitySize).frame(minHeight: thread == nil ? Touch.least : nil)
             }
-            // The call, the reading view and the search, close together as on Android; at an
-            // accessibility size of text in "More", with the room's info (RoomBarButtons.swift).
+            // The call and the search, close together as on Android; at an accessibility size
+            // of text in "More", with the room's info (RoomBarButtons.swift).
             ToolbarItem(placement: .topBarTrailing) {
-                RoomBarButtons(session: session, room: room, reading: reading, large: typeSize.isAccessibilitySize,
-                               toggleReading: {
-                                   reading.toggle()
-                                   Reading.set(roomId, reading)
-                               },
+                RoomBarButtons(session: session, room: room, large: typeSize.isAccessibilitySize,
                                search: {
                                    if let pages { pages(.search(roomId: roomId)) } else { searching = true }
                                },
@@ -1135,7 +1126,7 @@ struct RoomView: View {
     }
 
     /// Whether there is a box to write in under the messages.
-    private var boxed: Bool { work.chosen == nil && !older && room?.replacedBy == nil && !reading }
+    private var boxed: Bool { work.chosen == nil && !older && room?.replacedBy == nil }
 
     /// Whether an older part of the room is shown with the banner in the box's place, which
     /// leads back to the latest. Not where something is written there: an answer or a
@@ -1144,7 +1135,7 @@ struct RoomView: View {
     /// button in the corner, and what is sent leads there. As on Android and the web.
     private var older: Bool {
         let filled = !words.trimmed.isEmpty || !picked.isEmpty || !pickedStickers.isEmpty || recording != nil
-        return at != nil && !(room?.replacedBy == nil && !reading && (!draft.isNew || filled))
+        return at != nil && !(room?.replacedBy == nil && (!draft.isNew || filled))
     }
 
     /// Brings the reader to the latest message: in a part of the room around an older one,
@@ -1174,8 +1165,8 @@ struct RoomView: View {
         hand.insert(lead + word + " ")
     }
 
-    /// Under the conversation: the box to write in; no box in the reading view, which is for
-    /// reading. (Who is typing stands over the foot of the messages: `TypingLine`.)
+    /// Under the conversation: the box to write in. (Who is typing stands over the foot of the
+    /// messages: `TypingLine`.)
     private var below: some View {
         VStack(spacing: 0) {
             if work.chosen != nil {
@@ -1190,7 +1181,7 @@ struct RoomView: View {
             } else if suspended {
                 // Nor while the account is suspended: the box's place says so (Restricted.swift).
                 SuspendedBanner(placement: .foot)
-            } else if !reading {
+            } else {
                 composer
             }
         }
@@ -1528,8 +1519,6 @@ struct RoomView: View {
 private struct ConversationRows: View {
     let session: Session
     let conversation: Conversation
-    /// Whether it is the reading view.
-    let reading: Bool
     /// Whether the account is suspended: a reaction is said not to work.
     let suspended: Bool
     let work: MessageWork
@@ -1545,30 +1534,21 @@ private struct ConversationRows: View {
 
     var body: some View {
         let items = conversation.items
-        let said = reading ? saidBefore(items) : [:]
         let latestSent = latestWithServer(items)
         let offerBy = offerBy(items)
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             Group {
-                if reading, let message = item.message {
-                    // Lines of narration (who joined, what changed) are not part of the read.
-                    if narration(message.body, sender: message.who) == nil {
-                        ReaderRow(session: session, message: message, previous: said[message.id])
-                            .found(marked != nil && message.eventId == marked) { marked = nil }
-                    }
-                } else {
-                    ItemView(session: session, item: item,
-                             before: index > 0 ? items[index - 1].message : nil,
-                             act: act,
-                             // (Suspended: who gave which can still be looked at; giving is said not to work.)
-                             react: { message, key in
-                                 if suspended { conversation.tell(suspendedWords()) } else { Task { await conversation.react(message, key) } }
-                             })
-                        // (Drawn again only where what it shows changed: TimelineChanges.swift.)
-                        .equatable()
-                        .found(marked != nil && item.message?.eventId == marked, onItsGround: true) { marked = nil }
-                        .worked(item, session: session, by: work, latest: item.id == latestSent)
-                }
+                ItemView(session: session, item: item,
+                         before: index > 0 ? items[index - 1].message : nil,
+                         act: act,
+                         // (Suspended: who gave which can still be looked at; giving is said not to work.)
+                         react: { message, key in
+                             if suspended { conversation.tell(suspendedWords()) } else { Task { await conversation.react(message, key) } }
+                         })
+                    // (Drawn again only where what it shows changed: TimelineChanges.swift.)
+                    .equatable()
+                    .found(marked != nil && item.message?.eventId == marked) { marked = nil }
+                    .worked(item, session: session, by: work, latest: item.id == latestSent)
                 // The choice of when pictures show, by the latest that waits (MediaOffer.swift).
                 if item.id == offerBy {
                     MediaOffer(session: session)
@@ -1589,26 +1569,13 @@ private struct ConversationRows: View {
     }
 
     /// The item the choice of when pictures show is offered by, while it is offered: the
-    /// latest message with a picture or a video that waits (in the reading view one that is
-    /// read there). As on Android and the web.
+    /// latest message with a picture or a video that waits. As on Android and the web.
     private func offerBy(_ items: [TimelineItem]) -> String? {
         guard mediaOffered(), mediaHidden(Shown.shared.rules, roomIsPublic: roomIsPublic, own: false) else { return nil }
         return items.last { item in
             guard let message = item.message else { return false }
-            if reading && narration(message.body, sender: message.who) != nil { return false }
-            return waitsInMessage(message, roomIsPublic: roomIsPublic, reading: reading)
+            return waitsInMessage(message, roomIsPublic: roomIsPublic)
         }?.id
-    }
-
-    /// For the reading view: what was said before each message, lines of narration aside.
-    private func saidBefore(_ items: [TimelineItem]) -> [String: Message] {
-        var before: [String: Message] = [:]
-        var last: Message?
-        for message in items.compactMap(\.message) where narration(message.body, sender: message.who) == nil {
-            before[message.id] = last
-            last = message
-        }
-        return before
     }
 
     /// The latest event the server has: if it is the user's own message, it carries the mark
@@ -2144,96 +2111,6 @@ struct Attached: View {
                 RoomMediaViewer(session: session, items: media, initial: from.id, backTo: backTo)
             }
         }
-    }
-}
-
-/// A pause after which the reading view says the time again.
-private let readingPause: UInt64 = 30 * 60 * 1000
-
-/// A message as the reading view shows it: the conversation as one column of words, as an
-/// article, a little larger and with more room between the lines; pictures and files among
-/// them. Who said it stands over it where someone else begins to speak, and the time where
-/// the conversation was quiet for a while; no grounds, no pictures of the senders, no
-/// reactions. As on the web (RoomView.tsx, ReaderRow) and Android (Room.kt, ReaderRow).
-struct ReaderRow: View {
-    let session: Session
-    let message: Message
-    /// The message before it in the conversation, if there is one.
-    let previous: Message?
-    @Environment(\.roomPeople) private var people
-    @Environment(\.followLink) private var followLink
-    /// By day or by night: a mention's pill is drawn in the colours of either.
-    @Environment(\.colorScheme) private var scheme
-    /// Whether a link, a search or what is pinned led to it (Found.swift): it says so.
-    @Environment(\.foundHere) private var found
-    /// The parts its writer hid that were touched, and are shown.
-    @State private var shown: Set<Int> = []
-
-    var body: some View {
-        let paused = previous.map { message.timestamp > $0.timestamp + readingPause } ?? false
-        let speaks = previous?.sender != message.sender || paused
-        let size = UIFont.preferredFont(forTextStyle: .body).pointSize * 1.125
-        let (text, standIn) = messageText(message.body)
-        VStack(alignment: .leading, spacing: Space.xs) {
-            if paused {
-                Text(clockTime(message.timestamp))
-                    .font(.labelSmall)
-                    .foregroundStyle(InChat.onSurfaceVariant)
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, Space.s)
-            }
-            if speaks {
-                Text(message.who)
-                    .font(.titleSmall)
-                    .foregroundStyle(Palette.of(message.sender))
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("reading-who")
-            }
-            Attached(session: session, of: message.body, own: message.isOwn, from: message, widest: 360)
-            ReaderCard(message: message)
-            if !text.isEmpty {
-                Group {
-                    if case .emote = message.body {
-                        words(before: "\(message.who) ").italic()
-                    } else if standIn {
-                        Text(text).italic().foregroundStyle(InChat.onSurfaceVariant)
-                    } else {
-                        words()
-                    }
-                }
-                // (Kept outside the type roles: what was said, in the conversation's typeface at
-                // the reading view's own measure, an eighth over the body, as InChatWords sets
-                // it in the conversation; emoji alone three times that, as there.)
-                .font(message.emojiOnly ? .system(size: size * 3) : .custom(Typefaces.shared.chat.family, fixedSize: size))
-                .lineSpacing(message.emojiOnly ? 0 : size * 0.4)
-                .environment(\.openURL, OpenURLAction { url in
-                    if url.scheme == hiddenScheme, let number = Int(url.absoluteString.dropFirst(hiddenScheme.count + 1)) {
-                        shown.insert(number)
-                        return .handled
-                    }
-                    return followLink(url) ? .handled : .systemAction
-                })
-            }
-        }
-        // (A block of code here is copied as in the conversation: MessageWords.swift.)
-        .codeCopying()
-        .overlay(alignment: .topLeading) { if found { FoundSaid() } }
-        .frame(maxWidth: 640, alignment: .leading)
-        .frame(maxWidth: .infinity)
-        .padding(.top, speaks ? MessageMeasure.runGap : MessageMeasure.between)
-        .padding(.horizontal, Space.s)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("reading-entry")
-        .task(id: message.id) { if namesSomeone(message.body) { people.want() } }
-    }
-
-    /// The words with their formatting, and the pictures among them; what was hidden shows
-    /// once it is touched.
-    private func words(before: String = "") -> MessageWords {
-        let size = UIFont.preferredFont(forTextStyle: .body).pointSize * 1.125
-        return MessageWords(of: message.body, session: session, people: people, shown: shown,
-                            size: size * (message.emojiOnly ? 3 : 1), dark: scheme == .dark, before: before,
-                            drawnAt: size, between: size * 0.4)
     }
 }
 

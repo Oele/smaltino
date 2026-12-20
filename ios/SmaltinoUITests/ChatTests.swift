@@ -91,53 +91,22 @@ final class ChatTests: AppTest {
         XCTFail("\(what): \(seen)")
     }
 
-    /// The reading view: the conversation as one column of words, without grounds, lines of
-    /// narration or the box to write in; switched in the room's bar, kept for the room over a
-    /// new start of the app, and switched off again there. As on the web and Android.
-    func testTheReadingViewShowsTheConversationAsAColumnOfWords() async throws {
-        let lab = try Lab()
-        let run = Lab.run
-        let me = "kit\(run)"
-        try await lab.register(me, "kit-secret-1")
-        let lou = try await lab.register("lou\(run)", "lou-secret-1", signedIn: true)
-        let myId = "@\(me):\(lou.userId.split(separator: ":", maxSplits: 1)[1])"
-        let room = "Glaze \(run)"
-        let roomId = try await lou.createRoom(named: room, invite: [myId])
-        try await lou.send("the glaze came out blue", to: roomId)
-
-        signIn(lab, me, "kit-secret-1")
-        expandSection("Invites")
-        let accept = app.buttons["accept \(room)"]
-        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
-        tap(accept, until: message("the glaze came out blue"), "Lou's message")
-        try await lou.send("and the rim crazed", to: roomId)
-        XCTAssertTrue(message("and the rim crazed").waitForExistence(timeout: 30), "Lou's second message")
-        let composer = element("composer")
-        composer.tap()
-        composer.typeText("show me tomorrow")
-        app.buttons["send"].tap()
-        XCTAssertTrue(message("show me tomorrow").waitForExistence(timeout: 30), "Kit's answer")
-
-        // Off at first; the book in the bar switches it on.
-        let book = app.buttons["reading-view"]
-        XCTAssertFalse(book.isSelected, "the reading view is off at first")
-        tap(book, until: element("reading-entry"), "the reading view")
-        XCTAssertTrue(book.isSelected, "the book says it is on")
-        // Who speaks, once for each turn; no line of narration; nothing to write in.
-        let speakers = app.staticTexts.matching(identifier: "reading-who").allElementsBoundByIndex.map(\.label)
-        XCTAssertEqual(speakers, ["lou\(run)", me])
-        XCTAssertTrue(showing("and the rim crazed").exists, "what Lou said, in the reading view")
-        XCTAssertFalse(showing("\(me) joined").exists, "no line of narration")
-        XCTAssertFalse(composer.exists, "no box to write in")
-        shot("reading")
-
-        // Kept for the room over a new start, which comes back to the conversation that was
-        // open; off again with the same button.
-        app.terminate()
-        app.launchArguments = []
+    /// The reading view is gone: what it kept on the device (the rooms chosen for it, in the
+    /// settings) is forgotten at the first start of a build without it. As on the web and
+    /// Android.
+    func testWhatTheReadingViewKeptIsForgottenAtTheNextStart() async throws {
+        // A start that leaves a room there, as the builds that had it kept them.
+        app.launchArguments += ["--tell-storage", "--reading-as-before", "!kiln:lab"]
         app.launch()
-        XCTAssertTrue(element("reading-entry").waitForExistence(timeout: 60), "the reading view, still, after a restart")
-        tap(book, until: composer, "the box again")
+        let storage = element("storage-told")
+        XCTAssertTrue(storage.waitForExistence(timeout: 30), "what the app keeps where")
+        try await eventually("the room kept as before: \(storage.label)") { storage.label.contains("reading-in-defaults=1") }
+        // The next start forgets it.
+        app.terminate()
+        app.launchArguments = ["--mute", "--tell-storage"]
+        app.launch()
+        XCTAssertTrue(storage.waitForExistence(timeout: 30), "what the app keeps where, after a new start")
+        try await eventually("the room forgotten: \(storage.label)") { storage.label.contains("reading-in-defaults=0") }
     }
 
     /// From further up in a conversation, sending a message brings the reader to the latest

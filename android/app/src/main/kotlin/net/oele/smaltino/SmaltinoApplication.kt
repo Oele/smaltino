@@ -1,6 +1,7 @@
 package net.oele.smaltino
 
 import android.app.Application
+import android.content.Context
 import java.io.File
 
 /** Lives as long as the app's process: the signed-in account outlasts the screens that show it. */
@@ -29,6 +30,7 @@ class SmaltinoApplication : Application() {
         Resting.start(this)
         UnifiedPushing.start(this)
         Built.updates?.start(this)
+        forgetLeftBehind(this)
     }
 
     /**
@@ -40,4 +42,14 @@ class SmaltinoApplication : Application() {
      */
     private fun logFilter(): String =
         File(filesDir, "log-filter").takeIf(File::isFile)?.readText()?.trim().orEmpty()
+
+    companion object {
+        /**
+         * Deletes what an earlier version kept on the device that nothing reads any more: the
+         * rooms once chosen for the reading view (its file of preferences), which is gone.
+         */
+        fun forgetLeftBehind(context: Context) {
+            context.deleteSharedPreferences("reading")
+        }
+    }
 }

@@ -397,11 +397,6 @@ fun RoomScreen(
     }
     val name = room.name.ifEmpty { t("Unnamed room") }
     val joined = room.membership == Membership.JOINED
-    // The reading view of this room's conversation, as chosen
-    // on this device; not in a thread.
-    val context = LocalContext.current
-    var readingChosen by remember(room.id) { mutableStateOf(Reading.isOn(context, room.id)) }
-    val reading = readingChosen && thread == null
     // At an accessibility size of text (LargeText.kt) the bar is one row, as at the usual sizes
     // (the owner's choice, 2026-12-11; as the web and iOS have it): the way back, the room's
     // picture, its name on one line, cut short where it is long, and "More", a menu of the bar's
@@ -523,10 +518,6 @@ fun RoomScreen(
                                     buttonTag = "call-start",
                                     onClick = { joinCall(room) },
                                 ).takeIf { here && call?.roomId != room.id },
-                                BarAction(Drawing.Book, t("Reading view"), tag = "reading", buttonTag = "reading-view", selected = reading, onClick = {
-                                    readingChosen = !readingChosen
-                                    Reading.set(context, room.id, readingChosen)
-                                }).takeIf { here },
                                 BarAction(Drawing.Search, t("Search"), tag = "search", onClick = onSearch).takeIf { here && !parental },
                             ),
                             large = large,
@@ -590,7 +581,6 @@ fun RoomScreen(
                     LocalReactionsList provides { reactions = it },
                     LocalPeople provides people,
                     LocalRoomName provides name,
-                    LocalReading provides reading,
                     LocalPersonWays provides PersonWays(
                         show = { who, ask ->
                             personAsk = ask
@@ -1322,7 +1312,7 @@ private fun ConversationAt(
             // in it, or what was in the box already. Then the box is there, as in Element X,
             // without the view moving; the way back is the button over the messages, and what is
             // sent leads there.
-            val writable = !(replacedBy != null && thread == null) && !LocalReading.current
+            val writable = !(replacedBy != null && thread == null)
             val older = at != null && !(writable && (draft !is Draft.New || filled || toTheLatest))
             // Where there is a box under the messages, someone is named in it from their menu
             // among the messages (PersonMenu.kt), through the box's own hold on its words.
@@ -1426,7 +1416,7 @@ private fun ConversationAt(
                     )
                 }
             }
-            if (foot == null && !LocalReading.current) {
+            if (foot == null) {
                 Composer(
                     client,
                     roomId,
@@ -1628,7 +1618,6 @@ private fun Messages(
      */
     pickerRoom: PickerRoom? = null,
 ) {
-    val reading = LocalReading.current
     SideEffect { pickerRoom?.padding = maxOf(Space.s, foot) }
     // Going to another day, from a day's line: which choice is being made, if one is.
     var dates by remember { mutableStateOf(false) }
@@ -2071,13 +2060,10 @@ private fun Messages(
     }
     val keyboardDown = rememberKeyboardDownOnDrag()
     // The choice of when pictures show, offered by the latest message of which something waits
-    // to be asked for, until it is made (MediaOffer.kt). (In the reading view, a picture or
-    // video: it has no link previews.)
+    // to be asked for, until it is made (MediaOffer.kt).
     val asked = LocalMediaAsked.current
     val offerBy = if (mediaOffered() && mediaHidden(LocalPictureRules.current, LocalRoomPublic.current, own = false)) {
-        shown.firstOrNull { item ->
-            item is TimelineItem.Event && waitsInMessage(item, asked) && (!reading || (item.body is EventBody.Media && narration(item.body, "") == null))
-        }?.id
+        shown.firstOrNull { item -> item is TimelineItem.Event && waitsInMessage(item, asked) }?.id
     } else {
         null
     }
@@ -2095,24 +2081,7 @@ private fun Messages(
             Column {
             InChatType {
                 when (item) {
-                    // Lines of narration (who joined, what changed) are not part of the read.
-                    is TimelineItem.Event -> if (reading) {
-                        if (narration(item.body, "") == null) {
-                            // (Looked for from this row on, not in a copy of all before it.)
-                            val said = (index + 1 until shown.size).firstNotNullOfOrNull { at ->
-                                (shown[at] as? TimelineItem.Event)?.takeIf { narration(it.body, "") == null }
-                            }
-                            ReaderRow(
-                                client,
-                                item,
-                                previous = said,
-                                found = item.eventId != null && item.eventId == marked,
-                                onFile = onFile,
-                                onProblem = onProblem,
-                                onPerson = onPerson,
-                            )
-                        }
-                    } else Choosable(item) {
+                    is TimelineItem.Event -> Choosable(item) {
                         EventRow(
                             client,
                             item,
@@ -2388,8 +2357,8 @@ private const val GROUND_SHARE = 0.78f
 private val BETWEEN = 2.dp
 
 /**
- * The space over a run of messages (another sender, or the same after a while), and over a
- * speaker's first words in the reading view: the web's `--run-gap`, iOS's `runGap`.
+ * The space over a run of messages (another sender, or the same after a while): the web's
+ * `--run-gap`, iOS's `runGap`.
  */
 private val RUN_GAP = 14.dp
 
@@ -2466,16 +2435,10 @@ private fun mentionColour(): Color = themeColours().inChat.mention
 @Composable
 private fun waitingColours() = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary)
 
-/** Whether the room's conversation is shown as the reading view (see [ReaderRow]). */
-val LocalReading = compositionLocalOf { false }
-
 private val LocalGoToMessage = compositionLocalOf<(String) -> Unit> { error("No room open") }
 
 /** The way into the room's call, from the word of a call that goes on; none while not offered. */
 private val LocalCallJoin = compositionLocalOf<(() -> Unit)?> { null }
-
-/** A pause after which the reading view says the time again. */
-private const val READING_PAUSE = 30 * 60_000L
 
 /**
  * Who sent a message, as the name over it says: their name, or the first part of their
@@ -2485,91 +2448,6 @@ private const val READING_PAUSE = 30 * 60_000L
 internal fun senderOf(item: TimelineItem.Event): String {
     val name = item.senderName ?: return localpart(item.sender)
     return if (item.senderNameAmbiguous) "$name (${item.sender})" else name
-}
-
-/**
- * A message as the reading view shows it: the conversation as one column of words, as an
- * article, a little larger and with more room between the lines; pictures and files among
- * them. Who said it stands over it where someone else begins to speak, and the time where
- * the conversation was quiet for a while; no grounds, no pictures of the senders, no
- * reactions or receipts. As on the web (RoomView.tsx, ReaderRow).
- */
-@Composable
-private fun ReaderRow(
-    client: Client,
-    item: TimelineItem.Event,
-    /** The message before it in the conversation, if there is one. */
-    previous: TimelineItem.Event?,
-    found: Boolean,
-    onFile: (EventBody.Media, TimelineItem.Event) -> Unit,
-    onProblem: (String) -> Unit,
-    onPerson: (String) -> Unit,
-) {
-    val sender = senderOf(item)
-    val (text, quiet) = messageText(item.body)
-    val paused = previous != null && item.timestamp.toLong() - previous.timestamp.toLong() > READING_PAUSE
-    val speaks = previous == null || previous.sender != item.sender || paused
-    val type = MaterialTheme.typography.bodyLarge.let { it.copy(fontSize = it.fontSize * 1.125f, lineHeight = it.fontSize * 1.125f * 1.6f) }
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-        Column(
-            Modifier
-                .widthIn(max = 640.dp)
-                .fillMaxWidth()
-                .then(
-                    if (found) {
-                        Modifier.background(foundColor(), RoundedCornerShape(Radius.xs)).semantics(mergeDescendants = true) { foundMessage() }
-                    } else {
-                        Modifier
-                    },
-                )
-                .padding(top = if (speaks) RUN_GAP else Space.xxs, start = Space.s, end = Space.s)
-                .testTag("reading-entry"),
-        ) {
-            if (paused) {
-                Text(
-                    clockTime(LocalContext.current, item.timestamp.toLong()),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = Space.s),
-                )
-            }
-            if (speaks) {
-                Text(
-                    sender,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = hueOf(item.sender).ink,
-                    modifier = Modifier.semantics { heading() }.testTag("reading-who"),
-                )
-            }
-            val media = item.body as? EventBody.Media
-            val (asked, ask) = askedFor(media?.source.orEmpty())
-            val waits = media != null && (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) && !asked &&
-                mediaHidden(LocalPictureRules.current, LocalRoomPublic.current, item.isOwn)
-            if (waits) {
-                OutlinedButton(onClick = ask, colors = waitingColours()) {
-                    Text(if (media?.media == MediaKind.IMAGE) t("Show the picture") else t("Show the video"))
-                }
-            } else if (media != null) {
-                Attached(client, media, onProblem, wide = 360.dp, on = null, also = Modifier) { onFile(media, item) }
-            }
-            (item.body as? EventBody.Poll)?.let { Text(t("Poll: {question}", "question" to it.question), style = type, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            (item.body as? EventBody.Location)?.takeIf { it.place != null }?.let { PlaceCard(it) }
-            if (text.isNotEmpty()) {
-                CompositionLocalProvider(LocalTextStyle provides type) {
-                    val words = formatted(item.body, onPerson)
-                    Words(
-                        if (item.body is EventBody.Emote) remember(words, sender) { AnnotatedString("$sender ") + words } else words,
-                        onPerson,
-                        color = if (quiet) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onBackground,
-                        fontStyle = if (quiet || item.body is EventBody.Emote) FontStyle.Italic else FontStyle.Normal,
-                        large = item.emojiOnly,
-                    )
-                }
-            }
-        }
-    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -4040,9 +3918,8 @@ private fun Composer(
     // the people of the room that fit. The one chosen is named in full, and the message
     // will point at them.
     // Those chosen are kept with the draft (Drafts.mentions), as its words are: when the box
-    // comes back, after the conversation was left, a thread opened, the reading view shown,
-    // or the app started anew, a name in it is still a pill and still a mention when it
-    // goes. Not those chosen
+    // comes back, after the conversation was left, a thread opened, or the app started
+    // anew, a name in it is still a pill and still a mention when it goes. Not those chosen
     // in a correction: those are that message's.
     var mentions by remember(client, kept) {
         mutableStateOf(drafts.mentions(kept).filter { box.text.contains(it.text) })

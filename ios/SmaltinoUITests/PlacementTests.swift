@@ -122,10 +122,10 @@ final class PlacementTests: RoomTest {
         let title = element("room-title")
         try await eventually("how many are in it, under its name") { title.label.contains("2 people") }
         shot("place-conversation")
-        for id in ["room-title", "call-start", "reading-view", "room-search"] { note("conversation", id, element(id)) }
+        for id in ["room-title", "call-start", "room-search"] { note("conversation", id, element(id)) }
         let back = app.navigationBars.buttons.element(boundBy: 0).frame
         note("conversation", "back", app.navigationBars.buttons.element(boundBy: 0))
-        let bar = ["call-start", "reading-view", "room-search"].map { element($0).frame }
+        let bar = ["call-start", "room-search"].map { element($0).frame }
         XCTAssertLessThan(title.frame.minX - back.maxX, 20, "the title right after the way back: \(back) \(title.frame)")
         XCTAssertGreaterThan(title.frame.width, 80, "the room's picture and its name: \(title.frame)")
         XCTAssertLessThan(title.frame.maxX, bar[0].minX, "before the buttons: \(title.frame) \(bar[0])")
@@ -137,7 +137,7 @@ final class PlacementTests: RoomTest {
             XCTAssertEqual(one.midY, title.frame.midY, accuracy: 3, "in one line with the title: \(bar) \(title.frame)")
         }
         // (The room's info is behind its name: no "i" of its own.)
-        XCTAssertGreaterThan(bar[2].maxX, window.maxX - 30, "the search last, at the end: \(bar)")
+        XCTAssertGreaterThan(bar[1].maxX, window.maxX - 30, "the search last, at the end: \(bar)")
 
         noteComposer("conversation")
         rowAsOnAndroid("record", "empty")

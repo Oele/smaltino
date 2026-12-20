@@ -123,7 +123,6 @@ final class ThreadTests: RoomTest {
         element("action-thread").tap()
         inThread(of: room)
         XCTAssertTrue(message("lunch at one?").waitForExistence(timeout: 30), "the message it hangs under")
-        XCTAssertFalse(app.buttons["reading-view"].exists, "no reading view of a thread")
         write("soup, in the thread", in: "composer")
         app.buttons["send"].tap()
         XCTAssertTrue(message("soup, in the thread").waitForExistence(timeout: 30), "the answer in the thread")

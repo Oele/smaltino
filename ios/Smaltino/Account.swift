@@ -154,7 +154,15 @@ final class Account {
         // anything is looked for: the stores (see `stores`), and what brings the account back.
         _ = Self.stores
         Keychain.moveToShared()
+        // The rooms once chosen for the reading view, which is gone: forgotten.
+        UserDefaults.standard.removeObject(forKey: "reading")
         #if DEBUG
+        // For the tests (ChatTests): `--reading-as-before ROOM` leaves that room there, as the
+        // builds that had the reading view kept it, for the next start to forget.
+        let readingAsBefore = ProcessInfo.processInfo.arguments.firstIndex(of: "--reading-as-before")
+        if let at = readingAsBefore, at + 1 < ProcessInfo.processInfo.arguments.count {
+            UserDefaults.standard.set([ProcessInfo.processInfo.arguments[at + 1]], forKey: "reading")
+        }
         if ProcessInfo.processInfo.arguments.contains("--kept-token-ran-out") { KeptSessions.letTheTokensRunOut() }
         // For the tests, the store of every account kept here gone, as if its folder were
         // lost: what was kept can never be brought back (the core's StoreGone).
@@ -839,7 +847,6 @@ final class Account {
         accounts = AccountsHere.all().map(\.userId)
         // What is kept by room, not by account: only once no account is left.
         if accounts.isEmpty {
-            Reading.forget()
             Drafts.forget()
             LaidReady.forget()
             Session.clearFetched()

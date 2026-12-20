@@ -31,6 +31,13 @@ applyFonts();
 applyAppearance();
 applyTextSize();
 
+// The rooms once chosen here for the reading view, which is gone: forgotten.
+try {
+  localStorage.removeItem("smaltino.reading");
+} catch {
+  // A browser that keeps nothing kept none.
+}
+
 keepUpToDate();
 
 createRoot(document.getElementById("root")!).render(

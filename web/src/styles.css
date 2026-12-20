@@ -1480,12 +1480,6 @@ button.icon-button.filled:hover:not(:disabled) {
   background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-hover), var(--md-sys-color-primary)); color: var(--md-sys-color-on-primary); filter: none;
   box-shadow: none;
 }
-/* One that is a switch, on (IconButton's `selected`): on the tonal ground, as Android's
-   DrawnButton(selected) (the reading view). */
-button.icon-button.on { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
-button.icon-button.on:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover), var(--md-sys-color-secondary-container)); color: var(--md-sys-color-on-secondary-container);
-}
 /* Icon buttons on a surface of their own keep it under the pointer, with the layer over it
    (the hover above, of a clear ground, weighs more than their surfaces): the way down to
    the latest, the map's zoom, taking a sticker out; a call's switch that is on keeps its
@@ -2635,20 +2629,6 @@ body { letter-spacing: var(--interface-spacing, normal); }
 .conversation-frame { --typing-line: 1rem; }
 .conversation-frame:has(> .typing) > .messages { padding-bottom: max(var(--space-s), var(--typing-line)); }
 .typing strong { font-weight: 600; }
-
-/* The reading view (RoomView.tsx, ReaderRow): the conversation as one column of words, as
-   an article; who speaks over what they say where someone else begins, the time after a
-   long quiet; no grounds, pictures of the senders, reactions or receipts. A little larger,
-   with more room between the lines, and no wider than is easy to read. */
-.messages.reading ol { width: 100%; max-width: 38rem; margin: 0 auto; }
-.messages.reading { font-size: calc(var(--chat-size, 1rem) * 1.125); line-height: 1.7; }
-.reading-entry { margin: 0; padding: var(--space-xxs) 0; overflow-wrap: anywhere; }
-.reading-entry + .reading-entry:has(> .reading-who) { margin-top: var(--run-gap); }
-.reading-entry.found { background: var(--md-sys-color-tertiary-container); border-radius: var(--radius-xs); }
-.reading-who { margin: 0 0 var(--space-xxs); font-size: 0.8em; font-weight: 600; letter-spacing: 0.02em; color: var(--hue-fg, inherit); }
-.reading-time { display: block; margin: var(--space-l) 0 var(--space-xs); text-align: center; font-size: 0.75em; color: var(--md-sys-color-on-surface-variant); }
-.reading-entry p { margin: 0 0 var(--space-xs); }
-.reading-entry img, .reading-entry video { max-width: 100%; height: auto; border-radius: var(--radius-s); margin: var(--space-xs) 0; }
 
 /* At an accessibility size of text: the page's text at 1.45 times the usual 16 px or more
    (textSize.ts marks the page), as Android's font scale of 1.45 and iOS's sizes AX1 to AX5

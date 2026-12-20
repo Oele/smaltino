@@ -36,7 +36,7 @@ enum class Drawing(private val lines: String) {
     Onward("m9 6 6 6-6 6"),
     Down("m6 9 6 6 6-6"),
     Search(circle(11f, 11f, 7f) + "M20 20l-4-4"),
-    // The reading view: an open book.
+    // An open book: the community rules.
     Book("M12 7v14M12 7a4 4 0 0 0-4-4H3v15h6a3 3 0 0 1 3 3M12 7a4 4 0 0 1 4-4h5v15h-6a3 3 0 0 0-3 3"),
     Invite(circle(9f, 8f, 4f) + "M2 21v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1M19 8v6M16 11h6"),
     Leave("M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"),
@@ -184,9 +184,8 @@ private fun circle(x: Float, y: Float, r: Float): String = "M${x - r} ${y}a$r $r
  * A button that is a drawing, of 24 as a row's drawings are. [label] is what it does: its name
  * for a screen reader, and what shows after a long press on it, or when a pointer rests on it.
  * [filled] is the composer's main action (send, record, save), and nothing else's. [selected],
- * where it is given, makes it a drawing that is switched on or off (the reading view, one's
- * screen in a call): on, it stands on the tonal ground, as the web's do, and a screen reader
- * hears it as chosen.
+ * where it is given, makes it a drawing that is switched on or off (one's screen in a call):
+ * on, it stands on the tonal ground, and a screen reader hears it as chosen.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

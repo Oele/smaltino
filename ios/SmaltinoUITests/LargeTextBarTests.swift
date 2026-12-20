@@ -4,7 +4,7 @@ import XCTest
 /// web: docs/STYLE.md, "Large text"): a setting's switch stands under its words, where they
 /// begin, the words the whole width (ListRow.swift); and the bar over a conversation is one
 /// row: the way back, the room's picture, its name on one line, and "More", which holds the
-/// call, the reading view, the search and the room's info, each of which works from there
+/// call, the search and the room's info, each of which works from there
 /// (RoomBarButtons.swift). A long name is cut short in the bar on purpose, and stays whole
 /// where it can be had: in the title's label, which VoiceOver reads, and in the room's info
 /// (what the accessibility audit counts on to pass the cut over: Audit.swift, `barTitle`).
@@ -79,37 +79,29 @@ final class LargeTextBarTests: RoomTest {
                       "back, the name, More, in that order: \(back), \(title.frame), \(more.frame)")
         XCTAssertTrue(title.label.contains(room), "the room's whole name, to VoiceOver: \(title.label)")
         XCTAssertFalse(title.label.contains("2 people"), "no line under the name: \(title.label)")
-        for id in ["call-start", "reading-view", "room-search"] {
+        for id in ["call-start", "room-search"] {
             XCTAssertFalse(app.buttons[id].exists, "\(id): not in the bar, but in \"More\"")
         }
 
-        // "More": the call, the reading view, the search, the room's info, in that order.
-        let items = ["more-call", "more-reading", "more-search", "more-info"].map { app.buttons[$0] }
-        tap(more, until: items[3], "\"More\"")
+        // "More": the call, the search, the room's info, in that order.
+        let items = ["more-call", "more-search", "more-info"].map { app.buttons[$0] }
+        tap(more, until: items[2], "\"More\"")
         settle()
         shot("large-bar-more")
-        XCTAssertEqual(items.map(\.label), ["Start a call", "Reading view", "Search", "Room info"])
+        XCTAssertEqual(items.map(\.label), ["Start a call", "Search", "Room info"])
         let tops = items.map(\.frame.minY)
         XCTAssertEqual(tops, tops.sorted(), "the items in their order: \(tops)")
 
-        // The reading view, on and off again.
-        items[1].tap()
-        XCTAssertTrue(element("reading-entry").waitForExistence(timeout: 30), "the reading view")
-        tap(more, until: items[1], "\"More\" again")
-        note("large: the reading view's item, on: \(items[1].value ?? "-"), selected \(items[1].isSelected)")
-        items[1].tap()
-        XCTAssertTrue(element("reading-entry").waitForNonExistence(timeout: 30), "the reading view, off again")
-
         // The search, and back.
-        tap(more, until: items[2], "\"More\" again")
-        items[2].tap()
+        tap(more, until: items[1], "\"More\" again")
+        items[1].tap()
         XCTAssertTrue(element("search").waitForExistence(timeout: 30), "the search of this conversation")
         self.back()
         XCTAssertTrue(more.waitForExistence(timeout: 30), "the conversation again")
 
         // The room's info, and back; and the name leads there too, as at the usual sizes.
-        tap(more, until: items[3], "\"More\" again")
-        items[3].tap()
+        tap(more, until: items[2], "\"More\" again")
+        items[2].tap()
         XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the room's info")
         XCTAssertEqual(element("room-name").label, room, "the room's whole name in its info")
         self.back()

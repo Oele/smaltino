@@ -194,8 +194,7 @@ At those sizes:
   choice, 2026-12-11): the way back, the room's picture, its name on one line, cut short
   where it is long, and “More” (⋯) at its end. “More” holds what the bar holds at the usual
   sizes, in its order: the pinned messages (Android and the web, where the bar has them),
-  the call, the reading view (ticked where it is on) and the search; and the room's info,
-  apart, at its end. The line under the name is left out; the name still leads to the room's
+  the call and the search; and the room's info, apart, at its end. The line under the name is left out; the name still leads to the room's
   info. On iOS the bar's text is at most at iOS's largest usual size, as iOS's own bars cap
   theirs; held, the name is shown large and whole. (The name and the line under it wrapped,
   in a band under the bar on iOS and Android and on a line of their own in the bar on the

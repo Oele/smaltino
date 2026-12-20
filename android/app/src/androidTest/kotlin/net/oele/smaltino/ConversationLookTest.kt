@@ -346,13 +346,6 @@ class ConversationLookTest : AppTest() {
         }
         still("voice-video")
 
-        // The reading view.
-        app.onNodeWithTag("reading-view").performClick()
-        waitFor("the reading view", hasTestTag("reading-entry"))
-        still("reading")
-        app.onNodeWithTag("reading-view").performClick()
-        waitFor("the box again", hasTestTag("composer"))
-
         // The location dialog: the map's buttons 8 from its edge, the parts under it 8 apart.
         Whereabouts.forTests = Here(52.3702, 4.8952, 12.0)
         app.onNode(hasContentDescription(t("Attach"))).performClick()

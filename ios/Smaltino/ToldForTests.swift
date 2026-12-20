@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// For the tests (SweepTests), started with `--tell-storage` in a build for testing: what the
+/// For the tests (SweepTests, ChatTests), started with `--tell-storage` in a build for testing: what the
 /// app keeps where, as an element no one sees, since a test cannot look into the app's
 /// folders. Its words: `drafts-in-defaults=N` (drafts in the settings, which iOS backs up),
 /// `drafts-file=none` or `drafts-file=backup:excluded|kept,protection:CLASS` (the file the
 /// drafts' words are kept in), `tmp-media=N` (the files fetched to be looked at that are still
-/// there), and `emoji-pixels=N` (the most pixels across of any emoji of someone's own that was
-/// decoded), separated by "; ". Started otherwise, and in every build that is not for
+/// there), `emoji-pixels=N` (the most pixels across of any emoji of someone's own that was
+/// decoded), and `reading-in-defaults=N` (the rooms the reading view, which is gone, kept in
+/// the settings), separated by "; ". Started otherwise, and in every build that is not for
 /// testing: nothing.
 ///
 /// Also for those tests, before anything else is read: `--draft-in-defaults KEY WORDS` puts a
@@ -78,7 +79,8 @@ private struct StorageToldLabel: View {
         }
         let media = files.temporaryDirectory.appending(path: "media", directoryHint: .isDirectory)
         let fetched = (try? files.contentsOfDirectory(atPath: media.path))?.count ?? 0
-        return "drafts-in-defaults=\(inDefaults); drafts-file=\(file); tmp-media=\(fetched); emoji-pixels=\(ToldForTests.emojiPixels)"
+        let reading = defaults.stringArray(forKey: "reading")?.count ?? 0
+        return "drafts-in-defaults=\(inDefaults); drafts-file=\(file); tmp-media=\(fetched); emoji-pixels=\(ToldForTests.emojiPixels); reading-in-defaults=\(reading)"
     }
 }
 

@@ -24,25 +24,6 @@ struct MessageCard: View {
     }
 }
 
-/// The same in the reading view, which is for reading: a poll by its question, a place on
-/// its card. As on Android (Room.kt, `ReaderRow`).
-struct ReaderCard: View {
-    let message: Message
-
-    var body: some View {
-        switch message.body {
-        case let .poll(question, _, _, _, _):
-            Text(t("Poll: {question}", ["question": question])).foregroundStyle(InChat.onSurfaceVariant)
-        case let .location(_, place, description, senderWasThere):
-            if let place {
-                PlaceCard(place: place, title: placeTitle(description, senderWasThere: senderWasThere))
-            }
-        default:
-            EmptyView()
-        }
-    }
-}
-
 /// A question with its answers. A touch on an answer votes for it, or takes the vote back;
 /// where several may be chosen, each touch adds or takes one. How many chose what is shown
 /// once the poll allows it, as a number and as a bar behind the answer. The one who asked

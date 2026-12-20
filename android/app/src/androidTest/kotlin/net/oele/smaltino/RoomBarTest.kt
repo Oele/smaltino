@@ -1,10 +1,10 @@
 package net.oele.smaltino
 
+import android.content.Context
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -17,9 +17,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
 import java.net.URLEncoder
 import kotlin.math.abs
-import net.oele.smaltino.ui.Reading
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -33,8 +33,8 @@ import org.junit.runner.RunWith
  * conversation is one row, as at the usual sizes (the owner's choice, 2026-12-11; the same on
  * the web and iOS: docs/STYLE.md, "Large text"): the way back, the room's picture, its name on
  * one line, cut short where it is long, nothing under it, and "More", whose menu holds the bar's
- * buttons (what is pinned, the call, the reading view, the search) and the room's info, each
- * doing what its button does. At the usual size the buttons stand in the bar and there is no
+ * buttons (what is pinned, the call, the search) and the room's info, each doing what its
+ * button does. At the usual size the buttons stand in the bar and there is no
  * "More". The device's font scale is set for the test and put back after it; whatever runs the
  * tests puts it back too (a run stopped half-way would leave it).
  */
@@ -74,6 +74,22 @@ class RoomBarTest : AppTest() {
         app.waitForIdle()
     }
 
+    /**
+     * The reading view is gone (it was a button of this bar): what it kept on the device, the
+     * rooms chosen for it in a file of preferences of its own, is deleted as the app starts.
+     */
+    @Test
+    fun whatTheReadingViewKeptIsDeletedAsTheAppStarts() {
+        val context = instrumentation.targetContext
+        val file = File(context.dataDir, "shared_prefs/reading.xml")
+        assertTrue("the app started without it", !file.exists())
+        assertTrue("kept, as an earlier version kept it", context.getSharedPreferences("reading", Context.MODE_PRIVATE).edit().putBoolean("!kiln:lab", true).commit())
+        assertTrue("its file", file.exists())
+        SmaltinoApplication.forgetLeftBehind(context)
+        assertTrue("its file deleted", !file.exists())
+        assertTrue("nothing left of it", context.getSharedPreferences("reading", Context.MODE_PRIVATE).all.isEmpty())
+    }
+
     @Test
     fun atAnAccessibilitySizeTheRoomsBarIsOneRowWithItsButtonsInAMenu() {
         register("ida$run", "ida-secret-1")
@@ -106,7 +122,7 @@ class RoomBarTest : AppTest() {
         // At the usual size: the buttons in the bar, no "More"; the line under the name.
         waitFor("what is pinned, in the bar", hasContentDescription(t("1 pinned message")))
         assertTrue("the call in the bar", shown(hasTestTag("call-start")))
-        assertTrue("the reading view in the bar", shown(hasTestTag("reading-view")))
+        assertTrue("the search in the bar", shown(hasContentDescription(t("Search"))))
         assertTrue("no More at the usual size", !shown(hasTestTag("room-more")))
         assertTrue("the line under the name at the usual size", shown(under, unmerged = true))
         shot("room-bar-usual")
@@ -121,7 +137,7 @@ class RoomBarTest : AppTest() {
         waitFor("More in the bar", hasTestTag("room-more"))
         waitFor("the room's name in the bar", hasTestTag("room-title") and hasText(name, substring = true))
         shot("room-bar-large")
-        for (button in listOf(hasTestTag("call-start"), hasTestTag("reading-view"), hasContentDescription(t("Search")), hasContentDescription(t("1 pinned message")))) {
+        for (button in listOf(hasTestTag("call-start"), hasContentDescription(t("Search")), hasContentDescription(t("1 pinned message")))) {
             assertTrue("$button not in the bar", !shown(button, unmerged = true))
         }
         // One row, no higher than the bar's 64: the way back, the name and More level with each
@@ -144,15 +160,18 @@ class RoomBarTest : AppTest() {
         assertTrue("the long name cut short", laid.first().hasVisualOverflow)
         assertTrue("nothing under the name", !shown(under, unmerged = true))
 
-        // Its menu: what is pinned, the call, the reading view, the search; the room's info.
+        // Its menu: what is pinned, the call, the search; the room's info; and nothing else.
         app.onNodeWithTag("room-more").performClick()
-        val items = listOf("pins", "call", "reading", "search", "info")
+        val items = listOf("pins", "call", "search", "info")
         waitFor("the bar's menu", hasTestTag("room-more-info"))
         val tops = items.map { at(hasTestTag("room-more-$it")).top }
         assertEquals("the menu's items in the bar's order", tops.sorted(), tops)
+        val anItem = SemanticsMatcher("an item of the bar's menu") { node ->
+            node.config.getOrNull(SemanticsProperties.TestTag).let { it != null && it.startsWith("room-more-") && it != "room-more-menu" }
+        }
+        val held = app.onAllNodes(anItem, useUnmergedTree = true).fetchSemanticsNodes().map { it.config[SemanticsProperties.TestTag] }
+        assertEquals("the menu's items, and no others", items.map { "room-more-$it" }.toSet(), held.toSet())
         assertTrue("the call, to start", shown(hasTestTag("room-more-call") and hasText(t("Start a call"), substring = true)))
-        fun reading() = app.onAllNodes(hasTestTag("room-more-reading")).fetchSemanticsNodes().first().config.getOrNull(SemanticsProperties.ToggleableState)
-        assertEquals("the reading view, off", ToggleableState.Off, reading())
         shot("room-bar-more-large")
         back()
         waitUntil("the menu away") { !shown(hasTestTag("room-more-info")) }
@@ -162,13 +181,6 @@ class RoomBarTest : AppTest() {
         waitFor("what is pinned", hasTestTag("pinned-list"))
         back()
         waitUntil("the pinned messages away") { !shown(hasTestTag("pinned-list")) }
-        fromMore("reading")
-        waitUntil("the reading view on") { Reading.isOn(instrumentation.targetContext, roomId) }
-        app.onNodeWithTag("room-more").performClick()
-        waitFor("the bar's menu", hasTestTag("room-more-reading"))
-        assertEquals("the reading view, on", ToggleableState.On, reading())
-        app.onNodeWithTag("room-more-reading").performClick()
-        waitUntil("the reading view off") { !Reading.isOn(instrumentation.targetContext, roomId) }
         fromMore("search")
         waitFor("the search", hasTestTag("search"))
         backTo("the conversation again", hasTestTag("room-more"))
