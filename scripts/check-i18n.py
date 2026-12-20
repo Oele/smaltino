@@ -115,7 +115,8 @@ def compared(texts: dict[str, str]) -> list[str]:
 
 # Use “device” in copy shared across device types.
 ONE_KIND_OF_DEVICE = re.compile(
-    r"\b(?:(?:smart|i)?phones?|ipads?|tablets?|telefoons?|tel[eé]fonos?|m[oó]vil(?:es)?|tabletas?)\b",
+    # Dutch joins words: "telefoongesprek" names the kind of device as much as "telefoon" does.
+    r"\b(?:(?:smart|i)?phones?|ipads?|tablets?|telefoon\w*|tel[eé]fonos?|m[oó]vil(?:es)?|tabletas?)\b",
     re.IGNORECASE,
 )
 # The texts that mean that kind of device and no other (a phone number, say), as they are
