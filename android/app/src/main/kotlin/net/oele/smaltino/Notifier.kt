@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import android.os.SystemClock
 import net.oele.smaltino.core.Announcement
 import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.NotSent
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.Ring
 import net.oele.smaltino.ui.localpart
@@ -76,6 +77,9 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
 
     /** Each account's conversations with something new, for the number on the app's icon: see [recount]. */
     private val news = HashMap<Client, Set<String>>()
+
+    /** Each account's rooms by their names, as its room list has them: for what is said of a room without a message from it ([notSent]). */
+    private val names = HashMap<String, Map<String, String>>()
 
     /** The room a touched notification asks for, until a screen has taken it up. */
     val wanted = MutableStateFlow<String?>(null)
@@ -172,6 +176,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
                     news[client] = list.rooms
                         .filter { it.membership == Membership.INVITED || it.unreadNotifications > 0u || it.markedUnread }
                         .mapTo(HashSet()) { it.id }
+                    names[account] = list.rooms.associate { it.id to it.name }
                     recount()
                 }
             },
@@ -185,6 +190,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
         reading.remove(client)?.cancel()
         unread.remove(client)
         news.remove(client)
+        names.remove(client.userId())
         if (listening.isEmpty()) takeAll() else recount()
     }
 
@@ -474,7 +480,11 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
             ?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
             ?.messages
             ?.takeLast(KEPT - 1)
-            ?.forEach { style.addMessage(if (wordless) NotificationCompat.MessagingStyle.Message(t("New message"), it.timestamp, it.person) else it) }
+            ?.forEach {
+                // (What the app said itself, that an answer was not sent, holds none of the conversation's words.)
+                val own = it.person?.key == APP
+                style.addMessage(if (wordless && !own) NotificationCompat.MessagingStyle.Message(t("New message"), it.timestamp, it.person) else it)
+            }
         val said = if (wordless) t("New message") else oneLine(announcement.text)
         style.addMessage(NotificationCompat.MessagingStyle.Message(said, announcement.timestamp.toLong(), them))
         // A conversation of two is named after the other, as each message already says.
@@ -526,21 +536,64 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
         )
     }
 
-    /** Whether the action belongs to the message shown now, including one posted before an app update. */
-    private fun stillShowing(room: String, account: String, event: String?): Boolean {
+    /**
+     * Whether the action belongs to the message shown now, including one posted before an app
+     * update. With `askedAt` (the clock of [SystemClock.elapsedRealtime]), only if it was put up
+     * before then: what was said after the action was asked for (that an answer did not go
+     * out, [notSent]) is not what it was about.
+     */
+    private fun stillShowing(room: String, account: String, event: String?, askedAt: Long? = null): Boolean {
         val extras = shownOf(room, account)?.extras ?: return false
+        if (askedAt != null && (posted[room.hashCode()]?.second ?: 0L) > askedAt) return false
         if (event == null) return !extras.containsKey(EVENT)
         return extras.getString(EVENT) == event
     }
 
     /**
      * What came of an answer from a notification: the notification goes, as the room was
-     * read; one that did not go out says so, with the way into the room.
+     * read; one that did not go out says so ([notSent]).
      */
     private fun answered(room: String, account: String, event: String?, problem: String?) {
+        if (problem != null && allowed()) {
+            notSent(room, account, event, problem)
+            return
+        }
         if (stillShowing(room, account, event)) take(room.hashCode())
-        if (problem == null || !allowed()) {
-            recount()
+        recount()
+    }
+
+    /**
+     * Says that an answer from a notification of `room` did not go out, and why: in words of
+     * the app's own for the kind of failure the core tells from its `problem`, with the
+     * server's words after them where it refused it (as they come: in its language).
+     *
+     * Said as a message of the app's own ([APP]) in the room's notification, after what that
+     * still shows, under the room's name, with its actions: Android Auto pops that up and reads
+     * it out in the car as it does a message, and a driver who answered there hears that it did
+     * not go out (the car itself says "sent" as soon as it has handed the answer over). The
+     * answer can be given again from it, and it goes as the room's notification goes: the room
+     * opened or read, here or elsewhere. Where notifications say nothing of who or where
+     * ([NotificationShows.NOTHING]), a notification of its own says only that, and why.
+     */
+    private fun notSent(room: String, account: String, event: String?, problem: String) {
+        val told = notSentOf(problem)
+        val why = when (told.why) {
+            NotSent.NOT_ALLOWED -> t("Your answer was not sent: you may not write in this conversation.")
+            NotSent.TOO_LARGE -> t("Your answer was not sent: it is too large for the server.")
+            NotSent.TOO_MANY -> t("Your answer was not sent: too many at once. Try again in a moment.")
+            NotSent.NO_CONNECTION -> t("Your answer was not sent: no connection to the server.")
+            NotSent.ROOM_GONE -> t("Your answer was not sent: the conversation is gone or was replaced.")
+            NotSent.SUSPENDED -> t("Your answer was not sent: your account is suspended.")
+            NotSent.UNREADABLE, NotSent.OTHER -> t("Your answer was not sent.")
+        }
+        // After it, what the server said; where it said nothing, what the core or the app did,
+        // for a failure the words above do not name.
+        val after = told.serverSaid?.let { t("The server said: {words}", "words" to it) }
+            ?: problem.takeIf { told.why == NotSent.OTHER || told.why == NotSent.UNREADABLE }
+        val said = listOfNotNull(why, after).joinToString("\n")
+        val shows = shows()
+        if (shows != NotificationShows.NOTHING) {
+            notSentInConversation(room, account, event, said)
             return
         }
         val open = PendingIntent.getActivity(
@@ -555,15 +608,65 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
         val notification = NotificationCompat.Builder(context, MESSAGES)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFC98A12.toInt())
-            .setContentTitle(t("Your answer was not sent"))
-            .setContentText(problem)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(problem))
+            // (No title: the words begin with what it is about.)
+            .setContentText(said)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(said))
             .setAutoCancel(true)
             .setContentIntent(open)
             .setNumber(1)
             .addExtras(about(room))
             .build()
+        if (stillShowing(room, account, event)) take(room.hashCode())
         put(replyErrorId(account, room), notification)
+        recount()
+    }
+
+    /** [notSent], in the room's notification: `said` as the app's message there, after what it still shows. */
+    private fun notSentInConversation(room: String, account: String, event: String?, said: String) {
+        val standing = shownOf(room, account)
+        val style = NotificationCompat.MessagingStyle(Person.Builder().setName(t("You")).setKey(account).build())
+        standing?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
+            ?.messages
+            ?.takeLast(KEPT - 1)
+            ?.forEach(style::addMessage)
+        val app = Person.Builder().setName("Smaltino").setKey(APP).build()
+        style.addMessage(NotificationCompat.MessagingStyle.Message(said, System.currentTimeMillis(), app))
+        // Under the room's name, a conversation of two as well: the app is the one who says
+        // this, and the name says where.
+        val title = names[account]?.get(room)?.takeIf { it.isNotEmpty() }
+            ?: standing?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }?.conversationTitle?.toString()
+        if (title != null) style.setConversationTitle(title)
+        style.setGroupConversation(true)
+        // The actions of the message it is about: of the one shown now, where a newer one came meanwhile.
+        val about = standing?.extras?.getString(EVENT) ?: event
+        val open = PendingIntent.getActivity(
+            context,
+            room.hashCode(),
+            opening(context)
+                .putExtra(ROOM, room)
+                .putExtra(ACCOUNT, account)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFC98A12.toInt())
+            .setStyle(style)
+            .setWhen(System.currentTimeMillis())
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .apply { if (listening.size > 1) setSubText(account) }
+            .apply { about?.let { actionsFor(room, account, it).forEach(::addAction) } }
+            .setNumber(1)
+            .addExtras(about(room).apply {
+                putString(ACCOUNT, account)
+                putString(EVENT, about)
+            })
+            .build()
+        take(replyErrorId(account, room))
+        put(room.hashCode(), notification)
         recount()
     }
 
@@ -596,6 +699,8 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
         override fun onReceive(context: Context, intent: Intent) {
             val room = intent.getStringExtra(ROOM) ?: return
             val account = intent.getStringExtra(ACCOUNT) ?: return
+            // (What was said after this was asked for stays: see [stillShowing].)
+            val askedAt = SystemClock.elapsedRealtime()
             act(context) { app ->
                 val client = app.account.clientOf(account) ?: return@act
                 val event = intent.data?.lastPathSegment
@@ -610,7 +715,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
                     return@act
                 }
                 backOnMain {
-                    if (app.notifier.stillShowing(room, account, event)) app.notifier.seen(room, account)
+                    if (app.notifier.stillShowing(room, account, event, askedAt)) app.notifier.seen(room, account)
                 }
             }
         }
@@ -682,6 +787,9 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
 
         /** The key of the words typed into a notification's field. */
         private const val WORDS = "words"
+
+        /** Who says, in a conversation's notification, what the app says there itself ([notSent]). */
+        private const val APP = "net.oele.smaltino"
 
         /** How many messages of a room its notification holds at most (Android keeps 25). */
         private const val KEPT = 25

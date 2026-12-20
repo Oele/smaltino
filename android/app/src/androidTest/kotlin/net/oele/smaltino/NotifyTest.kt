@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import android.os.Bundle
 import net.oele.smaltino.core.Notifying
+import net.oele.smaltino.core.Role
 import net.oele.smaltino.core.SyncState
 import org.junit.After
 import androidx.compose.ui.semantics.getOrNull
@@ -258,6 +259,84 @@ class NotifyTest : AppTest() {
         waitUntil("the last announcement gone, read") { shown().isEmpty() && runBlocking { client.unreadMessages(room, 10u).isEmpty() } }
         pamsView.close()
         pams.close()
+    }
+
+    /**
+     * An answer from a notification that the server refuses (a room where only moderators
+     * write) is said in the room's notification, as a message of the app's own after what
+     * that showed, under the room's name and with its actions: Android Auto pops that up and
+     * reads it out in the car as a message (scripts/auto-test.py, case i). In words of the
+     * app's, with the server's after them; never the refusal as the core passes it on
+     * ("[403 / M_FORBIDDEN] …"). A touch on "Mark as read" there takes it away.
+     */
+    @Test
+    fun anAnswerTheServerRefusesIsSaidInTheConversation() {
+        val ole = register("ole$run", "ole-secret-1")
+        register("pam$run", "pam-secret-1")
+        val pam = peer("pam$run", "pam-secret-1")
+        val room = runBlocking { pam.createRoom("Notices", listOf(ole), false, null) }
+        joinedBefore("ole$run", "ole-secret-1", room)
+        runBlocking { pam.setLevels(room, pam.roomSettings(room).levels.copy(say = Role.MODERATOR)) }
+        signIn("ole$run", "ole-secret-1")
+        waitFor("the room in the list", hasText("Notices"))
+        // Staying connected, where the build has it, as a person who wants notifications
+        // without push does: its notification beside a message's.
+        Built.staying?.let { staying ->
+            staying.want(context, true)
+            waitUntil("staying connected") { shown().any { it.first == t("Smaltino stays connected") } && staying.running.value }
+        }
+        app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        val notices = timeline(pam, room)
+        runBlocking { notices.sendText("the kiln is closed on Monday") }
+        waitUntil("the announcement") { holds("Notices", "pam$run", "the kiln is closed on Monday") }
+        // Android bundles two ungrouped notifications of an app under a summary of its own
+        // making, without actions, which Android Auto complains of: staying connected is in
+        // a group of its own, and the message is not bundled with it.
+        if (Built.staying != null) {
+            Thread.sleep(2_000)
+            val summaries = manager.activeNotifications.filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 }
+            val listed = instrumentation.uiAutomation.executeShellCommand("dumpsys notification --noredact").let { out ->
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(out).bufferedReader().readText()
+            }.split(Regex("\n(?=\\s*NotificationRecord\\()")).filter { "pkg=${context.packageName}" in it }
+            val bundled = listed.filter { "ranker_group" in it || "g:Aggregate" in it }
+            assertTrue(
+                "Android's own summary of the app's notifications: ${summaries.map { it.tag to it.groupKey }}; ${bundled.map { it.lineSequence().first() }}",
+                summaries.isEmpty() && bundled.isEmpty(),
+            )
+        }
+
+        fun action(title: String): Notification.Action =
+            of(room)!!.actions.first { it.title.toString() == title }
+        val filled = Intent()
+        val reply = action(t("Reply"))
+        android.app.RemoteInput.addResultsToIntent(reply.remoteInputs, filled, Bundle().apply { putCharSequence("words", "and Tuesday?") })
+        val replied = CountDownLatch(1)
+        reply.actionIntent.send(context, 0, filled, { _, _, _, _, _ -> replied.countDown() }, null)
+        assertTrue("the reply action finished", replied.await(10, TimeUnit.SECONDS))
+        val refused = t("Your answer was not sent: you may not write in this conversation.")
+        fun last() = of(room)?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }?.messages?.lastOrNull()
+        waitUntil("the refusal said in the conversation: ${allSaid()}") { last()?.text?.toString()?.startsWith(refused) == true }
+        val said = last()!!
+        val held = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(of(room)!!)!!
+        assertEquals("said by the app", "Smaltino", said.person?.name?.toString())
+        assertEquals("what was shown before it, then the refusal", listOf("the kiln is closed on Monday", said.text.toString()), held.messages.map { it.text.toString() })
+        assertEquals("under the room's name", "Notices", held.conversationTitle?.toString())
+        val words = said.text.toString().removePrefix(refused).trim()
+        assertTrue("the server's words after the app's: $words", words.startsWith(t("The server said: {words}", "words" to "").trim()) && words.length > 20)
+        assertFalse("the refusal as the core passes it on: ${allSaid()}", allSaid().contains("M_FORBIDDEN") || allSaid().contains("[403"))
+        assertEquals("one notification for the room", 1, manager.activeNotifications.count { it.notification.extras.getString(Notifier.ROOM) == room })
+        // With the actions of a message, as Android Auto needs to take it as one.
+        val actions = of(room)!!.let { shownNow -> (0 until NotificationCompat.getActionCount(shownNow)).map { NotificationCompat.getAction(shownNow, it)!! } }
+        assertEquals(
+            listOf(NotificationCompat.Action.SEMANTIC_ACTION_REPLY, NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ),
+            actions.map { it.semanticAction },
+        )
+        val token = JSONObject(pam.session()).getString("access_token")
+        val inRoom = send("GET", "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/messages?dir=b&limit=20", "", token)
+        assertFalse("the answer in the room: $inRoom", inRoom.contains("and Tuesday?"))
+        action(t("Mark as read")).actionIntent.send()
+        waitUntil("the refusal gone, read") { of(room) == null }
+        notices.close()
     }
 
     /**

@@ -1,0 +1,4 @@
+platforms = ["android", "ios"]
+en = "An answer from a notification that was not sent says why in plain words. On Android it shows in the conversation, and Android Auto reads it out."
+nl = "Een antwoord vanuit een melding dat niet is verstuurd, zegt in gewone woorden waarom. Op Android staat het in het gesprek en leest Android Auto het voor."
+es = "Una respuesta desde una notificación que no se envió dice por qué con palabras claras. En Android aparece en la conversación y Android Auto la lee en voz alta."

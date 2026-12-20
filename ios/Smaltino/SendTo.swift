@@ -209,6 +209,26 @@ func notSentWords(_ why: NotSent?) -> String {
     }
 }
 
+/// What a notification says of an answer from it that did not go out, in the same words as
+/// on Android: the app's own for the kind of failure the core tells from its message
+/// `problem` (`not_sent_of`), then what the server said, where it refused it; where it said
+/// nothing and the kind has no words, what the core or the app said.
+func answerNotSentWords(_ problem: String) -> String {
+    let told = notSentOf(said: problem)
+    let why = switch told.why {
+    case .notAllowed: t("Your answer was not sent: you may not write in this conversation.")
+    case .tooLarge: t("Your answer was not sent: it is too large for the server.")
+    case .tooMany: t("Your answer was not sent: too many at once. Try again in a moment.")
+    case .noConnection: t("Your answer was not sent: no connection to the server.")
+    case .roomGone: t("Your answer was not sent: the conversation is gone or was replaced.")
+    case .suspended: t("Your answer was not sent: your account is suspended.")
+    case .unreadable, .other: t("Your answer was not sent.")
+    }
+    let after = told.serverSaid.map { t("The server said: {words}", ["words": $0]) }
+        ?? ([.other, .unreadable].contains(told.why) ? problem : nil)
+    return [why, after].compactMap { $0 }.joined(separator: "\n")
+}
+
 /// How sending to several conversations went, in each, as it comes: "Sending…", "Sent", or
 /// "Not sent" and why, with "Try again". A touch on one that has it opens it (`open`). A sheet
 /// of its own, with "Done" at its bar's end.

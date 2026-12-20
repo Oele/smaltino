@@ -90,6 +90,39 @@ pub enum NotSent {
     Other,
 }
 
+/// Why something was not sent, from the core's message of it ([`NotSent::of_message`]), and
+/// what the server said of it, where it refused it: the app says the first in its own
+/// words, and shows the second after them.
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotSentSaid {
+    pub why: NotSent,
+    pub server_said: Option<String>,
+}
+
+/// The server's words in a message with its refusal: what follows `[403 / M_FORBIDDEN]`, or
+/// `[413]` where it gave no Matrix error. None where there is no such bracket, or nothing
+/// after it.
+fn refusal_words(said: &str) -> Option<String> {
+    let mut rest = said;
+    while let Some(at) = rest.find('[') {
+        rest = &rest[at + 1..];
+        let Some(end) = rest.find(']') else { break };
+        let inside = &rest[..end];
+        let (status, code) = inside.split_once(" / ").unwrap_or((inside, ""));
+        let is_status = status.len() == 3 && status.bytes().all(|b| b.is_ascii_digit());
+        // (M_FORBIDDEN, or a server's own code such as ORG_EXAMPLE_LIMIT.)
+        let is_code = code
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b'.');
+        if is_status && is_code {
+            let words = rest[end + 1..].trim();
+            return (!words.is_empty()).then(|| words.to_owned());
+        }
+    }
+    None
+}
+
 impl NotSent {
     /// What kind of failure the core's `error` is, in `room` where there is one: a room that
     /// has been replaced refuses what is sent to it as one the user may not write in does.
@@ -172,11 +205,28 @@ impl NotSent {
             ("[429]", NotSent::TooMany),
             ("too large to upload", NotSent::TooLarge),
             ("error sending request", NotSent::NoConnection),
+            // A room the user is no longer in, refused before it went out (`Error::NotInRoom`),
+            // or by the SDK as the room's state ("expected: Joined, got: Left").
+            ("you are not in this room", NotSent::NotAllowed),
+            ("wrong room state", NotSent::NotAllowed),
         ];
         KINDS
             .iter()
             .find(|(code, _)| said.contains(code))
             .map_or(Self::Other, |(_, kind)| *kind)
+    }
+
+    /// What kind of failure the core's message `said` tells of, and what the server said in
+    /// it where it refused (its words after the bracket with the status and the Matrix
+    /// error): for what the apps have only as text from the bindings, such as an answer from a
+    /// notification that did not go out. A message without a refusal in it (a server not
+    /// reached, the app's own words) has no words of the server's.
+    #[must_use]
+    pub fn of_message(said: &str) -> NotSentSaid {
+        NotSentSaid {
+            why: Self::of_words(said),
+            server_said: refusal_words(said),
+        }
     }
 
     /// Not allowed in a room that has been replaced: because it has.
@@ -363,8 +413,8 @@ impl TimelineHandle {
 }
 
 /// Refuses a room the user is not in (any more): its queue would refuse it, in words of the
-/// SDK's.
-fn joined(room: &Room) -> Result<()> {
+/// SDK's. (Also for an answer from a notification: `App::answer`.)
+pub(crate) fn joined(room: &Room) -> Result<()> {
     if room.state() == RoomState::Joined {
         Ok(())
     } else {
@@ -582,6 +632,45 @@ mod tests {
             NotSent::of_wedge(&QueueWedgeError::CrossVerificationRequired),
             NotSent::Other
         );
+    }
+
+    /// An answer from a notification that did not go out reaches the app as the core's
+    /// message only: the kind is told from it, and the server's words are taken out of it.
+    #[test]
+    fn a_failure_as_the_apps_have_it_is_told_with_the_servers_words() {
+        for (status, kind, why) in [
+            (403, ErrorKind::Forbidden, NotSent::NotAllowed),
+            (
+                429,
+                ErrorKind::LimitExceeded(LimitExceededErrorData::new()),
+                NotSent::TooMany,
+            ),
+            (404, ErrorKind::NotFound, NotSent::RoomGone),
+        ] {
+            let said = Error::Sdk(refused(status, Some(kind))).message();
+            let told = NotSent::of_message(&said);
+            assert_eq!(told.why, why, "{said}");
+            assert_eq!(told.server_said.as_deref(), Some("no"), "{said}");
+        }
+        let said = Error::Sdk(refused(413, None)).message();
+        assert_eq!(NotSent::of_message(&said).why, NotSent::TooLarge, "{said}");
+        // A server not reached, or the app's own words: no words of a server's.
+        let unreached = NotSent::of_message(
+            "error sending request for url (http://localhost:1/_matrix/client/v3/rooms/x/send)",
+        );
+        assert_eq!(unreached.why, NotSent::NoConnection);
+        assert_eq!(unreached.server_said, None);
+        let own = NotSent::of_message("This account is not signed in here.");
+        assert_eq!((own.why, own.server_said), (NotSent::Other, None));
+        // Put out of the room meanwhile: refused before it went out, by the core or the SDK.
+        let left = NotSent::of_message(&Error::NotInRoom.message());
+        assert_eq!((left.why, left.server_said), (NotSent::NotAllowed, None));
+        let state = NotSent::of_message("wrong room state: expected: Joined, got: Left");
+        assert_eq!(state.why, NotSent::NotAllowed);
+        // A server's own code, and a bracket that is no refusal before the one that is.
+        let custom = NotSent::of_message("[see below] [400 / ORG_EXAMPLE_LIMIT] Slow down");
+        assert_eq!(custom.server_said.as_deref(), Some("Slow down"));
+        assert_eq!(NotSent::of_message("[403 / M_FORBIDDEN]").server_said, None);
     }
 
     #[test]

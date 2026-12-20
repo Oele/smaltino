@@ -161,10 +161,18 @@ final class NotificationActionTests: AppTest {
         XCTAssertTrue(app.buttons["room \(room)"].waitForExistence(timeout: 30), "the rooms again")
 
         // An answer that cannot go out (Ivy was put out of the room meanwhile) says so, in
-        // a notification of its own.
+        // a notification of its own, in words of the app's: not the refusal as the core or
+        // the SDK passes it on ("[403 / M_FORBIDDEN] …", "wrong room state: …"). (Where the
+        // server refused it, what it said comes after them: on Android, NotifyTest.)
         try await tom.kick(ivy.userId, from: roomId)
         replyOnTheNotification("Still there?")
-        XCTAssertTrue(notified("Your answer was not sent").waitForExistence(timeout: 60), "the notification that says so")
+        let notSent = notified("Your answer was not sent")
+        XCTAssertTrue(notSent.waitForExistence(timeout: 60), "the notification that says so")
+        XCTAssertTrue(notSent.label.contains("Your answer was not sent: you may not write in this conversation."),
+                      "why, in plain words: \(notSent.label)")
+        for code in ["M_FORBIDDEN", "[403", "wrong room state", "Joined"] {
+            XCTAssertFalse(notSent.label.contains(code), "the refusal's code: \(notSent.label)")
+        }
         shot("answer-not-sent")
         let sent = try await tom.events(in: roomId).contains { ($0["content"] as? [String: Any])?["body"] as? String == "Still there?" }
         XCTAssertFalse(sent, "an answer from someone who is no longer in the room")

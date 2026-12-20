@@ -419,6 +419,15 @@ pub fn room_address_proposal(name: String) -> String {
     smaltino_core::room_address_proposal(&name)
 }
 
+/// Why something was not sent, told from the core's message of it (a `ClientError`'s), and
+/// the server's words in it where it refused: see `smaltino_core::NotSent::of_message`. What
+/// the apps say when an answer from a notification did not go out.
+#[allow(clippy::needless_pass_by_value)]
+#[uniffi::export]
+pub fn not_sent_of(said: String) -> smaltino_core::NotSentSaid {
+    smaltino_core::NotSent::of_message(&said)
+}
+
 /// Names the app in every request the core makes, as its User-Agent, so that a server's
 /// log tells it from other apps: `build` is the app's own build number (Android's
 /// `versionCode`, iOS's `CFBundleVersion`), `system` the version of the system it runs on

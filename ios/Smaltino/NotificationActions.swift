@@ -163,11 +163,13 @@ enum NotificationActions {
         }
     }
 
-    /// Shows why the answer did not go out. Touching the notification opens this account's room.
+    /// Shows why the answer did not go out, in the same words as on Android: the app's own for
+    /// the kind of failure the core tells from `problem`, with the server's words after them
+    /// where it refused it. Touching the notification opens this account's room.
     private static func answerFailed(_ roomId: String, as userId: String?, problem: String) async {
         let content = UNMutableNotificationContent()
-        content.title = t("Your answer was not sent")
-        content.body = problem
+        // (No title: the words begin with what it is about.)
+        content.body = answerNotSentWords(problem)
         content.threadIdentifier = roomId
         content.userInfo = ["room_id": roomId, MessageNotification.notSent: true]
         if let userId { content.userInfo["account"] = userId }

@@ -176,9 +176,12 @@ impl App {
 
     /// Sends words to a room without its conversation open (an answer typed into a
     /// notification), written as in the box, and waits until the server has them; then the
-    /// room is read up to there.
+    /// room is read up to there. A room the user is no longer in (put out of it meanwhile) is
+    /// refused as such, `Error::NotInRoom`, which the apps tell as "you may not write in this
+    /// conversation" (`NotSent::of_message`).
     pub async fn answer(&self, room_id: &str, text: &str) -> Result<()> {
         let room = self.room(room_id)?;
+        crate::several::joined(&room)?;
         self.parental.check_room(&room)?;
         let emoticons = crate::timeline::emoticons_for(text, &room).await;
         let people = crate::timeline::nameable_for(text, &room).await;
