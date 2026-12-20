@@ -29,9 +29,8 @@ rustls-platform-verifier = "0.7"
 paranoid-android = "0.2"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "fmt"] }
 
-# iOS only: calls of the core get stack enough on Swift's small threads (`deep_enough`).
-[target.'cfg(target_os = "ios")'.dependencies]
-stacker = "0.1"
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

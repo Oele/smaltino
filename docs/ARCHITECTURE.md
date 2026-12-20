@@ -146,9 +146,14 @@ comes. That shows what the core does about it, not that a server does it.
   Swift `async` function, wraps its body in `in_runtime`, and a test in the crate fails
   when one does not. UniFFI's own tokio support is not used: it ran `async` calls on a
   second runtime with one thread.
-- The waker an `async` call is polled with does not wake the app itself: it starts a
-  task that does (`Later`). Whoever wakes may hold a lock that the app's continuation,
-  run on the spot, would also need.
+- `in_runtime` makes the call a task of that runtime, and the app's thread only waits for
+  its answer: the core never runs at the priority of the thread that asked (on iOS a task
+  above normal priority then waited on locks that sync holds at normal priority, and iOS
+  warned of a priority inversion each time), nor on its stack (Swift's threads have 512 KiB;
+  the runtime's have 8 MiB, a main thread's). A call the app gives up, a Swift task or a
+  Kotlin coroutine cancelled, ends its task. The app's waker is woken by tokio alone, as
+  the task ends: the core's futures never hold it, so it is never woken under a lock that
+  the app's continuation, run on the spot, would also need.
 - On Android every thread of that runtime makes itself known to the Java VM when it
   starts. The bindings call Kotlin through JNA, which otherwise attaches a thread for one
   call and detaches it after, and does that wrongly when one call into Kotlin leads to

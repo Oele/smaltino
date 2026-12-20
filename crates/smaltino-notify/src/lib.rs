@@ -35,9 +35,9 @@ uniffi::setup_scaffolding!();
 /// what blocks (the databases, looking a server's name up).
 ///
 /// Swift asks from threads of 512 KiB, and the SDK's futures nest deeper than that in an
-/// unoptimised build (`deep_enough` in `smaltino-ffi` is the app's answer). Here nothing
-/// of the core is polled on the thread that asks: it only waits for the answer. A stack
-/// costs memory only as far as it is used, so these are as large as a main thread's.
+/// unoptimised build. Here, as in `smaltino-ffi` for the app, nothing of the core is polled
+/// on the thread that asks: it only waits for the answer. A stack costs memory only as far
+/// as it is used, so these are as large as a main thread's.
 static RUNTIME: LazyLock<Option<Runtime>> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
