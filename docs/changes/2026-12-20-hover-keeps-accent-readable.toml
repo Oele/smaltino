@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "Buttons with words in the accent colour stay easy to read under the pointer, in every theme."
+nl = "Knoppen met woorden in de accentkleur blijven goed leesbaar onder de aanwijzer, in elk thema."
+es = "Los botones con palabras en el color de acento se siguen leyendo bien bajo el puntero, en todos los temas."

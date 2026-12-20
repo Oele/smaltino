@@ -1259,7 +1259,7 @@ private val NordDark = ThemeColours(
         onSecondaryContainer = Color(0xFFECEFF4),
         tertiary = Color(0xFFA3BE8C),
         onTertiary = Color(0xFF2E3440),
-        tertiaryContainer = Color(0xFF536058),
+        tertiaryContainer = Color(0xFF4A564F),
         onTertiaryContainer = Color(0xFFECEFF4),
         background = Color(0xFF2E3440),
         onBackground = Color(0xFFECEFF4),
@@ -1300,7 +1300,7 @@ private val NordDark = ThemeColours(
         surfaceBright = Color(0xFF4C566A),
         surfaceDim = Color(0xFF2E3440),
         own = Color(0xFF4C566A),
-        mention = Color(0xFF4B616E),
+        mention = Color(0xFF415764),
     ),
 )
 
@@ -1317,7 +1317,7 @@ private val DraculaDark = ThemeColours(
         onSecondaryContainer = Color(0xFFF8F8F2),
         tertiary = Color(0xFF50FA7B),
         onTertiary = Color(0xFF282A36),
-        tertiaryContainer = Color(0xFF1B5436),
+        tertiaryContainer = Color(0xFF185233),
         onTertiaryContainer = Color(0xFFACF9BC),
         background = Color(0xFF282A36),
         onBackground = Color(0xFFF8F8F2),
@@ -1358,7 +1358,7 @@ private val DraculaDark = ThemeColours(
         surfaceBright = Color(0xFF44475A),
         surfaceDim = Color(0xFF282A36),
         own = Color(0xFF44475A),
-        mention = Color(0xFF51456D),
+        mention = Color(0xFF4C4068),
     ),
 )
 

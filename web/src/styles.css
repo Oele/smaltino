@@ -1177,7 +1177,7 @@ button.icon-button.room-more { position: absolute; top: 50%; right: var(--space-
 .voice { display: inline-flex; align-items: center; gap: var(--space-s); min-width: min(14rem, 100%); max-width: 100%; padding: var(--space-xs) 0; font-variant-numeric: tabular-nums; }
 /* How fast it plays: a small text button after its length. */
 button.voice-speed { padding: var(--space-xxs) var(--space-s); border-radius: var(--radius-s); background: none; color: var(--md-sys-color-primary); font: var(--md-sys-typescale-label-medium); min-width: 2.5rem; }
-button.voice-speed:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); box-shadow: none; }
+button.voice-speed:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); color: var(--hover-accent); box-shadow: none; }
 .voice .voice-play { flex: none; }
 .voice .bars { display: flex; align-items: center; gap: 1px; height: 1.6rem; flex: 1; min-width: 0; overflow: hidden; }
 .voice .bars span { flex: 1; min-width: 1px; max-width: 4px; border-radius: 1px; background: var(--accent); opacity: 0.45; }
@@ -1323,7 +1323,10 @@ a.button-link { display: inline-block; padding: var(--button-block) var(--space-
 /* Buttons: a state layer of the label's colour when hovered (and when pressed: see "Pressed"
    below). The filled one's is for a button that says it is one: a button with no class of
    its own (a tab, a chip, an emoji, a line of narration) took it, in the accent and raised,
-   over its component's own hover, which weighed less. */
+   over its component's own hover, which weighed less. Words in the accent are in
+   --hover-accent while hovered (theme.css: the accent that every theme holds to 4.5:1 under
+   its own layer, pairs.json's `hover`): under the layer the accent itself fell to 3.5:1 on
+   the ground of a message that names the user in Nord, and to 4.2:1 on one's own by day. */
 button.filled:hover:not(:disabled) {
   background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-hover), var(--md-sys-color-primary));
   box-shadow: var(--md-sys-elevation-1);
@@ -1335,10 +1338,10 @@ button.filled:not(.icon-button):disabled {
   background: color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
   color: color-mix(in srgb, var(--md-sys-color-on-surface) 38%, transparent);
 }
-button.link:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); }
+button.link:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); --accent: var(--hover-accent); }
 /* Its outlined button: its edge drawn inside it, so that it has the filled one's measures. */
 button.outlined { background: none; color: var(--md-sys-color-primary); box-shadow: inset 0 0 0 1px var(--md-sys-color-outline); }
-button.outlined:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); }
+button.outlined:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); color: var(--hover-accent); }
 /* The tonal button: a pill on the secondary container (Jump to first unread). */
 button.tonal { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
 button.tonal:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover), var(--md-sys-color-secondary-container)); }
@@ -1744,7 +1747,7 @@ dialog.qr-screen[open] { display: flex; flex-direction: column; }
    its hover's layer in the primary (Material's primary tabs). (The hover's rule above weighs
    more than the open one's, and took both away while the pointer was on it.) */
 .tabs button[aria-selected="true"]:hover:not(:disabled), .picker-tabs button[aria-selected="true"]:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); color: var(--md-sys-color-primary);
+  background: color-mix(in srgb, var(--md-sys-color-primary) var(--md-sys-state-hover), transparent); color: var(--hover-accent);
 }
 
 /* The account's dialog where it is narrower than on a desktop (on a device's screen): what lies

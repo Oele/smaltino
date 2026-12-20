@@ -682,6 +682,140 @@ final class ThemesTests: RoomTest {
             : CGRect(x: frame.minX, y: frame.minY + half * 1.15, width: frame.width, height: half * 0.85)
     }
 
+    // MARK: Words in the accent on a marked message
+
+    /// The accent of each look (Theme.swift's primary), 0xRRGGBB: what its words are drawn in.
+    private static let accents: [String: UInt32] = [
+        "smaltino-light": 0x7E570F, "solarized-light": 0x005F96, "gruvbox-light": 0x9F3300, "catppuccin-light": 0x761DDD,
+        "catppuccin-dark": 0xCEA9FA, "gruvbox-dark": 0xFF9246, "solarized-dark": 0x58B0FA, "nord": 0x9BD3E4,
+        "dracula": 0xCBA6FF, "one-dark": 0x8FC9FF, "tokyo-night": 0x7DA5FA, "smaltino-dark": 0xF3BD6E,
+        "smaltino-black": 0xF3BD6E,
+    ]
+
+    /// Words in the accent on the ground of a message that names the user (`InChat.mention`)
+    /// and of one a search led to (the tertiary container), in every theme in light, dark and
+    /// black: a link in each, and in the one that names the user a voice message's speed and a
+    /// picture that waits (bordered, on a ground of their own: Buttons.swift). 4.5:1 or more on
+    /// the ground under them, as the picture has them (pairs.json: the accent on both grounds).
+    /// A link stood at 3.97:1 on Nord's mention ground and at 4.31:1 on Dracula's, as on the web
+    /// and Android. Each look kept as `accent-<look>`.
+    func testAccentWordsReadOnAMarkedMessageInEveryTheme() async throws {
+        // (Every look measured, even where one before it was not as it should be.)
+        continueAfterFailure = true
+        let lab = try Lab()
+        let run = Lab.run
+        let name = "dot\(run)"
+        let dot = try await lab.register(name, "dot-secret-1", signedIn: true)
+        let eli = try await lab.register("eli\(run)", "eli-secret-1", signedIn: true)
+        let room = "Glaze shelf"
+        let roomId = try await eli.createRoom(named: room, invite: [dot.userId])
+        try await dot.join(roomId)
+        // Others' pictures wait until they are touched, in every room: the account's choice.
+        for type in ["m.media_preview_config", "io.element.msc4278.media_preview_config"] {
+            _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(dot.userId)/account_data/\(type)",
+                                   ["media_previews": "off", "invite_avatars": "on"], token: dot.token)
+        }
+        let naming: [String: Any] = ["m.mentions": ["user_ids": [dot.userId]]]
+        func say(_ content: [String: Any]) async throws {
+            _ = try await lab.call("PUT", "/_matrix/client/v3/rooms/\(roomId.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)/send/m.room.message/\(UUID().uuidString)",
+                                   content, token: eli.token)
+        }
+        func uploaded(_ bytes: Data, _ file: String, _ mime: String) async throws -> String {
+            let answer = try await lab.bytes("POST", "/_matrix/media/v3/upload?filename=\(file)", bytes, type: mime, token: eli.token)
+            return (try JSONSerialization.jsonObject(with: answer) as? [String: Any])?["content_uri"] as! String
+        }
+        // A run of Eli's (the first with his name and picture over it): what a search will lead
+        // to, a long link in it; then a long link alone that names Dot, a voice message and a
+        // picture that name her. (Links long enough that their ground is most of the message.)
+        try await eli.send("Shelf notes for the week", to: roomId)
+        let firing = "https://example.org/kiln/celadon-firing-log-of-the-week"
+        try await eli.send("The celadon firing log: \(firing)", html: "The celadon firing log: <a href=\"\(firing)\">\(firing)</a>", to: roomId)
+        let glaze = "https://example.org/glaze/notes-on-the-tenmoku-and-shino"
+        try await say(naming.merging(["msgtype": "m.text", "body": glaze, "format": "org.matrix.custom.html",
+                                      "formatted_body": "<a href=\"\(glaze)\">\(glaze)</a>"]) { given, _ in given })
+        let sound = try await uploaded(Data("not a sound".utf8), "voice.ogg", "audio/ogg")
+        try await say(naming.merging([
+            "msgtype": "m.audio", "body": "Voice message.ogg", "url": sound, "info": ["mimetype": "audio/ogg", "duration": 5000],
+            "org.matrix.msc1767.audio": ["duration": 5000, "waveform": (0..<40).map { 200 + $0 * 20 }],
+            "org.matrix.msc3245.voice": [String: Any](),
+        ]) { given, _ in given })
+        let picture = try await uploaded(pngOf(.orange, width: 64, height: 48), "glaze.png", "image/png")
+        try await say(naming.merging(["msgtype": "m.image", "body": "glaze.png", "url": picture,
+                                      "info": ["mimetype": "image/png", "w": 64, "h": 48]]) { given, _ in given })
+        signIn(lab, name, "dot-secret-1")
+        XCTAssertTrue(app.buttons["room \(room)"].waitForExistence(timeout: 60), "the room, in the list")
+
+        let found = message("The celadon firing log"), named = message("notes-on-the-tenmoku")
+        let speed = app.buttons["voice-speed"], waiting = element("media-hidden")
+        let hit = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'hit' AND label CONTAINS %@", "celadon")).firstMatch
+        // A message of someone else's on its ground: the conversation's ground beside it left out
+        // (17 points, MessageMeasure's gutter less its reach across: a few more).
+        func inMessage(_ message: XCUIElement) -> CGRect {
+            let frame = message.frame, beside: CGFloat = 24
+            return CGRect(x: frame.minX + beside, y: frame.minY, width: frame.width - beside, height: frame.height)
+        }
+        for (brightness, looks) in Self.borderedLooks {
+            startAgain(in: brightness)
+            // The conversation, at the message a search found: marked while it is in sight.
+            tap(app.buttons["room \(room)"], until: named, "\(brightness): the conversation")
+            tap(app.buttons["room-search"], until: element("search"), "\(brightness): the search")
+            let box = element("search")
+            notNowToSavingThePassword(seconds: 0)
+            box.tap()
+            box.typeText("celadon\n")
+            XCTAssertTrue(hit.waitForExistence(timeout: 30), "\(brightness): what the search found")
+            hit.tap()
+            XCTAssertTrue(found.waitForExistence(timeout: 60), "\(brightness): the message found, in the conversation")
+            XCTAssertTrue(named.waitForExistence(timeout: 30) && speed.waitForExistence(timeout: 30) && waiting.waitForExistence(timeout: 30),
+                          "\(brightness): what names the user, in sight with it")
+            try await accentLooks(looks, [
+                ("a link in a message a search led to", { inMessage(found) }),
+                ("a link in a message that names the user", { inMessage(named) }),
+                ("a voice message's speed in a message that names the user", { self.words(of: speed) }),
+                ("Show the picture, in a message that names the user", { self.line(1, of: waiting) }),
+            ]) { try await self.choose($0, for: dot) }
+        }
+    }
+
+    /// Measures the words in the accent in each of `parts` (what it is, and where on the screen
+    /// it is), in every look of `looks`, which share their brightness: each look's theme chosen
+    /// for the account (`choose`) and waited for, the one the account holds first. The words
+    /// are the colour near the look's accent (each channel within 12) that is drawn most often
+    /// there, 6 times or more, and their ground the most common colour there: 4.5:1 or more,
+    /// as the picture has them. Each look kept as `accent-<look>`.
+    private func accentLooks(_ looks: [(look: String, theme: String)], _ parts: [(what: String, place: () -> CGRect)],
+                             choose: (String) async throws -> Void) async throws {
+        func grounds() -> [UInt32] {
+            let screen = XCUIScreen.main.screenshot()
+            return parts.compactMap { AuditScene(app, screen).colours(in: $0.place(), minimumPixels: 8)?.ground }
+        }
+        for (look, theme) in looks.filter({ $0.theme == held }) + looks.filter({ $0.theme != held }) {
+            if theme != held {
+                let before = grounds()
+                try await choose(theme)
+                held = theme
+                try await eventually("\(look): drawn in its theme") {
+                    let now = grounds()
+                    return now.count == before.count && zip(now, before).contains { !near($0, $1, by: 3) }
+                }
+            }
+            settle()
+            let accent = Self.accents[look] ?? 0
+            for (what, place) in parts {
+                let seen = colours(in: place())
+                var counts: [UInt32: Int] = [:]
+                for pixel in seen { counts[UInt32(pixel.red) << 16 | UInt32(pixel.green) << 8 | UInt32(pixel.blue), default: 0] += 1 }
+                let ground = counts.max { $0.value < $1.value }?.key
+                let ink = counts.filter { $0.value >= 6 && near($0.key, accent, by: 12) }.max { $0.value < $1.value }?.key
+                let ratio = ink.flatMap { ink in ground.map { AuditScene.ratio(ink, $0) } }
+                let said = ratio.map { String(format: "%.2f:1, #%06X on #%06X", $0, ink!, ground!) } ?? String(format: "not in the accent #%06X", accent)
+                note("\(look): \(what), \(said)")
+                XCTAssertGreaterThanOrEqual(ratio ?? 0, 4.5, "\(look): \(what), readable: \(said)")
+            }
+            shot("accent-\(look)")
+        }
+    }
+
     /// Opens the sheet of a place to send, from the + beside the box, and waits until it knows
     /// where the device is (the way to share it as it changes in reach then).
     private func openPlace(_ what: String) async throws {

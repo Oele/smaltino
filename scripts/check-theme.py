@@ -7,8 +7,11 @@ scripts/theme/themes.json. This reads that again, with its own sums, and checks 
 scripts/theme/pairs.json names: words on their grounds at 4.5:1 or more, an edge that stands
 alone at 3:1 or more, a marked message's ground at 1.2:1 or more from the conversation's
 (WCAG's contrast ratio), the accent on iOS's glass (glassAccent) at 4.5:1 or more on the
-grey pairs.json's `glass` names, and iOS's own white words (pairs.json's `white`) on the
-accent under them (accentUnderWhite) at the ratio it names (4.6:1, WCAG's 4.5 and a tenth). It also checks that the files made from the same
+grey pairs.json's `glass` names, iOS's own white words (pairs.json's `white`) on the
+accent under them (accentUnderWhite) at the ratio it names (4.6:1, WCAG's 4.5 and a tenth), and
+the web's accent while hovered (hoverAccent) at the ratio pairs.json's `hover` names (4.55:1)
+or more on each ground the accent's words hold on, with the hover's layer of the accent over
+it (its share the web's --md-sys-state-hover). It also checks that the files made from the same
 run say the same: each theme is in the web's theme.css, Android's Colors.kt and iOS's
 Theme.swift, with its ground and accent. Exits 1 at the first theme that falls short.
 """
@@ -37,6 +40,15 @@ def contrast(one: str, other: str) -> float:
     return (light + 0.05) / (dark + 0.05)
 
 
+def mix(one: str, other: str, share: float) -> str:
+    """`share` of `one` and the rest of `other`, in sRGB, as CSS's color-mix(in srgb) has it."""
+    channels = [
+        round(min(255, max(0, int(one[i : i + 2], 16) * share + int(other[i : i + 2], 16) * (1 - share))))
+        for i in (1, 3, 5)
+    ]
+    return "#" + "".join(f"{channel:02X}" for channel in channels)
+
+
 def role(scheme: dict, name: str) -> str:
     if name.startswith("in."):
         return scheme["inChat"][name[3:]]
@@ -56,6 +68,12 @@ def main() -> int:
     swift = (ROOT / "ios" / "Smaltino" / "Theme.swift").read_text()
     faults = []
     checked = 0
+    # The web's hover: its layer's share is the web's own state layer's.
+    hover = pairs["hover"]
+    state = re.search(r"--md-sys-state-hover:\s*([\d.]+)%", (ROOT / "web" / "src" / "styles.css").read_text())
+    if not state or abs(float(state.group(1)) / 100 - hover["share"]) > 1e-9:
+        faults.append(f"pairs.json's hover share {hover['share']} is not styles.css's --md-sys-state-hover ({state.group(1) if state else 'none'}%)")
+    hovered = list(dict.fromkeys(ground for fore, grounds in pairs["text"] if fore == "primary" for ground in grounds))
     for theme in themes:
         name = theme["palette"] + (f" {theme['accent']}" if theme["accent"] else "")
         variants = [variant for variant in ("light", "dark") if variant in theme]
@@ -85,6 +103,18 @@ def main() -> int:
                 faults.append(f"{name} {variant}: white {white} on accentUnderWhite {under} is {contrast(white, under):.2f}:1, under {least}")
             if f"0x{under[1:].upper()}" not in swift:
                 faults.append(f"{name} {variant}: its accentUnderWhite {under} is not in Theme.swift")
+            # The accent's words while hovered on the web, on each ground of the accent's with the
+            # hover's layer over it (theme.css's --hover-accent).
+            on_hover = scheme["hoverAccent"]
+            for ground in hovered:
+                under = mix(role(scheme, hover["layer"]), role(scheme, ground), hover["share"])
+                checked += 1
+                if contrast(on_hover, under) < hover["least"]:
+                    faults.append(
+                        f"{name} {variant}: hoverAccent {on_hover} on {ground} under the hover {under} is {contrast(on_hover, under):.2f}:1, under {hover['least']}"
+                    )
+            if f"--hover-accent: {on_hover.lower()};" not in css:
+                faults.append(f"{name} {variant}: its hoverAccent {on_hover} is not in theme.css")
             # Quiet words stay quieter than words, in the conversation too: moved to hold, they
             # must not have become the words' own colour.
             for where, roles in (("", scheme["roles"]), ("the conversation's ", scheme["inChat"])):

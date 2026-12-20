@@ -59,6 +59,16 @@ that waits to be asked for says so in the accent's words on all three, as a voic
 message's speed beside it does: iOS's bordered button, Android's outlined one with its
 words in the accent, the web's dashed box; its name under it in on-surface-variant.
 
+The accent's words (a link, a voice message's speed, a picture that waits) hold 4.5:1 or
+more on every ground a message can have, the ground of one that names the user and of one a
+search led to included: where they fell short there (3.97:1 on Nord's mention ground,
+4.31:1 on Dracula's), the ground moves and not the accent ([pairs.json](../scripts/theme/pairs.json)).
+On the web a button whose words are the accent's lays a layer of the accent at 8% over its
+ground while hovered (Material's state layer); its words are then `--hover-accent`, the
+accent moved in its own hue until it holds 4.55:1 under that layer on each of those grounds
+(`hover` in pairs.json: a little to spare, as browsers round the layer), where the accent
+itself fell to 3.5:1.
+
 Use short sentences and the same words for the same action across the three apps.
 Label buttons with the action in sentence case, such as “Set up recovery”. End
 feedback such as “Link copied.” with a full stop. Use “device” when the same text

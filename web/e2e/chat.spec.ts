@@ -5128,6 +5128,197 @@ test("themes: each in its own ground and accent, and the same on another device 
   await expect(other.locator("html")).toHaveAttribute("data-palette", "solarized");
 });
 
+// Words in the accent on the ground of a message that names the reader (in.mention) and of
+// one a search led to (tertiary-container), in every look: a link, a voice message's speed, a
+// picture that waits (its words the accent's, as on Android and iOS: docs/STYLE.md); 4.5:1
+// or more on the ground under them, and so under the pointer, where a button lays a layer of
+// the accent over its ground (theme.css's --hover-accent, pairs.json's `hover`), on someone's
+// message and on one's own as well. A link stood at 3.97:1 on Nord's mention ground and at
+// 4.31:1 on Dracula's; hovered, a voice message's speed fell to 3.5:1 there. Each look kept as
+// accent-<look>.png with SHOTS=1.
+test("accent words read on a message that names the reader and on one a search led to, in every look, hovered too", async ({ browser }) => {
+  test.setTimeout(240_000);
+  const run = runId();
+  const ada = await register(`adaa${run}`);
+  const bo = await register(`boa${run}`);
+  const adaToken = await apiToken(ada);
+  const boToken = await apiToken(bo);
+  const roomName = `Glaze shelf ${run}`;
+  const roomId = await createPlainRoom(boToken, roomName, [ada]);
+  await joinRoom(adaToken, roomId);
+  // Others' pictures wait until they are asked for, in every room: Ada's choice.
+  for (const type of ["m.media_preview_config", "io.element.msc4278.media_preview_config"]) {
+    await setAccountData(adaToken, ada.userId, type, { media_previews: "off", invite_avatars: "on" });
+  }
+  const upload = async (token: string, file: string, mime: string) => {
+    const uploaded = await fetch(`${LAB}/_matrix/media/v3/upload?filename=${basename(file)}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": mime },
+      body: readFileSync(file),
+    });
+    expect(uploaded.ok).toBe(true);
+    return ((await uploaded.json()) as { content_uri: string }).content_uri;
+  };
+  const voice = async (token: string, more: Record<string, unknown> = {}) =>
+    sendRaw(token, roomId, {
+      msgtype: "m.audio",
+      body: "Voice message.ogg",
+      url: await upload(token, TONE, "audio/ogg"),
+      info: { mimetype: "audio/ogg", duration: 2000 },
+      "org.matrix.msc1767.audio": { duration: 2000, waveform: [200, 600, 1000, 600, 200] },
+      "org.matrix.msc3245.voice": {},
+      ...more,
+    });
+  const naming = { "m.mentions": { user_ids: [ada.userId] } };
+  // What a search will lead to: a link in it. Then Bo names Ada in a link, a voice message and
+  // a picture; a voice message of his that does not, and one of Ada's own.
+  await sendRaw(boToken, roomId, {
+    msgtype: "m.text",
+    body: "The celadon firing log: https://example.org/firing",
+    format: "org.matrix.custom.html",
+    formatted_body: 'The celadon firing log: <a href="https://example.org/firing">example.org/firing</a>',
+  });
+  await sendRaw(boToken, roomId, {
+    msgtype: "m.text",
+    body: `${ada.name}: the glaze notes are at https://example.org/glaze`,
+    format: "org.matrix.custom.html",
+    formatted_body: `${ada.name}: the glaze notes are at <a href="https://example.org/glaze">example.org/glaze</a>`,
+    ...naming,
+  });
+  await voice(boToken, naming);
+  await sendRaw(boToken, roomId, {
+    msgtype: "m.image",
+    body: "glaze.png",
+    url: await upload(boToken, PICTURE, "image/png"),
+    info: { mimetype: "image/png", w: 64, h: 48 },
+    ...naming,
+  });
+  await voice(boToken);
+  await voice(adaToken);
+
+  // Tall and wide enough for all of it in sight beside the search, which would otherwise
+  // cover the conversation: what the search led to stays marked only while it is in sight.
+  const a = await openPage(browser, undefined, { viewport: { width: 1400, height: 1300 } });
+  const marked = a.locator(".message.highlighted");
+  const bos = a.locator(".message:not(.highlighted):not(.own):not(.found)").filter({ has: a.locator("button.voice-speed") });
+  const own = a.locator(".message.own").filter({ has: a.locator("button.voice-speed") });
+  // Signed in, the conversation open, and what the search found gone to: again after the page
+  // is loaded anew (black is this browser's choice, kept in it, and taken at the start).
+  const ready = async () => {
+    await openRow(a, roomName);
+    await expect(marked).toHaveCount(3);
+    await expect(marked.locator("button.voice-speed")).toBeVisible();
+    await expect(marked.locator(".media-hidden")).toBeVisible();
+    await expect(own.locator("button.voice-speed")).toBeVisible();
+    await a.locator(".room > header").getByRole("button", { name: "Search", exact: true }).click();
+    const search = a.getByRole("complementary", { name: "Search" });
+    await search.getByRole("searchbox").fill("celadon");
+    const hits = search.getByRole("list", { name: "Results" }).getByRole("listitem");
+    await expect(hits).toHaveCount(1);
+    await hits.getByRole("button").click();
+    await expect(a.locator(".message.found .text a")).toBeVisible();
+  };
+  await signIn(a, ada);
+  await a.evaluate(() => localStorage.setItem("smaltino.appearance", "black"));
+  await a.reload();
+  await expect(a.locator("html")).toHaveAttribute("data-black", "");
+  await ready();
+
+  /**
+   * The contrast of `element`'s words on the ground under them: each background from it up,
+   * laid over the ones under it to the first that is whole (a hover's layer of the accent over
+   * a message's ground), as the browser has it; and its words' colour.
+   */
+  const reads = (element: Element) => {
+    const parts = (colour: string): number[] => {
+      const srgb = colour.match(/^color\(srgb ([-\d.e]+) ([-\d.e]+) ([-\d.e]+)(?: \/ ([-\d.e]+))?\)$/);
+      if (srgb) return [Number(srgb[1]) * 255, Number(srgb[2]) * 255, Number(srgb[3]) * 255, srgb[4] === undefined ? 1 : Number(srgb[4])];
+      const rgb = colour.match(/^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/);
+      if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 1 : Number(rgb[4])];
+      throw new Error(`a colour not understood: ${colour}`);
+    };
+    const layers: number[][] = [];
+    for (let at: Element | null = element; at; at = at.parentElement) {
+      const layer = parts(getComputedStyle(at).backgroundColor);
+      if (layer[3]! > 0) layers.unshift(layer);
+      if (layer[3]! >= 1) break;
+    }
+    let ground = [255, 255, 255];
+    for (const [r, g, b, alpha] of layers) ground = [r!, g!, b!].map((c, i) => c * alpha! + ground[i]! * (1 - alpha!));
+    ground = ground.map(Math.round);
+    const ink = parts(getComputedStyle(element).color).slice(0, 3).map(Math.round);
+    const luminance = (rgb: number[]) => {
+      const [r, g, b] = rgb.map((c) => {
+        const v = c / 255;
+        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const [light, dark] = [luminance(ink), luminance(ground)].sort((x, y) => y - x);
+    const hex = (rgb: number[]) => `#${rgb.map((c) => c.toString(16).padStart(2, "0")).join("").toUpperCase()}`;
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--md-sys-color-primary").trim().toUpperCase();
+    return { ratio: (light! + 0.05) / (dark! + 0.05), ink: hex(ink), ground: hex(ground), accent };
+  };
+
+  type Look = [name: string, theme: string, scheme: "light" | "dark" | "black"];
+  const looks: Look[] = [
+    ["smaltino-black", "smaltino", "black"],
+    ["smaltino-light", "smaltino", "light"],
+    ["smaltino-dark", "smaltino", "dark"],
+    ...THEMES.slice(1).flatMap((theme): Look[] =>
+      theme.light
+        ? [
+            [`${theme.id}-light`, theme.id, "light"],
+            [`${theme.id}-dark`, theme.id, "dark"],
+          ]
+        : [[theme.id, theme.id, "dark"]],
+    ),
+  ];
+  const short: string[] = [];
+  const notAccent: string[] = [];
+  for (const [look, theme, scheme] of looks) {
+    if (scheme !== "black" && (await a.locator("html").getAttribute("data-black")) !== null) {
+      // As the browser has it from here on: the page loaded anew without black.
+      await a.evaluate(() => localStorage.removeItem("smaltino.appearance"));
+      await a.reload();
+      await expect(a.locator("html")).not.toHaveAttribute("data-black", "");
+      await ready();
+    }
+    await a.emulateMedia({ colorScheme: scheme === "light" ? "light" : "dark" });
+    await setAccountData(adaToken, ada.userId, "net.oele.smaltino.theme", { theme, accent: "gold" });
+    if (theme !== "smaltino") await expect(a.locator("html")).toHaveAttribute("data-palette", theme);
+    else await expect(a.locator("html")).not.toHaveAttribute("data-palette");
+    const accent = (THEMES.find((offered) => offered.id === theme)!.sample[scheme === "light" ? "light" : "dark"] ?? THEMES[0]!.sample.dark).accent;
+    await expect.poll(() => a.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--md-sys-color-primary").trim())).toBe(accent);
+    await expect(a.locator(".message.found .text a")).toBeVisible();
+    await a.mouse.move(0, 0);
+    await a.waitForTimeout(300);
+    const measure = async (what: string, target: Locator, hovered = false) => {
+      if (hovered) {
+        await target.hover();
+        await a.waitForTimeout(150);
+      }
+      const seen = await target.evaluate(reads);
+      if (hovered) await a.mouse.move(0, 0);
+      const said = `${look}: ${what}${hovered ? ", hovered" : ""}, ${seen.ratio.toFixed(2)}:1, ${seen.ink} on ${seen.ground}`;
+      console.log(`measured ${said}`);
+      if (seen.ratio < 4.5) short.push(said);
+      return seen;
+    };
+    await measure("a link in a message that names the reader", marked.locator(".text a").first());
+    await measure("a link in a message a search led to", a.locator(".message.found .text a").first());
+    await measure("a voice message's speed in a message that names the reader", marked.locator("button.voice-speed"));
+    await measure("a voice message's speed in a message that names the reader", marked.locator("button.voice-speed"), true);
+    const waiting = await measure("Show the picture, in a message that names the reader", marked.locator(".media-hidden > span").first());
+    if (waiting.ink !== waiting.accent) notAccent.push(`${look}: Show the picture in ${waiting.ink}, the accent ${waiting.accent}`);
+    await measure("a voice message's speed in someone's message", bos.locator("button.voice-speed"), true);
+    await measure("a voice message's speed in one's own message", own.locator("button.voice-speed"), true);
+    if (process.env.SHOTS) await a.screenshot({ path: test.info().outputPath(`accent-${look}.png`) });
+  }
+  expect(short, "accent words under 4.5:1").toEqual([]);
+  expect(notAccent, "a picture that waits says so in the accent's words").toEqual([]);
+});
+
 test("room details: its name and topic, and the people in it", async ({ browser }) => {
   const run = runId();
   const hana = await register(`hana${run}`);
@@ -13865,9 +14056,11 @@ test("what the pointer is on shows its own hover, and what is pressed a layer ov
     expect(seen.shadow).toBe("none");
   };
   // Primary tabs (the picker's, the account's, who reacted's): the open one keeps its
-  // indicator and its words' colour under the pointer and with the focus, its hover's layer
-  // in the primary (the hover took both away before); another one under the pointer has the
-  // on-surface's layer and no indicator.
+  // indicator and its words in the accent under the pointer and with the focus, its hover's
+  // layer in the primary (the hover took both away before); under that layer its words are the
+  // accent the theme keeps readable there (--hover-accent: the primary itself fell to 4.0:1 on
+  // a dialog's ground in a dark theme). Another one under the pointer has the on-surface's layer
+  // and no indicator.
   const keepsIndicator = async (open: Locator, other: Locator) => {
     await expect(open).toHaveAttribute("aria-selected", "true");
     const primary = await resolved("color", "var(--md-sys-color-primary)");
@@ -13877,7 +14070,7 @@ test("what the pointer is on shows its own hover, and what is pressed a layer ov
     expect(resting.shadow, "the open tab's indicator").toContain(primary);
     const hovered = await pointedAt(open);
     expect(hovered.shadow, "the open tab's indicator, under the pointer").toBe(resting.shadow);
-    expect(hovered.colour, "the open tab's words, under the pointer").toBe(primary);
+    expect(hovered.colour, "the open tab's words, under the pointer").toBe(await resolved("color", "var(--hover-accent)"));
     expect(hovered.ground).toBe(await resolved("background", "color-mix(in srgb, var(--md-sys-color-primary) 8%, transparent)"));
     await a.mouse.move(0, 0);
     await open.focus();

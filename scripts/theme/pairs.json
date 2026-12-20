@@ -17,7 +17,7 @@
     ["inversePrimary", ["inverseSurface"]],
     ["in.onSurface", ["in.surface", "in.surfaceContainerHigh", "in.surfaceContainerHighest", "in.own", "in.mention", "tertiaryContainer"]],
     ["in.onSurfaceVariant", ["in.surface", "in.surfaceContainerHigh", "in.own", "in.mention", "tertiaryContainer"]],
-    ["primary", ["in.surface", "in.surfaceContainerHigh", "in.own"]]
+    ["primary", ["in.surface", "in.surfaceContainerHigh", "in.own", "in.mention", "tertiaryContainer"]]
   ],
   "edge": [
     ["outline", ["surface", "surfaceContainer", "surfaceContainerHigh"]],
@@ -33,6 +33,12 @@
     "about": "iOS's glass under a bar's buttons (a sheet's Cancel and Done, iOS 26 on), which no theme draws: the darkest grey the accessibility audit has seen there by day, the lightest by night (ios/SmaltinoUITests/Audit.swift, step9d-parental-code-set-dark: #6C6C6C, of #68 to #6F). The accent's words on it hold 4.5:1: make-theme.mjs moves primary's tone within its hue until they do, as the iOS app's glassAccent (Theme.swift, Palette.swift); the web and Android have no such glass and keep primary.",
     "light": "#E8E8E8",
     "dark": "#6F6F6F"
+  },
+  "hover": {
+    "about": "The web's hover over a button whose words are the accent's (a text button, an outlined one, a voice message's speed, the open tab): a layer of the accent at Material's hover share (8%, --md-sys-state-hover in web/src/styles.css) over the ground it stands on, which brought the accent's words under 4.5:1 where the ground held them near it (3.5:1 on Nord's mention ground, 4.2:1 on one's own message by day). While hovered, their words are hoverAccent (theme.css's --hover-accent): make-theme.mjs moves primary's tone within its hue, away from the grounds, until it holds `least` on each ground that primary's words hold on (the text pairs above) with the layer over it: WCAG's 4.5:1 for words, and a twentieth to spare, as browsers round the layer's colour a little (Tokyo Night's held 4.50:1 to the hundredth). Android and iOS draw no such layer under a pointer: both keep primary.",
+    "layer": "primary",
+    "share": 0.08,
+    "least": 4.55
   },
   "white": {
     "about": "iOS's own white words on the accent, which no theme chooses: iOS's calendar (a day to go to, in a conversation) fills today, when it is the day chosen, with the accent and writes its digits over it in white whatever the accent is (#FFFFFF in the pictures of the screen; on smaltino's gold by night, #F3BD6E, that was 1.70:1). The accent under them holds them at 4.6:1 or more (WCAG's 4.5:1 for words, with a tenth to spare: the pictures of the screen round colours a little): make-theme.mjs moves primary's tone within its hue, darker, until white does, and keeps the lightest such tone, as the iOS app's accentUnderWhite (Theme.swift, Palette.swift). Android's calendar draws the chosen day in onPrimary on primary, and the web's is the browser's own: both keep primary.",

@@ -859,7 +859,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0xECEFF4, dark: 0xECEFF4),
         tertiary: Color(light: 0xA3BE8C, dark: 0xA3BE8C),
         onTertiary: Color(light: 0x2E3440, dark: 0x2E3440),
-        tertiaryContainer: Color(light: 0x536058, dark: 0x536058),
+        tertiaryContainer: Color(light: 0x4A564F, dark: 0x4A564F),
         onTertiaryContainer: Color(light: 0xECEFF4, dark: 0xECEFF4),
         background: Color(light: 0x2E3440, dark: 0x2E3440),
         onBackground: Color(light: 0xECEFF4, dark: 0xECEFF4),
@@ -898,7 +898,7 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0x4C566A, dark: 0x4C566A),
         inChatSurfaceDim: Color(light: 0x2E3440, dark: 0x2E3440),
         inChatOwn: Color(light: 0x4C566A, dark: 0x4C566A),
-        inChatMention: Color(light: 0x4B616E, dark: 0x4B616E),
+        inChatMention: Color(light: 0x415764, dark: 0x415764),
         glassAccent: Color(light: 0xE4F8FF, dark: 0xE4F8FF),
         accentUnderWhite: Color(light: 0x437B8A, dark: 0x437B8A)
     )
@@ -915,7 +915,7 @@ final class ThemeRoles: Sendable {
         onSecondaryContainer: Color(light: 0xF8F8F2, dark: 0xF8F8F2),
         tertiary: Color(light: 0x50FA7B, dark: 0x50FA7B),
         onTertiary: Color(light: 0x282A36, dark: 0x282A36),
-        tertiaryContainer: Color(light: 0x1B5436, dark: 0x1B5436),
+        tertiaryContainer: Color(light: 0x185233, dark: 0x185233),
         onTertiaryContainer: Color(light: 0xACF9BC, dark: 0xACF9BC),
         background: Color(light: 0x282A36, dark: 0x282A36),
         onBackground: Color(light: 0xF8F8F2, dark: 0xF8F8F2),
@@ -954,7 +954,7 @@ final class ThemeRoles: Sendable {
         inChatSurfaceBright: Color(light: 0x44475A, dark: 0x44475A),
         inChatSurfaceDim: Color(light: 0x282A36, dark: 0x282A36),
         inChatOwn: Color(light: 0x44475A, dark: 0x44475A),
-        inChatMention: Color(light: 0x51456D, dark: 0x51456D),
+        inChatMention: Color(light: 0x4C4068, dark: 0x4C4068),
         glassAccent: Color(light: 0xFBF1FF, dark: 0xFBF1FF),
         accentUnderWhite: Color(light: 0x8462B5, dark: 0x8462B5)
     )
