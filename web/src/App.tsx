@@ -18,10 +18,28 @@ type Stage =
   // build). The rules are the server's and its community's; About links them (projectSite.ts).
   | { name: "signed-in"; client: Client };
 
+/**
+ * The client this page is signing out of, from the moment the user asked. The server refuses
+ * its token as soon as it has the sign-out, and a request of the client's that it answers
+ * after that (one that set out beside the sign-out: the account's email addresses, asked for
+ * as its profile opens) makes the core say that the device was signed out. That is no news
+ * here, and the page goes on with the sign-out as asked: to the next account, if there is
+ * one, rather than to the form saying this device was signed out (Android waits for its own
+ * sign-out in the same case, Account.kt; iOS stops listening first, Account.swift).
+ */
+let signingOut: Client | undefined;
+
 /** Signs out from the page: this browser is no longer woken for the account, and the page starts again. */
 async function signOut(client: Client) {
-  await stopWebPush(client).catch(() => undefined);
-  await client.logout();
+  signingOut = client;
+  try {
+    await stopWebPush(client).catch(() => undefined);
+    await client.logout();
+  } catch (error) {
+    // Still signed in here: what the server says of the session counts again.
+    signingOut = undefined;
+    throw error;
+  }
   location.reload();
 }
 
@@ -153,6 +171,8 @@ export function App() {
           client={stage.client}
           onSignOut={() => signOut(stage.client)}
           onSignedOut={async () => {
+            // (Or by the sign-out asked for here, which goes on by itself: `signingOut`.)
+            if (signingOut === stage.client) return;
             // Ended from somewhere else: there is nothing to tell the server.
             await stage.client.forget();
             sessionStorage.setItem(NOTICE_KEY, t("This device was signed out. Sign in again to go on."));
@@ -161,6 +181,7 @@ export function App() {
             location.reload();
           }}
           onSignInAgain={async () => {
+            if (signingOut === stage.client) return;
             // Ended but for the device: the same form, for this account, after the reload.
             await stage.client.setAside();
             location.reload();

@@ -17072,6 +17072,52 @@ test("the app speaks the browser's language, or the one chosen in the settings",
   await expect(m.locator(".messages li.message", { hasText: "hoe laat is het" }).locator("time.stamp")).toHaveText(/^\d\d:\d\d$/);
 });
 
+/**
+ * Holds `page`'s requests for its account's email addresses (asked for as the profile opens)
+ * until the server has answered the next sign-out, and then sends them on, to be refused
+ * with M_UNKNOWN_TOKEN; the sign-out's answer reaches the page a moment after their refusal.
+ * As it went where the server signs out at once, faster than such a request takes to set
+ * out (the lab asaroton; Synapse now and then). Resolves to the statuses of those held, for
+ * once the sign-out is done; and lets go of the routes.
+ */
+async function refusedBeforeSignedOut(page: Page): Promise<() => Promise<number[]>> {
+  const context = page.context();
+  const statuses: number[] = [];
+  const answered: Promise<void>[] = [];
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const emails = /\/_matrix\/client\/v3\/account\/3pid$/;
+  const logout = /\/_matrix\/client\/v3\/logout$/;
+  const hold = async (route: Route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    let done!: () => void;
+    answered.push(new Promise<void>((resolve) => (done = resolve)));
+    await released;
+    try {
+      const answer = await route.fetch();
+      statuses.push(answer.status());
+      await route.fulfill({ response: answer });
+    } finally {
+      done();
+    }
+  };
+  const signOut = async (route: Route) => {
+    const answer = await route.fetch();
+    release();
+    await Promise.all(answered);
+    // (Time for the page to take in the refusals before the sign-out comes back.)
+    await page.waitForTimeout(1000);
+    await route.fulfill({ response: answer }).catch(() => undefined);
+  };
+  await context.route(emails, hold);
+  await context.route(logout, signOut);
+  return async () => {
+    await context.unroute(emails, hold);
+    await context.unroute(logout, signOut);
+    return statuses;
+  };
+}
+
 test("several accounts in one browser: add one, switch, and sign out of one", async ({ browser }) => {
   const run = runId();
   const ann = await register(`ann${run}`);
@@ -17125,8 +17171,13 @@ test("several accounts in one browser: add one, switch, and sign out of one", as
   await expect(a.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ann.name, { timeout: 30_000 });
 
   // Signed out of Ann, the browser is still signed in as Ben, and knows no other account.
+  // Also where a request of Ann's that set out beside the sign-out is refused before the
+  // sign-out is answered: that is her sign-out, not one from elsewhere. (The form came,
+  // saying this device was signed out, with the way back to Ben.)
+  const refused = await refusedBeforeSignedOut(a);
   await signOut(a);
   await expect(a.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(ben.name, { timeout: 30_000 });
+  expect(await refused()).toContain(401);
   await a.getByTitle("Account", { exact: true }).click();
   await a.getByRole("tab", { name: "Profile" }).click();
   await expect(a.getByRole("button", { name: "Add account" })).toBeVisible();

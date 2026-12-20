@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "Signing out of one account goes on to the next one, instead of now and then to the sign-in form saying this device was signed out."
+nl = "Afmelden bij één account gaat door naar het volgende, in plaats van soms naar het aanmeldscherm dat zegt dat dit apparaat is afgemeld."
+es = "Cerrar la sesión de una cuenta pasa a la siguiente, en vez de ir a veces al formulario que dice que se cerró la sesión de este dispositivo."
