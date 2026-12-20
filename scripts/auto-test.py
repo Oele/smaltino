@@ -5,23 +5,28 @@ on the emulator `auto`, against a lab server. docs/ANDROID-AUTO-LAB.md says more
     scripts/auto-test.py [CASE…]        the cases named (a b c d e g h i r), or all of them
 
     a   a message from someone else pops up on the car's screen
-    b   "Play aloud" in the car reads it out, and Android Auto then marks it as read: the
-        room is read on the server, and the notification is gone from the phone
+    b   "Play aloud" in the car reads it out (who wrote it and its words are heard), and
+        Android Auto then marks it as read: the room is read on the server, and the
+        notification is gone from the phone
     c   an answer spoken in the car arrives in the room (the head unit's microphone, fed
-        spoken WAVs: "yes" to "reply?", then the answer; then "Send" on the car's screen)
+        spoken WAVs: "yes" to "reply?", then the answer; then "Send" on the car's screen);
+        the reading before it says who wrote and what
     d   a message that comes seconds after an answer from the car, in that same
         conversation, still pops up: the one fault seen in a real car (2026-11-22)
     e   with "Show in notifications: Name only", the car is told who wrote and "New
-        message", never the words: it pops up, reads that out, and marks it as read
+        message", never the words: it pops up, reads that out (the words are not heard), and
+        marks it as read
     g   a group of three: three messages from two people are one conversation in the car
-        (the room's name, the messages in order), read out together, and an answer from
-        the car goes to that room
+        (the room's name, the messages in order), read out together (the names heard in
+        that order), and an answer from the car goes to that room
     h   read on another device: the notification goes from the phone; what the car's
         notification list does then is said (Android Auto keeps it there: see the doc)
     i   an answer from the car that the server refuses (a room where ole may not write):
-        the phone says "Your answer was not sent"; what the car shows is said
-    r   "Reply" on the heads-up: Android Auto starts a reply; whether the Assistant then
-        listens is said (in this lab it does not: see the doc)
+        smaltino says "Your answer was not sent" and why in the conversation's notification,
+        the car pops that up, and "Play aloud" there reads it out
+    r   "Reply" on the heads-up: Android Auto starts a reply, the Assistant listens, and the
+        answer spoken then arrives in the room (where the Assistant does not listen, what
+        Android Auto and the Assistant logged of it is kept, and the case fails)
 
 Opt-in: it runs only where `auto` (emulator-5558, or AUTO_SERIAL) is up with Android Auto
 on it, and says "skipped" and why otherwise (exit 0). The head unit is started where it is
@@ -39,10 +44,14 @@ parties are more lab users, through the server's API.
 What the car shows is seen three ways: Android Auto's log on the phone (a heads-up
 notification is a window it attaches, `CAR.WM.CW: HUN.onWindowAttached`; reading out is
 `GH.Assistant.Controller: readMessage`), the head unit's own screenshots, in which the
-buttons to touch are found by their colours (not at fixed places), and what the car says,
-recorded from this machine's sound output where the head unit plays it (as seconds of
-sound: no words are made of it). Every step's screenshot, Android Auto's log of the run,
-the recordings, and on a failure the phone's screen and notifications, are kept in
+buttons to touch are found by their colours (not at fixed places), and what the car says:
+the head unit plays it into a sound output of its own (scripts/auto-dhu.py), whose monitor
+is recorded, and whisper.cpp (`whisper-cli`, with the multilingual base model in
+~/.cache/smaltino-auto/whisper/ggml-base.bin, or AUTO_WHISPER_MODEL) writes down the words.
+They are matched loosely: who wrote, and a key word, not the whole text (the Assistant may
+say it its own way). Without whisper-cli or the model, no words are checked, and the run says
+so. Every step's screenshot, Android Auto's log of the run, the recordings and their words
+(NAME.wav, NAME.txt), and on a failure the phone's screen and notifications, are kept in
 .lab/auto/run-TIME-SERVER/. At the end, Android Auto's complaints about smaltino's
 notifications (its parser's warnings) are matched to the notifications that drew them: one
 drawn by a message's notification fails the run.
@@ -81,6 +90,7 @@ LIGHT = os.environ.get("AUTO_LIGHT", "day")
 LAB = os.path.join(ROOT, ".lab", "auto")
 RUN = os.path.join(LAB, f"run-{time.strftime('%Y%m%d-%H%M%S')}-{SERVER}" + ("" if LIGHT == "day" else f"-{LIGHT}"))
 VOICE = os.path.join(LAB, "voice")
+WHISPER = os.environ.get("AUTO_WHISPER_MODEL", os.path.expanduser("~/.cache/smaltino-auto/whisper/ggml-base.bin"))
 # (The sound server, for the recordings, also from a unit that was not given it.)
 os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 
@@ -325,8 +335,33 @@ def app_signed_in(server, name, password):
         raise
     tap(find(screen(), "Turn on"))
     tap(wait("Android's question whether smaltino may notify", lambda: find(screen(), rid="permission_allow_button")))
-    wait("smaltino staying connected", lambda: any("stays connected" in block for block in notifications()))
+    try:
+        wait("smaltino staying connected", lambda: any("stays connected" in block for block in notifications()), seconds=10)
+    except Failed:
+        # Where Google's push works on the phone (on `auto` since its Google apps were
+        # brought up to date for Gemini), smaltino leaves staying connected off: push is to
+        # wake it. The lab server's pushes reach no phone, so it is turned on in the
+        # settings, as a person can.
+        stay_connected()
     adb("shell", "input", "keyevent", "KEYCODE_HOME")
+
+
+def stay_connected():
+    """smaltino's "Stay connected" turned on as a person does it: the room list's Account, its
+    Settings, the switch (further down the page); then its notification is there."""
+    tap(wait("the room list's Account", lambda: find(screen(), "Account")))
+    tap(wait("the account's Settings", lambda: find(screen(), "Settings")))
+    for _ in range(12):
+        row = find(screen(), "Stay connected")
+        if row:
+            break
+        adb("shell", "input", "swipe", "540", "1800", "540", "900", "300")
+        time.sleep(0.5)
+    else:
+        keep("no-stay-connected")
+        raise Failed("the settings have no “Stay connected”")
+    tap(row)
+    wait("smaltino staying connected, turned on in the settings", lambda: any("stays connected" in block for block in notifications()))
 
 
 def install():
@@ -334,7 +369,8 @@ def install():
     already there once tested the build of weeks before."""
     if not os.path.exists(APK):
         raise Skipped(f"no APK to test at {APK} (scripts/build-android.sh --dev --only x86_64, or SMALTINO_AUTO_APK)")
-    done = adb("install", "-r", "-t", APK, timeout=300, check=False)
+    # (-d: also over a build with a higher version code, as another checkout's may have.)
+    done = adb("install", "-r", "-t", "-d", APK, timeout=300, check=False)
     said = (done.stdout + done.stderr).decode(errors="replace")
     if done.returncode != 0 and "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in said:
         # Signed by another key than the one there (another machine's debug key): out with it.
@@ -497,14 +533,20 @@ class Car:
         time.sleep(1)
         return path
 
+    def heard(self, name):
+        """The words of the recording RUN/NAME.wav (see [words_of]), once it is stopped."""
+        return words_of(os.path.join(RUN, f"{name}.wav"))
+
     def record(self, name):
-        """What the car says from now on, recorded: the head unit plays it on this machine's
-        default sound output, whose monitor is recorded into RUN/NAME.wav. Returns what
-        stops it, which says how many seconds of it were sound (None where nothing can be
-        recorded here)."""
+        """What the car says from now on, recorded: the head unit plays it into its own sound
+        output (or this machine's default one), whose monitor is recorded into RUN/NAME.wav.
+        Returns what stops it, which says how many seconds of it were sound (None where
+        nothing can be recorded here); [heard] has its words then."""
         sink = ""
         if shutil.which("parec") and shutil.which("pactl"):
-            sink = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True).stdout.strip()
+            # The head unit's own output, where it was started with one (scripts/auto-dhu.py):
+            # then nothing else this machine plays is in the recording.
+            sink = car_sink() or subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True).stdout.strip()
         if not sink:
             return lambda: None
         path = os.path.join(RUN, f"{name}.wav")
@@ -519,6 +561,74 @@ class Car:
                 recorder.kill()
             return sound_in(path)
         return stop
+
+
+def car_sink():
+    """The sound output the running head unit plays into, where it was given one (its
+    PULSE_SINK), and it is there."""
+    pid = dhu.running()
+    try:
+        environment = open(f"/proc/{pid}/environ", "rb").read().decode(errors="replace").split("\0") if pid else []
+    except OSError:
+        return None
+    named = next((v.split("=", 1)[1] for v in environment if v.startswith("PULSE_SINK=")), None)
+    if not named:
+        return None
+    listed = subprocess.run(["pactl", "list", "short", "sinks"], capture_output=True, text=True).stdout
+    return named if any(line.split("\t")[1:2] == [named] for line in listed.splitlines()) else None
+
+
+def words_of(path):
+    """What was said in a recording, as whisper.cpp writes it down in English (kept beside it,
+    as NAME.txt), on one line; None where no words can be made here (no whisper-cli, or no
+    model: see the top) or there is no recording."""
+    if not (shutil.which("whisper-cli") and os.path.exists(WHISPER) and os.path.exists(path)):
+        return None
+    done = subprocess.run(["whisper-cli", "-m", WHISPER, "-l", "en", "-nt", "-np", "-t", "4", "-f", path],
+                          capture_output=True, text=True, timeout=300)
+    words = " ".join(done.stdout.split())
+    with open(path[:-4] + ".txt", "w") as file:
+        file.write(words + "\n")
+    return words
+
+
+def plain(words):
+    """Words as they are compared: small letters, without punctuation, one space between."""
+    return " " + " ".join(re.sub(r"[^a-z0-9]+", " ", words.lower()).split()) + " "
+
+
+def missing(words, *wanted):
+    """What of `wanted` is not in `words` (each a word or words, or a tuple of ways it may be
+    written down), compared loosely: [] when all of it is there."""
+    said = plain(words)
+    return [w if isinstance(w, str) else w[0] for w in wanted
+            if not any(plain(one) in said for one in ((w,) if isinstance(w, str) else w))]
+
+
+def in_order(words, *wanted):
+    """Whether `wanted` are in `words` in that order (each as in [missing])."""
+    said, at = plain(words), 0
+    for w in wanted:
+        found = [said.find(plain(one), at) for one in ((w,) if isinstance(w, str) else w)]
+        found = [f for f in found if f >= 0]
+        if not found:
+            return False
+        at = min(found) + 1
+    return True
+
+
+def check_words(words, what, *wanted, absent=()):
+    """Fails unless the car's words (None: none could be made) have all of `wanted` and none
+    of `absent`; `what` says which reading they are."""
+    if words is None:
+        print(f"  ({what}: no words were made of it: whisper-cli or its model is missing)")
+        return
+    lacking = missing(words, *wanted)
+    if lacking:
+        raise Failed(f"{what}: the car said “{words}”, without {', '.join(repr(w) for w in lacking)}")
+    there = [w for w in absent if not missing(words, w)]
+    if there:
+        raise Failed(f"{what}: the car said “{words}”, with {', '.join(repr(w) for w in there)}")
 
 
 def buttons_near(these, those):
@@ -611,13 +721,38 @@ def heads_up_in(path):
 
 def send_in(path):
     """Where "Send" is on the Assistant's card with an answer to send, or None: the lowest
-    filled button on a dark card."""
+    filled button on a dark card; or, as the Google app has it since it came with Gemini
+    (2026-12-20), the word "Send" in that blue on an outlined button, under "Change" (filled
+    grey), on a dark card on the right."""
     px = pixels(path)
     found = [box for box in filled_buttons(px) if max(row_of(px, box)[1]) < 90]
-    if not found:
-        return None
-    box = max(found, key=lambda box: box[3])
-    return ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+    if found:
+        box = max(found, key=lambda box: box[3])
+        return ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+    return blue_word_in(px)
+
+
+def blue_word_in(px):
+    """The middle of the lowest word written in Android Auto's light blue on a dark card (its
+    letters taken together), in the lower half of the screen above the rail along the bottom;
+    or None. (Not a count in a light blue circle, as on a heads-up or in the list: that is as
+    high as it is wide, a word much wider.)"""
+    from scipy import ndimage
+    r, g, b = px[..., 0], px[..., 1], px[..., 2]
+    blue = (b > 200) & (b - r > 30) & (b - g > 10)
+    height, width = blue.shape
+    blue[: height // 2] = False
+    blue[int(height * 0.85):] = False
+    labels, _ = ndimage.label(ndimage.binary_dilation(blue, iterations=4))
+    words = []
+    for n, (ys, xs) in enumerate(ndimage.find_objects(labels), start=1):
+        w, h = xs.stop - xs.start, ys.stop - ys.start
+        above = px[max(0, ys.start - 6), xs.start:xs.stop]
+        filled = (blue[ys, xs] & (labels[ys, xs] == n)).mean()
+        if (30 <= w <= width * 0.3 and 8 <= h <= height * 0.12 and w >= 1.8 * h and filled < 0.5
+                and above.max(axis=1).mean() < 90):
+            words.append(((xs.start + xs.stop) // 2, (ys.start + ys.stop) // 2))
+    return max(words, key=lambda at: at[1]) if words else None
 
 
 def newest_in_list(path):
@@ -733,8 +868,9 @@ def messages_read(car, since):
 
 def play_aloud(world, car, name, answer="no"):
     """“Play aloud” on the heads-up that is up: Android Auto reads the conversation out, then
-    the Assistant asks whether to answer: `answer`. Returns how many messages it read, and how
-    many seconds the car spoke from the touch until it listened for the answer."""
+    the Assistant asks whether to answer: `answer`. Returns how many messages it read, how
+    many seconds the car spoke from the touch until it listened for the answer, and the words
+    it said meanwhile (None where none can be made: see [words_of])."""
     mark = car.mark()
     stop = car.record(f"{name}-reading")
     car.tap(world.buttons["play"])
@@ -748,7 +884,9 @@ def play_aloud(world, car, name, answer="no"):
         time.sleep(0.8)
         car.say(answer)
     car.wait_for(Car.VOICE_DONE, mark, 30)
-    return messages_read(car, mark), spoke
+    words = car.heard(f"{name}-reading")
+    print(f"  (the car said: “{words}”)" if words is not None else "  (no words made of what the car said)")
+    return messages_read(car, mark), spoke, words
 
 
 def case_a(world, car):
@@ -757,31 +895,37 @@ def case_a(world, car):
 
 
 def case_b(world, car):
-    event = world.message(car, "Read me")
-    read, spoke = play_aloud(world, car, "b")
+    event = world.message(car, "Read me about the lighthouse")
+    read, spoke, words = play_aloud(world, car, "b")
+    check_words(words, "the reading", "pam", "lighthouse")
     if not read_by(world.pam, world.room, world.ole.user_id, event, seconds=45):
         keep("not-read")
         raise Failed("read out in the car, the message was not marked as read on the server")
-    wait("the notification gone from the phone once read", lambda: not notified("Read me"), seconds=15)
+    wait("the notification gone from the phone once read", lambda: not notified("Read me about"), seconds=15)
     print(f"  (the car read {read} message(s); it spoke {spoke} s until it listened for an answer)")
     world.settle(car)
 
 
-def answer_from_car(world, car, words="see you at five", room=None, by=None, what="Answer me", refused=False):
+def answer_from_car(world, car, words="see you at five", room=None, by=None, what="Answer me", refused=False, name="answer"):
     """A message read out in the car and answered there by voice, as in a car: "Play aloud",
     "yes" to the question whether to answer, the answer, then "Send" on the car's screen.
     Returns, once the answer is in the room, what came of it: when "Send" was touched, how
-    many messages the first reading had, and what arrived. With `refused`, the server is to
-    refuse the answer: it returns once the phone says so, with what the car did meanwhile.
+    many messages the first reading had, the words of that reading (NAME-reading-TRY.wav:
+    None where none can be made), and what arrived. With `refused`, the server is to refuse
+    the answer: it returns once the phone says so, with what the car did and said meanwhile,
+    and the buttons of the heads-up that then came, if one did.
     Speech on a recording is not always taken: up to three tries, each with a message of its
     own."""
     room = room or world.room
     problems = []
     first_read = None
+    heard = None
     for attempt in range(3):
         world.message(car, what, room=room, by=by)
         before = len(world.pam.said(room, world.ole.user_id))
         mark = car.mark()
+        reading = f"{name}-reading-{attempt + 1}"
+        stop_reading = car.record(reading)
         car.tap(world.buttons["play"])
         steps = (("the question whether to answer", "yes"), ("the question what to answer", words), ("the question whether to send", None))
         for n, (step, say) in enumerate(steps, start=1):
@@ -791,6 +935,9 @@ def answer_from_car(world, car, words="see you at five", room=None, by=None, wha
                 break
             if first_read is None:
                 first_read = messages_read(car, mark)
+            if n == 1:
+                stop_reading()
+                heard = car.heard(reading)
             time.sleep(0.8)
             if say:
                 car.say(say)
@@ -804,7 +951,7 @@ def answer_from_car(world, car, words="see you at five", room=None, by=None, wha
             if where is None:
                 problems.append(f"try {attempt + 1}: no “Send” on the car's screen")
             else:
-                done = {"read": first_read}
+                done = {"read": first_read, "heard": heard}
                 after = car.mark()
                 stop = car.record("after-send") if refused else None
                 car.tap(where)
@@ -813,13 +960,18 @@ def answer_from_car(world, car, words="see you at five", room=None, by=None, wha
                     if refused:
                         block = wait("the phone's “Your answer was not sent”", lambda: room_notification("Your answer was not sent"),
                                      seconds=30)
-                        time.sleep(3)
-                        car.shot("after-refusal")
+                        # What the phone says of it: the conversation's last message (the app's
+                        # own), or the text of a notification of its own.
+                        said = re.search(r"(Your answer was not sent.*?)(?:, (?:time|sender|uri)=|\}\]|\)\n|$)", block, re.S)
+                        done["problem"] = " ".join((said.group(1) if said else "?").split())
+                        # (Android Auto may wait with it until the Assistant is done.)
+                        done["heads_up"] = car.wait_for(Car.HEADS_UP, after, 25)
                         done["spoke"] = stop()
-                        done["problem"] = (re.findall(r"android\.text=String \((.*)\)", block) or ["?"])[0]
-                        done["heads_up"] = car.count(Car.HEADS_UP, after)
+                        done["after_send"] = car.heard("after-send")
                         done["taken"] = car.count(Car.FROM_US, after)
-                        car.wait_for(Car.VOICE_DONE, mark, 20)
+                        done["buttons"] = car.heads_up_shown("refusal") if done["heads_up"] else None
+                        if not done["buttons"]:
+                            car.shot("after-refusal")
                         return done
 
                     def answered():
@@ -832,13 +984,18 @@ def answer_from_car(world, car, words="see you at five", room=None, by=None, wha
                     if stop:
                         stop()
                     problems.append(f"try {attempt + 1}: {e}")
+        # (Stopped already where the Assistant got to its first question.)
+        stop_reading()
         car.wait_for(Car.VOICE_DONE, mark, 30)
         world.settle(car)
     raise Failed("no answer from the car came through: " + "; ".join(problems))
 
 
 def case_c(world, car):
-    world.answered_at = answer_from_car(world, car)["sent"]
+    done = answer_from_car(world, car, what="Answer me about the picnic", name="c")
+    world.answered_at = done["sent"]
+    check_words(done["heard"], "the reading before the answer", "pam", "picnic")
+    print(f"  (the car read: “{done['heard']}”)")
 
 
 def case_d(world, car):
@@ -873,7 +1030,8 @@ def case_e(world, car):
         if not block or "Pam" not in senders(block):
             keep("names-only")
             raise Failed("with “Name only”, the phone has no notification from Pam that says “New message”")
-        read, spoke = play_aloud(world, car, "e")
+        read, spoke, words = play_aloud(world, car, "e")
+        check_words(words, "the reading with names only", "pam", "new message", absent=("tangerine", "lighthouse", "forty"))
         if not read_by(world.pam, world.room, world.ole.user_id, event, seconds=45):
             raise Failed("read out in the car, the message was not marked as read on the server")
         wait("the notification gone from the phone once read", lambda: not room_notification("New message"), seconds=15)
@@ -899,9 +1057,15 @@ def case_g(world, car):
         raise Failed(f"the group's notification has its messages from {', '.join(order)}, not Pam, Quinn, Pam")
     world.settle(car)
     car.list_shot("group-in-list")
-    done = answer_from_car(world, car, words="see you at ten", room=world.group, by=world.quinn, what="Who brings lunch?")
+    done = answer_from_car(world, car, words="see you at ten", room=world.group, by=world.quinn, what="Who brings lunch?", name="g")
     if (done["read"] or 0) < 4:
         raise Failed(f"the car read {done['read']} message(s) of the group's four as one conversation")
+    # Who wrote, in the order they wrote: Pam, Quinn, Pam (and Quinn's question last).
+    quinn = ("quinn", "quin", "queen", "gwen")
+    check_words(done["heard"], "the group's reading", "pam", quinn, "lunch")
+    if done["heard"] is not None and not in_order(done["heard"], "pam", quinn, "pam"):
+        raise Failed(f"the group's reading: the car said “{done['heard']}”, not Pam, Quinn and Pam in that order")
+    print(f"  (the car read: “{done['heard']}”)")
     print(f"  (the car read the group's {done['read']} messages as one conversation, and the answer went to it)")
     world.settle(car)
 
@@ -922,32 +1086,81 @@ def case_h(world, car):
 
 
 def case_i(world, car):
-    done = answer_from_car(world, car, room=world.notices, what="Notice: the meeting moves to Friday", refused=True)
-    print(f"  (the phone says “Your answer was not sent: {done['problem']}”; the car meanwhile: {done['heads_up']} heads-up, "
-          f"Android Auto took {done['taken']} notification(s) of smaltino's, and spoke {done['spoke']} s after Send)")
+    done = answer_from_car(world, car, room=world.notices, what="Notice: the meeting moves to Friday", refused=True, name="i")
+    print(f"  (the phone says “{done['problem']}”; after Send the car said “{done['after_send']}” ({done['spoke']} s); "
+          f"Android Auto took {done['taken']} notification(s) of smaltino's and popped up {done['heads_up']})")
+    # On the phone, in words a person reads: not the server's refusal as the core has it.
+    if "M_FORBIDDEN" in done["problem"] or "[403" in done["problem"]:
+        raise Failed(f"the phone says “{done['problem']}”: the refusal as the core passes it on")
+    # In the car: popped up, and read out.
+    if not done["buttons"]:
+        raise Failed("the car did not pop up that the answer was not sent (no heads-up in 25 s after Send)")
+    world.buttons = done["buttons"]
+    read, spoke, words = play_aloud(world, car, "i-refusal")
+    check_words(words, "the reading of the refusal", "not sent")
+    print(f"  (the car read out the refusal: “{words}”)")
     world.settle(car)
 
 
 def case_r(world, car):
-    world.message(car, "Answer me with Reply")
-    mark = car.mark()
-    # (What the Assistant says then is kept, to be listened to: the test makes no words of it.)
-    stop = car.record("r-reply")
-    car.tap(world.buttons["reply"])
-    if not car.wait_for(Car.REPLYING, mark, 10):
-        stop()
-        car.shot("reply-not-started")
-        raise Failed("“Reply” on the heads-up did not start a reply in Android Auto")
-    car.shot("replying")
-    car.wait_for(Car.VOICE_DONE, mark, 40)
-    spoke = stop()
-    time.sleep(1)
-    opened = car.count(Car.OPENED_MIC, mark) + car.count(Car.LISTENING, mark)
-    lasted = re.search(r"Session Duration Millis: (\d+)", "".join(car.lines[mark:]))
-    print(f"  (Android Auto started a reply to {messages_read(car, mark)} message(s); the Assistant "
-          f"{'opened the microphone' if opened else 'never opened the microphone'}, spoke {spoke} s, and the reply ended "
-          f"after {int(lasted.group(1)) / 1000 if lasted else '?'} s)")
-    world.settle(car)
+    """“Reply” on the heads-up, then the answer spoken when the Assistant listens; where it
+    asks whether to send, "Send" is touched (as in c). Up to two tries, each with a message
+    of its own. Where it never listens, what Android Auto and the Assistant logged of the
+    reply is kept (r-assistant-TRY.log)."""
+    problems = []
+    for attempt in range(1, 3):
+        world.message(car, "Answer me with Reply about the garden")
+        before = len(world.pam.said(world.room, world.ole.user_id))
+        mark = car.mark()
+        since = time.strftime("%m-%d %H:%M:%S.000")
+        stop = car.record(f"r-reply-{attempt}")
+        car.tap(world.buttons["reply"])
+        if not car.wait_for(Car.REPLYING, mark, 10):
+            stop()
+            car.shot("reply-not-started")
+            raise Failed("“Reply” on the heads-up did not start a reply in Android Auto")
+        car.shot("replying")
+        listened = car.wait_for(Car.LISTENING, mark, 20)
+        if listened:
+            time.sleep(0.8)
+            car.say("see you in the garden")
+            # It may ask once more whether to send, with "Send" on its card (as in c), or send.
+            where = None
+            if car.wait_for(Car.LISTENING, mark, 20, after=1):
+                for _ in range(6):
+                    where = send_in(car.shot("r-send"))
+                    if where:
+                        break
+                    time.sleep(0.5)
+                if where:
+                    car.tap(where)
+
+            def answered():
+                now = world.pam.said(world.room, world.ole.user_id)
+                return now if len(now) > before else None
+            try:
+                arrived = wait("the answer given through Reply, in the room", answered, seconds=30)[0]
+            except Failed as e:
+                arrived = None
+                problems.append(f"try {attempt}: the Assistant listened, but {e}")
+        car.wait_for(Car.VOICE_DONE, mark, 40)
+        spoke = stop()
+        words = car.heard(f"r-reply-{attempt}")
+        if listened and arrived:
+            print(f"  (the Assistant listened; the car said “{words}”; the answer arrived as “{arrived}”)")
+            world.settle(car)
+            return
+        if not listened:
+            # What Android Auto and the Assistant (Gemini, in the Google app) logged of it.
+            logged = shell(f"logcat -d -v threadtime -T '{since}'", timeout=60).splitlines()
+            kept = [line for line in logged if re.search(
+                r"GH\.|Gemini|gemini|Bard|bard|Assistant|assistant|opa|Opa|GSA|VoiceInteraction|velvet|robin|Robin|opt.?in|OptIn", line)]
+            with open(os.path.join(RUN, f"r-assistant-{attempt}.log"), "w") as file:
+                file.write("\n".join(kept) + "\n")
+            problems.append(f"try {attempt}: the Assistant never listened; the car said “{words}” ({spoke} s; what was "
+                            f"logged: {os.path.relpath(os.path.join(RUN, f'r-assistant-{attempt}.log'), ROOT)})")
+        world.settle(car)
+    raise Failed("no answer through “Reply”: " + "; ".join(problems))
 
 
 CASES = {"a": case_a, "b": case_b, "c": case_c, "d": case_d, "e": case_e, "g": case_g, "h": case_h, "i": case_i, "r": case_r}

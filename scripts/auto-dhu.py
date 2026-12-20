@@ -29,7 +29,9 @@ emulator `auto` (adb emulator-5558) that runs Android Auto. docs/ANDROID-AUTO-LA
 The head unit is in the Android SDK (sdkmanager "extras;google;auto"). Its program wants
 libc++, which this machine does not have installed; the NDK's is used. It reads commands on
 its console: here a named pipe in .lab/auto/ that stays open, so that each command of this
-script is one line to the same head unit. What it says is in .lab/auto/dhu.log.
+script is one line to the same head unit. What it says is in .lab/auto/dhu.log. What the car
+says it plays into a sound output of its own, the null sink "smaltino_car" (made where it is
+not there), whose monitor scripts/auto-test.py records.
 
 Only ever on `auto` (or the device named in AUTO_SERIAL): never on ex or ex2, where the
 app's own tests run. Android Auto must have its "head unit server" running (its developer
@@ -40,6 +42,7 @@ import glob
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -63,6 +66,12 @@ GEARHEAD = "com.google.android.projection.gearhead"
 SETTINGS = f"{GEARHEAD}/.companion.settings.DefaultSettingsActivity"
 # What the head unit writes once the phone has joined it and the car's screen shows.
 CONNECTED = re.compile(r"(?i)(video focus|phone reported|connected to)")
+# The sound output the head unit plays what the car says into: one of its own, a null sink
+# of the sound server (PipeWire's Pulse), so that a recording of its monitor
+# (scripts/auto-test.py) holds the car and nothing else this machine plays.
+SINK = "smaltino_car"
+# (The sound server, also from a unit that was not given it.)
+os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 
 
 class Failed(Exception):
@@ -118,6 +127,23 @@ def connected():
 def device_up():
     done = subprocess.run([ADB, "-s", SERIAL, "shell", "getprop", "sys.boot_completed"], capture_output=True, timeout=30)
     return done.returncode == 0 and done.stdout.decode().strip() == "1"
+
+
+def sink():
+    """The car's own sound output (SINK), made where it is not there yet; None where this
+    machine has no sound server to make it in (the head unit then plays on the default one).
+    It stays until the sound server stops: `pactl unload-module module-null-sink` takes it."""
+    if not shutil.which("pactl"):
+        return None
+    listed = subprocess.run(["pactl", "list", "short", "sinks"], capture_output=True, text=True, timeout=30)
+    if listed.returncode != 0:
+        return None
+    if not any(line.split("\t")[1:2] == [SINK] for line in listed.stdout.splitlines()):
+        made = subprocess.run(["pactl", "load-module", "module-null-sink", f"sink_name={SINK}",
+                               "sink_properties=device.description=smaltino-car"], capture_output=True, text=True, timeout=30)
+        if made.returncode != 0:
+            return None
+    return SINK
 
 
 def phone_screen():
@@ -227,6 +253,11 @@ def start(config="default"):
     else:
         command.insert(1, "--headless")
     env = dict(os.environ, LD_LIBRARY_PATH=libcxx())
+    # What the car says, into its own sound output (the Pulse client in the head unit's
+    # sound library takes it from PULSE_SINK).
+    car_sink = sink()
+    if car_sink:
+        env["PULSE_SINK"] = car_sink
     # Its console: the pipe, opened to read and write, so that it never sees the end of it
     # when a command of this script closes its own end.
     console = os.open(PIPE, os.O_RDWR)
