@@ -88,8 +88,8 @@ class CallsTest : AppTest() {
                 ),
             token,
         )
-        waitFor("who is in the call, in the room", hasText("cas$run is in a call here."))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        waitFor("who is in the call, in the room", hasText(t("{name} is in a call here.", "name" to "cas$run")))
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         // (The row speaks as one thing; its mark is found among its parts.)
         waitUntil("the mark on the room in the list") {
             app.onAllNodes(hasTestTag("in-call"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
@@ -179,11 +179,11 @@ class CallsTest : AppTest() {
         // left, and how long it lasted said; the way into it gone.
         inCall(true)
         tell("notification")
-        waitFor("the call, on", hasText("cas$run started a call"))
+        waitFor("the call, on", hasText(t("{who} started a call", "who" to "cas$run")))
         waitFor("the way into it", hasTestTag("call-item-join"))
         shot("call-word-on")
         inCall(false)
-        waitFor("the call, over, with how long it lasted", hasText("Call ended · ", substring = true))
+        waitFor("the call, over, with how long it lasted", hasText(t("Call ended · {length}").substringBefore("{length}"), substring = true))
         waitUntil("the way into it gone") { joins() == 0 }
 
         // He rings, and gives up before ann answers: a missed call.
@@ -191,7 +191,7 @@ class CallsTest : AppTest() {
         tell("ring")
         waitUntil("the way into the ring") { joins() == 1 }
         inCall(false)
-        waitFor("the ring, missed", hasText("Missed call"))
+        waitFor("the ring, missed", hasText(t("Missed call")))
         waitUntil("the way into it gone") { joins() == 0 }
         shot("call-word-over")
 
@@ -238,17 +238,17 @@ class CallsTest : AppTest() {
         // Ann begins: in the call, alone, with the SFU reached. The call has the whole screen,
         // which says who is called.
         app.onNodeWithTag("call-start").performClick()
-        waitFor("the call, with nobody else in it", hasTestTag("call-told") and hasText("You are in the call. Nobody else is yet."))
+        waitFor("the call, with nobody else in it", hasTestTag("call-told") and hasText(t("You are in the call. Nobody else is yet.")))
         waitUntil("the SFU reached") { Calls.state.value?.connected == true }
         assertTrue("not offered twice", app.onAllNodes(hasTestTag("call-start")).fetchSemanticsNodes().isEmpty())
-        waitFor("the call's own screen, calling", hasTestTag("call-calling") and hasText("Calling Wheel…"))
+        waitFor("the call's own screen, calling", hasTestTag("call-calling") and hasText(t("Calling {name}…", "name" to "Wheel")))
         shot("call-calling")
 
         // Bob joins, and each is told of the other.
         val atBob = AtomicReference<CallState?>(null)
         val bobs = CallSession(context, bob, room, "Wheel", true) { atBob.set(it) }
         instrumentation.runOnMainSync { bobs.start() }
-        waitFor("the call, with bob in it", hasTestTag("call-told") and hasText("In the call with bob$run."))
+        waitFor("the call, with bob in it", hasTestTag("call-told") and hasText(t("In the call with {name}.", "name" to "bob$run")))
         waitUntil("no longer calling") { app.onAllNodes(hasTestTag("call-calling")).fetchSemanticsNodes().isEmpty() }
         waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 && atBob.get()?.connected == true }
         // Each hears the other: sound that came through and could be decrypted. For bob,
@@ -260,7 +260,7 @@ class CallsTest : AppTest() {
         // The camera: hers is shown to herself and reaches bob, and is taken away again.
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.CAMERA)
         app.onNodeWithTag("call-camera").performClick()
-        waitFor("her own camera, on screen", hasTestTag("call-picture") and hasContentDescription("Camera of You"))
+        waitFor("her own camera, on screen", hasTestTag("call-picture") and hasContentDescription(t("Camera of {name}", "name" to t("You"))))
         waitUntil("her camera, at bob") { atBob.get()?.pictures?.size == 1 }
         // Once frames have come the picture has their shape, small in the corner of the
         // call's screen: not stretched over all of it.
@@ -292,9 +292,9 @@ class CallsTest : AppTest() {
 
         // The microphone can be kept silent and let be heard again.
         app.onNodeWithTag("call-microphone").performClick()
-        waitFor("the microphone, silent", hasContentDescription("Unmute the microphone"))
+        waitFor("the microphone, silent", hasContentDescription(t("Unmute the microphone")))
         app.onNodeWithTag("call-microphone").performClick()
-        waitFor("the microphone, heard again", hasContentDescription("Mute the microphone"))
+        waitFor("the microphone, heard again", hasContentDescription(t("Mute the microphone")))
 
         // The loudspeaker, on and off: Android's choice of where the sound goes follows. Where
         // there is nothing but the loudspeaker (the emulator has no earpiece), no such button.
@@ -370,7 +370,7 @@ class CallsTest : AppTest() {
         val atBob = AtomicReference<CallState?>(null)
         val bobs = CallSession(context, bob, room, "Glaze", true) { atBob.set(it) }
         instrumentation.runOnMainSync { bobs.start() }
-        waitFor("the call, with bob in it", hasTestTag("call-told") and hasText("In the call with bob$run."))
+        waitFor("the call, with bob in it", hasTestTag("call-told") and hasText(t("In the call with {name}.", "name" to "bob$run")))
         waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 && atBob.get()?.connected == true }
         val notifications = context.getSystemService(NotificationManager::class.java)
         fun callNotification() = notifications.activeNotifications.firstOrNull { it.id == InCall.NOTIFICATION }?.notification
@@ -380,7 +380,7 @@ class CallsTest : AppTest() {
         // frames of it come out of his decoder: they could be decrypted.
         app.onNodeWithTag("call-share-screen").performClick()
         allowScreenCapture()
-        waitFor("her screen shown", hasTestTag("call-share-screen") and hasContentDescription("Stop showing your screen"))
+        waitFor("her screen shown", hasTestTag("call-share-screen") and hasContentDescription(t("Stop showing your screen")))
         waitUntil("her screen, at bob") { atBob.get()?.pictures?.any { it.screen } == true }
         framesOf("her screen, at bob", atBob.get()!!.pictures.first { it.screen })
         // Not shown to herself: it would show itself showing itself.
@@ -389,18 +389,18 @@ class CallsTest : AppTest() {
 
         // Stopped from the call's notification: gone at bob, while the call goes on, with a
         // notification that no longer offers to stop it.
-        waitUntil("the way to stop it, in the call's notification") { offers("Stop showing your screen") }
-        callNotification()!!.actions.first { it.title?.toString() == "Stop showing your screen" }.actionIntent.send()
-        waitFor("her screen no longer shown", hasTestTag("call-share-screen") and hasContentDescription("Show your screen"))
+        waitUntil("the way to stop it, in the call's notification") { offers(t("Stop showing your screen")) }
+        callNotification()!!.actions.first { it.title?.toString() == t("Stop showing your screen") }.actionIntent.send()
+        waitFor("her screen no longer shown", hasTestTag("call-share-screen") and hasContentDescription(t("Show your screen")))
         waitUntil("her screen gone, at bob") { atBob.get()?.pictures?.none { it.screen } == true }
-        waitUntil("the call's notification, with no screen to stop") { offers("Leave the call") && !offers("Stop showing your screen") }
+        waitUntil("the call's notification, with no screen to stop") { offers(t("Leave the call")) && !offers(t("Stop showing your screen")) }
         assertTrue("still in the call", Calls.state.value?.let { !it.over && it.connected } == true)
 
         // Bob shows his: on her call's screen it is his screen.
         val his = askForScreen()
         instrumentation.runOnMainSync { bobs.share(true, his) }
         waitUntil("his screen shown") { atBob.get()?.screen == true }
-        waitFor("his screen, at ann", hasTestTag("call-picture") and hasContentDescription("Screen of bob$run"))
+        waitFor("his screen, at ann", hasTestTag("call-picture") and hasContentDescription(t("Screen of {name}", "name" to "bob$run")))
         val shape = framesOf("his screen, at ann", Calls.state.value!!.pictures.first { it.screen })
         // Large, in the shape of the screen it is (here this device's own, upright).
         waitUntil("his screen in its shape, large") {
@@ -411,7 +411,7 @@ class CallsTest : AppTest() {
         shot("call-screen-theirs")
         // Over the conversation too, where the call goes on in its bar.
         app.onNodeWithTag("call-back").performClick()
-        waitFor("his screen over the conversation", hasTestTag("call-picture") and hasContentDescription("Screen of bob$run"))
+        waitFor("his screen over the conversation", hasTestTag("call-picture") and hasContentDescription(t("Screen of {name}", "name" to "bob$run")))
         waitFor("the conversation", hasTestTag("composer"))
         shot("call-stage-theirs")
         app.onNodeWithTag("call-show").performClick()
@@ -424,7 +424,7 @@ class CallsTest : AppTest() {
         allowScreenCapture()
         waitUntil("her screen again, at bob") { atBob.get()?.pictures?.any { it.screen } == true }
         app.onNodeWithTag("call-share-screen").performClick()
-        waitFor("her screen no longer shown, again", hasTestTag("call-share-screen") and hasContentDescription("Show your screen"))
+        waitFor("her screen no longer shown, again", hasTestTag("call-share-screen") and hasContentDescription(t("Show your screen")))
         waitUntil("her screen gone again, at bob") { atBob.get()?.pictures?.none { it.screen } == true }
 
         // And once more, and she leaves the call while it is shown: it is gone at bob, and
@@ -495,14 +495,14 @@ class CallsTest : AppTest() {
             // Ann, told of no call, starts one: she is in bob's. His camera reaches her through
             // the SFU before her core has told of him: someone's.
             app.onNodeWithTag("call-start").performClick()
-            waitFor("his camera, someone's", hasTestTag("call-picture") and hasContentDescription("Camera of Someone"))
+            waitFor("his camera, someone's", hasTestTag("call-picture") and hasContentDescription(t("Camera of {name}", "name" to t("Someone"))))
             assertTrue("bob not told of yet", Calls.state.value?.members.orEmpty().none { !it.own })
 
             // Her syncs let go: her core tells of bob, and the camera is his.
             letGo()
-            waitFor("the call, with bob in it", hasTestTag("call-told") and hasText("In the call with picbob$run."))
-            waitFor("his camera, his", hasTestTag("call-picture") and hasContentDescription("Camera of picbob$run"))
-            assertTrue("no camera of someone left", app.onAllNodes(hasContentDescription("Camera of Someone")).fetchSemanticsNodes().isEmpty())
+            waitFor("the call, with bob in it", hasTestTag("call-told") and hasText(t("In the call with {name}.", "name" to "picbob$run")))
+            waitFor("his camera, his", hasTestTag("call-picture") and hasContentDescription(t("Camera of {name}", "name" to "picbob$run")))
+            assertTrue("no camera of someone left", app.onAllNodes(hasContentDescription(t("Camera of {name}", "name" to t("Someone")))).fetchSemanticsNodes().isEmpty())
             // And it could be decrypted, once her core had his key.
             framesOf("his camera, at ann", Calls.state.value!!.pictures.single { it.of != CallPicture.OWN })
 
@@ -606,7 +606,7 @@ class CallsTest : AppTest() {
         val atBob = AtomicReference<CallState?>(null)
         var bobs = CallSession(context, bob, room, "Wheel", true) { atBob.set(it) }
         instrumentation.runOnMainSync { bobs.start() }
-        waitFor("the ring", hasTestTag("ring-told") and hasText("bob$run is calling, in Wheel"))
+        waitFor("the ring", hasTestTag("ring-told") and hasText(t("{name} is calling, in {room}", "name" to "bob$run", "room" to "Wheel")))
         shot("ring")
         // Declined: gone, and she is in no call. He is told, and is out of his: there is
         // nobody left to wait for.
@@ -614,17 +614,17 @@ class CallsTest : AppTest() {
         waitUntil("the ring gone") { app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().isEmpty() }
         assertTrue("in no call", app.onAllNodes(hasTestTag("in-call-bar")).fetchSemanticsNodes().isEmpty())
         waitUntil("bob told, and out of the call") {
-            atBob.get()?.let { it.over && it.problem == "ann$run declined the call." } == true
+            atBob.get()?.let { it.over && it.problem == t("{name} declined the call.", "name" to "ann$run") } == true
         }
         waitUntil("no call any more") { app.onAllNodes(hasTestTag("call-bar")).fetchSemanticsNodes().isEmpty() }
         // He calls once more.
         bobs = CallSession(context, bob, room, "Wheel", true) { atBob.set(it) }
         instrumentation.runOnMainSync { bobs.start() }
-        waitFor("the second ring", hasTestTag("ring-told") and hasText("bob$run is calling, in Wheel"))
+        waitFor("the second ring", hasTestTag("ring-told") and hasText(t("{name} is calling, in {room}", "name" to "bob$run", "room" to "Wheel")))
         // Answered: the ring is gone and she is in the call with him.
         app.onNodeWithTag("ring-answer").performClick()
         waitUntil("the ring gone, answered") { app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().isEmpty() }
-        waitFor("in the call with bob", hasTestTag("call-told") and hasText("In the call with bob$run."))
+        waitFor("in the call with bob", hasTestTag("call-told") and hasText(t("In the call with {name}.", "name" to "bob$run")))
         waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 }
         waitFor("the call's own screen", hasTestTag("call-screen"))
         // He hangs up: in a room of two that rang, her call is over too, as a phone call is.
@@ -637,12 +637,12 @@ class CallsTest : AppTest() {
         instrumentation.runOnMainSync { bobs.leave() }
         waitUntil("her call over, after bob hung up") {
             waiting += said(hasTestTag("call-calling"))
-            waiting += said(hasTestTag("call-told") and hasText("Nobody else is yet", substring = true))
+            waiting += said(hasTestTag("call-told") and hasText(t("You are in the call. Nobody else is yet.").substringAfter(". ").removeSuffix("."), substring = true))
             left += said(hasTestTag("call-left"))
             app.onAllNodes(hasTestTag("in-call-bar")).fetchSemanticsNodes().isEmpty()
         }
         assertTrue("her call said it was calling after bob hung up: ${waiting.distinct()}", waiting.isEmpty())
-        assertTrue("her call said bob left: ${left.distinct()}", "bob$run left" in left)
+        assertTrue("her call said bob left: ${left.distinct()}", t("{who} left", "who" to "bob$run") in left)
         waitUntil("bob out of the call again") { atBob.get()?.over == true }
 
         // A third time he gives up before she answers: a missed call, said in a notification.
@@ -652,13 +652,13 @@ class CallsTest : AppTest() {
         val notifications = context.getSystemService(NotificationManager::class.java)
         bobs = CallSession(context, bob, room, "Wheel", true) { atBob.set(it) }
         instrumentation.runOnMainSync { bobs.start() }
-        waitFor("the third ring", hasTestTag("ring-told") and hasText("bob$run is calling, in Wheel"))
+        waitFor("the third ring", hasTestTag("ring-told") and hasText(t("{name} is calling, in {room}", "name" to "bob$run", "room" to "Wheel")))
         instrumentation.runOnMainSync { bobs.leave() }
         waitUntil("the ring gone, given up") { app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().isEmpty() }
         waitUntil("the missed call said") {
             notifications.activeNotifications.any {
-                it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == "Missed call" &&
-                    it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() == "bob$run in Wheel"
+                it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == t("Missed call") &&
+                    it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() == t("{name} in {room}", "name" to "bob$run", "room" to "Wheel")
             }
         }
     }
@@ -687,7 +687,7 @@ class CallsTest : AppTest() {
         val atHal = AtomicReference<CallState?>(null)
         val hals = CallSession(context, hal, room, "Shed", true) { atHal.set(it) }
         instrumentation.runOnMainSync { hals.start() }
-        waitFor("the ring", hasTestTag("ring-told") and hasText("hal$run is calling, in Shed"))
+        waitFor("the ring", hasTestTag("ring-told") and hasText(t("{name} is calling, in {room}", "name" to "hal$run", "room" to "Shed")))
         context.startActivity(
             Intent()
                 .setClassName(instrumentation.context.packageName, OtherApp::class.java.name)
@@ -765,7 +765,7 @@ class CallsTest : AppTest() {
         }
         instrumentation.runOnMainSync { bobs.start() }
         fun atAnn() = Calls.state.value
-        val reconnecting = "Reconnecting to the call…"
+        val reconnecting = t("Reconnecting to the call…")
         // Ann's microphone as Bob's SFU has it, read through the room her camera reaches him
         // by: on (published, unmuted and received), muted, or none; nothing without her camera.
         fun annsMicrophoneAtBob(): String? {

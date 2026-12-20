@@ -127,7 +127,7 @@ class PeopleTest : AppTest() {
         val eve = register("eve$run", "eve-secret-1")
         val fay = register("fay$run", "fay-secret-1")
         signIn("pia$run", "pia-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         val kiln = runBlocking { mine.createRoom("Kiln club", listOf(ada, bas, cor, dirk), false, null) }
         runBlocking {
@@ -160,70 +160,70 @@ class PeopleTest : AppTest() {
 
         // Where a message is forwarded to: one, and those chosen.
         app.onNode(hasText(said)).performTouchInput { longClick() }
-        waitFor("the way to send it on", hasText("Forward"))
+        waitFor("the way to send it on", hasText(t("Forward")))
         expandSheet()
-        app.onNodeWithText("Forward").performClick()
-        waitFor("where to", hasText("Forward to"))
+        app.onNodeWithText(t("Forward")).performClick()
+        waitFor("where to", hasText(t("Forward to")))
         waitFor("the other room", hasText("Notes") and hasAnyAncestor(isDialog()))
         still("people-forward")
         row("a room to forward to", hasText("Notes") and hasAnyAncestor(isDialog()), 48)
-        app.onNodeWithText("Cancel").performClick()
-        waitUntil("the choice gone") { app.onAllNodes(hasText("Forward to")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the choice gone") { app.onAllNodes(hasText(t("Forward to"))).fetchSemanticsNodes().isEmpty() }
         app.onNode(hasText(said)).performTouchInput { longClick() }
-        waitFor("the way to choose", hasText("Select"))
+        waitFor("the way to choose", hasText(t("Select")))
         expandSheet()
-        app.onNodeWithText("Select").performClick()
+        app.onNodeWithText(t("Select")).performClick()
         waitFor("the bar", hasTestTag("choosing-bar"))
         app.onNodeWithTag("forward-chosen").performClick()
-        waitFor("where to", hasText("Forward to"))
+        waitFor("where to", hasText(t("Forward to")))
         waitFor("the other room", hasText("Notes") and hasAnyAncestor(isDialog()))
         still("people-forward-chosen")
         row("a room to forward those chosen to", hasText("Notes") and hasAnyAncestor(isDialog()), 48)
-        app.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
-        waitUntil("the choice gone") { app.onAllNodes(hasText("Forward to")).fetchSemanticsNodes().isEmpty() }
-        app.onNodeWithText("Cancel").performClick()
+        app.onNode(hasText(t("Cancel")) and hasAnyAncestor(isDialog())).performClick()
+        waitUntil("the choice gone") { app.onAllNodes(hasText(t("Forward to"))).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText(t("Cancel")).performClick()
         waitFor("the box again", hasTestTag("composer"))
 
         // The room's people, in their groups.
         app.onNodeWithTag("room-title").performClick()
-        waitFor("the room's info", hasText("Room info"))
+        waitFor("the room's info", hasText(t("Room info")))
         app.onNodeWithTag("people-row").performClick()
         waitFor("the search among the people", hasTestTag("people-search"))
-        waitFor("who runs the room", hasText("Admins (1)"))
-        waitFor("bas, who moderates", hasText("Moderators (1)"))
-        waitFor("dirk, invited", hasText("Invited (1)"))
-        waitFor("eve, banned", hasText("Banned (1)"))
+        waitFor("who runs the room", hasText("${t("Admins")} (1)"))
+        waitFor("bas, who moderates", hasText("${t("Moderators")} (1)"))
+        waitFor("dirk, invited", hasText("${t("Invited")} (1)"))
+        waitFor("eve, banned", hasText(t("Banned ({size})", "size" to 1)))
         still("people-members")
         row("a member", person("Ada Vermeer", ada), 72)
         row("one invited", person("dirk$run", dirk), 72)
-        app.onNodeWithContentDescription("Back").performClick()
+        app.onNodeWithContentDescription(t("Back")).performClick()
 
         // Someone invited, found by their address.
-        waitFor("the room's info", hasText("Room info"))
-        app.onNodeWithText("Invite").performClick()
-        waitFor("the invitation's title", hasText("Invite to Kiln club"))
+        waitFor("the room's info", hasText(t("Room info")))
+        app.onNodeWithText(t("Invite")).performClick()
+        waitFor("the invitation's title", hasText(t("Invite to {name}", "name" to "Kiln club")))
         seek(fay, hasText("fay$run") and hasAnyAncestor(isDialog()))
         still("people-invite")
         row("one found to invite", person("fay$run", fay), 72)
-        app.onNodeWithText("Cancel").performClick()
-        waitUntil("the invitation gone") { app.onAllNodes(hasText("Invite to Kiln club")).fetchSemanticsNodes().isEmpty() }
-        app.onNodeWithContentDescription("Back").performClick()
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the invitation gone") { app.onAllNodes(hasText(t("Invite to {name}", "name" to "Kiln club"))).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the conversation", hasTestTag("composer"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // A conversation with someone, found by their address (see below).
-        waitFor("the room list", hasContentDescription("New chat, room or space"))
-        app.onNodeWithContentDescription("New chat, room or space").performClick()
+        waitFor("the room list", hasContentDescription(t("New chat, room or space")))
+        app.onNodeWithContentDescription(t("New chat, room or space")).performClick()
         waitFor("what the + starts", hasTestTag("start-person"))
         app.onNodeWithTag("start-person").performClick()
         seek(cor, hasText("Cor Vermeer"))
         still("people-new-chat")
         row("one found to talk to", person("Cor Vermeer", cor), 72, "Cor Vermeer", hasTestTag("people"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // Those invited as a room is made, and one more found.
-        waitFor("the room list", hasContentDescription("New chat, room or space"))
-        app.onNodeWithContentDescription("New chat, room or space").performClick()
+        waitFor("the room list", hasContentDescription(t("New chat, room or space")))
+        app.onNodeWithContentDescription(t("New chat, room or space")).performClick()
         waitFor("what the + starts", hasTestTag("start-room"))
         app.onNodeWithTag("start-room").performClick()
         waitFor("the field for the room's name", hasTestTag("room-name"))
@@ -233,29 +233,29 @@ class PeopleTest : AppTest() {
         // by name, the one sought was now and then below the keyboard, or one of three.)
         seek(ada, person("Ada Vermeer", ada))
         app.onNode(person("Ada Vermeer", ada)).performClick()
-        waitFor("ada among those to invite", hasContentDescription("Do not invite Ada Vermeer"))
+        waitFor("ada among those to invite", hasContentDescription(t("Do not invite {name}", "name" to "Ada Vermeer")))
         seek(bas, person("Bas Vermeer", bas))
         app.onNode(person("Bas Vermeer", bas)).performClick()
-        waitFor("bas among those to invite", hasContentDescription("Do not invite Bas Vermeer"))
+        waitFor("bas among those to invite", hasContentDescription(t("Do not invite {name}", "name" to "Bas Vermeer")))
         seek(cor, hasText("Cor Vermeer"))
         still("people-inviting")
         row("one to be invited", person("Ada Vermeer", ada), 72, "Ada Vermeer", hasTestTag("people"))
         row("one more found", person("Cor Vermeer", cor), 72)
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // A search's sender.
-        waitFor("the room list", hasContentDescription("Search"))
-        app.onNodeWithContentDescription("Search").performClick()
+        waitFor("the room list", hasContentDescription(t("Search")))
+        app.onNodeWithContentDescription(t("Search")).performClick()
         waitFor("the search", hasTestTag("search"))
         app.onNodeWithTag("search").performTextReplacement("kiln")
         waitFor("the messages' tab", hasTestTag("search-tab-messages"))
         app.onNodeWithTag("search-tab-messages").performClick()
-        waitFor("the message", hasText("1 message"))
+        waitFor("the message", hasText(t("1 message")))
         app.onNodeWithTag("search-from").performClick()
         seek(cor, hasText("Cor Vermeer") and hasAnyAncestor(isDialog()))
         still("people-from-whom")
         row("a sender found", person("Cor Vermeer", cor) and hasAnyAncestor(isDialog()), 72)
-        app.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
+        app.onNode(hasText(t("Cancel")) and hasAnyAncestor(isDialog())).performClick()
     }
 
     @Test
@@ -265,7 +265,7 @@ class PeopleTest : AppTest() {
         val (bas, bass) = named("bas", "Bas Vermeer")
         val (cor, cors) = named("cor", "Cor Vermeer", square(190, 80, 30))
         signIn("pia$run", "pia-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val kiln = runBlocking { account.everyone().single().createRoom("Kiln club", listOf(ada, bas, cor), false, null) }
         runBlocking {
             adas.joinRoom(kiln)
@@ -330,7 +330,7 @@ class PeopleTest : AppTest() {
         val corMarks = System.currentTimeMillis()
         runBlocking { atCor.markAsRead() }
         waitFor("the reactions", hasText("👍 2"))
-        waitFor("who read it", hasContentDescription("Read by", substring = true) and hasContentDescription("Cor Vermeer", substring = true))
+        waitFor("who read it", hasContentDescription(t("Read by"), substring = true) and hasContentDescription("Cor Vermeer", substring = true))
         // Pia's device sees Cor read it after Bas before the sheet is opened.
         fun readAt(who: String) = piaSees.get().filterIsInstance<TimelineItem.Event>()
             .firstOrNull { (it.body as? EventBody.Text)?.text == asked }?.readBy?.firstOrNull { it.person.userId == who }?.timestamp
@@ -353,12 +353,12 @@ class PeopleTest : AppTest() {
         fun texts(node: SemanticsNode) = node.config.getOrElse(SemanticsProperties.Text) { emptyList() }.map { it.text }
         fun readers() = app.onAllNodes(hasTestTag("reader")).fetchSemanticsNodes().sortedBy { it.boundsInWindow.top }
         val time = Regex("""\d{1,2}:\d{2}([\s\u00A0\u202F]?[AaPp]\.?\s?[Mm]\.?)?""")
-        app.onNode(hasContentDescription("Read by", substring = true)).performClick()
+        app.onNode(hasContentDescription(t("Read by"), substring = true)).performClick()
         waitFor("the list of readers", hasTestTag("reader"))
         waitUntil("all three who read it") { readers().size == 3 }
         still("people-readers")
         inASheet("who read it", hasTestTag("readers-list"))
-        waitFor("the sheet's title", hasText("Read by") and isHeading())
+        waitFor("the sheet's title", hasText(t("Read by")) and isHeading())
         assertEquals(listOf("Cor Vermeer", "Bas Vermeer", "Ada Vermeer"), readers().map { texts(it)[0] })
         assertEquals(listOf(cor, bas, ada), readers().map { texts(it)[1] })
         for (reader in readers()) assertTrue("read at: ${texts(reader)}", texts(reader).size == 3 && time.matches(texts(reader)[2]))
@@ -368,12 +368,12 @@ class PeopleTest : AppTest() {
         // Seen a day later, it says it was yesterday, and at what time.
         clock = { System.currentTimeMillis() + 24L * 60 * 60 * 1000 }
         try {
-            app.onNode(hasContentDescription("Read by", substring = true)).performClick()
+            app.onNode(hasContentDescription(t("Read by"), substring = true)).performClick()
             waitFor("the list of readers, a day later", hasTestTag("reader"))
             waitUntil("all three, a day later") { readers().size == 3 }
             for (reader in readers()) {
                 val said = texts(reader).getOrNull(2).orEmpty()
-                assertTrue("read at: ${texts(reader)}", said.startsWith("Yesterday, ") && time.matches(said.removePrefix("Yesterday, ")))
+                assertTrue("read at: ${texts(reader)}", said.startsWith("${t("Yesterday")}, ") && time.matches(said.removePrefix("${t("Yesterday")}, ")))
             }
             // A touch on someone leads to who it is.
             app.onNode(hasTestTag("reader") and hasText("Bas Vermeer")).performClick()
@@ -395,7 +395,7 @@ class PeopleTest : AppTest() {
         fun tabs() = app.onAllNodes(hasTestTag("reactions-tab")).fetchSemanticsNodes().sortedBy { it.boundsInWindow.left }
         fun said(node: SemanticsNode) = node.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }.joinToString(" ")
         fun chosen(node: SemanticsNode) = node.config.getOrElse(SemanticsProperties.Selected) { false }
-        assertEquals(listOf("All 3") + order, tabs().map(::said))
+        assertEquals(listOf("${t("All")} 3") + order, tabs().map(::said))
         assertEquals(listOf(true, false, false), tabs().map(::chosen))
 
         // "All": a row of two lines for each reaction of each person, the reactions in the tabs'
@@ -428,7 +428,7 @@ class PeopleTest : AppTest() {
         // its tabs): its title where it stood, its list as high as "All"'s (its three rows and
         // the room above and under them), and a shorter tab's rows at the top of that, with
         // room under them.
-        val title = hasText("Reactions") and isHeading()
+        val title = hasText(t("Reactions")) and isHeading()
         fun top(what: SemanticsMatcher) = app.onAllNodes(what).fetchSemanticsNodes().minOf { it.positionInWindow.y }
         fun listHigh() = app.onNodeWithTag("reactions-list").fetchSemanticsNode().size.height.toFloat()
         val allTitle = top(title)
@@ -474,7 +474,7 @@ class PeopleTest : AppTest() {
         }
         held("the party popper's tab", "reactor")
         still("reactions-height-tab")
-        app.onNode(hasTestTag("reactions-tab") and hasContentDescription("All 3")).performClick()
+        app.onNode(hasTestTag("reactions-tab") and hasContentDescription("${t("All")} 3")).performClick()
         waitUntil("all of them again") { app.onAllNodes(hasTestTag("reacted")).fetchSemanticsNodes().size == 3 }
         assertTrue("All is the tab shown", chosen(tabs().first()))
         held("All again", "reacted")
@@ -499,7 +499,7 @@ class PeopleTest : AppTest() {
         val (ada, adas) = named("ada", "Ada Vermeer", square(0, 71, 171))
         val (_, bass) = named("bas", "Bas Vermeer")
         signIn("pia$run", "pia-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         val wheel = runBlocking {
             mine.setDisplayName("Pia Vermeer")
@@ -513,13 +513,13 @@ class PeopleTest : AppTest() {
             adas.knock(wheel, "for the course")
             bass.knock(wheel, null)
         }
-        waitFor("the bar", hasText("2 people ask to join"))
+        waitFor("the bar", hasText(t("{n} people ask to join", "n" to 2)))
         app.onNodeWithTag("join-requests-view").performClick()
         waitFor("why ada asks", hasText("“for the course”"))
         still("people-join-requests")
         row("one who asks", hasText(ada) and hasAnyAncestor(isDialog()), 72)
-        app.onNodeWithText("Close").performClick()
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithText(t("Close")).performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // A further account: the first is then among the others.
         waitFor("the list", hasTestTag("me"))
@@ -528,7 +528,7 @@ class PeopleTest : AppTest() {
         app.onNodeWithTag("add-account").performScrollTo().performClick()
         waitFor("the form", hasTestTag("server"))
         signIn("pim$run", "pim-secret-1")
-        waitFor("pim's empty list", hasText("No conversations yet."))
+        waitFor("pim's empty list", hasText(t("No conversations yet.")))
         app.onNodeWithTag("me").performClick()
         accountTab("profile")
         waitFor("pia among the accounts", hasText(pia))
