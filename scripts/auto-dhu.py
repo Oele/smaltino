@@ -7,6 +7,12 @@ emulator `auto` (adb emulator-5558) that runs Android Auto. docs/ANDROID-AUTO-LA
                                                 the machine's shared headless display; waits
                                                 until the phone is connected
     scripts/auto-dhu.py stop                    down again (its own "quit", then a TERM)
+    scripts/auto-dhu.py server [start|stop|status]
+                                                Android Auto's head unit server on `auto`
+                                                (its developer settings: ⋮ → "Start head unit
+                                                server"), through touches on the phone's screen;
+                                                `start` does this too where it is not running.
+                                                It does not outlive a cold start of `auto`
     scripts/auto-dhu.py status                  running and connected, running, or stopped
     scripts/auto-dhu.py send LINE…              one line to its console (each argument a line),
                                                 such as "day", "night", "keycode home"
@@ -27,7 +33,7 @@ script is one line to the same head unit. What it says is in .lab/auto/dhu.log.
 
 Only ever on `auto` (or the device named in AUTO_SERIAL): never on ex or ex2, where the
 app's own tests run. Android Auto must have its "head unit server" running (its developer
-settings), or the head unit has nothing to join.
+settings), or the head unit has nothing to join: `start` turns it on where it is off.
 """
 import errno
 import glob
@@ -38,6 +44,7 @@ import signal
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAB = os.path.join(ROOT, ".lab", "auto")
@@ -51,6 +58,9 @@ PORT = 5277
 PID = os.path.join(LAB, "dhu.pid")
 PIPE = os.path.join(LAB, "dhu.in")
 LOG = os.path.join(LAB, "dhu.log")
+GEARHEAD = "com.google.android.projection.gearhead"
+# Android Auto's settings on the phone, where its developer menu is.
+SETTINGS = f"{GEARHEAD}/.companion.settings.DefaultSettingsActivity"
 # What the head unit writes once the phone has joined it and the car's screen shows.
 CONNECTED = re.compile(r"(?i)(video focus|phone reported|connected to)")
 
@@ -110,6 +120,84 @@ def device_up():
     return done.returncode == 0 and done.stdout.decode().strip() == "1"
 
 
+def phone_screen():
+    """What the phone shows, as uiautomator tells it: (text or description, centre) for each
+    node that says something."""
+    for _ in range(5):
+        xml = adb("shell", "uiautomator dump /sdcard/auto-dhu-ui.xml >/dev/null 2>&1; cat /sdcard/auto-dhu-ui.xml",
+                  check=False, timeout=40).stdout.decode("utf-8", "replace")
+        if "<hierarchy" in xml:
+            break
+        time.sleep(0.5)
+    else:
+        return []
+    try:
+        root = ET.fromstring(xml[xml.index("<hierarchy"):])
+    except ET.ParseError:
+        return []
+    found = []
+    for node in root.iter("node"):
+        words = node.get("text") or node.get("content-desc")
+        if words:
+            x1, y1, x2, y2 = map(int, re.findall(r"-?\d+", node.get("bounds", "[0,0][0,0]")))
+            found.append((words, ((x1 + x2) // 2, (y1 + y2) // 2)))
+    return found
+
+
+def touch(words, seconds=15):
+    """A touch on what says `words` on the phone, once it is there; False if it does not come."""
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        for said, (x, y) in phone_screen():
+            if said == words:
+                adb("shell", "input", "tap", str(x), str(y))
+                return True
+        time.sleep(0.5)
+    return False
+
+
+def server_up():
+    """Whether Android Auto's head unit server listens on the phone (its port, 5277)."""
+    out = adb("shell", "ss -ltn", check=False, timeout=30).stdout.decode(errors="replace")
+    return any(line.startswith("LISTEN") and re.search(rf"[:\]]{PORT}\s", line) for line in out.splitlines())
+
+
+def server(action="start"):
+    """Android Auto's head unit server on or off, as a person does it: its settings, the menu
+    (⋮), "Start head unit server" (or "Stop …"). The menu has these only in its developer mode
+    (docs/ANDROID-AUTO-LAB.md, set-up)."""
+    up = server_up()
+    if action == "status":
+        print(f"head unit server: {'running' if up else 'not running'} on {SERIAL}")
+        return
+    if (action == "start") == up:
+        print(f"head unit server: {'already running' if up else 'was not running'}")
+        return
+    item = "Start head unit server" if action == "start" else "Stop head unit server"
+    adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    adb("shell", "wm", "dismiss-keyguard", check=False)
+    adb("shell", "am", "start", "-W", "-n", SETTINGS, timeout=60)
+    try:
+        if not touch("More options"):
+            raise Failed("Android Auto's settings show no menu (⋮)")
+        if not touch(item, seconds=5):
+            said = [words for words, _ in phone_screen()]
+            adb("shell", "input", "keyevent", "KEYCODE_BACK", check=False)
+            if "Developer settings" not in said:
+                raise Failed("Android Auto is not in its developer mode: its settings, \"Version\" touched ten times "
+                             "(docs/ANDROID-AUTO-LAB.md)")
+            raise Failed(f"Android Auto's menu has no \"{item}\": it has {', '.join(said)}")
+        until = time.monotonic() + 20
+        while server_up() != (action == "start"):
+            if time.monotonic() > until:
+                raise Failed(f"\"{item}\" touched, but the server is {'still not' if action == 'start' else 'still'} "
+                             f"listening on port {PORT} after 20 s")
+            time.sleep(0.5)
+    finally:
+        adb("shell", "input", "keyevent", "KEYCODE_HOME", check=False)
+    print(f"head unit server: {'running' if action == 'start' else 'stopped'} on {SERIAL}")
+
+
 def start(config="default"):
     if running():
         print(f"head unit: already running ({'connected' if connected() else 'not connected'})")
@@ -119,6 +207,9 @@ def start(config="default"):
     if not device_up():
         raise Failed(f"{SERIAL} is not up: scripts/android-emulators.sh start auto")
     os.makedirs(LAB, exist_ok=True)
+    # It does not outlive a cold start of the emulator: on again, where it is off.
+    if not server_up():
+        server("start")
     # The phone's head unit server, on this machine's port. (Another forward of that port
     # is moved here: there is one head unit.)
     adb("forward", f"tcp:{PORT}", f"tcp:{PORT}", timeout=30)
@@ -250,6 +341,8 @@ def main(argv):
         start(config)
     elif command == "stop":
         stop()
+    elif command == "server" and len(rest) <= 1 and rest[:1] in ([], ["start"], ["stop"], ["status"]):
+        server(rest[0] if rest else "start")
     elif command == "status":
         pid = running()
         if pid is None:
