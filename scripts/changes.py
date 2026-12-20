@@ -277,10 +277,25 @@ class History:
         return placed
 
 
-def for_android(placed: list[Entry], code: int) -> list[dict]:
-    """version.json's `changes`: the newest entries for Android up to build [code]."""
+# What a version says that brings no entry of its own for Android (tests, tooling, a change on
+# another platform, a colour): as TestFlight's What to Test says then. Without it the app shows
+# no "What's new" at all for an update, which reads as if the notes had gone.
+SMALL_FIXES = {
+    "en": "Small fixes and improvements.",
+    "nl": "Kleine reparaties en verbeteringen.",
+    "es": "Pequeñas correcciones y mejoras.",
+}
+
+
+def for_android(placed: list[Entry], code: int, today: str | None = None) -> list[dict]:
+    """version.json's `changes`: the newest entries for Android up to build [code], headed by
+    the small-fixes line where build [code] itself brings none."""
     chosen = [e for e in placed if "android" in e.platforms and e.shown <= code][:FOR_ANDROID]
-    return [{"build": e.shown, "date": e.date, **{language: e.words[language] for language in LANGUAGES}} for e in chosen]
+    said = [{"build": e.shown, "date": e.date, **{language: e.words[language] for language in LANGUAGES}} for e in chosen]
+    if not any(c["build"] == code for c in said):
+        day = today or __import__("datetime").date.today().isoformat()
+        said = [{"build": code, "date": day, **SMALL_FIXES}] + said[: FOR_ANDROID - 1]
+    return said
 
 
 def version_json(code: int, name: str, file: str, sha256: str, changes: list[dict]) -> str:

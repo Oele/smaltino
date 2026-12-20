@@ -160,6 +160,15 @@ class History(unittest.TestCase):
         self.assertNotIn("Foxtrot.", run.stdout)
         self.assertIn("2026-01-11-f.toml is not committed", run.stderr)
 
+    def test_a_build_that_brings_nothing_for_android_says_small_fixes(self):
+        # Published before: 1403, 1404 and 1410 (all of A, C, D, E already out); 1411 brings only a web entry.
+        self.repo.commit("web only", **{f"{E}2026-01-11-w.toml": entry("Web only.", ["web"])})
+        said = self.repo.version(1411)
+        first = said["changes"][0]
+        self.assertEqual((first["build"], first["en"], first["nl"]), (1411, "Small fixes and improvements.", "Kleine reparaties en verbeteringen."))
+        self.assertNotIn("Web only.", [c["en"] for c in said["changes"]])
+        self.assertEqual([c["build"] for c in said["changes"]].count(1411), 1)
+
     def test_at_most_forty_of_the_newest(self):
         many = {f"{E}2026-01-11-n{n:02d}.toml": entry(f"Number {n}.", ["android"]) for n in range(45)}
         self.repo.commit("many", **many)
