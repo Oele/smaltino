@@ -187,7 +187,9 @@ async fn encrypted_conversation_and_restore() {
         "below the folder it was made in, a store is where it was"
     );
     drop(bob_timeline);
-    bob.stop_sync().await;
+    // (Put away, so that nothing of it writes to the store once the app restored on it has
+    // loaded from there: one app on a store at a time, docs/ARCHITECTURE.md.)
+    bob.put_away().await.unwrap();
     drop(bob);
     let moved = dir.path().join("bob-moved");
     std::fs::rename(&bob_store.base, &moved).unwrap();
@@ -15400,7 +15402,9 @@ async fn parental_control_shows_only_what_it_allows() {
     let session = smaltino_core::Session::from_json(&kid.session().to_json()).unwrap();
     drop(odd_timeline);
     drop(pal_timeline);
-    kid.stop_sync().await;
+    // (Put away, so that nothing of it writes to the store once the app restored on it has
+    // loaded from there: one app on a store at a time, docs/ARCHITECTURE.md.)
+    kid.put_away().await.unwrap();
     drop(kid);
     let kid = App::restore(session, None).await.unwrap();
     let again = kid.parental();
@@ -18967,7 +18971,9 @@ async fn an_idle_client_is_quiet_after_its_connection_starts_again() {
     let session = jak.session().clone();
     drop(jak_timeline);
     drop(jak_sub);
-    jak.stop_sync().await;
+    // (Put away, so that nothing of it writes to the store once the app restored on it has
+    // loaded from there: one app on a store at a time, docs/ARCHITECTURE.md.)
+    jak.put_away().await.unwrap();
     drop(jak);
     let restarted = newest(&proxy).await;
     let jak = App::restore(session, None).await.unwrap();
@@ -19202,7 +19208,9 @@ async fn a_suspended_or_locked_account_is_told_so_and_goes_on_after() {
     drop(ann_timeline);
     drop(state_seen);
     drop(ann_list);
-    ann.stop_sync().await;
+    // (Put away, so that nothing of it writes to the store once the app restored on it has
+    // loaded from there: one app on a store at a time, docs/ARCHITECTURE.md.)
+    ann.put_away().await.unwrap();
     drop(ann);
     let ann = App::restore(session, None).await.unwrap();
     assert!(

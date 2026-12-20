@@ -1342,7 +1342,9 @@ async fn a_start_without_the_server_shows_what_is_kept_and_connects_later() {
     let session = smaltino_core::Session::from_json(&una.session().to_json()).unwrap();
     drop(una_timeline);
     drop(una_sub);
-    una.stop_sync().await;
+    // (Put away, so that nothing of it writes to the store once the app restored on it has
+    // loaded from there: one app on a store at a time, docs/ARCHITECTURE.md.)
+    una.put_away().await.unwrap();
     drop(una);
     let outage = proxy.add(&json!({ "action": "fail" })).await;
     // What the closed app still had under way can reach the proxy a moment later, on a busy
@@ -7052,8 +7054,10 @@ async fn a_key_the_backup_lacks_is_asked_for_once() {
     send_encrypted(&lab, &kees_token, &room, "u-new", &content).await;
     let session = lies.session().clone();
     drop(timeline);
-    lies.stop_sync().await;
     drop(lies_subs);
+    // (Put away, so that nothing of it writes to the store once the app restored on it has
+    // loaded from there: one app on a store at a time, docs/ARCHITECTURE.md.)
+    lies.put_away().await.unwrap();
     drop(lies);
     let lies = App::restore(session, None).await.unwrap();
     lies.start_sync().await;
@@ -8059,8 +8063,10 @@ async fn recovery_that_is_not_there_is_not_asked_for_again() {
 
     // Started again from what it keeps: nothing asked, and the same state.
     let session = rena.session().clone();
-    rena.stop_sync().await;
     drop((security_sub, rooms_sub));
+    // (Put away, so that nothing of it writes to the store once the app restored on it has
+    // loaded from there: one app on a store at a time, docs/ARCHITECTURE.md.)
+    rena.put_away().await.unwrap();
     drop(rena);
     let rena = App::restore(session, None).await.unwrap();
     rena.start_sync().await;
@@ -8140,8 +8146,10 @@ async fn recovery_that_is_not_there_is_not_asked_for_again() {
     assert!(gone.status().is_success(), "default key: {}", gone.status());
     tokio::time::sleep(QUIET).await;
     let session = rena.session().clone();
-    rena.stop_sync().await;
     drop(states_sub);
+    // (Put away, so that nothing of it writes to the store once the app restored on it has
+    // loaded from there: one app on a store at a time, docs/ARCHITECTURE.md.)
+    rena.put_away().await.unwrap();
     drop(rena);
     let restarted = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
     let rena = App::restore(session, None).await.unwrap();
@@ -8253,8 +8261,10 @@ async fn recovery_set_up_here_stays_set_up_until_sync_brings_it_back() {
     // Brought back by sync, then started again: on, and nothing asked for that is not there.
     wait_until_brought(&ruud, "m.secret_storage.default_key").await;
     let session = ruud.session().clone();
-    ruud.stop_sync().await;
     drop((states_sub, rooms_sub));
+    // (Put away, so that nothing of it writes to the store once the app restored on it has
+    // loaded from there: one app on a store at a time, docs/ARCHITECTURE.md.)
+    ruud.put_away().await.unwrap();
     drop(ruud);
     let before = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
     let ruud = App::restore(session, None).await.unwrap();

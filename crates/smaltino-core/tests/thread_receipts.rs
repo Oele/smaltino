@@ -405,7 +405,9 @@ async fn sign_in_and_restore(
 
     let session = app.session().clone();
     drop(list);
-    app.stop_sync().await;
+    // (Put away, so that nothing of it writes to the store once the app restored on it has
+    // loaded from there: one app on a store at a time, docs/ARCHITECTURE.md.)
+    app.put_away().await.unwrap();
     drop(app);
     let news = format!("News for {name}, round {round}");
     rooms[0].writer.say(oldest, &news).await;

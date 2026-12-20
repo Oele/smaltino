@@ -601,7 +601,6 @@ async fn element_x_gives_up_and_the_ring_stops_for_good() {
     // (Through the same proxy: the session has its address.)
     let session = us.app.session().clone();
     drop(listening);
-    us.app.stop_sync().await;
     let Us {
         app,
         _rooms_sub: rooms_sub,
@@ -611,6 +610,9 @@ async fn element_x_gives_up_and_the_ring_stops_for_good() {
         ..
     } = us;
     drop(rooms_sub);
+    // (Put away, so that nothing of it writes to the store once the app restored on it has
+    // loaded from there: one app on a store at a time, docs/ARCHITECTURE.md.)
+    app.put_away().await.unwrap();
     drop(app);
     let again = App::restore(session, None).await.unwrap();
     let (to_rings, rings) = collecting::<Vec<Ring>>();
