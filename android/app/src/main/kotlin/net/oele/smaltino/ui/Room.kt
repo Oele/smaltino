@@ -2457,6 +2457,15 @@ private fun ownGround(): Color = themeColours().inChat.own
 @Composable
 private fun mentionColour(): Color = themeColours().inChat.mention
 
+/**
+ * A picture or video that waits to be asked for: Material's outlined button, its words in the
+ * accent, as the web's and iOS's (a button beside the main thing, docs/STYLE.md), where
+ * Material's own are in on-surface-variant. Every theme holds the accent's words to 4.5:1 on
+ * each ground of a message (pairs.json), one that names the user and one a search led to too.
+ */
+@Composable
+private fun waitingColours() = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.primary)
+
 /** Whether the room's conversation is shown as the reading view (see [ReaderRow]). */
 val LocalReading = compositionLocalOf { false }
 
@@ -2539,7 +2548,7 @@ private fun ReaderRow(
             val waits = media != null && (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) && !asked &&
                 mediaHidden(LocalPictureRules.current, LocalRoomPublic.current, item.isOwn)
             if (waits) {
-                OutlinedButton(onClick = ask) {
+                OutlinedButton(onClick = ask, colors = waitingColours()) {
                     Text(if (media?.media == MediaKind.IMAGE) t("Show the picture") else t("Show the video"))
                 }
             } else if (media != null) {
@@ -2824,7 +2833,7 @@ private fun EventRow(
                     val waits = media != null && (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) && !asked &&
                         mediaHidden(LocalPictureRules.current, LocalRoomPublic.current, item.isOwn)
                     if (waits && media != null) {
-                        OutlinedButton(onClick = ask, modifier = Modifier.padding(Space.xs).testTag("media-hidden")) {
+                        OutlinedButton(onClick = ask, colors = waitingColours(), modifier = Modifier.padding(Space.xs).testTag("media-hidden")) {
                             Column {
                                 Text(if (media.media == MediaKind.IMAGE) t("Show the picture") else t("Show the video"))
                                 Text(media.text.ifEmpty { media.filename }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

@@ -1,0 +1,4 @@
+platforms = ["android", "web"]
+en = "Show the picture and Show the video are now in the accent colour, like the other actions on a message."
+nl = "De foto tonen en De video tonen staan nu in de accentkleur, net als de andere acties op een bericht."
+es = "Mostrar la foto y Mostrar el vídeo aparecen ahora en el color de acento, como las demás acciones de un mensaje."

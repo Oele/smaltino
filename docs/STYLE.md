@@ -53,9 +53,11 @@ whatever lay under it, which left the words at 3.0 to 4.4:1, by night and by day
 message's speed, a picture that waits, Verify, Use Face ID; ThemesTests measures each in
 every look). It stays only on the viewer's black, outside the theme as the picture is, where
 its words are white (a video's Try again, 12.7:1 or more). Android's outlined buttons
-(Material's, their words in on-surface-variant, a picture that waits on a message too) and
-the web's (the accent's words) have no ground of their own, and the grounds they stand on
-hold their words.
+(Material's, their words in on-surface-variant) and the web's (the accent's words) have no
+ground of their own, and the grounds they stand on hold their words. A picture or video
+that waits to be asked for says so in the accent's words on all three, as a voice
+message's speed beside it does: iOS's bordered button, Android's outlined one with its
+words in the accent, the web's dashed box; its name under it in on-surface-variant.
 
 Use short sentences and the same words for the same action across the three apps.
 Label buttons with the action in sentence case, such as “Set up recovery”. End

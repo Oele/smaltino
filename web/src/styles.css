@@ -439,10 +439,11 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 .composer .error-text, .composer .preparing { flex-basis: 100%; }
 .composer .loading.inline { padding-inline: 0; }
 /* A picture or video that waits to be asked for (pictures.ts): a box of its own, as wide as
-   a small picture, with what it is. */
+   a small picture, with what it is. What to do in the accent's words, as Android's and iOS's
+   (a button beside the main thing: docs/STYLE.md), its name under it in the quiet ones. */
 .media-hidden {
   display: grid; justify-items: start; gap: var(--space-xs); width: min(16rem, 100%); padding: var(--space-m) var(--space-l); margin: var(--space-xs) 0;
-  border: 1px dashed var(--line); border-radius: var(--radius-m); background: var(--hover); color: var(--fg); text-align: left; cursor: pointer;
+  border: 1px dashed var(--line); border-radius: var(--radius-m); background: var(--hover); color: var(--accent); text-align: left; cursor: pointer;
 }
 .media-hidden .icon { width: 1.5rem; height: 1.5rem; }
 /* The offer of the choice of when pictures show (MediaOffer.tsx): an outlined card under what
