@@ -107,11 +107,11 @@ class ChatTest : AppTest() {
         val ben = peer("ben$run", "ben-secret-1")
 
         signIn("ann$run", "ann-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
 
         // An invitation shows in the list; opening it offers to join.
         val room = runBlocking { ben.createRoom("Plans", listOf(ann), true, null) }
-        waitFor("the invitation in the list", hasText("Invitation from ben$run"))
+        waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "ben$run")))
         shot("list")
         app.onNodeWithText("Plans").performClick()
         waitFor("the offer to join", hasTestTag("accept"))
@@ -234,15 +234,15 @@ class ChatTest : AppTest() {
 
         // A poll asked from the attach panel: several answers may be chosen, and who chose
         // what is kept until it has ended. A field more comes as the last is filled.
-        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNode(hasContentDescription(t("Attach"))).performClick()
         app.onNodeWithTag("attach-poll").performClick()
         waitFor("the poll's form", hasTestTag("poll-question"))
         app.onNodeWithTag("poll-question").performTextReplacement("Which glazes?")
         app.onNodeWithTag("poll-answer-0").performTextReplacement("celadon")
         app.onNodeWithTag("poll-answer-1").performTextReplacement("tenmoku")
         app.onNodeWithTag("poll-answer-2").performTextReplacement("shino")
-        app.onNodeWithText("Several answers may be chosen").performClick()
-        app.onNodeWithText("Results only when the poll has ended").performClick()
+        app.onNodeWithText(t("Several answers may be chosen")).performClick()
+        app.onNodeWithText(t("Results only when the poll has ended")).performClick()
         app.onNodeWithTag("poll-ask").performClick()
         waitUntil("the poll at ben: several answers, the results kept") {
             seen.get().any {
@@ -255,19 +255,19 @@ class ChatTest : AppTest() {
         // A poll is asked with a command, and voted in with a touch on an answer.
         app.onNodeWithTag("composer").performTextReplacement("/poll Which day? | Friday | Saturday")
         send()
-        waitFor("the poll", hasText("No votes yet."))
+        waitFor("the poll", hasText(t("No votes yet.")))
         // A touch that was lost is made again; one that was only slow is not, for a
         // second touch would take the vote back.
         for (attempt in 1..3) {
-            if (app.onAllNodes(hasText("1 person voted.")).fetchSemanticsNodes().isNotEmpty()) break
+            if (app.onAllNodes(hasText(t("1 person voted."))).fetchSemanticsNodes().isNotEmpty()) break
             app.onNodeWithText("Friday").performClick()
             try {
-                app.waitUntil(8_000) { app.onAllNodes(hasText("1 person voted.")).fetchSemanticsNodes().isNotEmpty() }
+                app.waitUntil(8_000) { app.onAllNodes(hasText(t("1 person voted."))).fetchSemanticsNodes().isNotEmpty() }
             } catch (_: ComposeTimeoutException) {
                 // Once more.
             }
         }
-        waitFor("the vote counted", hasText("1 person voted."))
+        waitFor("the vote counted", hasText(t("1 person voted.")))
         waitUntil("the vote, at ben") {
             seen.get().any { it is TimelineItem.Event && (it.body as? EventBody.Poll)?.answers?.firstOrNull()?.voters?.size == 1 }
         }
@@ -285,54 +285,55 @@ class ChatTest : AppTest() {
         assertEquals("half a thought", inTheBox())
 
         // Back in the list the room is among the rooms, with the last message under it.
-        app.onNodeWithContentDescription("Back to rooms").performClick()
-        waitFor("the room in the list", hasText("You: Poll: Which day?"))
+        val lastSaid = "${t("You")}: ${t("Poll: {question}", "question" to "Which day?")}"
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        waitFor("the room in the list", hasText(lastSaid))
         val screen = app.onRoot().fetchSemanticsNode().boundsInWindow
         val dp = instrumentation.targetContext.resources.displayMetrics.density
         // A long press on a room leads to what can be done about it: kept among the
         // favourites, found with their filter, and heard of less or not at all.
         fun more() {
-            app.onNode(hasText("You: Poll: Which day?")).performTouchInput { longClick() }
-            waitFor("what can be done about the room", hasText("Notifications"))
+            app.onNode(hasText(lastSaid)).performTouchInput { longClick() }
+            waitFor("what can be done about the room", hasText(t("Notifications")))
         }
         more()
         // Check the bottom edge with the notification choices in view.
         expandSheet()
-        val under = screen.bottom - app.onNodeWithText("Mute").fetchSemanticsNode().boundsInWindow.bottom
+        val under = screen.bottom - app.onNodeWithText(t("Mute")).fetchSemanticsNode().boundsInWindow.bottom
         assertTrue("the sheet at the bottom, $under px under its last line", under >= 0f && under < 120 * dp)
         shot("room-sheet")
-        app.onNodeWithText("Add to favourites").performClick()
+        app.onNodeWithText(t("Add to favourites")).performClick()
         chooseConversationFilter("Favourites")
-        waitFor("the room in Favourites", hasText("You: Poll: Which day?"))
+        waitFor("the room in Favourites", hasText(lastSaid))
         more()
         expandSheet()
-        app.onNodeWithText("Mute").performClick()
-        waitUntil("the choices gone") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText(t("Mute")).performClick()
+        waitUntil("the choices gone") { app.onAllNodes(hasText(t("Notifications"))).fetchSemanticsNodes().isEmpty() }
         more()
         expandSheet()
-        app.onNodeWithText("All messages").performClick()
-        waitUntil("the choices gone again") { app.onAllNodes(hasText("Notifications")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText(t("All messages")).performClick()
+        waitUntil("the choices gone again") { app.onAllNodes(hasText(t("Notifications"))).fetchSemanticsNodes().isEmpty() }
         more()
-        app.onNodeWithText("Remove from favourites").performClick()
-        waitFor("no favourites left", hasText("No conversations match this filter."))
+        app.onNodeWithText(t("Remove from favourites")).performClick()
+        waitFor("no favourites left", hasText(t("No conversations match this filter.")))
         chooseConversationFilter("All conversations")
-        waitFor("the room in All conversations", hasText("You: Poll: Which day?"))
+        waitFor("the room in All conversations", hasText(lastSaid))
         // Put aside as of low priority: a section of its own, last; and back again.
         more()
-        app.onNodeWithText("Mark as low priority").performClick()
-        waitFor("one room put aside", hasTestTag("section-Low priority") and hasText("Low priority (1)"))
-        waitUntil("the room is folded away") { app.onAllNodes(hasText("You: Poll: Which day?")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText(t("Mark as low priority")).performClick()
+        waitFor("one room put aside", hasTestTag("section-Low priority") and hasText("${t("Low priority")} (1)"))
+        waitUntil("the room is folded away") { app.onAllNodes(hasText(lastSaid)).fetchSemanticsNodes().isEmpty() }
         app.onNodeWithTag("section-Low priority").performClick()
         more()
-        app.onNodeWithText("Remove from low priority").performClick()
+        app.onNodeWithText(t("Remove from low priority")).performClick()
         waitUntil("nothing put aside") { app.onAllNodes(hasTestTag("section-Low priority")).fetchSemanticsNodes().isEmpty() }
         // And back in the room, what was written is still there, until it is taken out.
         app.onNodeWithText("Plans").performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         assertEquals("half a thought", inTheBox())
         app.onNodeWithTag("composer").performTextReplacement("")
-        app.onNodeWithContentDescription("Back to rooms").performClick()
-        waitFor("the room in the list again", hasText("You: Poll: Which day?"))
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        waitFor("the room in the list again", hasText(lastSaid))
 
         // "Share" in another app, with smaltino chosen: the conversations to send the words
         // to, over the list, in smaltino's own window (none of smaltino is left in the other
@@ -347,12 +348,12 @@ class ChatTest : AppTest() {
                 // (A window of its own each time, as the one before may still be there.)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
-        waitFor("the conversations to share to", hasText("Share to"))
+        waitFor("the conversations to share to", hasText(t("Share to")))
         waitUntil("one window of smaltino, not another in the other app's") { smaltinoWindows().size == 1 }
         app.onNodeWithTag("send-to").assertIsNotEnabled()
-        app.onNodeWithText("Cancel").performClick()
+        app.onNodeWithText(t("Cancel")).performClick()
         waitUntil("the choice gone") { app.onAllNodes(hasTestTag("choose-rooms")).fetchSemanticsNodes().isEmpty() }
-        waitFor("the room in the list, nothing shared", hasText("You: Poll: Which day?"))
+        waitFor("the room in the list, nothing shared", hasText(lastSaid))
         // A file of the other app's, shared the same way: smaltino may still read it in its
         // own window, as the permission to read it goes along with it; laid ready in the one
         // conversation chosen, which opens, and nothing is sent by that.
@@ -365,32 +366,32 @@ class ChatTest : AppTest() {
                 // (A window of its own each time, as the one before may still be there.)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
-        waitFor("the conversations to share the file to", hasText("Share to"))
+        waitFor("the conversations to share the file to", hasText(t("Share to")))
         waitUntil("still one window of smaltino") { smaltinoWindows().size == 1 }
         app.onNode(hasTestTag("choose-room") and hasText("Plans")).performClick()
-        waitFor("that it opens there, on the way", hasTestTag("send-to") and hasText("Open in conversation"))
+        waitFor("that it opens there, on the way", hasTestTag("send-to") and hasText(t("Open in conversation")))
         app.onNodeWithTag("send-to").performClick()
         waitFor("the conversation chosen, open", hasTestTag("composer"))
         waitFor("the shared file in the box, read", hasText("plans.txt", substring = true))
         assertTrue(
             "nothing unreadable",
-            app.onAllNodes(hasText("What was shared could not be read.")).fetchSemanticsNodes().isEmpty(),
+            app.onAllNodes(hasText(t("What was shared could not be read."))).fetchSemanticsNodes().isEmpty(),
         )
-        app.onNodeWithContentDescription("Remove").performClick()
+        app.onNodeWithContentDescription(t("Remove")).performClick()
         waitUntil("the file taken out") { app.onAllNodes(hasText("plans.txt", substring = true)).fetchSemanticsNodes().isEmpty() }
-        app.onNodeWithContentDescription("Back to rooms").performClick()
-        waitFor("the room in the list, the file not sent", hasText("You: Poll: Which day?"))
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        waitFor("the room in the list, the file not sent", hasText(lastSaid))
 
         // And started again from the list, it shows the list.
         startAgain()
-        waitFor("the list after a new start", hasText("You: Poll: Which day?"))
+        waitFor("the list after a new start", hasText(lastSaid))
         assertTrue("no conversation open", app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isEmpty())
 
         // One's own picture and name over the list lead to the account.
         app.onNodeWithTag("me").performClick()
         accountTab("profile")
         signOutHere()
-        waitFor("the sign-in form", hasText("Sign in"))
+        waitFor("the sign-in form", hasText(t("Sign in")))
         assertTrue(account.stage.value is Stage.SignedOut)
     }
 
@@ -423,7 +424,7 @@ class ChatTest : AppTest() {
         waitFor("the offer to join", hasTestTag("accept"))
         app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         val own = java.io.File(instrumentation.targetContext.filesDir, "not-for-sharing.txt").apply { writeText("smaltino's own") }
         try {
             instrumentation.targetContext.startActivity(
@@ -434,11 +435,11 @@ class ChatTest : AppTest() {
                     .putExtra(OtherApp.STREAM, android.net.Uri.fromFile(own).toString())
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
             )
-            waitFor("the conversations to share the file to", hasText("Share to"))
+            waitFor("the conversations to share the file to", hasText(t("Share to")))
             app.onNode(hasTestTag("choose-room") and hasText("Kiln")).performClick()
             app.onNodeWithTag("send-to").performClick()
             waitFor("the conversation, to share in", hasTestTag("composer"))
-            waitFor("word that it could not be read", hasText("What was shared could not be read."))
+            waitFor("word that it could not be read", hasText(t("What was shared could not be read.")))
             assertTrue(
                 "nothing of smaltino's own laid ready",
                 app.onAllNodes(hasText("not-for-sharing.txt", substring = true)).fetchSemanticsNodes().isEmpty(),
@@ -484,27 +485,27 @@ class ChatTest : AppTest() {
                 .putExtra(OtherApp.FILE, "plans.txt")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
-        waitFor("the conversations to share to", hasText("Share to"))
+        waitFor("the conversations to share to", hasText(t("Share to")))
         // Sought by name: only the one that has it.
         app.onNodeWithTag("rooms-search").performTextInput("ki")
         waitUntil("the shed, not by that name") {
             app.onAllNodes(hasTestTag("choose-room") and hasText("Shed")).fetchSemanticsNodes().isEmpty()
         }
         app.onNode(hasTestTag("choose-room") and hasText("Kiln")).performClick()
-        waitFor("one chosen", hasTestTag("send-to") and hasText("Open in conversation"))
+        waitFor("one chosen", hasTestTag("send-to") and hasText(t("Open in conversation")))
         app.onNodeWithTag("rooms-search").performTextReplacement("")
         app.onNode(hasTestTag("choose-room") and hasText("Shed")).performClick()
-        waitFor("two chosen", hasTestTag("send-to") and hasText("Send to 2 conversations"))
+        waitFor("two chosen", hasTestTag("send-to") and hasText(t("Send to {n} conversations", "n" to 2)))
         app.onNode(hasTestTag("choose-room") and hasText("Hall")).performClick()
-        waitFor("three chosen", hasTestTag("send-to") and hasText("Send to 3 conversations"))
+        waitFor("three chosen", hasTestTag("send-to") and hasText(t("Send to {n} conversations", "n" to 3)))
         shotInEach("share-picker")
         app.onNodeWithTag("send-to").performClick()
-        waitFor("how it went in each", hasText("Not sent to 1 of 3 conversations"))
+        waitFor("how it went in each", hasText(t("Not sent to {n} of {total} conversations", "n" to 1, "total" to 3)))
         assertEquals("a line for each", 3, app.onAllNodes(hasTestTag("sent-to-room")).fetchSemanticsNodes().size)
         waitFor(
             "why not, in the hall",
             hasTestTag("sent-to-room") and hasText("Hall", substring = true) and
-                hasText("Not sent: you may not send there, or you left it.", substring = true),
+                hasText(t("Not sent: you may not send there, or you left it."), substring = true),
         )
         assertTrue(
             "the server's words kept for the logs",
@@ -576,9 +577,9 @@ class ChatTest : AppTest() {
                 .putExtra(OtherApp.FILE, "plans.txt")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
-        waitFor("the conversations to share to", hasText("Share to"))
+        waitFor("the conversations to share to", hasText(t("Share to")))
         app.onNode(hasTestTag("choose-room") and hasText("Kiln")).performClick()
-        waitFor("that it opens there, on the way", hasTestTag("send-to") and hasText("Open in conversation"))
+        waitFor("that it opens there, on the way", hasTestTag("send-to") and hasText(t("Open in conversation")))
         shotInEach("share-open-one")
         app.onNodeWithTag("send-to").performClick()
         waitFor("the conversation chosen, open", hasTestTag("composer"))
@@ -587,7 +588,7 @@ class ChatTest : AppTest() {
         waitFor("the shared file, laid ready above the box", hasText("plans.txt", substring = true))
         assertTrue(
             "nothing unreadable",
-            app.onAllNodes(hasText("What was shared could not be read.")).fetchSemanticsNodes().isEmpty(),
+            app.onAllNodes(hasText(t("What was shared could not be read."))).fetchSemanticsNodes().isEmpty(),
         )
         assertTrue("no word of how it went: nothing was sent", app.onAllNodes(hasTestTag("sent-to")).fetchSemanticsNodes().isEmpty())
         // The words changed, after them: still in the box, and nothing sent yet.
@@ -658,7 +659,7 @@ class ChatTest : AppTest() {
     fun aShareThatCannotBeUnpackedStopsNothing() {
         register("gil$run", "gil-secret-1")
         signIn("gil$run", "gil-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         // That the share came in at all: else this would pass with nothing tried.
         val cameIn = java.util.concurrent.CountDownLatch(1)
         val application = instrumentation.targetContext.applicationContext as android.app.Application
@@ -693,10 +694,10 @@ class ChatTest : AppTest() {
         val context = instrumentation.targetContext
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
         instrumentation.waitForIdleSync()
-        waitFor("the room list, still there", hasText("No conversations yet."))
+        waitFor("the room list, still there", hasText(t("No conversations yet.")))
         assertTrue(
             "nothing waiting to be shared",
-            app.onAllNodes(hasText("Share to")).fetchSemanticsNodes().isEmpty(),
+            app.onAllNodes(hasText(t("Share to"))).fetchSemanticsNodes().isEmpty(),
         )
     }
 
@@ -708,9 +709,9 @@ class ChatTest : AppTest() {
         register("dee$run", "dee-secret-1")
         val dee = peer("dee$run", "dee-secret-1")
         signIn("cas$run", "cas-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { dee.createRoom("Plans", listOf(cas), true, null) }
-        waitFor("the invitation in the list", hasText("Invitation from dee$run"))
+        waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "dee$run")))
         app.onNodeWithText("Plans").performClick()
         waitFor("the offer to join", hasTestTag("accept"))
         app.onNodeWithTag("accept").performClick()
@@ -732,10 +733,10 @@ class ChatTest : AppTest() {
 
         // A long press offers what can be done. An answer says what it answers, on both sides.
         app.onNode(hasText("lunch at one?")).performTouchInput { longClick() }
-        waitFor("what can be done with the message", hasText("Reply"))
+        waitFor("what can be done with the message", hasText(t("Reply")))
         shot("actions")
-        app.onNodeWithText("Reply").performClick()
-        waitFor("the card that says what is answered", hasContentDescription("Replying to dee$run: lunch at one?"))
+        app.onNodeWithText(t("Reply")).performClick()
+        waitFor("the card that says what is answered", hasContentDescription(t("Replying to {who}: {text}", "who" to "dee$run", "text" to "lunch at one?")))
         // In the box, at its top, as in Element X.
         run {
             // (The card's words, a node of their own; the box, with the card, the plus, the
@@ -751,49 +752,49 @@ class ChatTest : AppTest() {
             atDee().any { said(it) == "yes, at the usual place" && it.replyTo?.text == "lunch at one?" }
         }
         // It carries the mark that the server has it, until someone has read it.
-        waitFor("the mark that it was sent", hasContentDescription("Sent"))
+        waitFor("the mark that it was sent", hasContentDescription(t("Sent")))
         runBlocking { dee.setTyping(room, true) }
-        waitFor("dee typing", hasText("dee$run is typing"))
+        waitFor("dee typing", hasText(t("{name} is typing", "name" to "dee$run")))
         runBlocking { dee.setTyping(room, false) }
         runBlocking { dees.markAsRead() }
-        waitFor("dee has read it", hasContentDescription("Read by dee$run"))
+        waitFor("dee has read it", hasContentDescription(t("Read by {names}", "names" to "dee$run")))
         // Who has read it shows under the message, on the right, off its ground: below the words, and right of where they end.
         // (Once the list has settled: the row of who has read it grows into its place.)
         waitUntil("read-by under the answer and right of its words") {
-            val read = app.onNode(hasContentDescription("Read by dee$run")).fetchSemanticsNode().boundsInWindow
+            val read = app.onNode(hasContentDescription(t("Read by {names}", "names" to "dee$run"))).fetchSemanticsNode().boundsInWindow
             val answer = app.onNode(hasText("yes, at the usual place"), useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
             read.top > answer.bottom && read.left > answer.right
         }
         // A touch on who has read it lists them, and each of them leads to who it is.
-        app.onNode(hasContentDescription("Read by dee$run")).performClick()
+        app.onNode(hasContentDescription(t("Read by {names}", "names" to "dee$run"))).performClick()
         waitFor("the list of readers", hasTestTag("reader"))
         app.onNodeWithTag("reader").performClick()
         waitFor("who dee is", hasText("@dee$run:", substring = true))
-        app.onNodeWithText("Close").performClick()
+        app.onNodeWithText(t("Close")).performClick()
         shot("answered")
 
         // One's own message can be corrected: it comes back into the box.
         app.onNode(hasText("yes, at the usual place")).performTouchInput { longClick() }
-        waitFor("what can be done with one's own message", hasText("Edit"))
-        app.onNodeWithText("Edit").performClick()
-        waitFor("the card that says what is corrected", hasContentDescription("Editing your message"))
+        waitFor("what can be done with one's own message", hasText(t("Edit")))
+        app.onNodeWithText(t("Edit")).performClick()
+        waitFor("the card that says what is corrected", hasContentDescription(t("Editing your message")))
         app.onNodeWithTag("composer").performTextReplacement("yes, at the new place")
-        app.onNodeWithContentDescription("Save").performClick()
+        app.onNodeWithContentDescription(t("Save")).performClick()
         waitUntil("the correction at dee") { atDee().any { said(it) == "yes, at the new place" && it.edited } }
         waitFor("the corrected message here", hasText("yes, at the new place"))
         // What it said before: from what can be done with it.
         app.onNode(hasText("yes, at the new place")).performTouchInput { longClick() }
-        waitFor("the way to its versions", hasText("Earlier versions"))
+        waitFor("the way to its versions", hasText(t("Earlier versions")))
         expandSheet()
-        app.onNodeWithText("Earlier versions").performClick()
+        app.onNodeWithText(t("Earlier versions")).performClick()
         waitFor("its versions", hasTestTag("versions"))
         waitFor("as it was sent", hasText("yes, at the usual place"))
         shot("versions")
         // In a sheet, as the other lists are: as it was sent, then the correction, each under
         // when; the sheet goes with the back key.
         inASheet("the versions", hasTestTag("versions"))
-        val sent = app.onNode(hasText("Sent ", substring = true) and hasAnyAncestor(hasTestTag("versions"))).fetchSemanticsNode().boundsInWindow
-        val corrected = app.onNode(hasText("Corrected ", substring = true) and hasAnyAncestor(hasTestTag("versions"))).fetchSemanticsNode().boundsInWindow
+        val sent = app.onNode(hasText(t("Sent {time}").substringBefore("{time}"), substring = true) and hasAnyAncestor(hasTestTag("versions"))).fetchSemanticsNode().boundsInWindow
+        val corrected = app.onNode(hasText(t("Corrected {time}").substringBefore("{time}"), substring = true) and hasAnyAncestor(hasTestTag("versions"))).fetchSemanticsNode().boundsInWindow
         val first = app.onNode(hasText("yes, at the usual place") and hasAnyAncestor(hasTestTag("versions"))).fetchSemanticsNode().boundsInWindow
         val then = app.onNode(hasText("yes, at the new place") and hasAnyAncestor(hasTestTag("versions"))).fetchSemanticsNode().boundsInWindow
         assertTrue("as it was sent, under when, then the correction under when", sent.top < first.top && first.top < corrected.top && corrected.top < then.top)
@@ -804,8 +805,8 @@ class ChatTest : AppTest() {
         // the message itself is the one without the answer's words that can be held: the
         // quote is a button of its own, which goes to the message.)
         app.onNode(lunchItself).performTouchInput { longClick() }
-        waitFor("the reactions on offer", hasContentDescription("React with 👍"))
-        app.onNode(hasContentDescription("React with 👍")).performClick()
+        waitFor("the reactions on offer", hasContentDescription(t("React with {key}", "key" to "👍")))
+        app.onNode(hasContentDescription(t("React with {key}", "key" to "👍"))).performClick()
         waitUntil("the reaction at dee") {
             atDee().any { said(it) == "lunch at one?" && it.reactions.any { reaction -> reaction.key == "👍" } }
         }
@@ -826,7 +827,7 @@ class ChatTest : AppTest() {
         app.onNode(hasText("👍 1")).performTouchInput { longClick() }
         waitFor("who reacted, by name", hasTestTag("reacted"))
         // That list alone: the long press is not also taken as one on the message.
-        check(app.onAllNodes(hasContentDescription("React with 👍")).fetchSemanticsNodes().isEmpty()) {
+        check(app.onAllNodes(hasContentDescription(t("React with {key}", "key" to "👍"))).fetchSemanticsNodes().isEmpty()) {
             "a long press on a reaction also opened what can be done with the message"
         }
         // (A sheet: it goes with the back key.)
@@ -839,16 +840,16 @@ class ChatTest : AppTest() {
         // font or none: what it draws is offered too, see below.)
         waitUntil("EmojiCompat settled") { Emojis.Compat.now().settled }
         app.onNode(lunchItself).performTouchInput { longClick() }
-        waitFor("the way to more reactions", hasContentDescription("More reactions"))
-        app.onNode(hasContentDescription("More reactions")).performClick()
+        waitFor("the way to more reactions", hasContentDescription(t("More reactions")))
+        app.onNode(hasContentDescription(t("More reactions"))).performClick()
         // All of them in one list, group after group under its name; a sign for each group
         // goes to it, and is marked. And a search by name.
         waitFor("the picker with its emoji", hasContentDescription("grinning face"))
-        app.onNode(hasContentDescription("Food & Drink")).performClick()
+        app.onNode(hasContentDescription(t("Food & Drink"))).performClick()
         waitFor("the emoji of another group", hasContentDescription("grapes"))
-        waitFor("that group's name over them", hasText("Food & Drink"))
+        waitFor("that group's name over them", hasText(t("Food & Drink")))
         waitUntil("the first group scrolled away") { app.onAllNodes(hasContentDescription("grinning face")).fetchSemanticsNodes().isEmpty() }
-        waitFor("the group's sign marked", hasContentDescription("Food & Drink") and isSelected())
+        waitFor("the group's sign marked", hasContentDescription(t("Food & Drink")) and isSelected())
         // The list is Emoji 18's: an emoji of 2025 is offered where the device draws it, by its
         // own font or EmojiCompat's, and left out where it would show an empty box.
         app.onNodeWithTag("emoji-search").performTextReplacement("distorted face")
@@ -875,9 +876,9 @@ class ChatTest : AppTest() {
 
         // A link to a message, for others to open: copied from what can be done with it.
         app.onNode(lunchItself).performTouchInput { longClick() }
-        waitFor("the way to a link", hasText("Copy link to message"))
+        waitFor("the way to a link", hasText(t("Copy link to message")))
         expandSheet()
-        app.onNodeWithText("Copy link to message").performClick()
+        app.onNodeWithText(t("Copy link to message")).performClick()
         waitUntil("the link, copied") {
             var copied: String? = null
             instrumentation.runOnMainSync {
@@ -894,36 +895,36 @@ class ChatTest : AppTest() {
         send()
         waitFor("the link, sent", hasText(link))
         for (attempt in 1..3) {
-            if (app.onAllNodes(hasText("Join this room?")).fetchSemanticsNodes().isNotEmpty()) break
+            if (app.onAllNodes(hasText(t("Join this room?"))).fetchSemanticsNodes().isNotEmpty()) break
             app.onNode(hasText(link)).performClick()
             try {
-                app.waitUntil(8_000) { app.onAllNodes(hasText("Join this room?")).fetchSemanticsNodes().isNotEmpty() }
+                app.waitUntil(8_000) { app.onAllNodes(hasText(t("Join this room?"))).fetchSemanticsNodes().isNotEmpty() }
             } catch (_: ComposeTimeoutException) {
                 // Once more.
             }
         }
-        waitFor("the question before joining", hasText("Join this room?"))
+        waitFor("the question before joining", hasText(t("Join this room?")))
         // What the room is, where the server tells (a room nobody may look into from
         // outside may say nothing): then where the link leads.
-        waitFor("the room it leads to", hasTestTag("room-preview") or hasText("The link leads to $elsewhere, a room you are not in."))
-        app.onNodeWithText("Cancel").performClick()
-        waitUntil("the question gone") { app.onAllNodes(hasText("Join this room?")).fetchSemanticsNodes().isEmpty() }
+        waitFor("the room it leads to", hasTestTag("room-preview") or hasText(t("The link leads to {address}, a room you are not in.", "address" to elsewhere)))
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the question gone") { app.onAllNodes(hasText(t("Join this room?"))).fetchSemanticsNodes().isEmpty() }
 
         // A thread under the message: begun from what can be done with it, read and
         // answered on a screen of its own; the conversation says how many answers it has.
         app.onNode(lunchItself).performTouchInput { longClick() }
-        waitFor("the way into a thread", hasText("Reply in thread"))
+        waitFor("the way into a thread", hasText(t("Reply in thread")))
         expandSheet()
-        app.onNodeWithText("Reply in thread").performClick()
-        waitFor("the thread", hasText("Thread"))
+        app.onNodeWithText(t("Reply in thread")).performClick()
+        waitFor("the thread", hasText(t("Thread")))
         waitFor("the message it hangs under", hasText("lunch at one?"))
         app.onNodeWithTag("composer").performTextReplacement("soup, in the thread")
         send()
         waitFor("the answer in the thread", hasText("soup, in the thread"))
         shot("thread")
-        app.onNodeWithContentDescription("Back to the conversation").performClick()
+        app.onNodeWithContentDescription(t("Back to the conversation")).performClick()
         waitFor("the thread under the message", hasTestTag("thread-under"))
-        waitFor("how many answers it has", hasText("1 reply"))
+        waitFor("how many answers it has", hasText(t("1 reply")))
         assertTrue(
             "the answer stands in the conversation too",
             app.onAllNodes(hasText("soup, in the thread")).fetchSemanticsNodes().isEmpty(),
@@ -935,11 +936,11 @@ class ChatTest : AppTest() {
         waitFor("the way to the threads", hasTestTag("threads-row"))
         app.onNodeWithTag("threads-row").performScrollTo().performClick()
         waitFor("the thread, listed", hasTestTag("room-thread") and hasText("lunch at one?", substring = true))
-        waitFor("with its answer", hasText("1 reply", substring = true))
+        waitFor("with its answer", hasText(t("1 reply"), substring = true))
         app.onNodeWithTag("room-thread").performClick()
         waitFor("the thread open", hasText("soup, in the thread"))
-        waitFor("the thread's screen", hasContentDescription("Back to the conversation"))
-        app.onNodeWithContentDescription("Back to the conversation").performClick()
+        waitFor("the thread's screen", hasContentDescription(t("Back to the conversation")))
+        app.onNodeWithContentDescription(t("Back to the conversation")).performClick()
         waitFor("the conversation again", hasTestTag("thread-under"))
 
         // Naming someone: "@" and the start of their name offers them, and the message
@@ -1023,15 +1024,15 @@ class ChatTest : AppTest() {
         naming.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(laidOut)
         val onTheName = laidOut.first().getBoundingBox("tell me, d".length).center
         naming.performTouchInput { click(onTheName) }
-        waitFor("dee, looked at closely", hasText("Message"))
+        waitFor("dee, looked at closely", hasText(t("Message")))
         waitFor("dee's address there", hasText("@dee$run:", substring = true))
-        app.onNodeWithText("Close").performClick()
-        waitUntil("the closer look gone") { app.onAllNodes(hasText("Close")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText(t("Close")).performClick()
+        waitUntil("the closer look gone") { app.onAllNodes(hasText(t("Close"))).fetchSemanticsNodes().isEmpty() }
         // A touch on the picture beside a message does what a touch on the name over it does.
-        touchUntil("dee, looked at closely, from the picture", hasContentDescription("Picture of dee$run"), hasText("@dee$run:", substring = true))
+        touchUntil("dee, looked at closely, from the picture", hasContentDescription(t("Picture of {sender}", "sender" to "dee$run")), hasText("@dee$run:", substring = true))
         // From there, the trout, as mIRC had it: said in the room, of the one looked at.
         app.onNodeWithTag("slap").performClick()
-        waitUntil("the closer look gone again") { app.onAllNodes(hasText("Close")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("the closer look gone again") { app.onAllNodes(hasText(t("Close"))).fetchSemanticsNodes().isEmpty() }
         waitFor("the slap, in the conversation", hasText("around a bit with a large trout", substring = true))
 
         // A mention is drawn as Element draws it: a pill with the person's picture and the
@@ -1044,7 +1045,7 @@ class ChatTest : AppTest() {
         // inside the right edge of the sender's picture, and under it; the name beside the
         // picture keeps clear of it.
         val dp = instrumentation.targetContext.resources.displayMetrics.density
-        val picture = app.onAllNodes(hasContentDescription("Picture of dee$run")).fetchSemanticsNodes()
+        val picture = app.onAllNodes(hasContentDescription(t("Picture of {sender}", "sender" to "dee$run"))).fetchSemanticsNodes()
             .maxBy { it.boundsInWindow.top }.boundsInWindow
         val words = app.onNode(hasText("ask cas$run about the glaze"), useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
         assertTrue("the text ${picture.right - words.left} px inside the picture's edge", picture.right - words.left in 0f..4 * dp)
@@ -1060,8 +1061,8 @@ class ChatTest : AppTest() {
         val onThePill = pillLaid.first().getBoundingBox("ask ".length).center
         pill.performTouchInput { click(onThePill) }
         waitFor("cas, looked at closely", hasText("$cas", substring = true))
-        app.onNodeWithText("Close").performClick()
-        waitUntil("that closer look gone") { app.onAllNodes(hasText("Close")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText(t("Close")).performClick()
+        waitUntil("that closer look gone") { app.onAllNodes(hasText(t("Close"))).fetchSemanticsNodes().isEmpty() }
 
         // Every message has a ground of its own, barely off the conversation's, and one that
         // names the user stands out; either reaches a little past the text, so that the text
@@ -1107,13 +1108,13 @@ class ChatTest : AppTest() {
 
         // Deleting asks first, and deletes for both.
         app.onNode(hasText("yes, at the new place")).performTouchInput { longClick() }
-        waitFor("the offer to delete", hasText("Delete"))
+        waitFor("the offer to delete", hasText(t("Delete")))
         expandSheet()
-        app.onNodeWithText("Delete").performScrollTo().performClick()
-        waitFor("the question", hasText("Delete this message?"))
-        app.onNodeWithText("Delete").performClick()
+        app.onNodeWithText(t("Delete")).performScrollTo().performClick()
+        waitFor("the question", hasText(t("Delete this message?")))
+        app.onNodeWithText(t("Delete")).performClick()
         waitUntil("the message gone at dee") { atDee().none { said(it) == "yes, at the new place" } }
-        waitFor("the message gone here", hasText("Message deleted"))
+        waitFor("the message gone here", hasText(t("Message deleted")))
         dees.close()
     }
     // Going back through a conversation, the day of what is at the top shows over it while
@@ -1126,15 +1127,15 @@ class ChatTest : AppTest() {
         register("fay$run", "fay-secret-1")
         val fay = peer("fay$run", "fay-secret-1")
         signIn("eve$run", "eve-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { fay.createRoom("Days", listOf(eve), true, null) }
-        waitFor("the invitation in the list", hasText("Invitation from fay$run"))
+        waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "fay$run")))
         app.onNodeWithText("Days").performClick()
         waitFor("the offer to join", hasTestTag("accept"))
         app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         // A room this new is seen from its very beginning, which is said, as on the web.
-        waitFor("the beginning", hasText("This is the beginning of the conversation."))
+        waitFor("the beginning", hasText(t("This is the beginning of the conversation.")))
         val fays = runBlocking {
             fay.openTimeline(
                 room,
@@ -1154,7 +1155,7 @@ class ChatTest : AppTest() {
         // Going back through today, the day shows as any other does: "Today". (It showed
         // nothing there once, which looked the same as its not working.)
         goBack()
-        waitFor("today over the conversation", chip and hasText("Today"))
+        waitFor("today over the conversation", chip and hasText(t("Today")))
         shot("day-label-today")
         waitUntil("today gone again") { app.onAllNodes(chip).fetchSemanticsNodes().isEmpty() }
         // A day later the same messages were said yesterday: the day shows while the reader
@@ -1162,7 +1163,7 @@ class ChatTest : AppTest() {
         clock = { System.currentTimeMillis() + 24L * 60 * 60 * 1000 }
         try {
             goBack()
-            waitFor("the day over the conversation", chip and hasText("Yesterday"))
+            waitFor("the day over the conversation", chip and hasText(t("Yesterday")))
             shot("day-chip")
             waitUntil("the day gone again") { app.onAllNodes(chip).fetchSemanticsNodes().isEmpty() }
         } finally {
@@ -1186,7 +1187,7 @@ class ChatTest : AppTest() {
         // it brings her to the latest, where the poll stands.
         app.onNodeWithTag("messages").performTouchInput { swipeDown() }
         waitFor("the way down again, further up", wayDown)
-        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNode(hasContentDescription(t("Attach"))).performClick()
         app.onNodeWithTag("attach-poll").performClick()
         waitFor("the poll's form", hasTestTag("poll-question"))
         app.onNodeWithTag("poll-question").performTextReplacement("Shall we go on?")
@@ -1257,7 +1258,7 @@ class ChatTest : AppTest() {
     fun severalMessagesAreChosenAndForwardedTogether() {
         register("ana$run", "ana-secret-1")
         signIn("ana$run", "ana-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val client = account.everyone().single()
         runBlocking { client.createRoom("Notes", emptyList(), true, null) }
         runBlocking { client.createRoom("Kiln", emptyList(), true, null) }
@@ -1271,27 +1272,27 @@ class ChatTest : AppTest() {
         }
         // The third first, from what can be done with it; then the first, with a touch.
         app.onNode(hasText("the third glaze")).performTouchInput { longClick() }
-        waitFor("the way to choose", hasText("Select"))
+        waitFor("the way to choose", hasText(t("Select")))
         expandSheet()
-        app.onNodeWithText("Select").performClick()
+        app.onNodeWithText(t("Select")).performClick()
         waitFor("the bar", hasTestTag("choosing-bar"))
-        waitFor("one chosen", hasText("1 message chosen"))
+        waitFor("one chosen", hasText(t("1 message chosen")))
         assertTrue("no box meanwhile", app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isEmpty())
         // A mark by each message, and by nothing else.
         app.onAllNodes(hasTestTag("choose")).fetchSemanticsNodes().size.let { assertEquals("a mark by each", 3, it) }
-        app.onNode(hasContentDescription("Choose: the first glaze")).performClick()
-        waitFor("two chosen", hasText("2 messages chosen"))
+        app.onNode(hasContentDescription(t("Choose: {words}", "words" to "the first glaze"))).performClick()
+        waitFor("two chosen", hasText(t("{n} messages chosen", "n" to 2)))
         shot("choosing")
         shotInEach("banner-choosing")
         app.onNodeWithTag("forward-chosen").performClick()
-        waitFor("where to", hasText("Forward to"))
+        waitFor("where to", hasText(t("Forward to")))
         app.onNodeWithText("Notes").performClick()
-        waitFor("how many, on the way", hasTestTag("send-to") and hasText("Forward to 1 conversation"))
+        waitFor("how many, on the way", hasTestTag("send-to") and hasText(t("Forward to 1 conversation")))
         app.onNodeWithTag("send-to").performClick()
-        waitFor("said so", hasText("2 forwarded to Notes."))
+        waitFor("said so", hasText(t("{n} forwarded to {room}.", "n" to 2, "room" to "Notes")))
         waitFor("the box again", hasTestTag("composer"))
         // There, in the order they were said: the first above the third.
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the list", hasText("Notes"))
         app.onNodeWithText("Notes").performClick()
         waitFor("the first there", hasText("the first glaze"))
@@ -1315,14 +1316,14 @@ class ChatTest : AppTest() {
         try {
             register("ana$run", "ana-secret-1")
             signIn("ana$run", "ana-secret-1")
-            waitFor("an empty room list", hasText("No conversations yet."))
+            waitFor("an empty room list", hasText(t("No conversations yet.")))
             val client = account.everyone().single()
             runBlocking { client.createRoom("Kiln", emptyList(), true, null) }
             waitFor("the room", hasText("Kiln"))
             app.onNodeWithText("Kiln").performClick()
             waitFor("the conversation", hasTestTag("composer"))
 
-            app.onNode(hasContentDescription("Attach")).performClick()
+            app.onNode(hasContentDescription(t("Attach"))).performClick()
             app.onNodeWithTag("attach-location").performClick()
             waitFor("the map, where the device is", hasTestTag("map") and hasStateDescription("52.37020° N, 4.89520° E"))
             waitFor("whose map it is", hasText("© OpenStreetMap contributors"))
@@ -1336,7 +1337,7 @@ class ChatTest : AppTest() {
             assertTrue("no map", app.onAllNodes(hasTestTag("map"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
 
             // A pin put elsewhere: the map zoomed out and dragged down, so further north.
-            app.onNode(hasContentDescription("Attach")).performClick()
+            app.onNode(hasContentDescription(t("Attach"))).performClick()
             app.onNodeWithTag("attach-location").performClick()
             waitFor("the map again", hasTestTag("map") and hasStateDescription("52.37020° N, 4.89520° E"))
             // A touch just beside a zoom button, which is drawn 40 dp wide, is the button's
@@ -1357,19 +1358,19 @@ class ChatTest : AppTest() {
             val north = app.onNodeWithTag("map").fetchSemanticsNode().config[SemanticsProperties.StateDescription]
             app.onNodeWithTag("send-place").performClick()
             waitFor("the pin", hasText(north)) { "the map said $north" }
-            waitFor("called a place", hasText("Place"))
+            waitFor("called a place", hasText(t("Place")))
 
             // Maps switched on for encrypted rooms: there is the map.
-            app.onNode(hasContentDescription("Back to rooms")).performClick()
-            waitFor("the list, with what it is", hasText("[Location]", substring = true))
-            app.onNode(hasContentDescription("Account")).performClick()
+            app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
+            waitFor("the list, with what it is", hasText("[${t("Location")}]", substring = true))
+            app.onNode(hasContentDescription(t("Account"))).performClick()
             accountTab("settings")
             waitFor("the switch", hasTestTag("maps-on"))
             app.onNodeWithTag("maps-on").performScrollTo().performClick()
             waitFor("the switch, turned", hasTestTag("maps-off"))
-            app.onNode(hasContentDescription("Back to rooms")).performClick()
+            app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
             app.onNodeWithText("Kiln").performClick()
-            waitFor("the map of the kiln", hasContentDescription("Map of The kiln"))
+            waitFor("the map of the kiln", hasContentDescription(t("Map of {place}", "place" to "The kiln")))
             shot("place")
         } finally {
             Whereabouts.forTests = null
@@ -1391,7 +1392,7 @@ class ChatTest : AppTest() {
             val lou = register("lou$run", "lou-secret-1")
             val lous = peer("lou$run", "lou-secret-1")
             signIn("kai$run", "kai-secret-1")
-            waitFor("an empty room list", hasText("No conversations yet."))
+            waitFor("an empty room list", hasText(t("No conversations yet.")))
             val client = account.everyone().single()
             val room = runBlocking { client.createRoom("Walk", listOf(lou), true, null) }
             runBlocking { lous.joinRoom(room) }
@@ -1409,7 +1410,7 @@ class ChatTest : AppTest() {
             app.onNodeWithText("Walk").performClick()
             waitFor("the conversation", hasTestTag("composer"))
 
-            app.onNode(hasContentDescription("Attach")).performClick()
+            app.onNode(hasContentDescription(t("Attach"))).performClick()
             app.onNodeWithTag("attach-location").performClick()
             waitFor("the map, where the device is", hasTestTag("map") and hasStateDescription("52.37020° N, 4.89520° E"))
             app.onNodeWithTag("share-for-60").performClick()
@@ -1437,7 +1438,7 @@ class ChatTest : AppTest() {
             waitUntil("the bar gone") { app.onAllNodes(hasTestTag("sharing-here")).fetchSemanticsNodes().isEmpty() }
             waitUntil("over at lou") { shared().singleOrNull()?.live == false }
             waitUntil("over here") {
-                app.onAllNodes(hasText("No longer shared", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+                app.onAllNodes(hasText(t("No longer shared"), substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
             assertTrue("nothing more to stop", app.onAllNodes(hasTestTag("live-location-stop"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
             atLou.hashCode()
@@ -1468,7 +1469,7 @@ class ChatTest : AppTest() {
         try {
             register("ute$run", "ute-secret-1")
             signIn("ute$run", "ute-secret-1")
-            waitFor("an empty room list", hasText("No conversations yet."))
+            waitFor("an empty room list", hasText(t("No conversations yet.")))
             val client = account.everyone().single()
             val room = runBlocking { client.createRoom("Glaze", emptyList(), true, null) }
             val seen = AtomicReference<List<TimelineItem>>(emptyList())
@@ -1493,7 +1494,7 @@ class ChatTest : AppTest() {
             waitFor("the conversation", hasTestTag("composer"))
 
             app.onNodeWithTag("room-title").performClick()
-            waitFor("the room's info", hasText("Room info"))
+            waitFor("the room's info", hasText(t("Room info")))
             app.onNodeWithTag("export-room").performScrollTo().performClick()
             waitFor("the choice of form", hasTestTag("export"))
             shot("export")
@@ -1503,9 +1504,9 @@ class ChatTest : AppTest() {
             gate.set(holding)
             app.onNodeWithTag("export-go").performClick()
             val created = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM, Language.locale).format(java.util.Date())
-            waitFor("how far back it came", hasTestTag("export-gathered") and hasText("back to", substring = true))
+            waitFor("how far back it came", hasTestTag("export-gathered") and hasText(t("Gathered {n} events, back to {date}…").substringAfter("{n}").substringBefore("{date}").trim(), substring = true))
             val gathered = app.onNodeWithTag("export-gathered").fetchSemanticsNode().config[SemanticsProperties.Text].single().text
-            assertTrue(gathered, Regex("^Gathered \\d+ events, back to ${Regex.escape(created)}…$").matches(gathered))
+            assertTrue(gathered, Regex("^" + wordsPattern("Gathered {n} events, back to {date}…", "n" to "\\d+", "date" to Regex.escape(created)) + "$").matches(gathered))
             assertEquals(1f, app.onNodeWithTag("export-progress").fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current, 0f)
             app.onNodeWithTag("export-percent").assertTextEquals("100%")
             // Nothing to change while it goes.
@@ -1519,12 +1520,12 @@ class ChatTest : AppTest() {
             val (name, text) = saved.getAndSet(null)!!
             assertTrue(name, Regex("^Glaze \\d{4}-\\d\\d-\\d\\d\\.txt$").matches(name))
             val lines = text.lines()
-            assertTrue(lines[0], Regex("^Glaze, exported by Smaltino on \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d$").matches(lines[0]))
-            assertTrue(text, lines.any { Regex("^\\[[^\\]]+\\] — .* created the room$").matches(it) })
+            assertTrue(lines[0], Regex("^" + wordsPattern("{room}, exported by Smaltino on {time}", "room" to "Glaze", "time" to "\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d") + "$").matches(lines[0]))
+            assertTrue(text, lines.any { Regex("^\\[[^\\]]+\\] — " + wordsPattern("{who} created the room", "who" to ".*") + "$").matches(it) })
             val said = lines.filter { "coat" in it }
             assertTrue(said.toString(), said.size == 2)
             assertTrue(said[0], Regex("^\\[[^\\]]+\\] ute$run: first coat thin$").matches(said[0]))
-            assertTrue(said[1], Regex("^\\[[^\\]]+\\] ute$run: second coat thick \\(edited\\)$").matches(said[1]))
+            assertTrue(said[1], Regex("^\\[[^\\]]+\\] ute$run: second coat thick ${Regex.escape(t("(edited)"))}$").matches(said[1]))
 
             app.onNodeWithTag("export-room").performScrollTo().performClick()
             app.onNodeWithTag("export-json").performClick()
@@ -1612,8 +1613,8 @@ class ChatTest : AppTest() {
             waitUntil("the period saved") { saved.get() != null }
             val (_, before) = saved.getAndSet(null)!!
             val beforeLines = before.lines()
-            assertTrue(beforeLines[0], Regex("^Glaze, exported by Smaltino on \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d$").matches(beforeLines[0]))
-            assertTrue(before, beforeLines.none { "coat" in it || "created the room" in it })
+            assertTrue(beforeLines[0], Regex("^" + wordsPattern("{room}, exported by Smaltino on {time}", "room" to "Glaze", "time" to "\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d") + "$").matches(beforeLines[0]))
+            assertTrue(before, beforeLines.none { "coat" in it || t("{who} created the room").replace("{who}", "").trim() in it })
 
             // The first day after the last: said so, and no export until it is right.
             app.onNodeWithTag("export-room").performScrollTo().performClick()
@@ -1622,7 +1623,7 @@ class ChatTest : AppTest() {
             waitFor("the first day", hasTestTag("export-first"))
             choose("export-first", monthAgo, today)
             choose("export-last", today, yesterday)
-            waitFor("the days out of order, said", hasTestTag("export-order") and hasText("The first day comes after the last."))
+            waitFor("the days out of order, said", hasTestTag("export-order") and hasText(t("The first day comes after the last.")))
             app.onNodeWithTag("export-go").assertIsNotEnabled()
             shot("export-period-order")
             upToToday("export-first")
@@ -1635,8 +1636,8 @@ class ChatTest : AppTest() {
             val todaysSaid = todays.lines().filter { "coat" in it }
             assertTrue(todaysSaid.toString(), todaysSaid.size == 2)
             assertTrue(todaysSaid[0], Regex("^\\[[^\\]]+\\] ute$run: first coat thin$").matches(todaysSaid[0]))
-            assertTrue(todaysSaid[1], Regex("^\\[[^\\]]+\\] ute$run: second coat thick \\(edited\\)$").matches(todaysSaid[1]))
-            assertTrue(todays, todays.lines().any { Regex("^\\[[^\\]]+\\] — .* created the room$").matches(it) })
+            assertTrue(todaysSaid[1], Regex("^\\[[^\\]]+\\] ute$run: second coat thick ${Regex.escape(t("(edited)"))}$").matches(todaysSaid[1]))
+            assertTrue(todays, todays.lines().any { Regex("^\\[[^\\]]+\\] — " + wordsPattern("{who} created the room", "who" to ".*") + "$").matches(it) })
         } finally {
             gate.get()?.countDown()
             Exporting.saveForTests = null
@@ -1651,7 +1652,7 @@ class ChatTest : AppTest() {
     fun aDaysLineGoesToTheBeginningAndToADayChosen() {
         register("vic$run", "vic-secret-1")
         signIn("vic$run", "vic-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val client = account.everyone().single()
         val room = runBlocking { client.createRoom("Dates", emptyList(), true, null) }
         val timeline = runBlocking {
@@ -1672,8 +1673,8 @@ class ChatTest : AppTest() {
         waitFor("where to go", hasTestTag("date-beginning"))
         shot("go-to-date")
         app.onNodeWithTag("date-beginning").performClick()
-        waitFor("the room's start", hasText("created the room", substring = true))
-        assertTrue("shown", app.onAllNodes(hasText("created the room", substring = true)).fetchSemanticsNodes().any { it.boundsInRoot.height > 0 })
+        waitFor("the room's start", hasText(t("{who} created the room").replace("{who}", "").trim(), substring = true))
+        assertTrue("shown", app.onAllNodes(hasText(t("{who} created the room").replace("{who}", "").trim(), substring = true)).fetchSemanticsNodes().any { it.boundsInRoot.height > 0 })
 
         app.onAllNodesWithTag("day-line").onFirst().performClick()
         waitFor("where to go", hasTestTag("date-choose"))
@@ -1681,7 +1682,7 @@ class ChatTest : AppTest() {
         waitFor("the day to choose", hasTestTag("date-go"))
         app.onNodeWithTag("date-go").performClick()
         waitUntil("the choice gone") { app.onAllNodes(hasTestTag("date-go")).fetchSemanticsNodes().isEmpty() }
-        waitFor("the room's start again", hasText("created the room", substring = true))
+        waitFor("the room's start again", hasText(t("{who} created the room").replace("{who}", "").trim(), substring = true))
     }
 
     /**
@@ -1692,7 +1693,7 @@ class ChatTest : AppTest() {
     fun theFormattingBarMarksWhatIsSelected() {
         register("wil$run", "wil-secret-1")
         signIn("wil$run", "wil-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val client = account.everyone().single()
         val room = runBlocking { client.createRoom("Marks", emptyList(), true, null) }
         val seen = AtomicReference<List<TimelineItem>>(emptyList())
@@ -1708,7 +1709,7 @@ class ChatTest : AppTest() {
         app.onNodeWithText("Marks").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
-        app.onNode(hasContentDescription("Attach")).performClick()
+        app.onNode(hasContentDescription(t("Attach"))).performClick()
         app.onNodeWithTag("attach-formatting").performClick()
         waitFor("the bar", hasTestTag("format-bar"))
         fun typed() = app.onNodeWithTag("composer").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
@@ -1757,32 +1758,32 @@ class ChatTest : AppTest() {
         register("ben$run", "ben-secret-1")
         val ben = peer("ben$run", "ben-secret-1")
         signIn("ann$run", "ann-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         runBlocking { ben.createRoom("Plans", listOf(ann), true, null) }
-        waitFor("the invitation in the list", hasText("Invitation from ben$run"))
+        waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "ben$run")))
         app.onNodeWithText("Plans").performClick()
         waitFor("the offer to join", hasTestTag("accept"))
         app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
 
         // Ben is online, in his details.
-        val line = hasText("ben$run created the room")
+        val line = hasText(t("{who} created the room", "who" to "ben$run"))
         waitFor("the line about ben", line)
         app.onNode(line).performClick()
-        waitFor("ben online", hasTestTag("person-presence") and hasText("Online"))
+        waitFor("ben online", hasTestTag("person-presence") and hasText(t("Online")))
         shot("presence")
         back()
         waitFor("the conversation again", hasTestTag("composer"))
 
         // Ann keeps both to herself.
-        app.onNode(hasContentDescription("Back to rooms")).performClick()
-        app.onNode(hasContentDescription("Account")).performClick()
+        app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
+        app.onNode(hasContentDescription(t("Account"))).performClick()
         accountTab("settings")
         waitFor("the switches", hasTestTag("online-status-off"))
         app.onNodeWithTag("read-receipts-off").performScrollTo().performClick()
         waitFor("read receipts off", hasTestTag("read-receipts-on"))
         app.onNodeWithTag("online-status-off").performScrollTo().performClick()
-        waitFor("online status off", hasText("Off: you appear offline to others."))
+        waitFor("online status off", hasText(t("Off: you appear offline to others.")))
         val quiet = Privacy(readReceipts = false, presence = false, typingNotices = true)
         waitUntil("kept with the account") { runBlocking { account.everyone().single().privacy() } == quiet }
         val gone = System.currentTimeMillis() + 70_000
@@ -1805,9 +1806,9 @@ class ChatTest : AppTest() {
         register("ben$run", "ben-secret-1")
         val ben = peer("ben$run", "ben-secret-1")
         signIn("ann$run", "ann-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         runBlocking { ben.createRoom("Studio", listOf(ann), true, null) }
-        waitFor("the invitation in the list", hasText("Invitation from ben$run"))
+        waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "ben$run")))
         app.onNodeWithText("Studio").performClick()
         waitFor("the offer to join", hasTestTag("accept"))
         app.onNodeWithTag("accept").performClick()
@@ -1815,7 +1816,7 @@ class ChatTest : AppTest() {
 
         // Ben's status, in his details.
         runBlocking { ben.setStatus(Status("📅", "In a meeting")) }
-        val line = hasText("ben$run created the room")
+        val line = hasText(t("{who} created the room", "who" to "ben$run"))
         waitFor("the line about ben", line)
         app.onNode(line).performClick()
         waitFor("ben's status", hasTestTag("person-status") and hasText("📅 In a meeting"))
@@ -1823,19 +1824,19 @@ class ChatTest : AppTest() {
         waitFor("the conversation again", hasTestTag("composer"))
 
         // Ann's own, from the suggestions.
-        app.onNode(hasContentDescription("Back to rooms")).performClick()
-        app.onNode(hasContentDescription("Account")).performClick()
+        app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
+        app.onNode(hasContentDescription(t("Account"))).performClick()
         accountTab("profile")
         waitFor("her status", hasTestTag("set-status"))
         app.onNodeWithTag("set-status").performScrollTo().performClick()
-        waitFor("the suggestions", hasText("🌴 On holiday"))
+        waitFor("the suggestions", hasText("🌴 ${t("On holiday")}"))
         shot("status")
-        app.onNodeWithText("🌴 On holiday").performClick()
+        app.onNodeWithText("🌴 ${t("On holiday")}").performClick()
         app.onNodeWithTag("save-status").performClick()
-        waitFor("it set", hasText("🌴 On holiday"))
-        waitUntil("ann's status at ben") { runBlocking { ben.statusOf(ann) } == Status("🌴", "On holiday") }
+        waitFor("it set", hasText("🌴 ${t("On holiday")}"))
+        waitUntil("ann's status at ben") { runBlocking { ben.statusOf(ann) } == Status("🌴", t("On holiday")) }
         app.onNodeWithTag("clear-status").performScrollTo().performClick()
-        waitFor("it gone", hasText("No status"))
+        waitFor("it gone", hasText(t("No status")))
         waitUntil("ann's status gone at ben") { runBlocking { ben.statusOf(ann) } == null }
     }
 
@@ -1850,7 +1851,7 @@ class ChatTest : AppTest() {
         val benId = register("ben$run", "ben-secret-1")
         val ben = peer("ben$run", "ben-secret-1")
         signIn("ann$run", "ann-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val bens = runBlocking {
             ben.createRoom("Glaze course", emptyList(), false, null).also { ben.setJoining(it, Joining.ASKING) }
         }
@@ -1862,7 +1863,7 @@ class ChatTest : AppTest() {
             },
         )
 
-        app.onNodeWithContentDescription("New chat, room or space").performClick()
+        app.onNodeWithContentDescription(t("New chat, room or space")).performClick()
         waitFor("what the + starts", hasTestTag("start-join"))
         app.onNodeWithTag("start-join").performClick()
         waitFor("the field for a room to join", hasTestTag("join-sought"))
@@ -1880,7 +1881,7 @@ class ChatTest : AppTest() {
         listening.cancel()
 
         // Ann's own room, which Ben asks to join.
-        app.onNode(hasContentDescription("Back to rooms")).performClick()
+        app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
         val anns = runBlocking {
             val client = account.everyone().single()
             client.createRoom("Wheel room", emptyList(), false, null).also { client.setJoining(it, Joining.ASKING) }
@@ -1889,7 +1890,7 @@ class ChatTest : AppTest() {
         app.onNodeWithText("Wheel room").performClick()
         waitFor("her conversation", hasTestTag("composer"))
         runBlocking { ben.knock(anns, "may I?") }
-        waitFor("the bar", hasText("1 person asks to join"))
+        waitFor("the bar", hasText(t("1 person asks to join")))
         shot("join-requests")
         shotInEach("banner-join-requests")
         app.onNodeWithTag("join-requests-view").performClick()
@@ -1936,7 +1937,7 @@ class ChatTest : AppTest() {
         app.onNodeWithTag("room-title").performClick()
         waitFor("the info", hasTestTag("room-settings"))
         app.onNodeWithTag("room-settings").performScrollTo().performClick()
-        waitFor("the version", hasText("Room version 11."))
+        waitFor("the version", hasText(t("Room version {version}.", "version" to 11)))
         app.onNodeWithTag("upgrade-room").performScrollTo().performClick()
         waitFor("the question", hasTestTag("upgrade-confirm"))
         app.onNodeWithTag("upgrade-confirm").performClick()
@@ -1963,7 +1964,7 @@ class ChatTest : AppTest() {
             found
         }
         assertTrue("ben followed", newRoom != null)
-        app.onNode(hasContentDescription("Back to rooms")).performClick()
+        app.onNode(hasContentDescription(t("Back to rooms"))).performClick()
         waitUntil("the old room left out of the list") { app.onAllNodes(hasText("Old kiln")).fetchSemanticsNodes().size == 1 }
     }
 
@@ -1978,9 +1979,9 @@ class ChatTest : AppTest() {
         register("fay$run", "fay-secret-1")
         val fay = peer("fay$run", "fay-secret-1")
         signIn("eve$run", "eve-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val room = runBlocking { fay.createRoom("Glaze", listOf(eve), true, null) }
-        waitFor("the invitation in the list", hasText("Invitation from fay$run"))
+        waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "fay$run")))
         app.onNodeWithText("Glaze").performClick()
         waitFor("the offer to join", hasTestTag("accept"))
         app.onNodeWithTag("accept").performClick()
@@ -2012,7 +2013,7 @@ class ChatTest : AppTest() {
             .map { node -> node.config[SemanticsProperties.Text].joinToString("") }
         assertEquals(setOf("fay$run", "eve$run"), speakers.toSet())
         assertEquals(2, speakers.size)
-        assertEquals(0, app.onAllNodes(hasText("eve$run joined")).fetchSemanticsNodes().size)
+        assertEquals(0, app.onAllNodes(hasText(t("{who} joined", "who" to "eve$run"))).fetchSemanticsNodes().size)
         assertEquals(0, app.onAllNodesWithTag("composer").fetchSemanticsNodes().size)
         shot("reading")
 
@@ -2051,7 +2052,7 @@ class ChatTest : AppTest() {
             send("PUT", path, content, token)
         }
         signIn("$who$run", "$who-secret-1")
-        waitFor("the invitation in the list", hasText("Invitation from $from$run"))
+        waitFor("the invitation in the list", hasText(t("Invitation from {name}", "name" to "$from$run")))
         app.onNodeWithText(name).performClick()
         waitFor("the offer to join", hasTestTag("accept"))
         app.onNodeWithTag("accept").performClick()
@@ -2063,6 +2064,23 @@ class ChatTest : AppTest() {
     /** dee's "lunch at one?" itself: not the answer, nor the quote in it (a button of its own). */
     private val lunchItself = hasText("lunch at one?") and !hasText("yes, at the new place") and
         SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)
+
+    /**
+     * The app's words for `text` (`t`) as a pattern: the words as they are, each `{name}` in
+     * them the pattern that `patterns` gives for it.
+     */
+    private fun wordsPattern(text: String, vararg patterns: Pair<String, String>): String {
+        val given = patterns.toMap()
+        val said = t(text)
+        val pattern = StringBuilder()
+        var at = 0
+        for (place in Regex("""\{(\w+)\}""").findAll(said)) {
+            pattern.append(Regex.escape(said.substring(at, place.range.first)))
+            pattern.append(given[place.groupValues[1]] ?: Regex.escape(place.value))
+            at = place.range.last + 1
+        }
+        return pattern.append(Regex.escape(said.substring(at))).toString()
+    }
 
     /** The words of a message in the conversation, by themselves: found by some of them. */
     private fun wordsOf(some: String) = app.onNode(
@@ -2306,7 +2324,7 @@ class ChatTest : AppTest() {
         // The button: one for each block, the first in the first message's block, in its top
         // right corner (32 drawn, 2 from the corner) with the touch of 48 around that, beside
         // the block's lines rather than over them.
-        val buttons = app.onAllNodes(hasContentDescription("Copy code") and hasClickAction())
+        val buttons = app.onAllNodes(hasContentDescription(t("Copy code")) and hasClickAction())
         waitUntil("a button for each block") { buttons.fetchSemanticsNodes().size == 3 }
         val (first, second) = buttons.fetchSemanticsNodes().sortedBy { it.boundsInRoot.top }
         val touch = with(density) { 48.dp.toPx() }
@@ -2331,20 +2349,20 @@ class ChatTest : AppTest() {
         clickCopy(0)
         waitUntil("the block copied") { copied() == code }
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
-            waitFor("word that it was copied", hasText("Code copied."))
+            waitFor("word that it was copied", hasText(t("Code copied.")))
         } else {
             app.waitForIdle()
             assertEquals("no word of the app's beside Android's own", 0, app.onAllNodesWithTag("toast").fetchSemanticsNodes().size)
         }
-        assertEquals("no actions come up for it", 0, app.onAllNodes(hasText("Copy text")).fetchSemanticsNodes().size)
+        assertEquals("no actions come up for it", 0, app.onAllNodes(hasText(t("Copy text"))).fetchSemanticsNodes().size)
         shot("codeblock-copied")
 
         // A long press on the button is the message's: its actions, which copy the block too.
         clear()
         copyButtons()[0].performTouchInput { longClick() }
-        waitFor("the message's actions", hasText("Copy text"))
+        waitFor("the message's actions", hasText(t("Copy text")))
         expandSheet()
-        app.onNode(hasText("Copy code")).performClick()
+        app.onNode(hasText(t("Copy code"))).performClick()
         waitUntil("the block copied from the actions") { copied() == code }
 
         // Of two blocks, each button copies its own; the actions offer neither.
@@ -2353,8 +2371,8 @@ class ChatTest : AppTest() {
         clickCopy(2)
         waitUntil("the second of two") { copied() == "second(2);" }
         wordsOf("Two blocks").performTouchInput { longClick() }
-        waitFor("its actions", hasText("Copy text"))
-        assertEquals("no one block to copy", 0, app.onAllNodes(hasText("Copy code")).fetchSemanticsNodes().size)
+        waitFor("its actions", hasText(t("Copy text")))
+        assertEquals("no one block to copy", 0, app.onAllNodes(hasText(t("Copy code"))).fetchSemanticsNodes().size)
         back()
     }
 
@@ -2418,21 +2436,21 @@ class ChatTest : AppTest() {
         words.performTouchInput { click(middleOf("cone_six")) }
         waitUntil("the first piece copied") { copied() == "cone_six" }
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
-            waitFor("word that it was copied", hasText("Code copied."))
+            waitFor("word that it was copied", hasText(t("Code copied.")))
         }
         app.waitForIdle()
-        assertEquals("no actions come up for it", 0, app.onAllNodes(hasText("Copy text")).fetchSemanticsNodes().size)
+        assertEquals("no actions come up for it", 0, app.onAllNodes(hasText(t("Copy text"))).fetchSemanticsNodes().size)
         words.performTouchInput { click(middleOf("blue")) }
         waitUntil("the second piece copied, as written") { copied() == glazed }
 
         // A long press on a piece is the message's: its actions, and nothing copied.
         clear()
         words.performTouchInput { longClick(middleOf("cone_six")) }
-        waitFor("the message's actions", hasText("Copy text"))
+        waitFor("the message's actions", hasText(t("Copy text")))
         app.waitForIdle()
         assertEquals("nothing copied by the long press", "before", copied())
         back()
-        waitUntil("the actions gone") { app.onAllNodes(hasText("Copy text")).fetchSemanticsNodes().isEmpty() }
+        waitUntil("the actions gone") { app.onAllNodes(hasText(t("Copy text"))).fetchSemanticsNodes().isEmpty() }
 
         // To those who hear the screen read: an action for each piece among the message's,
         // named by its words where there are several, and just "Copy code" where there is one.
@@ -2442,11 +2460,11 @@ class ChatTest : AppTest() {
         ).fetchSemanticsNode().config[SemanticsActions.CustomActions]
         assertEquals(
             "the actions of the message with two pieces",
-            listOf("Copy code: cone_six", "Copy code: $glazed"),
+            listOf(t("Copy code: {code}", "code" to "cone_six"), t("Copy code: {code}", "code" to glazed)),
             actionsOf("Fire it at").map { it.label },
         )
-        val one = actionsOf("One piece").filter { it.label.startsWith("Copy code") }
-        assertEquals("the action of the message with one", listOf("Copy code"), one.map { it.label })
+        val one = actionsOf("One piece").filter { it.label.startsWith(t("Copy code")) }
+        assertEquals("the action of the message with one", listOf(t("Copy code")), one.map { it.label })
         clear()
         app.runOnUiThread { one.single().action() }
         waitUntil("the one piece copied by its action") { copied() == "kiln_shelf" }
@@ -2612,8 +2630,8 @@ class ChatTest : AppTest() {
         val board = instrumentation.targetContext.getSystemService(ClipboardManager::class.java)
         instrumentation.runOnMainSync { board?.setPrimaryClip(android.content.ClipData.newPlainText("test", "before")) }
         wordsOf("six").performTouchInput { longClick() }
-        waitFor("its actions", hasText("Copy text"))
-        app.onNode(hasText("Copy text")).performClick()
+        waitFor("its actions", hasText(t("Copy text")))
+        app.onNode(hasText(t("Copy text"))).performClick()
         waitUntil("the text copied") {
             var text: String? = null
             instrumentation.runOnMainSync { text = board?.primaryClip?.getItemAt(0)?.text?.toString() }
@@ -2636,7 +2654,7 @@ class ChatTest : AppTest() {
 
     /** The buttons that copy a block of code, from the top of the screen down. */
     private fun copyButtons() =
-        app.onAllNodes(hasContentDescription("Copy code") and hasClickAction()).fetchSemanticsNodes()
+        app.onAllNodes(hasContentDescription(t("Copy code")) and hasClickAction()).fetchSemanticsNodes()
             .sortedBy { it.boundsInRoot.top }
             .map { node -> app.onNode(SemanticsMatcher("node ${node.id}") { it.id == node.id }) }
 
