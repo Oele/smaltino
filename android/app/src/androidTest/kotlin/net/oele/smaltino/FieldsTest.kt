@@ -299,7 +299,7 @@ class FieldsTest {
         compose.waitForIdle()
         val count = compose.onNode(hasTestTag("field-count"), useUnmergedTree = true)
         assertTrue("the count from 64", compose.onAllNodes(hasText("64/80"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
-        assertEquals(listOf("64 of 80 characters"), count.fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription))
+        assertEquals(listOf(t("{n} of {limit} characters", "n" to 64, "limit" to 80)), count.fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription))
         // At the line's end, as far in from the field's end as the words are from its start.
         near(bounds("status").right - 16.dp, count.getUnclippedBoundsInRoot().right, "the count's end")
         // More than the limit is cut there.
@@ -393,7 +393,7 @@ class FieldsTest {
         assertEquals("one cross with words", 1, crosses("search").size)
         // Its name, and its touch: the whole of its place, 48 by 48.
         val cross = compose.onNodeWithTag("search-clear").fetchSemanticsNode()
-        assertEquals(listOf("Clear"), cross.config.getOrNull(SemanticsProperties.ContentDescription))
+        assertEquals(listOf(t("Clear")), cross.config.getOrNull(SemanticsProperties.ContentDescription))
         val touch = cross.layoutInfo
         assertTrue("the cross ${touch.width / density} by ${touch.height / density} dp to touch", touch.width / density >= 47.5f && touch.height / density >= 47.5f)
         // Drawn 40 wide (what its node's bounds are) in its place of 48 at the pill's end: 4 in
