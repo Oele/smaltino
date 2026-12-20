@@ -1325,8 +1325,9 @@ a.button-link { display: inline-block; padding: var(--button-block) var(--space-
    its own (a tab, a chip, an emoji, a line of narration) took it, in the accent and raised,
    over its component's own hover, which weighed less. Words in the accent are in
    --hover-accent while hovered (theme.css: the accent that every theme holds to 4.5:1 under
-   its own layer, pairs.json's `hover`): under the layer the accent itself fell to 3.5:1 on
-   the ground of a message that names the user in Nord, and to 4.2:1 on one's own by day. */
+   its own layer, pairs.json's `states`): under the layer the accent itself fell to 3.5:1 on
+   the ground of a message that names the user in Nord, and to 4.2:1 on one's own by day.
+   (Pressed, they are in --pressed-accent: "Pressed", below.) */
 button.filled:hover:not(:disabled) {
   background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-hover), var(--md-sys-color-primary));
   box-shadow: var(--md-sys-elevation-1);
@@ -1356,8 +1357,12 @@ button.link.with-icon { padding-inline: var(--space-m) var(--space-l); }
    conversation, or in the box's place (`foot`). Its tone by Material's roles: info on
    surface-container-high, its words on-surface, its drawing on-surface-variant and its actions
    primary; warning on primary-container and error on error-container, all in their on-colour.
-   (Black keeps the dark tones, on its own raised surface.) 16 at the start and 8 above and
-   under; the drawing (24) 16 from the words; the words in body-medium, two lines at most; the
+   (Black keeps the dark tones, on its own raised surface.) Hovered and pressed, the actions'
+   words are their colour as the theme holds it under the state layers (theme.css's --hover-*
+   and --pressed-*, pairs.json's `states`): under the hover's layer of its own colour a warning
+   banner's action fell to 3.97:1 in Gruvbox, an error banner's to 3.97:1 in Nord, and an info
+   banner's to 3.98:1 in Tokyo Night. 16 at the start and 8 above and under; the drawing (24)
+   16 from the words; the words in body-medium, two lines at most; the
    actions 8 from the words and 8 from the end, where a text button's own room takes over. One
    line, 56 high, where the words fit beside the actions; else the actions on a line of their
    own under the words, at the end, 8 under them (a flex line that wraps: the words and their
@@ -1372,14 +1377,17 @@ button.link.with-icon { padding-inline: var(--space-m) var(--space-l); }
 .banner.info {
   --banner-ground: var(--md-sys-color-surface-container-high); --banner-ink: var(--md-sys-color-on-surface);
   --banner-icon: var(--md-sys-color-on-surface-variant); --banner-action: var(--md-sys-color-primary);
+  --banner-action-hover: var(--hover-accent); --banner-action-pressed: var(--pressed-accent);
 }
 .banner.warning {
   --banner-ground: var(--md-sys-color-primary-container); --banner-ink: var(--md-sys-color-on-primary-container);
   --banner-icon: var(--banner-ink); --banner-action: var(--banner-ink);
+  --banner-action-hover: var(--hover-on-primary-container); --banner-action-pressed: var(--pressed-on-primary-container);
 }
 .banner.error {
   --banner-ground: var(--md-sys-color-error-container); --banner-ink: var(--md-sys-color-on-error-container);
   --banner-icon: var(--banner-ink); --banner-action: var(--banner-ink);
+  --banner-action-hover: var(--hover-on-error-container); --banner-action-pressed: var(--pressed-on-error-container);
 }
 .banner-main { flex: 1 1 auto; display: flex; align-items: center; gap: var(--space-l); min-width: 0; }
 .banner-icon { flex: none; display: grid; place-items: center; width: 1.5rem; height: 1.5rem; color: var(--banner-icon); }
@@ -1391,7 +1399,7 @@ button.link.with-icon { padding-inline: var(--space-m) var(--space-l); }
 .banner-words > :is(.error-text, .error-text-retry) { padding-top: var(--space-xs); }
 .banner-actions { flex: none; display: flex; align-items: center; gap: var(--space-s); margin-inline-start: auto; }
 .banner button.link { color: var(--banner-action); }
-.banner button.link:hover:not(:disabled) { background: color-mix(in srgb, var(--banner-action) var(--md-sys-state-hover), transparent); }
+.banner button.link:hover:not(:disabled) { background: color-mix(in srgb, var(--banner-action) var(--md-sys-state-hover), transparent); color: var(--banner-action-hover); }
 
 /* Empty states (EmptyState.tsx): a line in a list, in body-medium on-surface-variant, in line
    with the rows' words; or a page's, across the middle and 48 below the top, at most 20rem
@@ -1447,8 +1455,10 @@ button.link.with-icon { padding-inline: var(--space-m) var(--space-l); }
 .loading-bar-track { position: absolute; top: 0; left: 0; right: 0; height: 0.25rem; overflow: hidden; background: var(--md-sys-color-secondary-container); }
 .loading-bar-track::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 40%; border-radius: var(--radius-full); background: var(--md-sys-color-primary); transform: translateX(75%); }
 /* The same layer on what had no hover at all: a danger text button, a link drawn as a
-   button, the dots on a row of the list, a poll's answers, the reactions. */
-button.link.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-error) var(--md-sys-state-hover), transparent); }
+   button, the dots on a row of the list, a poll's answers, the reactions. A danger text
+   button's words are then --hover-error (theme.css, pairs.json's `states`): under the layer
+   the error colour itself fell to 3.98:1 on a dialog in Catppuccin Latte and One Dark. */
+button.link.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-error) var(--md-sys-state-hover), transparent); color: var(--hover-error); }
 a.button-link:hover { background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-hover), var(--md-sys-color-primary)); }
 @media (hover: hover) { button.icon-button.room-more:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), var(--bg)); color: var(--fg); } }
 button.poll-answer:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
@@ -1891,13 +1901,16 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .list-row-radio { flex: none; display: flex; color: var(--md-sys-color-on-surface-variant); }
 .list-row-radio.checked { color: var(--md-sys-color-primary); }
 /* What cannot be undone, takes the user or someone out, or tells on someone: its words and its
-   drawing in the error colour, and its state layers of that colour too. */
-.list-row.destructive, .list-row.destructive > .icon { color: var(--md-sys-color-error); }
+   drawing in the error colour, and its state layers of that colour too; under them, its words
+   and drawing the error colour as the theme holds it there (--hover-error, --pressed-error:
+   "Pressed", below). */
+.list-row.destructive { --destructive: var(--md-sys-color-error); }
+.list-row.destructive, .list-row.destructive > .icon { color: var(--destructive); }
 /* Its states: the content's colour at 8% under the pointer (at 10% pressed: "Pressed",
    below); the secondary container when chosen. The keyboard's ring lies inside it, where a
    list that scrolls does not cut it off. */
 :where(button, label, [role="option"], .stretched).list-row:hover:not(:disabled, .disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
-:where(button).list-row.destructive:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-error) var(--md-sys-state-hover), transparent); }
+:where(button).list-row.destructive:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-error) var(--md-sys-state-hover), transparent); --destructive: var(--hover-error); }
 .list-row.selected { background: var(--md-sys-color-secondary-container); }
 .list-row.selected:hover { background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover), var(--md-sys-color-secondary-container)); }
 .list-row.selected, .list-row.selected .list-row-supporting, .list-row.selected .list-row-meta { color: var(--md-sys-color-on-secondary-container); }
@@ -1995,7 +2008,7 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
    keys are in use, and what the pointer then still lies on is not marked beside it. */
 .menu:focus { outline: none; }
 .menu .list-row:focus { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
-.menu .list-row.destructive:focus { background: color-mix(in srgb, var(--md-sys-color-error) var(--md-sys-state-hover), transparent); }
+.menu .list-row.destructive:focus { background: color-mix(in srgb, var(--md-sys-color-error) var(--md-sys-state-hover), transparent); --destructive: var(--hover-error); }
 .menu .list-row:focus-visible { outline: none; }
 .menu[data-keys] .list-row:focus { outline: 3px solid var(--md-sys-color-secondary); outline-offset: -3px; }
 .menu[data-keys] .list-row:hover:not(:focus) { background: none; }
@@ -2257,6 +2270,23 @@ body { font: var(--md-sys-typescale-body-large); }
 :where(button, a.button-link, a.link-card, summary, label.list-row:not(.disabled), .list-row[role="option"]):active:not(:disabled) {
   --pressed-layer: color-mix(in srgb, currentColor var(--md-sys-state-pressed), transparent);
 }
+/* Words in the accent, in the error colour or a banner's action, pressed: their colour as the
+   theme holds it at 4.5:1 under that layer of itself, over the hover's where the pointer is on
+   it too (theme.css's --pressed-*, pairs.json's `states`). Pressed, the accent fell to 3.75:1
+   on one's own message in Nord, the error colour to 3.37:1 on a dialog in Catppuccin Latte,
+   and a banner's action to 3.39:1 (Gruvbox's warning, Nord's error). (After the hovers, which
+   weigh as much.) */
+button.link:active:not(:disabled), button.media-hidden:active, .narration button.call-join:active, .history-status button:active,
+.narration.earlier button:active {
+  --accent: var(--pressed-accent);
+}
+button.outlined:active:not(:disabled), button.voice-speed:active:not(:disabled), button.file-line:active:not(:disabled),
+.tabs button[aria-selected="true"]:active:not(:disabled), .picker-tabs button[aria-selected="true"]:active:not(:disabled) {
+  color: var(--pressed-accent);
+}
+button.link.danger:active:not(:disabled) { color: var(--pressed-error); }
+:where(button).list-row.destructive:active:not(:disabled) { --destructive: var(--pressed-error); }
+.banner button.link:active:not(:disabled) { color: var(--banner-action-pressed); }
 :where(.picture, .video-tile, .avatar-button, .gif-grid button):active:not(:disabled) { filter: brightness(0.9); }
 
 /* Touch: where the pointer is a finger, what can be touched takes a touch at least 48px

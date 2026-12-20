@@ -63,11 +63,18 @@ The accent's words (a link, a voice message's speed, a picture that waits) hold 
 more on every ground a message can have, the ground of one that names the user and of one a
 search led to included: where they fell short there (3.97:1 on Nord's mention ground,
 4.31:1 on Dracula's), the ground moves and not the accent ([pairs.json](../scripts/theme/pairs.json)).
-On the web a button whose words are the accent's lays a layer of the accent at 8% over its
-ground while hovered (Material's state layer); its words are then `--hover-accent`, the
-accent moved in its own hue until it holds 4.55:1 under that layer on each of those grounds
-(`hover` in pairs.json: a little to spare, as browsers round the layer), where the accent
-itself fell to 3.5:1.
+On the web a button lays a layer of its words' colour over its ground while hovered (8%,
+Material's state layer) and another while pressed (10%, over the hover's where the pointer
+is on it too). Under them its words are `--hover-<name>` and `--pressed-<name>`: their
+colour moved in its own hue until it holds 4.55:1 under those layers on each ground it
+stands on (`states` in pairs.json: a little to spare, as browsers round the layer). That is
+so for the accent's words (a text button, an outlined one, a voice message's speed, the open
+tab, a picture that waits), the error colour's (a danger text button, a row that takes
+someone out) and a warning and an error banner's actions (an info banner's are the
+accent's). Under the layers the accent itself fell to 3.5:1 hovered and to 3.75:1 pressed,
+the error colour to 3.37:1 and a banner's action to 3.39:1 pressed. Where no tone of a
+banner's words holds on its ground (Nord's warning banner, pressed), the ground moves
+instead, on all three platforms.
 
 Use short sentences and the same words for the same action across the three apps.
 Label buttons with the action in sentence case, such as “Set up recovery”. End

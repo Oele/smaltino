@@ -60,7 +60,24 @@
    },
    "glassAccent": "#7E570F",
    "accentUnderWhite": "#7E570F",
-   "hoverAccent": "#785209"
+   "states": {
+    "primary": {
+     "hover": "#785209",
+     "pressed": "#704B01"
+    },
+    "error": {
+     "hover": "#BA1A1A",
+     "pressed": "#AC0B11"
+    },
+    "onPrimaryContainer": {
+     "hover": "#614000",
+     "pressed": "#614000"
+    },
+    "onErrorContainer": {
+     "hover": "#93000A",
+     "pressed": "#93000A"
+    }
+   }
   },
   "dark": {
    "roles": {
@@ -120,7 +137,24 @@
    },
    "glassAccent": "#FFF1E3",
    "accentUnderWhite": "#986C25",
-   "hoverAccent": "#F3BD6E"
+   "states": {
+    "primary": {
+     "hover": "#F3BD6E",
+     "pressed": "#FFCC82"
+    },
+    "error": {
+     "hover": "#FFB4AB",
+     "pressed": "#FFB4AB"
+    },
+    "onPrimaryContainer": {
+     "hover": "#FFDDB1",
+     "pressed": "#FFDDB1"
+    },
+    "onErrorContainer": {
+     "hover": "#FFDAD6",
+     "pressed": "#FFDAD6"
+    }
+   }
   }
  },
  {
@@ -184,7 +218,24 @@
    },
    "glassAccent": "#8C4F26",
    "accentUnderWhite": "#8C4F26",
-   "hoverAccent": "#864A22"
+   "states": {
+    "primary": {
+     "hover": "#864A22",
+     "pressed": "#7D431B"
+    },
+    "error": {
+     "hover": "#BA1A1A",
+     "pressed": "#AC0B11"
+    },
+    "onPrimaryContainer": {
+     "hover": "#6F3811",
+     "pressed": "#6F3811"
+    },
+    "onErrorContainer": {
+     "hover": "#93000A",
+     "pressed": "#93000A"
+    }
+   }
   },
   "dark": {
    "roles": {
@@ -244,7 +295,24 @@
    },
    "glassAccent": "#FFF1EA",
    "accentUnderWhite": "#A26641",
-   "hoverAccent": "#FFB68B"
+   "states": {
+    "primary": {
+     "hover": "#FFB68B",
+     "pressed": "#FFCDB1"
+    },
+    "error": {
+     "hover": "#FFB4AB",
+     "pressed": "#FFB4AB"
+    },
+    "onPrimaryContainer": {
+     "hover": "#FFDBC8",
+     "pressed": "#FFDBC8"
+    },
+    "onErrorContainer": {
+     "hover": "#FFDAD6",
+     "pressed": "#FFDAD6"
+    }
+   }
   }
  },
  {
@@ -308,7 +376,24 @@
    },
    "glassAccent": "#8D4A5D",
    "accentUnderWhite": "#8D4A5D",
-   "hoverAccent": "#874558"
+   "states": {
+    "primary": {
+     "hover": "#874558",
+     "pressed": "#7F3E51"
+    },
+    "error": {
+     "hover": "#BA1A1A",
+     "pressed": "#AC0B11"
+    },
+    "onPrimaryContainer": {
+     "hover": "#703345",
+     "pressed": "#703345"
+    },
+    "onErrorContainer": {
+     "hover": "#93000A",
+     "pressed": "#93000A"
+    }
+   }
   },
   "dark": {
    "roles": {
@@ -368,7 +453,24 @@
    },
    "glassAccent": "#FFF0F2",
    "accentUnderWhite": "#A36173",
-   "hoverAccent": "#FFB1C4"
+   "states": {
+    "primary": {
+     "hover": "#FFB1C4",
+     "pressed": "#FFC9D5"
+    },
+    "error": {
+     "hover": "#FFB4AB",
+     "pressed": "#FFB4AB"
+    },
+    "onPrimaryContainer": {
+     "hover": "#FFD9E1",
+     "pressed": "#FFD9E1"
+    },
+    "onErrorContainer": {
+     "hover": "#FFDAD6",
+     "pressed": "#FFDAD6"
+    }
+   }
   }
  },
  {
@@ -432,7 +534,24 @@
    },
    "glassAccent": "#6D538B",
    "accentUnderWhite": "#6D538B",
-   "hoverAccent": "#684E86"
+   "states": {
+    "primary": {
+     "hover": "#684E86",
+     "pressed": "#61477E"
+    },
+    "error": {
+     "hover": "#BA1A1A",
+     "pressed": "#AC0B11"
+    },
+    "onPrimaryContainer": {
+     "hover": "#543B72",
+     "pressed": "#543B72"
+    },
+    "onErrorContainer": {
+     "hover": "#93000A",
+     "pressed": "#93000A"
+    }
+   }
   },
   "dark": {
    "roles": {
@@ -492,7 +611,24 @@
    },
    "glassAccent": "#FBF0FF",
    "accentUnderWhite": "#8369A3",
-   "hoverAccent": "#D8BAFA"
+   "states": {
+    "primary": {
+     "hover": "#D8BAFA",
+     "pressed": "#E6CEFF"
+    },
+    "error": {
+     "hover": "#FFB4AB",
+     "pressed": "#FFB4AB"
+    },
+    "onPrimaryContainer": {
+     "hover": "#EEDBFF",
+     "pressed": "#EEDBFF"
+    },
+    "onErrorContainer": {
+     "hover": "#FFDAD6",
+     "pressed": "#FFDAD6"
+    }
+   }
   }
  },
  {
@@ -556,7 +692,24 @@
    },
    "glassAccent": "#475D92",
    "accentUnderWhite": "#475D92",
-   "hoverAccent": "#42588D"
+   "states": {
+    "primary": {
+     "hover": "#42588D",
+     "pressed": "#3B5185"
+    },
+    "error": {
+     "hover": "#BA1A1A",
+     "pressed": "#AC0B11"
+    },
+    "onPrimaryContainer": {
+     "hover": "#2F4578",
+     "pressed": "#2F4578"
+    },
+    "onErrorContainer": {
+     "hover": "#93000A",
+     "pressed": "#93000A"
+    }
+   }
   },
   "dark": {
    "roles": {
@@ -616,7 +769,24 @@
    },
    "glassAccent": "#F2F3FF",
    "accentUnderWhite": "#5E74A8",
-   "hoverAccent": "#B0C6FF"
+   "states": {
+    "primary": {
+     "hover": "#B0C6FF",
+     "pressed": "#C5D4FF"
+    },
+    "error": {
+     "hover": "#FFB4AB",
+     "pressed": "#FFB4AB"
+    },
+    "onPrimaryContainer": {
+     "hover": "#D9E2FF",
+     "pressed": "#D9E2FF"
+    },
+    "onErrorContainer": {
+     "hover": "#FFDAD6",
+     "pressed": "#FFDAD6"
+    }
+   }
   }
  },
  {
@@ -680,7 +850,24 @@
    },
    "glassAccent": "#006A6A",
    "accentUnderWhite": "#006A6A",
-   "hoverAccent": "#006565"
+   "states": {
+    "primary": {
+     "hover": "#006565",
+     "pressed": "#005A5A"
+    },
+    "error": {
+     "hover": "#BA1A1A",
+     "pressed": "#AC0B11"
+    },
+    "onPrimaryContainer": {
+     "hover": "#004F50",
+     "pressed": "#004F50"
+    },
+    "onErrorContainer": {
+     "hover": "#93000A",
+     "pressed": "#93000A"
+    }
+   }
   },
   "dark": {
    "roles": {
@@ -740,7 +927,24 @@
    },
    "glassAccent": "#C4FFFE",
    "accentUnderWhite": "#238181",
-   "hoverAccent": "#80D5D4"
+   "states": {
+    "primary": {
+     "hover": "#80D5D4",
+     "pressed": "#91E6E5"
+    },
+    "error": {
+     "hover": "#FFB4AB",
+     "pressed": "#FFB4AB"
+    },
+    "onPrimaryContainer": {
+     "hover": "#9CF1F0",
+     "pressed": "#9CF1F0"
+    },
+    "onErrorContainer": {
+     "hover": "#FFDAD6",
+     "pressed": "#FFDAD6"
+    }
+   }
   }
  },
  {
@@ -804,7 +1008,24 @@
    },
    "glassAccent": "#3B6939",
    "accentUnderWhite": "#3B6939",
-   "hoverAccent": "#366435"
+   "states": {
+    "primary": {
+     "hover": "#366435",
+     "pressed": "#2F5D2E"
+    },
+    "error": {
+     "hover": "#BA1A1A",
+     "pressed": "#AC0B11"
+    },
+    "onPrimaryContainer": {
+     "hover": "#235024",
+     "pressed": "#235024"
+    },
+    "onErrorContainer": {
+     "hover": "#93000A",
+     "pressed": "#93000A"
+    }
+   }
   },
   "dark": {
    "roles": {
@@ -864,7 +1085,24 @@
    },
    "glassAccent": "#D4FFCB",
    "accentUnderWhite": "#517F4E",
-   "hoverAccent": "#A1D39A"
+   "states": {
+    "primary": {
+     "hover": "#A1D39A",
+     "pressed": "#B1E4AA"
+    },
+    "error": {
+     "hover": "#FFB4AB",
+     "pressed": "#FFB4AB"
+    },
+    "onPrimaryContainer": {
+     "hover": "#BCF0B4",
+     "pressed": "#BCF0B4"
+    },
+    "onErrorContainer": {
+     "hover": "#FFDAD6",
+     "pressed": "#FFDAD6"
+    }
+   }
   }
  },
  {
@@ -928,7 +1166,24 @@
    },
    "glassAccent": "#005F96",
    "accentUnderWhite": "#005F96",
-   "hoverAccent": "#00588B"
+   "states": {
+    "primary": {
+     "hover": "#00588B",
+     "pressed": "#004E7C"
+    },
+    "error": {
+     "hover": "#BC171B",
+     "pressed": "#AD0613"
+    },
+    "onPrimaryContainer": {
+     "hover": "#155C83",
+     "pressed": "#05557B"
+    },
+    "onErrorContainer": {
+     "hover": "#673439",
+     "pressed": "#673439"
+    }
+   }
   },
   "dark": {
    "roles": {
@@ -988,7 +1243,24 @@
    },
    "glassAccent": "#F0F5FF",
    "accentUnderWhite": "#0078BD",
-   "hoverAccent": "#75BDFF"
+   "states": {
+    "primary": {
+     "hover": "#75BDFF",
+     "pressed": "#A0CFFF"
+    },
+    "error": {
+     "hover": "#FF776B",
+     "pressed": "#FF8A7F"
+    },
+    "onPrimaryContainer": {
+     "hover": "#9CC6DC",
+     "pressed": "#AFDAF0"
+    },
+    "onErrorContainer": {
+     "hover": "#E6968A",
+     "pressed": "#F9A699"
+    }
+   }
   }
  },
  {
@@ -1052,7 +1324,24 @@
    },
    "glassAccent": "#9F3300",
    "accentUnderWhite": "#9F3300",
-   "hoverAccent": "#932E00"
+   "states": {
+    "primary": {
+     "hover": "#932E00",
+     "pressed": "#832900"
+    },
+    "error": {
+     "hover": "#9D0006",
+     "pressed": "#9D0006"
+    },
+    "onPrimaryContainer": {
+     "hover": "#70391F",
+     "pressed": "#6D371D"
+    },
+    "onErrorContainer": {
+     "hover": "#681F20",
+     "pressed": "#681F20"
+    }
+   }
   },
   "dark": {
    "roles": {
@@ -1112,7 +1401,24 @@
    },
    "glassAccent": "#FFF1EB",
    "accentUnderWhite": "#B85B0F",
-   "hoverAccent": "#FFA76E"
+   "states": {
+    "primary": {
+     "hover": "#FFA76E",
+     "pressed": "#FFC29D"
+    },
+    "error": {
+     "hover": "#FF8D7B",
+     "pressed": "#FFAA9D"
+    },
+    "onPrimaryContainer": {
+     "hover": "#FFC182",
+     "pressed": "#FFDEC0"
+    },
+    "onErrorContainer": {
+     "hover": "#EBDBB2",
+     "pressed": "#EBDBB2"
+    }
+   }
   }
  },
  {
@@ -1176,7 +1482,24 @@
    },
    "glassAccent": "#761DDD",
    "accentUnderWhite": "#761DDD",
-   "hoverAccent": "#6C00D3"
+   "states": {
+    "primary": {
+     "hover": "#6C00D3",
+     "pressed": "#6000BD"
+    },
+    "error": {
+     "hover": "#B5002D",
+     "pressed": "#9E0027"
+    },
+    "onPrimaryContainer": {
+     "hover": "#603D9D",
+     "pressed": "#563393"
+    },
+    "onErrorContainer": {
+     "hover": "#822D4E",
+     "pressed": "#792647"
+    }
+   }
   },
   "dark": {
    "roles": {
@@ -1236,7 +1559,24 @@
    },
    "glassAccent": "#FBF0FF",
    "accentUnderWhite": "#8765B0",
-   "hoverAccent": "#DAB9FF"
+   "states": {
+    "primary": {
+     "hover": "#DAB9FF",
+     "pressed": "#E8D1FF"
+    },
+    "error": {
+     "hover": "#F38BA8",
+     "pressed": "#FF9AB6"
+    },
+    "onPrimaryContainer": {
+     "hover": "#D7CBFF",
+     "pressed": "#EDE5FF"
+    },
+    "onErrorContainer": {
+     "hover": "#EABFDD",
+     "pressed": "#FFD6F2"
+    }
+   }
   }
  },
  {
@@ -1246,7 +1586,7 @@
    "roles": {
     "primary": "#9BD3E4",
     "onPrimary": "#2E3440",
-    "primaryContainer": "#4B616E",
+    "primaryContainer": "#465C69",
     "onPrimaryContainer": "#ECEFF4",
     "inversePrimary": "#2D6776",
     "secondary": "#A6BBC2",
@@ -1300,7 +1640,24 @@
    },
    "glassAccent": "#E4F8FF",
    "accentUnderWhite": "#437B8A",
-   "hoverAccent": "#ACE4F5"
+   "states": {
+    "primary": {
+     "hover": "#ACE4F5",
+     "pressed": "#DCF6FF"
+    },
+    "error": {
+     "hover": "#FFB9BD",
+     "pressed": "#FFD4D6"
+    },
+    "onPrimaryContainer": {
+     "hover": "#ECEFF4",
+     "pressed": "#FEFDFF"
+    },
+    "onErrorContainer": {
+     "hover": "#E7BDC4",
+     "pressed": "#FED3DA"
+    }
+   }
   }
  },
  {
@@ -1364,7 +1721,24 @@
    },
    "glassAccent": "#FBF1FF",
    "accentUnderWhite": "#8462B5",
-   "hoverAccent": "#D6B7FF"
+   "states": {
+    "primary": {
+     "hover": "#D6B7FF",
+     "pressed": "#E7D3FF"
+    },
+    "error": {
+     "hover": "#FFA8A3",
+     "pressed": "#FFC4C0"
+    },
+    "onPrimaryContainer": {
+     "hover": "#E3D1FB",
+     "pressed": "#F6EBFF"
+    },
+    "onErrorContainer": {
+     "hover": "#FEB2AE",
+     "pressed": "#FFD1CE"
+    }
+   }
   }
  },
  {
@@ -1428,7 +1802,24 @@
    },
    "glassAccent": "#EDF4FF",
    "accentUnderWhite": "#3C79AB",
-   "hoverAccent": "#ACD6FF"
+   "states": {
+    "primary": {
+     "hover": "#ACD6FF",
+     "pressed": "#D8EAFF"
+    },
+    "error": {
+     "hover": "#FFA6A9",
+     "pressed": "#FFC2C3"
+    },
+    "onPrimaryContainer": {
+     "hover": "#D7DAE0",
+     "pressed": "#EEF1F7"
+    },
+    "onErrorContainer": {
+     "hover": "#D7DAE0",
+     "pressed": "#DDE0E6"
+    }
+   }
   }
  },
  {
@@ -1492,7 +1883,24 @@
    },
    "glassAccent": "#F2F3FF",
    "accentUnderWhite": "#4973C4",
-   "hoverAccent": "#91B3FF"
+   "states": {
+    "primary": {
+     "hover": "#91B3FF",
+     "pressed": "#AFC6FF"
+    },
+    "error": {
+     "hover": "#FF92A3",
+     "pressed": "#FFB0BB"
+    },
+    "onPrimaryContainer": {
+     "hover": "#ADC3FF",
+     "pressed": "#CAD7FF"
+    },
+    "onErrorContainer": {
+     "hover": "#E5AFD2",
+     "pressed": "#FCC4E9"
+    }
+   }
   }
  }
 ]

@@ -25,8 +25,8 @@
 // for each theme, light and dark) and the iOS app's Theme.swift (each role as a colour that is
 // light by day and dark by night, of the theme chosen, the accent on iOS's glass, made to
 // hold on it: pairs.json's `glass`, and the accent under iOS's own white words: pairs.json's
-// `white`), the web's accent while hovered (--hover-accent in theme.css: pairs.json's `hover`),
-// and scripts/theme/themes.json (every
+// `white`), the web's words while hovered and pressed (--hover-* and --pressed-* in theme.css:
+// pairs.json's `states`), and scripts/theme/themes.json (every
 // role of every theme, for the check). The files are made, not written: change a palette here
 // and run it again.
 import { readFileSync, writeFileSync } from "node:fs";
@@ -529,38 +529,67 @@ for (const theme of themes) {
   }
 }
 
-// The accent's words under the web's hover (pairs.json's `hover`), which Android and iOS do
-// not draw: a text button, an outlined one, a voice message's speed or the open tab, hovered,
-// lays a layer of the accent at Material's share over the ground it stands on. Primary as it
-// is where it holds pairs.json's least (4.55:1) on every ground its words hold on (the text
-// pairs) with that layer over it; else its tone moved away from them, its hue kept, until it
-// does. The web's alone.
-const HOVER_GROUNDS = [...new Set(PAIRS.text.filter(([fore]) => fore === "primary").flatMap(([, grounds]) => grounds))];
-const hovered = [];
+// Words under the web's state layers (pairs.json's `states`), which Android and iOS do not draw
+// under a pointer: a button hovered lays a layer of its words' role at Material's hover share
+// over the ground it stands on, and one pressed a layer of its words as they then are at the
+// pressed share over that, or over the ground alone where nothing hovers. For each role in
+// `states.words` (the accent's, the error's, a warning banner's and an error banner's
+// actions), on every ground that role's words hold on (the text pairs): hovered, the role as
+// it is where it holds pairs.json's least (4.55:1) under the hover's layer, else its tone moved
+// away from the grounds, its hue kept, until it does; pressed, the same under the pressed
+// layers. Where no tone of words on their own container holds (a banner's actions on its
+// ground), that container moves away from them instead, a tone at a time, until one does, on
+// all three platforms, so that the theme stays one. The web's alone otherwise (theme.css's
+// --hover-<name> and --pressed-<name>).
+const STATES = PAIRS.states;
+const stateGrounds = (role) => [...new Set(PAIRS.text.filter(([fore]) => fore === role).flatMap(([, grounds]) => grounds))];
+/** The role's words hovered and pressed, on its grounds as the scheme has them; or the state no tone of them holds in. */
+function stateWords(scheme, role) {
+  const words = read(scheme, role);
+  const grounds = stateGrounds(role).map((ground) => read(scheme, ground));
+  const hovered = grounds.map((ground) => mix(words, ground, STATES.hover));
+  // Hovered: the role's own layer. Pressed: a layer of the words as they then are, over the
+  // hover's and over the ground alone.
+  const under = { hover: () => hovered, pressed: (colour) => [...hovered, ...grounds].map((ground) => mix(colour, ground, STATES.pressed)) };
+  const lighter = [...grounds, ...hovered].map((ground) => luminance(words) > luminance(ground));
+  if (lighter.some((one) => one !== lighter[0])) return { mixed: true };
+  const made = { lighter: lighter[0], said: [] };
+  for (const state of ["hover", "pressed"]) {
+    const worst = (colour) => Math.min(...under[state](colour).map((ground) => contrast(colour, ground)));
+    if (worst(toned(words, lighter[0] ? 100 : -100)) < STATES.least) return { ...made, stuck: state };
+    let now = words;
+    for (let step = 1; worst(now) < STATES.least; step++) now = toned(words, lighter[0] ? step : -step);
+    made[state] = now;
+    if (now !== words) made.said.push(`${role} ${words} → ${now} ${state === "hover" ? "hovered" : "pressed"} (on its grounds: ${worst(words).toFixed(2)} → ${worst(now).toFixed(2)})`);
+  }
+  return made;
+}
+const stated = [];
 for (const theme of themes) {
   const label = `${theme.palette}${theme.accent ? ` ${theme.accent}` : ""}`;
   for (const variant of ["light", "dark"]) {
     const scheme = theme[variant];
     if (!scheme) continue;
-    const primary = scheme.roles.primary;
-    const under = HOVER_GROUNDS.map((ground) => mix(read(scheme, PAIRS.hover.layer), read(scheme, ground), PAIRS.hover.share));
-    const lighter = under.map((ground) => luminance(primary) > luminance(ground));
-    if (lighter.some((one) => one !== lighter[0])) {
-      console.error(`${label} ${variant}: primary ${primary} is lighter than some of its hovered grounds and darker than others`);
-      process.exit(1);
-    }
-    const worst = (colour) => Math.min(...under.map((ground) => contrast(colour, ground)));
-    let now = primary;
-    for (let step = 1; worst(now) < PAIRS.hover.least; step++) {
-      if (step > 100) {
-        console.error(`${label} ${variant}: no tone of ${primary} holds ${PAIRS.hover.least}:1 on its grounds under the hover`);
+    scheme.states = {};
+    for (const role of Object.keys(STATES.words)) {
+      const [ground, ...others] = stateGrounds(role);
+      const was = read(scheme, ground);
+      let made = stateWords(scheme, role);
+      for (let step = 1; made.stuck && ownWords(role) && others.length === 0 && step <= 100; step++) {
+        write(scheme, ground, toned(was, made.lighter ? -step : step));
+        made = stateWords(scheme, role);
+      }
+      if (made.mixed || made.stuck) {
+        console.error(
+          made.mixed
+            ? `${label} ${variant}: ${role} ${read(scheme, role)} is lighter than some of its grounds under the state layers and darker than others`
+            : `${label} ${variant}: no tone of ${role} ${read(scheme, role)} holds ${STATES.least}:1 on its grounds ${made.stuck === "hover" ? "hovered" : "pressed"}`,
+        );
         process.exit(1);
       }
-      now = toned(primary, lighter[0] ? step : -step);
-    }
-    scheme.hoverAccent = now;
-    if (now !== primary) {
-      hovered.push(`${label} ${variant}: primary ${primary} → ${now} (on its grounds under the hover: ${worst(primary).toFixed(2)} → ${worst(now).toFixed(2)})`);
+      if (read(scheme, ground) !== was) stated.push(`${label} ${variant}: ${ground} ${was} → ${read(scheme, ground)} (no tone of ${role} held on it)`);
+      scheme.states[role] = { hover: made.hover, pressed: made.pressed };
+      for (const line of made.said) stated.push(`${label} ${variant}: ${line}`);
     }
   }
 }
@@ -578,7 +607,11 @@ function properties(scheme, indent, except) {
   for (const role of IN_CHAT) {
     if (!except || except.inChat[role] !== scheme.inChat[role]) lines.push(`${indent}--in-chat-${kebab(role)}: ${lower(scheme.inChat[role])};`);
   }
-  if (!except || except.hoverAccent !== scheme.hoverAccent) lines.push(`${indent}--hover-accent: ${lower(scheme.hoverAccent)};`);
+  for (const [role, name] of Object.entries(STATES.words)) {
+    for (const state of ["hover", "pressed"]) {
+      if (!except || except.states[role][state] !== scheme.states[role][state]) lines.push(`${indent}--${state}-${name}: ${lower(scheme.states[role][state])};`);
+    }
+  }
   return lines.join("\n");
 }
 /** A theme's blocks: light, and dark as the browser is set unless light was chosen, or as chosen. */
@@ -595,7 +628,7 @@ function blocks(selector, theme, base) {
   return out.join("\n");
 }
 const css = [
-  `/* Made by scripts/make-theme.sh: Material 3's colour roles, the conversation's own (--in-chat-*), and the accent's words while hovered (--hover-accent), for every theme, light and dark. Not written by hand.
+  `/* Made by scripts/make-theme.sh: Material 3's colour roles, the conversation's own (--in-chat-*), and words while hovered and pressed (--hover-*, --pressed-*), for every theme, light and dark. Not written by hand.
    smaltino's own with the gold, as it comes; another of its accents by data-accent on <html>, a known colour scheme by data-palette (appearance.ts), dark as the browser is set unless light was chosen, or as chosen (data-theme). */`,
   blocks(":root", gold),
   ...themes.slice(1, ACCENTS.length).map((theme) => `/* smaltino with ${ACCENTS.find((a) => a.id === theme.accent).name.toLowerCase()} as the accent: only what differs from the gold. */\n${blocks(`:root[data-accent="${theme.accent}"]`, theme, gold)}`),
@@ -838,7 +871,7 @@ writeFileSync(
   `${JSON.stringify(
     themes.map((theme) => ({
       palette: theme.palette, accent: theme.accent ?? null,
-      ...Object.fromEntries(["light", "dark"].filter((variant) => theme[variant]).map((variant) => [variant, { roles: theme[variant].roles, inChat: theme[variant].inChat, glassAccent: theme[variant].glassAccent, accentUnderWhite: theme[variant].accentUnderWhite, hoverAccent: theme[variant].hoverAccent }])),
+      ...Object.fromEntries(["light", "dark"].filter((variant) => theme[variant]).map((variant) => [variant, { roles: theme[variant].roles, inChat: theme[variant].inChat, glassAccent: theme[variant].glassAccent, accentUnderWhite: theme[variant].accentUnderWhite, states: theme[variant].states }])),
     })),
     null,
     1,
@@ -848,6 +881,6 @@ writeFileSync(
 for (const line of adjusted) console.log(`moved to hold: ${line}`);
 for (const line of glassy) console.log(`on iOS's glass: ${line}`);
 for (const line of whitened) console.log(`under iOS's white: ${line}`);
-for (const line of hovered) console.log(`hovered on the web: ${line}`);
+for (const line of stated) console.log(`under the web's state layers: ${line}`);
 for (const line of names) console.log(`note: ${line}`);
 console.log(`theme: ${themes.length} themes (smaltino with ${ACCENTS.length} accents, ${KNOWN.length} known schemes), ${ROLES.length} roles and ${IN_CHAT.length} of the conversation's, light and dark, for the web, Android and iOS`);

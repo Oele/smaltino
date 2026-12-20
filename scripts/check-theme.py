@@ -9,9 +9,11 @@ alone at 3:1 or more, a marked message's ground at 1.2:1 or more from the conver
 (WCAG's contrast ratio), the accent on iOS's glass (glassAccent) at 4.5:1 or more on the
 grey pairs.json's `glass` names, iOS's own white words (pairs.json's `white`) on the
 accent under them (accentUnderWhite) at the ratio it names (4.6:1, WCAG's 4.5 and a tenth), and
-the web's accent while hovered (hoverAccent) at the ratio pairs.json's `hover` names (4.55:1)
-or more on each ground the accent's words hold on, with the hover's layer of the accent over
-it (its share the web's --md-sys-state-hover). It also checks that the files made from the same
+the web's words while hovered and pressed (pairs.json's `states`: the accent's, the error's and
+a warning and an error banner's actions) at the ratio it names (4.55:1) or more on each ground
+their role's words hold on: hovered, with the hover's layer of the role over it; pressed, with
+a layer of the pressed words over that and over the ground alone (the layers' shares the web's
+--md-sys-state-hover and --md-sys-state-pressed). It also checks that the files made from the same
 run say the same: each theme is in the web's theme.css, Android's Colors.kt and iOS's
 Theme.swift, with its ground and accent. Exits 1 at the first theme that falls short.
 """
@@ -68,12 +70,16 @@ def main() -> int:
     swift = (ROOT / "ios" / "Smaltino" / "Theme.swift").read_text()
     faults = []
     checked = 0
-    # The web's hover: its layer's share is the web's own state layer's.
-    hover = pairs["hover"]
-    state = re.search(r"--md-sys-state-hover:\s*([\d.]+)%", (ROOT / "web" / "src" / "styles.css").read_text())
-    if not state or abs(float(state.group(1)) / 100 - hover["share"]) > 1e-9:
-        faults.append(f"pairs.json's hover share {hover['share']} is not styles.css's --md-sys-state-hover ({state.group(1) if state else 'none'}%)")
-    hovered = list(dict.fromkeys(ground for fore, grounds in pairs["text"] if fore == "primary" for ground in grounds))
+    # The web's state layers: their shares are the web's own.
+    states = pairs["states"]
+    styles = (ROOT / "web" / "src" / "styles.css").read_text()
+    for state in ("hover", "pressed"):
+        share = re.search(rf"--md-sys-state-{state}:\s*([\d.]+)%", styles)
+        if not share or abs(float(share.group(1)) / 100 - states[state]) > 1e-9:
+            faults.append(f"pairs.json's {state} share {states[state]} is not styles.css's --md-sys-state-{state} ({share.group(1) if share else 'none'}%)")
+    grounds_of = {
+        fore: list(dict.fromkeys(ground for words, grounds in pairs["text"] if words == fore for ground in grounds)) for fore in states["words"]
+    }
     for theme in themes:
         name = theme["palette"] + (f" {theme['accent']}" if theme["accent"] else "")
         variants = [variant for variant in ("light", "dark") if variant in theme]
@@ -103,18 +109,23 @@ def main() -> int:
                 faults.append(f"{name} {variant}: white {white} on accentUnderWhite {under} is {contrast(white, under):.2f}:1, under {least}")
             if f"0x{under[1:].upper()}" not in swift:
                 faults.append(f"{name} {variant}: its accentUnderWhite {under} is not in Theme.swift")
-            # The accent's words while hovered on the web, on each ground of the accent's with the
-            # hover's layer over it (theme.css's --hover-accent).
-            on_hover = scheme["hoverAccent"]
-            for ground in hovered:
-                under = mix(role(scheme, hover["layer"]), role(scheme, ground), hover["share"])
-                checked += 1
-                if contrast(on_hover, under) < hover["least"]:
-                    faults.append(
-                        f"{name} {variant}: hoverAccent {on_hover} on {ground} under the hover {under} is {contrast(on_hover, under):.2f}:1, under {hover['least']}"
-                    )
-            if f"--hover-accent: {on_hover.lower()};" not in css:
-                faults.append(f"{name} {variant}: its hoverAccent {on_hover} is not in theme.css")
+            # Words on the web while hovered and pressed, on each ground of their role's: hovered,
+            # under the role's own layer; pressed, under a layer of the pressed words over that, and
+            # over the ground alone (theme.css's --hover-<name> and --pressed-<name>).
+            for fore, css_name in states["words"].items():
+                for state in ("hover", "pressed"):
+                    ink = scheme["states"][fore][state]
+                    for ground in grounds_of[fore]:
+                        hovered = mix(role(scheme, fore), role(scheme, ground), states["hover"])
+                        unders = [hovered] if state == "hover" else [mix(ink, hovered, states["pressed"]), mix(ink, role(scheme, ground), states["pressed"])]
+                        for under in unders:
+                            checked += 1
+                            if contrast(ink, under) < states["least"]:
+                                faults.append(
+                                    f"{name} {variant}: {fore} {state} {ink} on {ground} under the layers {under} is {contrast(ink, under):.2f}:1, under {states['least']}"
+                                )
+                    if f"--{state}-{css_name}: {ink.lower()};" not in css:
+                        faults.append(f"{name} {variant}: its {fore} {state} {ink} is not in theme.css")
             # Quiet words stay quieter than words, in the conversation too: moved to hold, they
             # must not have become the words' own colour.
             for where, roles in (("", scheme["roles"]), ("the conversation's ", scheme["inChat"])):

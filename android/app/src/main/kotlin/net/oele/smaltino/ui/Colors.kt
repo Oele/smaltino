@@ -1250,7 +1250,7 @@ private val NordDark = ThemeColours(
     darkColorScheme(
         primary = Color(0xFF9BD3E4),
         onPrimary = Color(0xFF2E3440),
-        primaryContainer = Color(0xFF4B616E),
+        primaryContainer = Color(0xFF465C69),
         onPrimaryContainer = Color(0xFFECEFF4),
         inversePrimary = Color(0xFF2D6776),
         secondary = Color(0xFFA6BBC2),

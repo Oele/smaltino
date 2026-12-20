@@ -850,7 +850,7 @@ final class ThemeRoles: Sendable {
     static let nord = ThemeRoles(
         primary: Color(light: 0x9BD3E4, dark: 0x9BD3E4),
         onPrimary: Color(light: 0x2E3440, dark: 0x2E3440),
-        primaryContainer: Color(light: 0x4B616E, dark: 0x4B616E),
+        primaryContainer: Color(light: 0x465C69, dark: 0x465C69),
         onPrimaryContainer: Color(light: 0xECEFF4, dark: 0xECEFF4),
         inversePrimary: Color(light: 0x2D6776, dark: 0x2D6776),
         secondary: Color(light: 0xA6BBC2, dark: 0xA6BBC2),

@@ -1,4 +1,4 @@
-/* Made by scripts/make-theme.sh: Material 3's colour roles, the conversation's own (--in-chat-*), and the accent's words while hovered (--hover-accent), for every theme, light and dark. Not written by hand.
+/* Made by scripts/make-theme.sh: Material 3's colour roles, the conversation's own (--in-chat-*), and words while hovered and pressed (--hover-*, --pressed-*), for every theme, light and dark. Not written by hand.
    smaltino's own with the gold, as it comes; another of its accents by data-accent on <html>, a known colour scheme by data-palette (appearance.ts), dark as the browser is set unless light was chosen, or as chosen (data-theme). */
 :root {
   --md-sys-color-primary: #7e570f;
@@ -53,6 +53,13 @@
   --in-chat-own: #dfdfdf;
   --in-chat-mention: #ffddb1;
   --hover-accent: #785209;
+  --pressed-accent: #704b01;
+  --hover-error: #ba1a1a;
+  --pressed-error: #ac0b11;
+  --hover-on-primary-container: #614000;
+  --pressed-on-primary-container: #614000;
+  --hover-on-error-container: #93000a;
+  --pressed-on-error-container: #93000a;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -108,6 +115,13 @@
     --in-chat-own: #313131;
     --in-chat-mention: #3a2600;
     --hover-accent: #f3bd6e;
+    --pressed-accent: #ffcc82;
+    --hover-error: #ffb4ab;
+    --pressed-error: #ffb4ab;
+    --hover-on-primary-container: #ffddb1;
+    --pressed-on-primary-container: #ffddb1;
+    --hover-on-error-container: #ffdad6;
+    --pressed-on-error-container: #ffdad6;
   }
 }
 :root[data-theme="dark"] {
@@ -163,6 +177,13 @@
   --in-chat-own: #313131;
   --in-chat-mention: #3a2600;
   --hover-accent: #f3bd6e;
+  --pressed-accent: #ffcc82;
+  --hover-error: #ffb4ab;
+  --pressed-error: #ffb4ab;
+  --hover-on-primary-container: #ffddb1;
+  --pressed-on-primary-container: #ffddb1;
+  --hover-on-error-container: #ffdad6;
+  --pressed-on-error-container: #ffdad6;
 }
 /* smaltino with orange as the accent: only what differs from the gold. */
 :root[data-accent="orange"] {
@@ -179,6 +200,9 @@
   --md-sys-color-surface-tint: #8c4f26;
   --in-chat-mention: #ffdbc8;
   --hover-accent: #864a22;
+  --pressed-accent: #7d431b;
+  --hover-on-primary-container: #6f3811;
+  --pressed-on-primary-container: #6f3811;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-accent="orange"]:not([data-theme="light"]) {
@@ -198,6 +222,9 @@
     --md-sys-color-surface-tint: #ffb68b;
     --in-chat-mention: #43220a;
     --hover-accent: #ffb68b;
+    --pressed-accent: #ffcdb1;
+    --hover-on-primary-container: #ffdbc8;
+    --pressed-on-primary-container: #ffdbc8;
   }
 }
 :root[data-accent="orange"][data-theme="dark"] {
@@ -217,6 +244,9 @@
   --md-sys-color-surface-tint: #ffb68b;
   --in-chat-mention: #43220a;
   --hover-accent: #ffb68b;
+  --pressed-accent: #ffcdb1;
+  --hover-on-primary-container: #ffdbc8;
+  --pressed-on-primary-container: #ffdbc8;
 }
 /* smaltino with rose as the accent: only what differs from the gold. */
 :root[data-accent="rose"] {
@@ -233,6 +263,9 @@
   --md-sys-color-surface-tint: #8d4a5d;
   --in-chat-mention: #ffd9e1;
   --hover-accent: #874558;
+  --pressed-accent: #7f3e51;
+  --hover-on-primary-container: #703345;
+  --pressed-on-primary-container: #703345;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-accent="rose"]:not([data-theme="light"]) {
@@ -252,6 +285,9 @@
     --md-sys-color-surface-tint: #ffb1c4;
     --in-chat-mention: #431f29;
     --hover-accent: #ffb1c4;
+    --pressed-accent: #ffc9d5;
+    --hover-on-primary-container: #ffd9e1;
+    --pressed-on-primary-container: #ffd9e1;
   }
 }
 :root[data-accent="rose"][data-theme="dark"] {
@@ -271,6 +307,9 @@
   --md-sys-color-surface-tint: #ffb1c4;
   --in-chat-mention: #431f29;
   --hover-accent: #ffb1c4;
+  --pressed-accent: #ffc9d5;
+  --hover-on-primary-container: #ffd9e1;
+  --pressed-on-primary-container: #ffd9e1;
 }
 /* smaltino with purple as the accent: only what differs from the gold. */
 :root[data-accent="purple"] {
@@ -287,6 +326,9 @@
   --md-sys-color-surface-tint: #6d538b;
   --in-chat-mention: #eedbff;
   --hover-accent: #684e86;
+  --pressed-accent: #61477e;
+  --hover-on-primary-container: #543b72;
+  --pressed-on-primary-container: #543b72;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-accent="purple"]:not([data-theme="light"]) {
@@ -306,6 +348,9 @@
     --md-sys-color-surface-tint: #d8bafa;
     --in-chat-mention: #322344;
     --hover-accent: #d8bafa;
+    --pressed-accent: #e6ceff;
+    --hover-on-primary-container: #eedbff;
+    --pressed-on-primary-container: #eedbff;
   }
 }
 :root[data-accent="purple"][data-theme="dark"] {
@@ -325,6 +370,9 @@
   --md-sys-color-surface-tint: #d8bafa;
   --in-chat-mention: #322344;
   --hover-accent: #d8bafa;
+  --pressed-accent: #e6ceff;
+  --hover-on-primary-container: #eedbff;
+  --pressed-on-primary-container: #eedbff;
 }
 /* smaltino with blue as the accent: only what differs from the gold. */
 :root[data-accent="blue"] {
@@ -341,6 +389,9 @@
   --md-sys-color-surface-tint: #475d92;
   --in-chat-mention: #d9e2ff;
   --hover-accent: #42588d;
+  --pressed-accent: #3b5185;
+  --hover-on-primary-container: #2f4578;
+  --pressed-on-primary-container: #2f4578;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-accent="blue"]:not([data-theme="light"]) {
@@ -360,6 +411,9 @@
     --md-sys-color-surface-tint: #b0c6ff;
     --in-chat-mention: #1c2948;
     --hover-accent: #b0c6ff;
+    --pressed-accent: #c5d4ff;
+    --hover-on-primary-container: #d9e2ff;
+    --pressed-on-primary-container: #d9e2ff;
   }
 }
 :root[data-accent="blue"][data-theme="dark"] {
@@ -379,6 +433,9 @@
   --md-sys-color-surface-tint: #b0c6ff;
   --in-chat-mention: #1c2948;
   --hover-accent: #b0c6ff;
+  --pressed-accent: #c5d4ff;
+  --hover-on-primary-container: #d9e2ff;
+  --pressed-on-primary-container: #d9e2ff;
 }
 /* smaltino with teal as the accent: only what differs from the gold. */
 :root[data-accent="teal"] {
@@ -395,6 +452,9 @@
   --md-sys-color-surface-tint: #006a6a;
   --in-chat-mention: #9cf1f0;
   --hover-accent: #006565;
+  --pressed-accent: #005a5a;
+  --hover-on-primary-container: #004f50;
+  --pressed-on-primary-container: #004f50;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-accent="teal"]:not([data-theme="light"]) {
@@ -414,6 +474,9 @@
     --md-sys-color-surface-tint: #80d5d4;
     --in-chat-mention: #002f30;
     --hover-accent: #80d5d4;
+    --pressed-accent: #91e6e5;
+    --hover-on-primary-container: #9cf1f0;
+    --pressed-on-primary-container: #9cf1f0;
   }
 }
 :root[data-accent="teal"][data-theme="dark"] {
@@ -433,6 +496,9 @@
   --md-sys-color-surface-tint: #80d5d4;
   --in-chat-mention: #002f30;
   --hover-accent: #80d5d4;
+  --pressed-accent: #91e6e5;
+  --hover-on-primary-container: #9cf1f0;
+  --pressed-on-primary-container: #9cf1f0;
 }
 /* smaltino with green as the accent: only what differs from the gold. */
 :root[data-accent="green"] {
@@ -449,6 +515,9 @@
   --md-sys-color-surface-tint: #3b6939;
   --in-chat-mention: #bcf0b4;
   --hover-accent: #366435;
+  --pressed-accent: #2f5d2e;
+  --hover-on-primary-container: #235024;
+  --pressed-on-primary-container: #235024;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-accent="green"]:not([data-theme="light"]) {
@@ -468,6 +537,9 @@
     --md-sys-color-surface-tint: #a1d39a;
     --in-chat-mention: #153016;
     --hover-accent: #a1d39a;
+    --pressed-accent: #b1e4aa;
+    --hover-on-primary-container: #bcf0b4;
+    --pressed-on-primary-container: #bcf0b4;
   }
 }
 :root[data-accent="green"][data-theme="dark"] {
@@ -487,6 +559,9 @@
   --md-sys-color-surface-tint: #a1d39a;
   --in-chat-mention: #153016;
   --hover-accent: #a1d39a;
+  --pressed-accent: #b1e4aa;
+  --hover-on-primary-container: #bcf0b4;
+  --pressed-on-primary-container: #bcf0b4;
 }
 /* Solarized Light and Solarized Dark. */
 :root[data-palette="solarized"] {
@@ -542,6 +617,13 @@
   --in-chat-own: #d7d6c8;
   --in-chat-mention: #cededf;
   --hover-accent: #00588b;
+  --pressed-accent: #004e7c;
+  --hover-error: #bc171b;
+  --pressed-error: #ad0613;
+  --hover-on-primary-container: #155c83;
+  --pressed-on-primary-container: #05557b;
+  --hover-on-error-container: #673439;
+  --pressed-on-error-container: #673439;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-palette="solarized"]:not([data-theme="light"]) {
@@ -597,6 +679,13 @@
     --in-chat-own: #1b444f;
     --in-chat-mention: #004360;
     --hover-accent: #75bdff;
+    --pressed-accent: #a0cfff;
+    --hover-error: #ff776b;
+    --pressed-error: #ff8a7f;
+    --hover-on-primary-container: #9cc6dc;
+    --pressed-on-primary-container: #afdaf0;
+    --hover-on-error-container: #e6968a;
+    --pressed-on-error-container: #f9a699;
   }
 }
 :root[data-palette="solarized"][data-theme="dark"] {
@@ -652,6 +741,13 @@
   --in-chat-own: #1b444f;
   --in-chat-mention: #004360;
   --hover-accent: #75bdff;
+  --pressed-accent: #a0cfff;
+  --hover-error: #ff776b;
+  --pressed-error: #ff8a7f;
+  --hover-on-primary-container: #9cc6dc;
+  --pressed-on-primary-container: #afdaf0;
+  --hover-on-error-container: #e6968a;
+  --pressed-on-error-container: #f9a699;
 }
 /* Gruvbox Light and Gruvbox Dark. */
 :root[data-palette="gruvbox"] {
@@ -707,6 +803,13 @@
   --in-chat-own: #e0d0aa;
   --in-chat-mention: #edcc9f;
   --hover-accent: #932e00;
+  --pressed-accent: #832900;
+  --hover-error: #9d0006;
+  --pressed-error: #9d0006;
+  --hover-on-primary-container: #70391f;
+  --pressed-on-primary-container: #6d371d;
+  --hover-on-error-container: #681f20;
+  --pressed-on-error-container: #681f20;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-palette="gruvbox"]:not([data-theme="light"]) {
@@ -762,6 +865,13 @@
     --in-chat-own: #46413e;
     --in-chat-mention: #5f3919;
     --hover-accent: #ffa76e;
+    --pressed-accent: #ffc29d;
+    --hover-error: #ff8d7b;
+    --pressed-error: #ffaa9d;
+    --hover-on-primary-container: #ffc182;
+    --pressed-on-primary-container: #ffdec0;
+    --hover-on-error-container: #ebdbb2;
+    --pressed-on-error-container: #ebdbb2;
   }
 }
 :root[data-palette="gruvbox"][data-theme="dark"] {
@@ -817,6 +927,13 @@
   --in-chat-own: #46413e;
   --in-chat-mention: #5f3919;
   --hover-accent: #ffa76e;
+  --pressed-accent: #ffc29d;
+  --hover-error: #ff8d7b;
+  --pressed-error: #ffaa9d;
+  --hover-on-primary-container: #ffc182;
+  --pressed-on-primary-container: #ffdec0;
+  --hover-on-error-container: #ebdbb2;
+  --pressed-on-error-container: #ebdbb2;
 }
 /* Catppuccin Latte and Catppuccin Mocha. */
 :root[data-palette="catppuccin"] {
@@ -872,6 +989,13 @@
   --in-chat-own: #ccd0da;
   --in-chat-mention: #d8c9f4;
   --hover-accent: #6c00d3;
+  --pressed-accent: #6000bd;
+  --hover-error: #b5002d;
+  --pressed-error: #9e0027;
+  --hover-on-primary-container: #603d9d;
+  --pressed-on-primary-container: #563393;
+  --hover-on-error-container: #822d4e;
+  --pressed-on-error-container: #792647;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-palette="catppuccin"]:not([data-theme="light"]) {
@@ -927,6 +1051,13 @@
     --in-chat-own: #45475a;
     --in-chat-mention: #4e4367;
     --hover-accent: #dab9ff;
+    --pressed-accent: #e8d1ff;
+    --hover-error: #f38ba8;
+    --pressed-error: #ff9ab6;
+    --hover-on-primary-container: #d7cbff;
+    --pressed-on-primary-container: #ede5ff;
+    --hover-on-error-container: #eabfdd;
+    --pressed-on-error-container: #ffd6f2;
   }
 }
 :root[data-palette="catppuccin"][data-theme="dark"] {
@@ -982,12 +1113,19 @@
   --in-chat-own: #45475a;
   --in-chat-mention: #4e4367;
   --hover-accent: #dab9ff;
+  --pressed-accent: #e8d1ff;
+  --hover-error: #f38ba8;
+  --pressed-error: #ff9ab6;
+  --hover-on-primary-container: #d7cbff;
+  --pressed-on-primary-container: #ede5ff;
+  --hover-on-error-container: #eabfdd;
+  --pressed-on-error-container: #ffd6f2;
 }
 /* Nord (dark only). */
 :root[data-palette="nord"] {
   --md-sys-color-primary: #9bd3e4;
   --md-sys-color-on-primary: #2e3440;
-  --md-sys-color-primary-container: #4b616e;
+  --md-sys-color-primary-container: #465c69;
   --md-sys-color-on-primary-container: #eceff4;
   --md-sys-color-inverse-primary: #2d6776;
   --md-sys-color-secondary: #a6bbc2;
@@ -1037,6 +1175,13 @@
   --in-chat-own: #4c566a;
   --in-chat-mention: #415764;
   --hover-accent: #ace4f5;
+  --pressed-accent: #dcf6ff;
+  --hover-error: #ffb9bd;
+  --pressed-error: #ffd4d6;
+  --hover-on-primary-container: #eceff4;
+  --pressed-on-primary-container: #fefdff;
+  --hover-on-error-container: #e7bdc4;
+  --pressed-on-error-container: #fed3da;
 }
 /* Dracula (dark only). */
 :root[data-palette="dracula"] {
@@ -1092,6 +1237,13 @@
   --in-chat-own: #44475a;
   --in-chat-mention: #4c4068;
   --hover-accent: #d6b7ff;
+  --pressed-accent: #e7d3ff;
+  --hover-error: #ffa8a3;
+  --pressed-error: #ffc4c0;
+  --hover-on-primary-container: #e3d1fb;
+  --pressed-on-primary-container: #f6ebff;
+  --hover-on-error-container: #feb2ae;
+  --pressed-on-error-container: #ffd1ce;
 }
 /* One Dark (dark only). */
 :root[data-palette="one-dark"] {
@@ -1147,6 +1299,13 @@
   --in-chat-own: #4a505d;
   --in-chat-mention: #35516b;
   --hover-accent: #acd6ff;
+  --pressed-accent: #d8eaff;
+  --hover-error: #ffa6a9;
+  --pressed-error: #ffc2c3;
+  --hover-on-primary-container: #d7dae0;
+  --pressed-on-primary-container: #eef1f7;
+  --hover-on-error-container: #d7dae0;
+  --pressed-on-error-container: #dde0e6;
 }
 /* Tokyo Night (dark only). */
 :root[data-palette="tokyo-night"] {
@@ -1202,4 +1361,11 @@
   --in-chat-own: #2d3249;
   --in-chat-mention: #2d3b5d;
   --hover-accent: #91b3ff;
+  --pressed-accent: #afc6ff;
+  --hover-error: #ff92a3;
+  --pressed-error: #ffb0bb;
+  --hover-on-primary-container: #adc3ff;
+  --pressed-on-primary-container: #cad7ff;
+  --hover-on-error-container: #e5afd2;
+  --pressed-on-error-container: #fcc4e9;
 }
