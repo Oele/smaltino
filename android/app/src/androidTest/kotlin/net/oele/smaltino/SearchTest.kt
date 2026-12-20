@@ -53,7 +53,7 @@ class SearchTest : AppTest() {
         register("hal$run", "hal-secret-1")
         val hal = peer("hal$run", "hal-secret-1")
         signIn("gus$run", "gus-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
 
         // An encrypted room, with gus in it while it fills: his device holds what is said.
         val studio = runBlocking { hal.createRoom("Studio", listOf(gus), true, null) }
@@ -89,7 +89,7 @@ class SearchTest : AppTest() {
         app.onNodeWithTag("jump-latest").performClick()
         waitUntil("the way down gone") { app.onAllNodes(hasTestTag("jump-latest")).fetchSemanticsNodes().isEmpty() }
         app.onNode(hasText("shelf 32 is full")).assertIsDisplayed()
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
 
         // A room that is not encrypted, filled before gus is in it: only the server has it.
         val notices = runBlocking {
@@ -124,16 +124,16 @@ class SearchTest : AppTest() {
         waitFor("the conversation", hasTestTag("composer"))
 
         // In this conversation: the server searches, and a touch leads to the message.
-        app.onNodeWithContentDescription("Search").performClick()
+        app.onNodeWithContentDescription(t("Search")).performClick()
         waitFor("the search", hasTestTag("search"))
         app.onNodeWithTag("search").performTextReplacement("monday COBALT")
         waitFor("what the server found", hasText("The cobalt arrived on Monday"))
-        waitFor("who searched", hasText("The server searched all of this room's history."))
+        waitFor("who searched", hasText(t("The server searched all of this room's history.")))
         shot("search")
         app.onNodeWithText("The cobalt arrived on Monday").performClick()
         // While it is looked for, which takes a few seconds in a long conversation, that
         // is said at the top.
-        waitFor("said that the message is looked for", hasTestTag("looking") and hasText("Looking for the message…"))
+        waitFor("said that the message is looked for", hasTestTag("looking") and hasText(t("Looking for the message…")))
         // The room is opened at the message, far back as it is: there is no writing from
         // there, and one touch leads back to the latest.
         waitFor("the way back to the latest", hasTestTag("to-latest"))
@@ -149,7 +149,7 @@ class SearchTest : AppTest() {
         waitFor("the conversation again", hasTestTag("composer"))
         waitFor("its latest message", hasText("crate 120 is unpacked"))
 
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the search the room was opened from", hasTestTag("search"))
         app.onNodeWithText("The cobalt arrived on Monday").assertIsSelected()
         app.onNodeWithTag("search").performTextReplacement("crate")
@@ -162,7 +162,7 @@ class SearchTest : AppTest() {
             val position = app.onNode(results).fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
             hit.performClick()
             waitFor("the opened message in the conversation", hasText(words) and hasAnyAncestor(hasTestTag("messages")))
-            app.onNodeWithContentDescription("Back to rooms").performClick()
+            app.onNodeWithContentDescription(t("Back to rooms")).performClick()
             waitFor("the message in the results again", hasText(words) and hasAnyAncestor(results))
             hit.assertIsSelected().assertIsDisplayed()
             assertEquals(position, app.onNode(results).fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0.001f)
@@ -181,9 +181,9 @@ class SearchTest : AppTest() {
         // name: none is called that, and its messages are the other tab. This device finds
         // what it holds of the encrypted room, and the find leads into that room. The way
         // back from there leads to the search.
-        app.onNodeWithContentDescription("Back").performClick()
+        app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the conversation again", hasTestTag("composer"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the room list", hasTestTag("search-open"))
         assertTrue("no field to find a room in the list any more", app.onAllNodes(hasTestTag("find")).fetchSemanticsNodes().isEmpty())
         app.onNodeWithTag("search-open").performClick()
@@ -192,7 +192,7 @@ class SearchTest : AppTest() {
         // focused, and is there only while there are words.)
         app.onNodeWithTag("search").requestFocus()
         app.onNodeWithTag("search").performTextReplacement("kiln")
-        waitFor("no conversation by that name", hasText("No conversation by that name."))
+        waitFor("no conversation by that name", hasText(t("No conversation by that name.")))
         app.onNodeWithTag("search-clear").performClick()
         waitUntil("the search emptied, its cross gone") {
             app.onNodeWithTag("search").fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text == "" &&
@@ -200,7 +200,7 @@ class SearchTest : AppTest() {
         }
         app.onNodeWithTag("search").assertIsFocused()
         app.onNodeWithTag("search").performTextReplacement("kiln")
-        waitFor("no conversation by that name", hasText("No conversation by that name."))
+        waitFor("no conversation by that name", hasText(t("No conversation by that name.")))
         app.onNodeWithTag("search-tab-messages").performClick()
         // (A segment of two, radio buttons: the one chosen is selected.)
         assertEquals(Role.RadioButton, app.onNodeWithTag("search-tab-messages").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Role))
@@ -209,8 +209,8 @@ class SearchTest : AppTest() {
         waitFor("what this device found", hasText("The kiln is free on Friday"))
         waitFor(
             "who searched what",
-            hasText("The server searched all the history of the 1 conversation it can read.", substring = true) and
-                hasText("This device searched the 1 encrypted conversation", substring = true),
+            hasText(t("The server searched all the history of the 1 conversation it can read."), substring = true) and
+                hasText(t("This device searched the 1 encrypted conversation, which the server cannot search: the {messages} messages it holds of them, back to {since}.").substringBefore(","), substring = true),
         )
         shot("search-all")
         // Of a long message, what is shown is where it says it, not cut off before.
@@ -229,7 +229,7 @@ class SearchTest : AppTest() {
         app.onNode(hasText("The kiln is free on Friday")).assertIsDisplayed()
         // The room's name is in the bar above the conversation.
         app.onNode(hasText("Studio")).assertIsDisplayed()
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the search again, as it was", hasTestTag("search"))
         waitFor("its find still there", hasText("The kiln is free on Friday"))
         app.onNodeWithText("The kiln is free on Friday").assertIsSelected()
@@ -241,7 +241,7 @@ class SearchTest : AppTest() {
         shot("search-chats")
         app.onNode(hasText("Studio") and hasAnyAncestor(hasTestTag("chats"))).performClick()
         waitFor("the studio opened", hasTestTag("composer"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         // The list whole again, not narrowed down to that name.
         waitFor("the room list, whole", hasText("Notices"))
     }
@@ -257,7 +257,7 @@ class SearchTest : AppTest() {
         val otherName = "Oel$run"
         runBlocking { kimApp.setDisplayName(otherName) }
         signIn("ivo$run", "ivo-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
 
         runBlocking { account.everyone().single().setDisplayName(myName) }
 
@@ -287,15 +287,15 @@ class SearchTest : AppTest() {
         app.onNodeWithTag("composer").performTextReplacement(myText)
         send()
         waitFor("ivo's own message", hasText(myText))
-        app.onNodeWithContentDescription("Search").performClick()
+        app.onNodeWithContentDescription(t("Search")).performClick()
         waitFor("the search", hasTestTag("search"))
         val results = hasAnyAncestor(hasTestTag("results"))
         val dialog = hasAnyAncestor(isDialog())
-        val shortcut = hasTestTag("search-from-me") and hasText("From me") and dialog
+        val shortcut = hasTestTag("search-from-me") and hasText(t("From me")) and dialog
         val directoryPerson = hasText(otherName) and hasText(kim) and dialog
         val ownRow = hasText(myName) and hasText(ivo) and dialog
         app.onNodeWithTag("search").performTextReplacement("glaze")
-        waitFor("three matching messages before filtering", hasText("3 messages"))
+        waitFor("three matching messages before filtering", hasText(t("{n} messages", "n" to 3)))
         app.onNodeWithTag("search-from").performClick()
         app.onNode(shortcut).assertIsDisplayed()
         app.onNodeWithTag("people").performTextReplacement("O")
@@ -307,8 +307,8 @@ class SearchTest : AppTest() {
         waitFor("another matching account alongside the shortcut", directoryPerson)
         app.onNode(ownRow).assertDoesNotExist()
         app.onNode(shortcut).assertIsDisplayed().performClick()
-        waitFor("From me is active", hasTestTag("search-from") and hasText("From me"))
-        waitFor("only ivo's message matches", hasText("1 message"))
+        waitFor("From me is active", hasTestTag("search-from") and hasText(t("From me")))
+        waitFor("only ivo's message matches", hasText(t("1 message")))
         app.onNode(hasText(myText) and results).assertIsDisplayed()
         app.onNode(hasText("the kiln glaze is ready") and results).assertDoesNotExist()
         app.onNode(hasText("kiln glaze notes at https://example.org/glaze") and results).assertDoesNotExist()
@@ -316,7 +316,7 @@ class SearchTest : AppTest() {
         app.onNodeWithTag("search-from").performClick()
         app.onNode(shortcut).assertIsSelected()
         app.onNodeWithTag("search-from-anyone").performClick()
-        waitFor("all three senders return", hasText("3 messages"))
+        waitFor("all three senders return", hasText(t("{n} messages", "n" to 3)))
 
         app.onNodeWithTag("search-from").performClick()
         app.onNodeWithTag("people").performTextReplacement("@IvO${run.take(2)}")
@@ -324,43 +324,43 @@ class SearchTest : AppTest() {
         app.onNodeWithTag("people").performTextReplacement(ivo)
         waitFor("ivo by exact Matrix ID", ownRow)
         waitUntil("the directory finishes the exact-ID lookup") {
-            app.onAllNodes(hasText("Searching…") and dialog).fetchSemanticsNodes().isEmpty()
+            app.onAllNodes(hasText(t("Searching…")) and dialog).fetchSemanticsNodes().isEmpty()
         }
         assertEquals("one profile when the direct lookup also returns ivo", 1, app.onAllNodes(ownRow).fetchSemanticsNodes().size)
         app.onNodeWithTag("people").performTextReplacement("  eLe $run st  ")
         waitFor("ivo by the middle of his display name", ownRow)
         waitUntil("the directory finishes searching") {
-            app.onAllNodes(hasText("Searching…") and dialog).fetchSemanticsNodes().isEmpty()
+            app.onAllNodes(hasText(t("Searching…")) and dialog).fetchSemanticsNodes().isEmpty()
         }
-        app.onNode(hasText("Nobody found.", substring = true) and dialog).assertDoesNotExist()
+        app.onNode(hasText(t("Nobody found. Try their full address, like @name:server.").substringBefore(".") + ".", substring = true) and dialog).assertDoesNotExist()
         app.onNode(shortcut).assertIsDisplayed()
         app.onNode(ownRow).performClick()
-        waitFor("selecting the profile applies From me", hasTestTag("search-from") and hasText("From me"))
-        waitFor("selecting the profile finds only ivo's message", hasText("1 message"))
+        waitFor("selecting the profile applies From me", hasTestTag("search-from") and hasText(t("From me")))
+        waitFor("selecting the profile finds only ivo's message", hasText(t("1 message")))
         app.onNode(hasText(myText) and results).assertIsDisplayed()
         app.onNodeWithTag("search-from").performClick()
         app.onNodeWithTag("search-from-anyone").performClick()
-        waitFor("From anyone is active again", hasTestTag("search-from") and hasText("From anyone"))
-        waitFor("all three messages are visible again", hasText("3 messages"))
+        waitFor("From anyone is active again", hasTestTag("search-from") and hasText(t("From anyone")))
+        waitFor("all three messages are visible again", hasText(t("{n} messages", "n" to 3)))
         app.onNodeWithTag("search").performTextReplacement("kiln glaze")
-        waitFor("both", hasText("2 messages"))
+        waitFor("both", hasText(t("{n} messages", "n" to 2)))
 
         // From whom: jet.
         app.onNodeWithTag("search-from").performClick()
         app.onNodeWithTag("people").performTextReplacement("@jet$run:" + ivo.substringAfter(':'))
         waitFor("jet, found", hasText("jet$run") and hasAnyAncestor(isDialog()))
         app.onNode(hasText("jet$run") and hasAnyAncestor(isDialog())).performClick()
-        waitFor("the chip says it", hasTestTag("search-from") and hasText("From jet$run"))
-        waitFor("only jet's", hasText("1 message"))
+        waitFor("the chip says it", hasTestTag("search-from") and hasText(t("From {name}", "name" to "jet$run")))
+        waitFor("only jet's", hasText(t("1 message")))
         shot("search-from")
 
         // What kind: links. Jet sent none; anyone did.
         app.onNodeWithTag("search-kind").performClick()
         app.onNodeWithTag("search-kind-links").performClick()
-        waitFor("none of jet's", hasText("No message says that."))
+        waitFor("none of jet's", hasText(t("No message says that.")))
         app.onNodeWithTag("search-from").performClick()
         app.onNodeWithTag("search-from-anyone").performClick()
-        waitFor("kim's link", hasText("1 message"))
+        waitFor("kim's link", hasText(t("1 message")))
         waitFor("which is kim's", hasText("https://example.org/glaze", substring = true) and hasAnyAncestor(hasTestTag("results")))
 
         // When: the year before this one does not have it (a year is one of the calendar:
@@ -369,51 +369,51 @@ class SearchTest : AppTest() {
         app.onNodeWithTag("search-when").performClick()
         app.onNodeWithTag("search-year-before").performClick()
         waitFor("the chip says it", hasTestTag("search-when") and hasText((thisYear - 1).toString()))
-        waitFor("none then", hasText("No message says that."))
+        waitFor("none then", hasText(t("No message says that.")))
         app.onNodeWithTag("search-when").performClick()
         app.onNodeWithTag("search-year-this").performClick()
-        waitFor("kim's link this year", hasText("1 message"))
+        waitFor("kim's link this year", hasText(t("1 message")))
         app.onNodeWithTag("search-when").performClick()
         app.onNodeWithTag("search-last-week").performClick()
-        waitFor("the chip says it", hasTestTag("search-when") and hasText("Last 7 days"))
-        waitFor("still kim's link", hasText("1 message"))
+        waitFor("the chip says it", hasTestTag("search-when") and hasText(t("Last 7 days")))
+        waitFor("still kim's link", hasText(t("1 message")))
         shot("search-filters")
         val linkHit = hasText("https://example.org/glaze", substring = true) and hasAnyAncestor(hasTestTag("results"))
         app.onNode(linkHit).performClick()
         waitFor("the linked message in the room", hasTestTag("messages"))
-        app.onNodeWithContentDescription("Back to rooms").performClick()
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the filtered result again", linkHit)
         app.onNode(linkHit).assertIsSelected()
         app.onNodeWithTag("search-kind").performClick()
-        app.onNodeWithText("Any kind").performClick()
-        waitFor("both again", hasText("2 messages"))
+        app.onNodeWithText(t("Any kind")).performClick()
+        waitFor("both again", hasText(t("{n} messages", "n" to 2)))
         app.onNode(linkHit).assertIsNotSelected()
 
         // A filter alone, without words: the device searches what it holds for it. (With
         // no filter at all, it says that one will do.)
         app.onNodeWithTag("search-when").performClick()
-        app.onNodeWithText("Any time").performClick()
+        app.onNodeWithText(t("Any time")).performClick()
         app.onNodeWithTag("search-clear").performClick()
-        waitFor("said that a filter will do", hasText("Type 3 letters or more, or choose a filter."))
+        waitFor("said that a filter will do", hasText(t("Type {SHORTEST} letters or more, or choose a filter.", "SHORTEST" to 3)))
         app.onNodeWithTag("search-kind").performClick()
         app.onNodeWithTag("search-kind-links").performClick()
-        waitFor("kim's link, without words", hasText("1 message"))
+        waitFor("kim's link, without words", hasText(t("1 message")))
         app.onNodeWithTag("search-kind").performClick()
-        app.onNodeWithText("Any kind").performClick()
+        app.onNodeWithText(t("Any kind")).performClick()
 
         // What is typed, as the server reads it: a phrase, a word left out, either.
         app.onNodeWithTag("search").performTextReplacement("\"glaze is ready\"")
-        waitFor("the phrase", hasText("1 message"))
+        waitFor("the phrase", hasText(t("1 message")))
         app.onNodeWithTag("search").performTextReplacement("kiln -notes")
-        waitFor("without the notes", hasText("1 message"))
+        waitFor("without the notes", hasText(t("1 message")))
         waitFor("which is jet's", hasText("the kiln glaze is ready") and hasAnyAncestor(hasTestTag("results")))
         app.onNodeWithTag("search").performTextReplacement("ready or notes")
-        waitFor("either", hasText("2 messages"))
+        waitFor("either", hasText(t("{n} messages", "n" to 2)))
 
         // Further back: the device loads the rest of the conversation, which is all of it.
-        waitFor("searched here", hasText("Searched on this device", substring = true))
+        waitFor("searched here", hasText(t("Searched on this device: the {n} messages it holds of this room, back to {since}. The room is encrypted, so the server cannot search it.").substringBefore(":"), substring = true))
         app.onNodeWithTag("search-further").performClick()
-        waitFor("all of it", hasText("That is all of its history.", substring = true))
+        waitFor("all of it", hasText(t("That is all of its history."), substring = true))
         waitUntil("no further back to go") { app.onAllNodes(hasTestTag("search-further")).fetchSemanticsNodes().isEmpty() }
         shot("search-further")
     }
@@ -431,7 +431,7 @@ class SearchTest : AppTest() {
         register("max$run", "max-secret-1")
         val max = peer("max$run", "max-secret-1")
         signIn("lou$run", "lou-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         // A room that is not encrypted, filled before lou is in it: the find lies a long way back.
         // Each of the four jumps can add two pages to the live timeline, plus a page
         // to fill the view. Keep the original beyond all of them for the last jump.
@@ -479,7 +479,7 @@ class SearchTest : AppTest() {
         }
         /** Goes to the message from the search: the room is opened at it, far back. */
         fun goBack() {
-            app.onNodeWithContentDescription("Search").performClick()
+            app.onNodeWithContentDescription(t("Search")).performClick()
             waitFor("the search", hasTestTag("search"))
             app.onNodeWithTag("search").performTextReplacement("monday COBALT")
             val found = hasText("The cobalt arrived on Monday") and hasAnyAncestor(hasTestTag("results"))
@@ -492,9 +492,9 @@ class SearchTest : AppTest() {
         }
         fun reply() {
             app.onNode(cobalt).performTouchInput { longClick() }
-            waitFor("what can be done with it", hasText("Reply"))
-            app.onNodeWithText("Reply").performClick()
-            waitFor("the card of what is answered", hasContentDescription("Replying to max$run: The cobalt arrived on Monday"))
+            waitFor("what can be done with it", hasText(t("Reply")))
+            app.onNodeWithText(t("Reply")).performClick()
+            waitFor("the card of what is answered", hasContentDescription(t("Replying to {who}: {text}", "who" to "max$run", "text" to "The cobalt arrived on Monday")))
         }
 
         goBack()
@@ -520,7 +520,7 @@ class SearchTest : AppTest() {
             shot("older-answering")
 
             // Given up with nothing written: the banner again, and no box.
-            app.onNode(hasContentDescription("Cancel") and hasAnyAncestor(hasTestTag("composer-box"))).performClick()
+            app.onNode(hasContentDescription(t("Cancel")) and hasAnyAncestor(hasTestTag("composer-box"))).performClick()
             waitFor("the banner again", hasTestTag("to-latest"))
             waitUntil("no box") { none(hasTestTag("composer")) }
             waitUntil("no button in the corner") { none(hasTestTag("jump-latest")) }
@@ -550,7 +550,7 @@ class SearchTest : AppTest() {
 
         // A tap on the quote opens the old original in context and marks it.
         app.onNode(cobalt).performClick()
-        waitFor("the marked original after tapping its quote", cobalt and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Linked message"))
+        waitFor("the marked original after tapping its quote", cobalt and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, t("Linked message")))
         waitUntil("the original in sight") { cobaltInSight() }
         waitFor("the way back from the original", hasTestTag("to-latest"))
         app.onNodeWithTag("to-latest").performClick()
