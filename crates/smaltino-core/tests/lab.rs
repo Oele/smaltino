@@ -5743,6 +5743,151 @@ async fn a_search_on_the_device_reaches_further_back() {
     assert!(everywhere.whole_history_here, "{everywhere:?}");
 }
 
+/// A search further back goes over a chunk of the device's history that restarts left
+/// empty, and finds what was said before it and after it, each once, back to the room's
+/// start. Ann's device holds the newest of a room's messages, and those back to her joining
+/// (it fills the gap before them to count what is unread); it is closed while thirty more
+/// are said, and after a restart fills the gap before the newest of those: what it held
+/// newest comes again from the server, and the SDK takes it out of its old place, which
+/// leaves a chunk with nothing in it in the store. After another restart, a search further
+/// back goes through the store over that chunk (the SDK's log says "reloaded chunk from
+/// disk (0 items)", on both lab servers), and on to the server for what was said before Ann
+/// came. matrix-sdk 0.21.0 skips such chunks in a back-pagination (#7620); before, one that
+/// reloaded such a chunk said it brought nothing without being at the start, and a search
+/// that stopped there never reached the server. Smaltino's search counts only what it did
+/// not hold and asks again until the room's start, so this passed without the skip too
+/// (tried on 0.21.0 with it taken out).
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_search_further_back_goes_over_chunks_left_empty() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (ann_name, bob_name) = (format!("quarryann{run}"), format!("quarrybob{run}"));
+    let ann = register(&lab, &ann_name, "ann-secret-1").await;
+    register(&lab, &bob_name, "bob-secret-1").await;
+    let ann_token = api_login(&lab, &ann_name, "ann-secret-1").await;
+    let bob_token = api_login(&lab, &bob_name, "bob-secret-1").await;
+    // Encrypted, so that the device searches it and not the server. (Bob's messages come
+    // over the plain API, unencrypted: a search here reads them all the same.)
+    let room = api_create_encrypted_room(&lab, &bob_token, "Quarry", &ann).await;
+    let say = |n: usize| {
+        if [12, 30, 45].contains(&n) {
+            format!("line {n}, of quartz")
+        } else {
+            format!("line {n}")
+        }
+    };
+    let latest_is = |rooms: &[RoomSummary], text: &str| {
+        find(rooms, &room)
+            .and_then(|r| r.latest.as_ref())
+            .filter(|latest| latest.text == text)
+            .map(|_| ())
+    };
+
+    // Before Ann comes in: the oldest that is found, and more than a page of the gap's
+    // filling after it, so that her device has it only from a search further back.
+    api_say(&lab, &bob_token, &room, "before 1, of quartz").await;
+    for n in 2..=36 {
+        api_say(&lab, &bob_token, &room, &format!("before {n}")).await;
+    }
+    api_join(&lab, &ann_token, &room).await;
+
+    // The newest of thirty from the list, and back to her joining.
+    for n in 1..=30 {
+        api_say(&lab, &bob_token, &room, &say(n)).await;
+    }
+    let (app, sub, mut rooms) = syncing(&store, &lab, &ann_name, "ann-secret-1").await;
+    wait_for(&mut rooms, "line 30 in the list", |rooms| {
+        latest_is(rooms, &say(30))
+    })
+    .await;
+    gap_before_unread_filled(&app, "the gap after the sign-in filled").await;
+    let session = put_away(app, sub).await;
+
+    // Thirty more while closed: after a restart the newest of those, after a gap that is
+    // filled back to her joining, which leaves the chunk line 30 was in empty.
+    let http = reqwest::Client::new();
+    let mut newest = String::new();
+    for n in 31..=60 {
+        newest = api_say_id(&http, &lab, &bob_token, &room, &say(n)).await;
+    }
+    let app = App::restore(session, None).await.unwrap();
+    let (on_rooms, mut rooms) = channel::<Vec<RoomSummary>>();
+    let sub = app.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    app.start_sync().await;
+    wait_for(&mut rooms, "line 60 in the list", |rooms| {
+        latest_is(rooms, &say(60))
+    })
+    .await;
+    gap_before_unread_filled(&app, "the gap after the restart filled").await;
+    let session = put_away(app, sub).await;
+    let empty = empty_chunks_in_store(&session.store, &room).await;
+    assert!(empty > 0, "no chunk was left empty in the store");
+
+    // She read all of it elsewhere: after another restart the device has nothing to fill,
+    // and holds the newest chunk alone. (Handed out before it is back, so that its first
+    // answer has the receipt beside the latest message.)
+    let mut handout = common::Handout::open(&lab, &ann_token, &room).await;
+    http.post(format!(
+        "{lab}/_matrix/client/v3/rooms/{room}/receipt/m.read/{newest}"
+    ))
+    .bearer_auth(&ann_token)
+    .json(&serde_json::json!({}))
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    handout.receipt(ann.as_str(), &newest).await;
+    let app = App::restore(session, None).await.unwrap();
+    let (on_rooms, mut rooms) = channel::<Vec<RoomSummary>>();
+    let _sub = app.subscribe_rooms(Box::new(move |list| on_rooms(list.rooms)));
+    app.start_sync().await;
+    wait_for(&mut rooms, "the room after the second restart", |rooms| {
+        latest_is(rooms, &say(60))
+    })
+    .await;
+    gap_before_unread_filled(&app, "the answer after the second restart taken in").await;
+    assert_eq!(app.gaps_filled().1, 0, "the device paged back by itself");
+
+    // What it holds: back to her joining, the moved line 30 once.
+    let none = SearchFilter::default();
+    let found = |results: &smaltino_core::SearchResults| -> Vec<String> {
+        results.hits.iter().map(|hit| hit.text.clone()).collect()
+    };
+    let before = app.search_room(&room, "quartz", &none, None).await.unwrap();
+    assert!(!before.on_server, "{before:?}");
+    assert_eq!(found(&before), [say(45), say(30), say(12)], "{before:?}");
+    assert!(!before.whole_history_here, "{before:?}");
+
+    // Further back, through the store over the empty chunk, and on from the server to the
+    // room's start: every message once, thirty-six before she came and sixty after.
+    app.search_further_back(Some(&room)).await.unwrap();
+    assert_eq!(app.gaps_filled().1, 0, "the device paged back by itself");
+    let oldest = "before 1, of quartz".to_owned();
+    let after = app.search_room(&room, "quartz", &none, None).await.unwrap();
+    assert_eq!(
+        found(&after),
+        [say(45), say(30), say(12), oldest.clone()],
+        "{after:?}"
+    );
+    assert!(after.whole_history_here, "{after:?}");
+    assert_eq!(after.looked_through, 96, "{after:?}");
+    // And so in a search of all rooms.
+    let everywhere = app.search_all("quartz", &none, None).await.unwrap();
+    assert_eq!(
+        found(&everywhere),
+        [say(45), say(30), say(12), oldest],
+        "{everywhere:?}"
+    );
+    assert!(everywhere.whole_history_here, "{everywhere:?}");
+}
+
 /// Asks how a room is kept until `check` holds, which follows a change with the next sync.
 async fn until_kept(
     app: &App,
@@ -15825,6 +15970,27 @@ async fn events_in_store(dir: &str, room: &str) -> usize {
             ChunkContent::Gap(_) => 0,
         })
         .sum()
+}
+
+/// How many chunks the store at `dir` holds of `room` with no events in them, in its event
+/// cache: what is there now, read apart from any app.
+async fn empty_chunks_in_store(dir: &str, room: &str) -> usize {
+    use matrix_sdk_base::{
+        event_cache::store::EventCacheStore as _,
+        linked_chunk::{ChunkContent, LinkedChunkId},
+    };
+    let room = <&matrix_sdk::ruma::RoomId>::try_from(room).unwrap();
+    let store = matrix_sdk::SqliteEventCacheStore::open(dir, None)
+        .await
+        .unwrap();
+    let chunks = store
+        .load_all_chunks(LinkedChunkId::Room(room))
+        .await
+        .unwrap();
+    chunks
+        .iter()
+        .filter(|chunk| matches!(&chunk.content, ChunkContent::Items(events) if events.is_empty()))
+        .count()
 }
 
 /// Waits until `app` has filled the gap that the first limited answer of its sync left before
