@@ -16,7 +16,14 @@ import UserNotifications
 /// - `send to NAME: WORDS`, `send in GROUP: WORDS`, `send reply ROOMID: WORDS`: a message to
 ///   a person, to a group, or in a conversation (as an answer to its notification);
 /// - `search`, `search in GROUP`, `search from NAME`, `search reply ROOMID`: what is unread;
-/// - `read`, `unread`: the messages the last search found, marked.
+/// - `read`, `unread`: the messages the last search found, marked;
+/// - `siri status`, `siri allow`: whether the build has Apple's leave for Siri, whether the user
+///   let Siri use the app (`allow` asks iOS, which asks the user, where it is still to be), and
+///   Siri's language: for the tests on a real iPhone, where Siri itself is asked
+///   (PhoneSiriTests). Only on request: iOS ends an app without the leave that asks.
+///
+/// And what the handlers were asked and answered, as Siri or the field asked them (`siri-heard`,
+/// SiriHeard in Siri.swift).
 struct CarLabForTests: ViewModifier {
     func body(content: Content) -> some View {
         #if DEBUG
@@ -39,6 +46,7 @@ private struct CarLab: View {
     @State private var kind = ""
     @State private var asked = ""
     @State private var said = "nothing asked"
+    @State private var heard = ""
     @State private var found: [String] = []
 
     var body: some View {
@@ -48,6 +56,7 @@ private struct CarLab: View {
             told(scene, "car-scene")
             told(kind, "message-kind")
             told(said, "siri-said")
+            told(heard, "siri-heard")
             TextField("Siri", text: $asked)
                 .textFieldStyle(.roundedBorder)
                 .font(.labelSmall)
@@ -70,6 +79,7 @@ private struct CarLab: View {
                 let shown = CarPlay.shown(limit: 12)
                 list = describe(shown)
                 items = CarSceneCheck.items(shown)
+                heard = SiriHeard.steps.joined(separator: " ¶¶ ")
                 let kinds = await UNUserNotificationCenter.current().notificationCategories()
                 kind = kinds.first { $0.identifier == MessageNotification.category }.map { message in
                     "\(message.identifier): \(message.options.contains(.allowInCarPlay) ? "carplay" : "not in the car")"
@@ -157,6 +167,21 @@ private struct CarLab: View {
             }
             return ([response.code == .success ? "success \(messages.count)" : "code \(response.code.rawValue)"] + read)
                 .joined(separator: " ¶ ")
+        case "siri":
+            guard Siri.allowed else { return "leave: no" }
+            if rest == "allow", INPreferences.siriAuthorizationStatus() == .notDetermined {
+                let _: INSiriAuthorizationStatus = await withCheckedContinuation { done in
+                    INPreferences.requestSiriAuthorization { done.resume(returning: $0) }
+                }
+            }
+            let status = switch INPreferences.siriAuthorizationStatus() {
+            case .authorized: "authorized"
+            case .denied: "denied"
+            case .restricted: "restricted"
+            case .notDetermined: "not asked"
+            @unknown default: "?"
+            }
+            return "leave: yes | user: \(status) | language: \(INPreferences.siriLanguageCode())"
         case "read", "unread":
             let intent = INSetMessageAttributeIntent(identifiers: found, attribute: verb == "read" ? .read : .unread)
             let code = await handler.handle(intent: intent).code

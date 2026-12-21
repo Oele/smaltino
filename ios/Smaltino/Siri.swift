@@ -47,7 +47,11 @@ final class MessageIntents: NSObject, INSendMessageIntentHandling, INSearchForMe
     // Sending.
 
     func resolveRecipients(for intent: INSendMessageIntent) async -> [INSendMessageRecipientResolutionResult] {
-        await Siri.recipients(of: intent).map { found -> INSendMessageRecipientResolutionResult in
+        let recipients = await Siri.recipients(of: intent)
+        #if DEBUG
+        await SiriHeard.note("who \((intent.recipients ?? []).map { SiriHeard.said($0) }) => \(recipients.map { SiriHeard.said($0) })")
+        #endif
+        return recipients.map { found -> INSendMessageRecipientResolutionResult in
             switch found {
             case let .one(person): .success(with: person)
             case let .several(people): .disambiguation(with: people)
@@ -59,7 +63,11 @@ final class MessageIntents: NSObject, INSendMessageIntentHandling, INSearchForMe
     }
 
     func resolveSpeakableGroupName(for intent: INSendMessageIntent) async -> INSpeakableStringResolutionResult {
-        switch await Siri.group(of: intent) {
+        let group = await Siri.group(of: intent)
+        #if DEBUG
+        await SiriHeard.note("group \(intent.speakableGroupName?.spokenPhrase ?? "-") => \(SiriHeard.said(group))")
+        #endif
+        return switch group {
         case let .one(name): .success(with: name)
         case let .several(names): .disambiguation(with: names)
         case .none: .unsupported()
@@ -70,6 +78,9 @@ final class MessageIntents: NSObject, INSendMessageIntentHandling, INSearchForMe
 
     func resolveContent(for intent: INSendMessageIntent) async -> INStringResolutionResult {
         let words = intent.content?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        #if DEBUG
+        await SiriHeard.note("words \(words.isEmpty ? "none" : words)")
+        #endif
         return words.isEmpty ? .needsValue() : .success(with: words)
     }
 
@@ -79,28 +90,45 @@ final class MessageIntents: NSObject, INSendMessageIntentHandling, INSearchForMe
     }
 
     func confirm(intent: INSendMessageIntent) async -> INSendMessageIntentResponse {
-        INSendMessageIntentResponse(code: await Siri.sendable(intent), userActivity: nil)
+        let code = await Siri.sendable(intent)
+        #if DEBUG
+        await SiriHeard.note("confirm \(SiriHeard.said(intent)) => \(code.rawValue)")
+        #endif
+        return INSendMessageIntentResponse(code: code, userActivity: nil)
     }
 
     func handle(intent: INSendMessageIntent) async -> INSendMessageIntentResponse {
-        INSendMessageIntentResponse(code: await Siri.send(intent), userActivity: nil)
+        let code = await Siri.send(intent)
+        #if DEBUG
+        await SiriHeard.note("send \(SiriHeard.said(intent)) => \(code.rawValue)")
+        #endif
+        return INSendMessageIntentResponse(code: code, userActivity: nil)
     }
 
     // Searching.
 
     func handle(intent: INSearchForMessagesIntent) async -> INSearchForMessagesIntentResponse {
         guard let found = await Siri.search(intent) else {
+            #if DEBUG
+            await SiriHeard.note("search \(SiriHeard.said(intent)) => failure")
+            #endif
             return INSearchForMessagesIntentResponse(code: .failure, userActivity: nil)
         }
         let response = INSearchForMessagesIntentResponse(code: .success, userActivity: nil)
         response.messages = found.map(\.message)
+        #if DEBUG
+        await SiriHeard.note("search \(SiriHeard.said(intent)) => \(SiriHeard.said(response))")
+        #endif
         return response
     }
 
     // Marking.
 
     func resolveAttribute(for intent: INSetMessageAttributeIntent) async -> INMessageAttributeResolutionResult {
-        switch intent.attribute {
+        #if DEBUG
+        await SiriHeard.note("attribute \(intent.attribute.rawValue)")
+        #endif
+        return switch intent.attribute {
         case .read, .unread: .success(with: intent.attribute)
         case .unknown: .needsValue()
         default: .unsupported()
@@ -108,7 +136,13 @@ final class MessageIntents: NSObject, INSendMessageIntentHandling, INSearchForMe
     }
 
     func handle(intent: INSetMessageAttributeIntent) async -> INSetMessageAttributeIntentResponse {
-        INSetMessageAttributeIntentResponse(code: await Siri.mark(intent), userActivity: nil)
+        let code = await Siri.mark(intent)
+        #if DEBUG
+        let rooms = Set((intent.identifiers ?? []).map { $0.split(separator: "\n").first ?? "" }).count
+        await SiriHeard.note("mark \(intent.attribute == .read ? "read" : intent.attribute == .unread ? "unread" : "\(intent.attribute.rawValue)")"
+            + " \(intent.identifiers?.count ?? 0) in \(rooms) => \(code.rawValue)")
+        #endif
+        return INSetMessageAttributeIntentResponse(code: code, userActivity: nil)
     }
 }
 
@@ -520,3 +554,87 @@ enum Siri {
         return marked ? .success : .failure
     }
 }
+
+#if DEBUG
+/// What the handlers of Siri's intents were asked and what they answered, step by step: for
+/// the tests, in a build for testing only. The car's lab shows it (`siri-heard`, CarLab.swift),
+/// so that a test on a real iPhone, where Siri itself asks (PhoneSiriTests), can tell what Siri
+/// was given to say: the messages of a search as they come out of the archive that takes them
+/// to Siri's process, each with who wrote it, where and its words. Siri's own voice is heard
+/// by no test.
+@MainActor
+enum SiriHeard {
+    private(set) static var steps: [String] = []
+
+    /// Notes a step, with whether the app was in front then.
+    static func note(_ step: String) {
+        let state = switch UIApplication.shared.applicationState {
+        case .active: "active"
+        case .inactive: "inactive"
+        case .background: "background"
+        @unknown default: "?"
+        }
+        steps.append("\(step) [\(state)]")
+        if steps.count > 40 { steps.removeFirst(steps.count - 40) }
+    }
+
+    nonisolated static func said(_ person: INPerson) -> String {
+        "\(person.displayName)/\(person.personHandle?.value ?? "-")/\(person.customIdentifier ?? "-")"
+    }
+
+    nonisolated static func said(_ found: Found<INPerson>) -> String {
+        switch found {
+        case let .one(person): "one(\(said(person)))"
+        case let .several(people): "several(\(people.map { said($0) }.joined(separator: "; ")))"
+        case .none: "none"
+        case .needed: "needed"
+        case .notRequired: "not required"
+        }
+    }
+
+    nonisolated static func said(_ found: Found<INSpeakableString>) -> String {
+        switch found {
+        case let .one(name): "one(\(name.spokenPhrase))"
+        case let .several(names): "several(\(names.map(\.spokenPhrase).joined(separator: "; ")))"
+        case .none: "none"
+        case .needed: "needed"
+        case .notRequired: "not required"
+        }
+    }
+
+    /// What a message to send says, and to whom or where.
+    nonisolated static func said(_ intent: INSendMessageIntent) -> String {
+        let to = (intent.recipients ?? []).map { said($0) }.joined(separator: "; ")
+        return "to [\(to)] group \(intent.speakableGroupName?.spokenPhrase ?? "-")"
+            + " conversation \(intent.conversationIdentifier ?? "-") words \(intent.content ?? "-")"
+    }
+
+    /// What a search asks for.
+    nonisolated static func said(_ intent: INSearchForMessagesIntent) -> String {
+        var asked = ["attributes \(intent.attributes.rawValue)"]
+        if let senders = intent.senders, !senders.isEmpty { asked.append("from [\(senders.map { said($0) }.joined(separator: "; "))]") }
+        if let groups = intent.speakableGroupNames, !groups.isEmpty {
+            asked.append("in [\(groups.map(\.spokenPhrase).joined(separator: "; "))]")
+        }
+        if let rooms = intent.conversationIdentifiers, !rooms.isEmpty { asked.append("conversations \(rooms.count)") }
+        if let ids = intent.identifiers, !ids.isEmpty { asked.append("messages \(ids.count)") }
+        if let shown = intent.notificationIdentifiers, !shown.isEmpty { asked.append("notifications \(shown.count)") }
+        if let terms = intent.searchTerms, !terms.isEmpty { asked.append("words [\(terms.joined(separator: "; "))]") }
+        if intent.dateTimeRange != nil { asked.append("when") }
+        return "(" + asked.joined(separator: ", ") + ")"
+    }
+
+    /// The messages of a search's answer, as Siri's process gets them (through the archive).
+    nonisolated static func said(_ response: INSearchForMessagesIntentResponse) -> String {
+        guard let data = try? NSKeyedArchiver.archivedData(withRootObject: response, requiringSecureCoding: true),
+              let taken = try? NSKeyedUnarchiver.unarchivedObject(ofClass: INSearchForMessagesIntentResponse.self, from: data)
+        else { return "not archived" }
+        let messages = taken.messages ?? []
+        return (["code \(taken.code.rawValue), \(messages.count)"] + messages.map { message in
+            let who = message.sender?.displayName ?? "?"
+            let group = message.groupName?.spokenPhrase ?? "-"
+            return "\(who) in \(group) (type \(message.messageType.rawValue)): \(message.content ?? "<no words>")"
+        }).joined(separator: " | ")
+    }
+}
+#endif
