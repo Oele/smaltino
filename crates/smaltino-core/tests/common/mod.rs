@@ -1060,6 +1060,25 @@ impl Proxy {
         serde_json::from_value(entries).expect("log entries")
     }
 
+    /// [`Proxy::log`] once each request that `query` selects is over: answered (`done`) or
+    /// given up by its client (`gone`). The proxy notes what a client got only after it has
+    /// sent it, so a log read the moment the client has its answer can still show that
+    /// request under way, its status null. Waits a few seconds at most, then gives the log as
+    /// it is, for the caller's assertion to show.
+    pub async fn log_settled(&self, query: &serde_json::Value) -> Vec<Passed> {
+        let started = std::time::Instant::now();
+        loop {
+            let passed = self.log(query).await;
+            let over = passed
+                .iter()
+                .all(|p| p.state == "done" || p.state == "gone");
+            if over || started.elapsed() > Duration::from_secs(5) {
+                return passed;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// Waits until `check` finds what it looks for among the requests that `query` selects.
     pub async fn wait_for<R>(
         &self,

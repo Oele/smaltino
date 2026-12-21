@@ -8739,9 +8739,11 @@ impl SfuNamed {
 
     /// How many times `app` looked for the SFU through the proxy, each time asking the
     /// routes in the order of [`Self::routes`] and nothing else; fails the test otherwise.
+    /// (Read once the proxy has noted each answer: right after the app found its SFU, the
+    /// last one can still be without its status.)
     async fn asked(self, proxy: &Proxy, app: &App) -> usize {
         let asked = proxy
-            .log(&json!({ "path": "/rtc/transports", "token": token(app) }))
+            .log_settled(&json!({ "path": "/rtc/transports", "token": token(app) }))
             .await;
         let routes: Vec<(&str, Option<u16>)> = asked
             .iter()
@@ -9098,13 +9100,14 @@ async fn a_call_through_the_sfu(named: SfuNamed, host_name: &str, guest_name: &s
     }
 
     // The tokens came from the homeserver, or, from before it gave them, from the token
-    // service the well-known names, for an OpenID token of the homeserver's.
+    // service the well-known names, for an OpenID token of the homeserver's. (The guest's
+    // for the host's SFU came a moment ago: read once the proxy has noted the answers.)
     for (who, app) in [("host", &host), ("guest", &guest)] {
         let tokens = proxy
-            .log(&json!({ "path": GET_TOKEN, "token": token(app) }))
+            .log_settled(&json!({ "path": GET_TOKEN, "token": token(app) }))
             .await;
         let openid = proxy
-            .log(&json!({ "method": "POST", "path": OPENID, "token": token(app) }))
+            .log_settled(&json!({ "method": "POST", "path": OPENID, "token": token(app) }))
             .await;
         let from_the_homeserver = tokens.iter().any(|t| t.status == Some(200));
         let from_the_service = openid.iter().any(|t| t.status == Some(200));
@@ -9175,8 +9178,9 @@ async fn sticky_memberships_of_both(proxy: &Proxy, host: &App, guest: &App, room
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert!(sticky, "{who} in the call in a sticky m.rtc.member");
+        // (Back with sync, the membership can be ahead of the proxy's note of its answer.)
         let sent = proxy
-            .log(&json!({
+            .log_settled(&json!({
                 "method": "PUT", "token": token(app),
                 "path": r"/send/m\.rtc\.member/[^?]*\?(.*&)?sticky_duration_ms=",
             }))
