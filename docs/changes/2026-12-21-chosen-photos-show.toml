@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "After “Choose more”, the photos you chose show in the attach panel every time, where now and then none showed."
+nl = "Na “Meer kiezen” verschijnen de foto's die je koos elke keer bij het bijvoegen, waar er af en toe geen verschenen."
+es = "Tras “Elegir más”, las fotos que elegiste aparecen siempre al adjuntar, donde a veces no aparecía ninguna."

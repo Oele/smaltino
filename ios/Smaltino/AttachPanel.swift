@@ -608,6 +608,15 @@ final class RecentPhotos {
             refresh()
             return
         }
+        // Some photos allowed: fetched again whole at each change, not kept up by the change
+        // to what was fetched before. What changes then is mostly which are allowed, and they
+        // are few. Once the row stayed empty after iOS's sheet to choose more, both photos
+        // chosen, for the 30 s the test looked (AttachPanelTests, 21 December 2026): whatever
+        // was fetched as that sheet went away, the next change puts it right.
+        if status == .limited {
+            fetch()
+            return
+        }
         if let assets, let after = change.changeDetails(for: assets) {
             self.assets = after.fetchResultAfterChanges
         }
