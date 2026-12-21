@@ -1,0 +1,4 @@
+platforms = ["android", "ios"]
+en = "A photo you just took with the camera is offered above the message box: touch it to add it to your message."
+nl = "Een foto die je net met de camera hebt gemaakt, staat boven het berichtvak klaar: tik erop om hem aan je bericht toe te voegen."
+es = "Una foto que acabas de hacer con la cámara aparece sobre el cuadro de mensaje: tócala para añadirla a tu mensaje."

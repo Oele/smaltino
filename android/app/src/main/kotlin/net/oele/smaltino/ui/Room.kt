@@ -20,6 +20,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import android.graphics.BitmapFactory
+import net.oele.smaltino.Built
+import net.oele.smaltino.FreshPhoto
 import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.Ringing
 import net.oele.smaltino.Calls
@@ -3808,6 +3810,29 @@ private fun Composer(
             }
         }
     }
+    // The photo just taken with the device's camera, offered above the box as the conversation
+    // opens and whenever it comes back to the front (JustTakenChip.kt): in the website build,
+    // with all the photos allowed; never in Google Play's (Distribution.kt). Touched, it is laid
+    // ready as a picked one is; waved away, it is not offered again either.
+    val justTaken = Built.justTaken
+    var fresh by remember(client, kept) { mutableStateOf<FreshPhoto?>(null) }
+    var freshPicture by remember(client, kept) { mutableStateOf<ImageBitmap?>(null) }
+    var looked by remember(client, kept) { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { looked++ }
+    LaunchedEffect(justTaken, kept, looked) {
+        if (justTaken == null || looked == 0) return@LaunchedEffect
+        val found = justTaken.find(context)
+        if (found != fresh) {
+            freshPicture = found?.let { justTaken.picture(context, it) }
+            fresh = found
+        }
+    }
+    fun freshDone(laid: Boolean) {
+        val photo = fresh ?: return
+        justTaken?.offered(context, photo)
+        fresh = null
+        if (laid) lay(listOf(photo.uri))
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { lay(it) }
     // The attach panel's Gallery: Android's own picker of photos and videos (where there is
     // none, its picker of documents, shown only those).
@@ -4216,6 +4241,16 @@ private fun Composer(
                 PreviewOffer(
                     onAdd = { previewAsked = linkNow },
                     modifier = Modifier.fillMaxWidth().padding(start = Space.s, end = Space.l),
+                )
+            }
+        }
+        if (draft !is Draft.Edit) {
+            fresh?.let {
+                JustTakenChip(
+                    freshPicture,
+                    onAdd = { freshDone(laid = true) },
+                    onDismiss = { freshDone(laid = false) },
+                    modifier = Modifier.padding(start = Space.l, end = Space.xs, top = Space.xs),
                 )
             }
         }

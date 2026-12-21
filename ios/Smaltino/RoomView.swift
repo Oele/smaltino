@@ -514,6 +514,8 @@ struct RoomView: View {
     @State private var choosingFiles = false
     /// The stickers to go with the next message, laid ready as the files are.
     @State private var pickedStickers: [PackImage] = []
+    /// The photo just taken with the device's camera, offered above the box (JustTaken.swift).
+    @State private var justTaken = JustTaken()
     /// A hold on the box: where the cursor stands in it, and the ways to write into it.
     @State private var hand = ComposerHand()
     /// Whether the picker (emoji, GIFs, stickers) stands under the box, in the keyboard's
@@ -1275,6 +1277,16 @@ struct RoomView: View {
                 if let recording {
                     recorder(recording)
                 } else {
+                    // The photo just taken, just above the box: touched, it lies ready as one
+                    // chosen in the panel behind the plus does; it is not sent by itself.
+                    if !draft.isEdit, let fresh = justTaken.asset {
+                        JustTakenChip(picture: justTaken.picture) {
+                            justTaken.done()
+                            take { [await readPicked(fresh)] }
+                        } dismiss: {
+                            justTaken.done()
+                        }
+                    }
                     entry
                     // The formatting bar: between the box and the keyboard, where iOS's own apps
                     // have theirs. (Above the box, iOS's menu for what is selected would cover it.)
@@ -1301,6 +1313,13 @@ struct RoomView: View {
         }
         // How high the keyboard stands when it comes up for the box, for the picker to open as tall.
         .keepsKeyboardHeight()
+        // A photo just taken is looked for as the conversation opens, and as the app comes back
+        // to the front, from the camera, say.
+        .task(id: roomId) { await justTaken.look() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { await justTaken.look() }
+        }
+        .motion(Motion.standard(), value: justTaken.asset?.localIdentifier)
         // The preview of the link written follows the words (BoxPreview.swift).
         .onChange(of: words, initial: true) { followLink() }
         .onChange(of: previewsByThemselves) { followLink() }

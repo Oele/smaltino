@@ -30,6 +30,7 @@ import net.oele.smaltino.ui.PickedPhotos
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.FixMethodOrder
@@ -119,6 +120,20 @@ class PlayPhotosTest : PanelTest() {
             send()
             waitUntil("both at the other end") { seen.files().containsAll(listOf("picked-a-$run.png", "picked-b-$run.png")) }
         }
+    }
+
+    /**
+     * No photo just taken is offered above the box (JustTakenChip.kt): this build may not read
+     * the device's photos, and has nothing that would. Not even one the app can see, as it put
+     * it in the camera's folder itself; and nothing of Android's is asked.
+     */
+    @Test
+    fun bbNoPhotoJustTakenIsOfferedAboveTheBox() {
+        assertNull("nothing that offers a photo just taken", Built.justTaken)
+        intoTheStore("taken-$run.png", "image/png", picture(220, 70, 50), video = false, folder = CAMERA)
+        inARoom("Kiln")
+        noPhotoJustTaken("in Google Play's build")
+        assertEquals("Android asked nothing", context.packageName, UiDevice.getInstance(instrumentation).currentPackageName)
     }
 
     /**

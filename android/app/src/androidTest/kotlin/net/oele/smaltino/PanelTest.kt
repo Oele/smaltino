@@ -26,6 +26,7 @@ import java.io.File
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.ui.Whereabouts
 import org.junit.After
+import org.junit.Assert.assertTrue
 import org.junit.Before
 
 /**
@@ -86,8 +87,12 @@ abstract class PanelTest : AppTest() {
         return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
     }
 
-    /** Puts a file into the device's store of photos and videos, as a camera app would. */
-    protected fun intoTheStore(name: String, mime: String, bytes: ByteArray, video: Boolean): Uri {
+    /**
+     * Puts a file into the device's store of photos and videos, as a camera app would: in
+     * [folder] where one is given (from Android 10; [CAMERA], where camera apps put theirs),
+     * else where Android puts such a file (Pictures, Movies).
+     */
+    protected fun intoTheStore(name: String, mime: String, bytes: ByteArray, video: Boolean, folder: String? = null): Uri {
         val resolver = context.contentResolver
         val base = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val uri = resolver.insert(
@@ -95,6 +100,7 @@ abstract class PanelTest : AppTest() {
             ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                 put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                if (folder != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.MediaColumns.IS_PENDING, 1)
             },
         )!!
@@ -139,5 +145,24 @@ abstract class PanelTest : AppTest() {
             ).filter { it in requested() }.toTypedArray(),
     )
 
+    /**
+     * That no photo just taken is offered above the box (JustTakenChip.kt) in the conversation
+     * that is open, [why]: looked for a while, as it is looked for as the conversation opens.
+     */
+    protected fun noPhotoJustTaken(why: String) {
+        waitFor("the conversation", hasTestTag("composer"))
+        val until = System.currentTimeMillis() + 4_000
+        while (System.currentTimeMillis() < until) {
+            app.waitForIdle()
+            assertTrue("a photo just taken offered $why", app.onAllNodes(hasTestTag("just-taken")).fetchSemanticsNodes().isEmpty())
+            Thread.sleep(250)
+        }
+    }
+
     protected fun chosen(on: Boolean) = SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, if (on) ToggleableState.On else ToggleableState.Off)
+
+    companion object {
+        /** Where camera apps put the photos they take. */
+        const val CAMERA = "DCIM/Camera/"
+    }
 }

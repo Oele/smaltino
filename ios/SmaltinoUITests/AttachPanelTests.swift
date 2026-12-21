@@ -459,6 +459,118 @@ final class AttachPanelTests: RoomTest {
         try await allowAllAgain(room)
     }
 
+    /// A photo just taken with the camera is offered just above the box (JustTaken.swift), once
+    /// all the photos are allowed, as the app comes back to the front: small, with what it is,
+    /// and a way to wave it away. Touched, it lies ready as one chosen in the panel does, and is
+    /// not sent; the conversation opened again does not offer it a second time. As
+    /// RecentPhotosTest has it on Android. The photo is the app's own, of now
+    /// (`--test-just-taken`), taken out of the library again after the test.
+    func testAPhotoJustTakenIsOfferedAboveTheBoxOnce() async throws {
+        let (_, room, _) = try await conversation("cai", with: "dee", "take a picture", arguments: ["--test-just-taken"])
+        addTeardownBlock { MainActor.assumeIsolated { self.takeOutJustTaken() } }
+        let chip = element("just-taken")
+        try await never("a photo just taken offered, the photos not allowed yet") { chip.exists }
+
+        openPanel(answering: "allow", picture: "just-taken-asked")
+        let panel = element("attach-panel")
+        swipeDown(panel)
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 10), "the panel put away")
+        // Out of sight and back, as from the camera.
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(chip.waitForExistence(timeout: 30), "the photo just taken, offered above the box")
+        XCTAssertEqual(chip.label, "Photo just taken: add to message")
+        XCTAssertEqual(element("just-taken-close").label, "Not this one")
+        XCTAssertLessThan(chip.frame.maxY, element("composer").frame.minY + 1, "above the box")
+        XCTAssertFalse(element("picked").exists, "nothing laid ready by itself")
+        shot("just-taken")
+
+        chip.tap()
+        try await eventually("it, ready above the box", seconds: 30) {
+            app.descendants(matching: .any).matching(identifier: "picked").count == 1
+        }
+        XCTAssertTrue(chip.waitForNonExistence(timeout: 10), "the offer gone")
+        shot("just-taken-laid")
+
+        // Out of sight and back again, and the conversation opened again: not a second time.
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        // (A touch while iOS is still bringing the app back is lost: two runs in three after
+        // the rebase of 21 December 2026 stayed in the conversation. Back again while it is
+        // still there, three times at most.)
+        let row = app.buttons["room \(room)"]
+        for _ in 0..<3 where element("attach").exists && !row.exists {
+            back()
+            _ = row.waitForExistence(timeout: 8)
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the list")
+        tap(row, until: element("attach"), "the conversation again")
+        XCTAssertTrue(element("picked").waitForExistence(timeout: 30), "the photo, still ready")
+        try await never("the photo offered a second time") { chip.exists }
+    }
+
+    /// With only some photos allowed, no photo just taken is offered: iOS shows the app none
+    /// taken since. Not even the app's own of now, which it may see.
+    func testWithSomePhotosAllowedNoPhotoJustTakenIsOffered() async throws {
+        let (_, room, _) = try await conversation("eli", with: "fay", "only some", arguments: ["--test-just-taken"])
+        addTeardownBlock { MainActor.assumeIsolated { self.takeOutJustTaken() } }
+        openPanel(answering: "limited", picture: "just-taken-limited-asked")
+        let meadow = [app!, springboard].map {
+            $0.images.matching(NSPredicate(format: "label CONTAINS '2025' AND label BEGINSWITH 'Photo,'")).firstMatch
+        }
+        guard let chosen = firstThere(meadow) else {
+            keepTree("just-taken-chooser-app", of: app)
+            keepTree("just-taken-chooser-springboard", of: springboard)
+            return XCTFail("ours, in iOS's sheet to choose from")
+        }
+        have(chosen, chosen: true, "Meadow selected in the system photo picker")
+        let done = [app!, springboard].map {
+            $0.buttons.matching(NSPredicate(format: "label IN {'Done', 'Continue', 'Allow', 'Add'}")).firstMatch
+        }
+        guard let confirm = firstThere(done, seconds: 10) else { return XCTFail("the chooser's button to confirm the photo") }
+        confirm.tap()
+        XCTAssertTrue(element("photos-more").waitForExistence(timeout: 20), "some photos allowed")
+        let panel = element("attach-panel")
+        swipeDown(panel)
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 10), "the panel put away")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        try await never("a photo just taken offered, with some photos allowed") { element("just-taken").exists }
+        shot("just-taken-limited")
+        // (No photo of now again as it starts anew; the test's own goes after it.)
+        app.launchArguments.removeAll { $0 == "--test-just-taken" }
+        try await allowAllAgain(room)
+    }
+
+    /// That `seen` does not come true in some seconds: what is looked for as the conversation
+    /// opens or comes to the front has had its time.
+    private func never(_ what: String, seconds: Double = 6, _ seen: () -> Bool) async throws {
+        let until = Date().addingTimeInterval(seconds)
+        while Date() < until {
+            if seen() { return XCTFail(what) }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
+    /// The photos the app put in the library as just taken, taken out again as it starts anew
+    /// (`--test-just-taken-gone`), iOS asking first: a photo of now would be the newest for
+    /// the tests after this one, which take one of the simulator's own to be.
+    private func takeOutJustTaken() {
+        app.terminate()
+        app.launchArguments = app.launchArguments.filter { !["--forget-everything", "--test-just-taken"].contains($0) }
+        if !app.launchArguments.contains("--test-just-taken-gone") { app.launchArguments.append("--test-just-taken-gone") }
+        app.launch()
+        let delete = [app!, springboard].map { $0.buttons["Delete"] }
+        guard let button = firstThere(delete, seconds: 20) else {
+            keepTree("just-taken-gone-app", of: app)
+            keepTree("just-taken-gone-springboard", of: springboard)
+            return
+        }
+        shot("just-taken-gone-asked")
+        button.tap()
+        _ = button.waitForNonExistence(timeout: 10)
+    }
+
     /// How it looks, in light, dark and black: on the sheet's ground (black's pure black), the
     /// buttons' circles on the tonal colour, which differs from it; one of ours chosen, and
     /// drawn up. Pictures: attach-look-LOOK, attach-look-grid-LOOK.

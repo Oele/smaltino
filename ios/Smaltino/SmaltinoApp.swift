@@ -28,6 +28,11 @@ struct SmaltinoApp: App {
                 .modifier(StatesLabForTests())
                 // (For the tests: the fields and searches of each kind, at hand. FieldsLab.swift.)
                 .modifier(FieldsLabForTests())
+                #if DEBUG && targetEnvironment(simulator)
+                // (For the tests: the photos "just taken" they put in the library, taken out
+                // again. JustTaken.swift.)
+                .task { await TestJustTaken.removeIfAsked() }
+                #endif
                 .environment(account)
                 .tint(Theme.primary)
                 // The app opened at an address: a link into Matrix, kept until it can be

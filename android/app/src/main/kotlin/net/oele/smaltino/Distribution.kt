@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
  *   Play brings its newer versions, its devices have Google's push, photos are picked in
  *   Android's own picker (which needs no permission), one's place is sent once through
  *   Android's location button, and the community rules are agreed to once per account.
+ *   Nor does it offer the photo just taken above the box: that needs the device's photos.
  *
  * Each flavor's folder (src/website, src/play) has the one object `Built` that says which,
  * and the rest of the app asks it rather than knowing which build it is in.
@@ -34,6 +36,9 @@ interface Distribution {
 
     /** The attach panel's photos and videos, over its round buttons. */
     val photos: PanelPhotos
+
+    /** The photo just taken with the device's camera, offered above the box: null where the photos may not be read. */
+    val justTaken: JustTaken?
 
     /** The button that sends one's place once, where the place is not known yet: null for the app's own. */
     val placeButton: PlaceButton?
@@ -113,6 +118,31 @@ interface PhotoPart {
         gallery: () -> Unit,
     )
 }
+
+/**
+ * The photo just taken with the device's own camera app, offered above the box as a
+ * conversation opens or comes back to the front, as WhatsApp does (the website build:
+ * JustTakenPhotos.kt). Only where the app may see all the device's photos: with some of them
+ * allowed it cannot see a new one. Nothing is read beyond the device, and nothing leaves it
+ * unless the user lays the photo ready and sends it.
+ */
+interface JustTaken {
+    /**
+     * The newest photo of the device's camera if it was added in the last two minutes and has
+     * not been offered before (on this device, in any conversation); null where there is none,
+     * or where not all the photos may be seen.
+     */
+    suspend fun find(context: Context): FreshPhoto?
+
+    /** Its small picture, or null where there is none to be had. */
+    suspend fun picture(context: Context, photo: FreshPhoto): ImageBitmap?
+
+    /** Laid ready or waved away: it is not offered again, here or in another conversation. */
+    fun offered(context: Context, photo: FreshPhoto)
+}
+
+/** A photo just taken: its ID in the device's store of media, and its address there. */
+data class FreshPhoto(val id: Long, val uri: Uri)
 
 /** Android's location button (Google Play's build), in the place of "Send my location". */
 interface PlaceButton {

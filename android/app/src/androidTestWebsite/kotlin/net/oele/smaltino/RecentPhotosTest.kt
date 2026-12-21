@@ -14,8 +14,10 @@ import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.test.swipeUp
 import androidx.test.espresso.intent.Intents.intended
 import androidx.test.espresso.intent.Intents.intending
@@ -28,9 +30,12 @@ import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import java.io.File
 import java.util.regex.Pattern
+import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.ui.JustTakenPhotos
 import net.oele.smaltino.ui.PhotoAccess
 import net.oele.smaltino.ui.RecentMedia
 import org.hamcrest.Matchers.allOf
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -50,6 +55,10 @@ import org.junit.runners.MethodSorters
  * them. The photos and the video the tests choose from are put into the emulator's store of
  * media by the tests, and taken out again after each. Android's question is answered on the
  * screen; its settings are stood in for.
+ *
+ * So are the photos "just taken" (JustTakenPhotos.kt, JustTakenChip.kt): put in the camera's
+ * folder as a camera app puts them, they are offered above the box only with all the photos
+ * allowed, and each once.
  */
 @RunWith(AndroidJUnit4::class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
@@ -122,6 +131,16 @@ class RecentPhotosTest : PanelTest() {
         intended(allOf(hasAction(Settings.ACTION_APPLICATION_DETAILS_SETTINGS), hasData(Uri.fromParts("package", context.packageName, null))))
     }
 
+    /** No photos allowed: no photo just taken is offered above the box, and nothing is asked for it. */
+    @Test
+    fun abWithoutThePhotosNoPhotoJustTakenIsOffered() {
+        assertEquals(PhotoAccess.NONE, RecentMedia.access(context))
+        intoTheStore("taken-none-$run.png", "image/png", picture(40, 160, 90), video = false, folder = CAMERA)
+        inARoom("Kiln")
+        noPhotoJustTaken("without the photos allowed")
+        assertEquals("Android asked nothing", context.packageName, UiDevice.getInstance(instrumentation).currentPackageName)
+    }
+
     /** Some photos allowed (Android 14): those, and a tile to choose more, in the strip. */
     @Test
     fun bWithSomeAllowedATileChoosesMore() {
@@ -133,6 +152,20 @@ class RecentPhotosTest : PanelTest() {
         waitFor("the strip", hasTestTag("recent-strip"))
         waitFor("the tile to choose more", hasTestTag("recent-more") and hasText(t("Choose more")))
         assertTrue("no tile that asks for all", app.onAllNodes(hasTestTag("recent-allow")).fetchSemanticsNodes().isEmpty())
+    }
+
+    /**
+     * Some photos allowed: a photo just taken is not offered above the box, though the app can
+     * see this one (it put it there itself): with some allowed it cannot see what the camera
+     * takes, and so offers none.
+     */
+    @Test
+    fun bbWithSomeAllowedNoPhotoJustTakenIsOffered() {
+        assumeTrue("Android 14 allows some photos only", Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+        assertEquals(PhotoAccess.SOME, RecentMedia.access(context))
+        intoTheStore("taken-some-$run.png", "image/png", picture(40, 160, 90), video = false, folder = CAMERA)
+        inARoom("Kiln")
+        noPhotoJustTaken("with some photos allowed")
     }
 
     /**
@@ -182,5 +215,101 @@ class RecentPhotosTest : PanelTest() {
         waitFor("the first, ready to go", hasText("attach-b-$run.png", substring = true))
         waitFor("the second, ready to go", hasText("attach-a-$run.png", substring = true))
         waitUntil("both shown small") { app.onAllNodes(hasTestTag("picked-picture"), useUnmergedTree = true).fetchSemanticsNodes().size == 2 }
+    }
+
+    @After
+    fun clockBack() {
+        JustTakenPhotos.laterForTests = 0
+    }
+
+    /** Back from the conversation to the list of them. */
+    private fun toTheList() {
+        // (A keyboard that is up goes with the first "back".)
+        repeat(3) { if (app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isNotEmpty()) back() }
+        waitUntil("the list") { app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /** The photo just taken, offered above the box: its picture and what it is, and the way away. */
+    private fun offered(what: String) {
+        waitFor(what, hasTestTag("just-taken") and hasContentDescription(t("Photo just taken: add to message")))
+        waitFor("the way to wave it away", hasTestTag("just-taken-close") and hasContentDescription(t("Not this one")))
+    }
+
+    /**
+     * All allowed, a conversation open: a photo taken with the camera app while Smaltino was
+     * out of sight is offered above the box as it comes back to the front, small, with what
+     * it is. Touched, it lies ready with the message as one picked in the panel does, and is
+     * not sent. Opened again, the conversation does not offer it a second time.
+     */
+    @Test
+    fun dAPhotoJustTakenIsOfferedAsTheAppComesBackAndLaidReadyOnce() {
+        allPhotos()
+        inARoom("Kiln")
+        noPhotoJustTaken("before one was taken")
+
+        // Out of sight, as the camera app comes to the front; the photo it takes; back.
+        val scenario = app.activityRule.scenario
+        scenario.moveToState(Lifecycle.State.STARTED)
+        intoTheStore("taken-$run.png", "image/png", picture(220, 70, 50), video = false, folder = CAMERA)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        offered("the photo just taken, offered as the app came back")
+        waitUntil("its small picture") {
+            app.onAllNodes(hasTestTag("just-taken-picture"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue("nothing laid ready by itself", app.onAllNodes(hasTestTag("picked-picture"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+        shotInEach("just-taken")
+
+        app.onNodeWithTag("just-taken").performClick()
+        waitFor("it, ready to go", hasText("taken-$run.png", substring = true))
+        waitUntil("it, shown small") { app.onAllNodes(hasTestTag("picked-picture"), useUnmergedTree = true).fetchSemanticsNodes().size == 1 }
+        waitUntil("the offer gone") { app.onAllNodes(hasTestTag("just-taken")).fetchSemanticsNodes().isEmpty() }
+        shotInEach("just-taken-laid")
+
+        // The conversation opened again: not offered a second time.
+        toTheList()
+        app.onNodeWithText("Kiln").performClick()
+        waitFor("one ready to go, still", hasText("taken-$run.png", substring = true))
+        noPhotoJustTaken("a second time")
+    }
+
+    /**
+     * All allowed: a photo just taken is offered as a conversation opens. Waved away, it goes,
+     * nothing is laid ready, and another conversation does not offer it either.
+     */
+    @Test
+    fun eAPhotoJustTakenWavedAwayIsNotOfferedElsewhere() {
+        allPhotos()
+        intoTheStore("taken-away-$run.png", "image/png", picture(30, 90, 200), video = false, folder = CAMERA)
+        inARoom("Kiln")
+        offered("the photo just taken, offered as the conversation opened")
+        app.onNodeWithTag("just-taken-close").performClick()
+        waitUntil("the offer gone") { app.onAllNodes(hasTestTag("just-taken")).fetchSemanticsNodes().isEmpty() }
+        assertTrue("nothing laid ready", app.onAllNodes(hasTestTag("picked-picture"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+
+        runBlocking { account.everyone().single().createRoom("Glaze", emptyList(), true, null) }
+        toTheList()
+        waitFor("the other room", hasText("Glaze"))
+        app.onNodeWithText("Glaze").performClick()
+        noPhotoJustTaken("in another conversation")
+    }
+
+    /** All allowed: a photo added more than two minutes ago is not offered. */
+    @Test
+    fun fAPhotoOlderThanTwoMinutesIsNotOffered() {
+        allPhotos()
+        val before = intoTheStore("taken-before-$run.png", "image/png", picture(90, 90, 20), video = false, folder = CAMERA)
+        // (As if the clock went on three minutes since.)
+        JustTakenPhotos.laterForTests = 3 * 60 * 1000L
+        inARoom("Kiln")
+        noPhotoJustTaken("taken three minutes ago")
+        // A photo of now outside the camera's folder (one saved, a screenshot) neither; the
+        // one before gone, which is of now in truth.
+        context.contentResolver.delete(before, null, null)
+        JustTakenPhotos.laterForTests = 0
+        intoTheStore("saved-$run.png", "image/png", picture(90, 20, 90), video = false)
+        intoTheStore("screen-$run.png", "image/png", picture(20, 90, 90), video = false, folder = "DCIM/Screenshots/")
+        toTheList()
+        app.onNodeWithText("Kiln").performClick()
+        noPhotoJustTaken("for a photo not from the camera")
     }
 }
