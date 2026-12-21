@@ -234,6 +234,7 @@ class MentionTest : AppTest() {
 
         /** Answers their message, with the box written in as above, the people offered. */
         fun answering() {
+            waitFor("their message to answer", hasText(said))
             app.onNode(hasText(said)).performTouchInput { longClick() }
             waitFor("what can be done with it", hasText(t("Reply")))
             app.onNodeWithText(t("Reply")).performClick()
@@ -265,14 +266,11 @@ class MentionTest : AppTest() {
             waitUntil("the offers gone") { app.onAllNodes(offer).fetchSemanticsNodes().isEmpty() }
             app.onNodeWithTag("composer").assert(hasText("@potter", substring = true))
 
-            // Twice the usual size of text: the app as it starts again.
+            // Twice the usual size of text: the app as it starts again, in the conversation it
+            // showed. (Nothing touched before the box is there: the room's name in its bar can
+            // show before it, and a touch on that opens the room's info, where no box comes.)
             fontScale(2f)
             startAgain()
-            waitUntil("the conversation or the list") {
-                app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isNotEmpty() ||
-                    app.onAllNodes(hasText("Plans")).fetchSemanticsNodes().isNotEmpty()
-            }
-            if (app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isEmpty()) app.onNodeWithText("Plans").performClick()
             waitFor("the conversation, at twice the size", hasTestTag("composer"))
             app.onNodeWithTag("composer").performTextReplacement("")
             answering()
@@ -293,11 +291,7 @@ class MentionTest : AppTest() {
      * where the screen has room for all of it: all the box's lines, and the card whole.
      */
     private fun inSight(where: String, offer: SemanticsMatcher, shown: String? = null, roomForAll: Boolean = false) {
-        keyboardStill()
-        app.waitForIdle()
-        // (The offers' least is known from their rows once they are laid out: a frame later.)
-        Thread.sleep(300)
-        app.waitForIdle()
+        laidStill(where, offer)
         shown?.let { shot(it) }
         val dp = instrumentation.targetContext.resources.displayMetrics.density
         val field = app.onNodeWithTag("composer").fetchSemanticsNode()
@@ -320,9 +314,11 @@ class MentionTest : AppTest() {
         val card = cards.firstOrNull()?.boundsInWindow
         val cardWhole = cards.isNotEmpty() && card!!.height >= cards.first().size.height - 1
         val ime = ViewCompat.getRootWindowInsets(shownActivity().window.decorView)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
-        val foot = shownActivity().window.decorView.height - ime
+        val window = windowSize()
+        val foot = window.second - ime
         val state = "$where: the box's words $box (${box.height / dp} dp, ${oneLine / dp} a line, ${whole / dp} all), " +
-            "offers ${offersShown / dp} dp (rows of ${row / dp}, least ${offersLeast / dp}), card $card${if (cardWhole) " whole" else ""}, keyboard from $foot"
+            "offers ${offersShown / dp} dp (rows of ${row / dp}, least ${offersLeast / dp}), card $card${if (cardWhole) " whole" else ""}, " +
+            "keyboard from $foot, window ${window.first}x${window.second}"
 
         // The line being written, with the cursor, always: the box at least a line high, over
         // the keyboard, and in it the fourth line, which reaches past the end of the others.
@@ -384,6 +380,46 @@ class MentionTest : AppTest() {
         }
     }
 
+    /**
+     * Waits until the keyboard ([keyboardStill]) and then all that [inSight] measures are at
+     * rest: the window, the box, its card and the offers ([offer]) where they were at five
+     * looks in a row, each once the app is idle and 100 ms on. The window's insets change at
+     * once where the keyboard comes or the screen turns; what the app lays out follows over
+     * some frames, as the keyboard's way up is animated. Measured in that time (after other
+     * tests, on a busy machine), the box was once 27dp high, turned on its side, the offers
+     * not there yet.
+     */
+    private fun laidStill(where: String, offer: SemanticsMatcher) {
+        keyboardStill()
+        fun bounds(matcher: SemanticsMatcher, unmerged: Boolean = false) =
+            app.onAllNodes(matcher, useUnmergedTree = unmerged).fetchSemanticsNodes().map { it.boundsInWindow }
+        fun looked(): List<Any> = listOf(
+            windowSize(),
+            ViewCompat.getRootWindowInsets(shownActivity().window.decorView)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0,
+            bounds(hasTestTag("composer")),
+            bounds(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, t("People to name"))),
+            bounds(offer),
+            bounds(hasTestTag("draft-card"), unmerged = true),
+        )
+        var last: List<Any>? = null
+        var same = 0
+        waitUntil("$where: the box and what is over it at rest") {
+            app.waitForIdle()
+            val now = looked()
+            same = if (now == last) same + 1 else 0
+            last = now
+            (same >= 4).also { if (!it) Thread.sleep(100) }
+        }
+    }
+
+    /** How wide and how high the app's window shown now is, in pixels. */
+    private fun windowSize(): Pair<Int, Int> {
+        val view = shownActivity().window.decorView
+        var size = 0 to 0
+        instrumentation.runOnMainSync { size = view.width to view.height }
+        return size
+    }
+
     private fun keyboardUp() =
         ViewCompat.getRootWindowInsets(shownActivity().window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
 
@@ -408,11 +444,17 @@ class MentionTest : AppTest() {
     /** The screen as `size` pixels (the emulator's 420 dpi: 945x1680 is 360 by 640dp), or as it is again with null. */
     private fun screen(size: String?) {
         shell(if (size == null) "wm size reset" else "wm size $size")
+        // (Until the app's window has it: upright, as wide as the screen is now.)
+        val wide = (size ?: shell("wm size").substringAfter("Physical size:").trim().lines().first()).trim().substringBefore('x').toInt()
+        waitUntil("the window ${size ?: "back to the screen's own size"}") { windowSize().first == wide }
         app.waitForIdle()
     }
 
+    /** The screen turned, once the app's window has turned with it: wider than high on its side. */
     private fun turn(rotation: Int) {
         instrumentation.uiAutomation.setRotation(rotation)
+        val sideways = rotation == UiAutomation.ROTATION_FREEZE_90 || rotation == UiAutomation.ROTATION_FREEZE_270
+        waitUntil("the window turned") { windowSize().let { (wide, high) -> (wide > high) == sideways } }
         app.waitForIdle()
     }
 
