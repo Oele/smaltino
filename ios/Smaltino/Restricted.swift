@@ -52,9 +52,10 @@ struct SuspendedBanner: View {
 
 extension View {
     /// The banner over the list while `session`'s account is suspended: it comes and goes as a
-    /// bar does (`View.bar`).
-    func suspendedLine(_ session: Session) -> some View {
-        bar(.top, session.account == .suspended ? true : nil) { _ in SuspendedBanner() }
+    /// bar does (`View.bar`). (Not where `shown` is false: over the list made compact, too
+    /// narrow for it; the conversation beside it says so in its box's place.)
+    func suspendedLine(_ session: Session, shown: Bool = true) -> some View {
+        bar(.top, shown && session.account == .suspended ? true : nil) { _ in SuspendedBanner() }
     }
 }
 

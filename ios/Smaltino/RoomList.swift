@@ -169,6 +169,10 @@ struct RoomListView<Notices: View>: View {
     @Binding var path: [String]
     /// The room lit as the one that is open: where the conversation stands beside the list.
     var chosen: String?
+    /// How the list stands beside the conversation (ListFold.swift): whole; compact, the rooms
+    /// by their pictures only, in a rail, without what stands over them; or hidden, nothing to
+    /// see or reach (what the list does as it comes and keeps, it does all the same).
+    var fold = ListFold.full
     @ViewBuilder let notices: () -> Notices
 
     @State private var folded = Arranged.folded
@@ -252,6 +256,93 @@ struct RoomListView<Notices: View>: View {
         let shelves = (state.filter == .all ? conversationSections : [])
             .map { (shelf: $0, rooms: shown.filter($0.holds)) }
             .filter { !$0.rooms.isEmpty }
+        Group {
+            switch fold {
+            case .hidden:
+                Color.clear.accessibilityHidden(true)
+            case .compact:
+                // (Its sections one after another, none folded away; or what a filter left.)
+                RoomRail(session: session, sections: state.filter == .all ? shelves.map(\.rooms) : [shown], chosen: chosen,
+                         more: hasMore ? showMore : nil, moreAt: [shown.count, growsBaseList ? session.rooms.count : 0]) {
+                    path.append($0.id)
+                }
+            case .full:
+                list(shown: shown, shelves: shelves)
+            }
+        }
+        .alert(t("Leave {name}?", ["name": named(asked)]), isPresented: $leaving, presenting: asked) { room in
+            Button(t("Leave"), role: .destructive) {
+                tend {
+                    try await $0.leaveRoom(roomId: room.id)
+                    // (What lay ready to be sent there is no longer kept: LaidReady.swift.)
+                    LaidReady.left(room.id, for: session.userId)
+                }
+            }
+            Button(t("Cancel"), role: .cancel) {}
+        } message: { _ in
+            // (Not "a new invitation": a public room is joined again without one.)
+            Text(t("You will stop receiving its messages."))
+        }
+        .sheet(isPresented: $showingLeft) {
+            LeftRooms(session: session, left: $left) { roomId in
+                showingLeft = false
+                path = [roomId]
+            }
+        }
+        // The rooms left are asked again as the list changes. The list can change before a
+        // room counts as left here (sync can tell of a leave before the leave's own answer
+        // is in): asked again after a moment, and after a longer one. As on Android.
+        .task(id: session.rooms.map(\.id)) {
+            for wait in [0, 1500, 3500] {
+                try? await Task.sleep(for: .milliseconds(wait))
+                guard !Task.isCancelled, let now = try? await session.client.leftRooms() else { return }
+                left = now
+            }
+        }
+        // The chosen space's rooms, asked again when a room was joined or left, and when
+        // one was made here.
+        .task(id: SpaceAsked(space: state.space, joined: whole.joined, made: state.made)) { await askSpace() }
+        // Register this observer at normal priority. It can wait on the SDK's event handler lock at sign-in.
+        .task(priority: .medium) { await followHearing(session.client) { rules += 1 } }
+        .onChange(of: session.rooms, initial: true) { settle() }
+        .onChange(of: scope, initial: true) { state.show(scope, for: session.client) }
+        .onChange(of: sought) { settle() }
+        .onChange(of: state.awaited) { settle() }
+        // A space that was left is no longer chosen. (Once that has stood for a moment:
+        // the list is without it for an instant while a search is taken away, too.)
+        .task(id: gone) {
+            guard gone else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { state.space = nil }
+        }
+        // A new start of the app begins where the last one was: in the conversation that
+        // was open, if one was.
+        .onAppear {
+            guard !cameBack else { return }
+            cameBack = true
+            // (Not while parental control holds: the room that was open may not be one it allows.
+            // Nor when the app was started for something shared: the list, to choose from.)
+            ShareInbox.shared.look()
+            guard path.isEmpty, !session.client.parental().locked, ShareInbox.shared.waiting == nil,
+                  let roomId = OpenRoom.kept(for: session.userId) else { return }
+            restored = roomId
+            var atOnce = Transaction()
+            atOnce.disablesAnimations = true
+            withTransaction(atOnce) { path = [roomId] }
+        }
+        .onChange(of: path) {
+            OpenRoom.keep(path.last, for: session.userId)
+            if path != restored.map({ [$0] }) { restored = nil }
+        }
+        // Come back to, and left in the meantime (on another device): the list again.
+        .onChange(of: left) {
+            guard let restored, path == [restored], left.contains(where: { $0.roomId == restored }) else { return }
+            path = []
+        }
+    }
+
+    /// The list itself: what stands over it, then its rooms, in their sections.
+    private func list(shown: [RoomSummary], shelves: [(shelf: Shelf, rooms: [RoomSummary])]) -> some View {
         List {
             Group {
                 notices()
@@ -348,75 +439,6 @@ struct RoomListView<Notices: View>: View {
                            symbol: "bubble.left.and.bubble.right", id: "rooms-none")
                     .allowsHitTesting(false)
             }
-        }
-        .alert(t("Leave {name}?", ["name": named(asked)]), isPresented: $leaving, presenting: asked) { room in
-            Button(t("Leave"), role: .destructive) {
-                tend {
-                    try await $0.leaveRoom(roomId: room.id)
-                    // (What lay ready to be sent there is no longer kept: LaidReady.swift.)
-                    LaidReady.left(room.id, for: session.userId)
-                }
-            }
-            Button(t("Cancel"), role: .cancel) {}
-        } message: { _ in
-            // (Not "a new invitation": a public room is joined again without one.)
-            Text(t("You will stop receiving its messages."))
-        }
-        .sheet(isPresented: $showingLeft) {
-            LeftRooms(session: session, left: $left) { roomId in
-                showingLeft = false
-                path = [roomId]
-            }
-        }
-        // The rooms left are asked again as the list changes. The list can change before a
-        // room counts as left here (sync can tell of a leave before the leave's own answer
-        // is in): asked again after a moment, and after a longer one. As on Android.
-        .task(id: session.rooms.map(\.id)) {
-            for wait in [0, 1500, 3500] {
-                try? await Task.sleep(for: .milliseconds(wait))
-                guard !Task.isCancelled, let now = try? await session.client.leftRooms() else { return }
-                left = now
-            }
-        }
-        // The chosen space's rooms, asked again when a room was joined or left, and when
-        // one was made here.
-        .task(id: SpaceAsked(space: state.space, joined: whole.joined, made: state.made)) { await askSpace() }
-        // Register this observer at normal priority. It can wait on the SDK's event handler lock at sign-in.
-        .task(priority: .medium) { await followHearing(session.client) { rules += 1 } }
-        .onChange(of: session.rooms, initial: true) { settle() }
-        .onChange(of: scope, initial: true) { state.show(scope, for: session.client) }
-        .onChange(of: sought) { settle() }
-        .onChange(of: state.awaited) { settle() }
-        // A space that was left is no longer chosen. (Once that has stood for a moment:
-        // the list is without it for an instant while a search is taken away, too.)
-        .task(id: gone) {
-            guard gone else { return }
-            try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled { state.space = nil }
-        }
-        // A new start of the app begins where the last one was: in the conversation that
-        // was open, if one was.
-        .onAppear {
-            guard !cameBack else { return }
-            cameBack = true
-            // (Not while parental control holds: the room that was open may not be one it allows.
-            // Nor when the app was started for something shared: the list, to choose from.)
-            ShareInbox.shared.look()
-            guard path.isEmpty, !session.client.parental().locked, ShareInbox.shared.waiting == nil,
-                  let roomId = OpenRoom.kept(for: session.userId) else { return }
-            restored = roomId
-            var atOnce = Transaction()
-            atOnce.disablesAnimations = true
-            withTransaction(atOnce) { path = [roomId] }
-        }
-        .onChange(of: path) {
-            OpenRoom.keep(path.last, for: session.userId)
-            if path != restored.map({ [$0] }) { restored = nil }
-        }
-        // Come back to, and left in the meantime (on another device): the list again.
-        .onChange(of: left) {
-            guard let restored, path == [restored], left.contains(where: { $0.roomId == restored }) else { return }
-            path = []
         }
     }
 

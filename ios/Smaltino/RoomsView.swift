@@ -12,7 +12,10 @@ import SwiftUI
 /// as on the web. Where the screen is narrow (an iPhone, an iPad's narrow window), the two
 /// are one stack, the conversation over the list, as it always was. From one to the other (a
 /// large iPhone turned, an iPad's window made narrower) the open room stays open, and what
-/// lies over the screen (a sheet, the call) stays there.
+/// lies over the screen (a sheet, the call) stays there. Side by side, the list can be made
+/// compact, a rail of the rooms' pictures, or hidden, the conversation alone, from its "List
+/// view" menu (ListFold.swift); kept on the device. (Not SwiftUI's split view, below: its
+/// column visibility has no compact rail.)
 struct RoomsView: View {
     @Environment(Account.self) private var account
     @Environment(\.scenePhase) private var scenePhase
@@ -48,6 +51,11 @@ struct RoomsView: View {
     @State private var linkJoining: LinkedRoom?
     @State private var linkedPerson: LinkedUser?
     @State private var nowhere = false
+    /// How the list stands beside the conversation where the screen is wide, as chosen from
+    /// its "List view" menu; and how it stood before it was hidden, which "Show the list"
+    /// brings back (ListFold.swift). Kept on the device.
+    @AppStorage(ListFold.key) private var listFold = ListFold.full
+    @AppStorage(ListFold.shownKey) private var listShown = ListFold.full
 
     /// Whether the call has the whole screen: from when it is started or answered until the
     /// way back to its conversation is taken (Calls.swift).
@@ -58,6 +66,24 @@ struct RoomsView: View {
 
     /// Whether the list and the conversation stand side by side.
     private var wide: Bool { width == .regular }
+
+    /// How the list stands: as chosen where it stands beside the conversation; where the screen
+    /// is narrow, the one stack's list, whole.
+    private var fold: ListFold { wide ? listFold : .full }
+
+    /// The choice of the "List view" menu: hidden, how the list stood before is kept, for
+    /// "Show the list".
+    private var folding: Binding<ListFold> {
+        Binding(get: { listFold }, set: { chosen in
+            if chosen == .hidden && listFold != .hidden { listShown = listFold }
+            listFold = chosen
+        })
+    }
+
+    /// Shows the hidden list again, as it stood before it was hidden.
+    private func showList() {
+        listFold = listShown == .hidden ? .full : listShown
+    }
 
     /// The open conversation, as a path: none, or that one room. What opens a room sets it
     /// (the list, a notification, a link, the "+"), and the one stack's own path with it
@@ -80,16 +106,27 @@ struct RoomsView: View {
                 // the search or what to do, each in a stack of its own, so that what one led to
                 // (its info, a thread) goes with it when another room is chosen. (Two stacks
                 // side by side, not SwiftUI's split view: that one kept the room's info that was
-                // open over the next room chosen, its stack made anew or not.)
+                // open over the next room chosen, its stack made anew or not.) The list's column
+                // is as wide as the list stands (`fold`): whole, a rail, or nothing; hidden, it
+                // is still there, out of sight and reach, so that what it does as it comes (the
+                // room that was open, opened again at a new start) and what it keeps stay. Its
+                // width moves as other things in the screen move, at once with less motion.
                 HStack(spacing: 0) {
                     NavigationStack { rooms }
-                        .frame(width: 320)
+                        .frame(width: fold.width)
+                        .clipped()
+                        .opacity(fold == .hidden ? 0 : 1)
+                        .allowsHitTesting(fold != .hidden)
+                        .accessibilityHidden(fold == .hidden)
                     // (The line between the two, as the web's list has at its edge.)
-                    Rectangle().fill(Theme.outlineVariant).frame(width: 1).ignoresSafeArea()
+                    Rectangle().fill(Theme.outlineVariant).frame(width: fold == .hidden ? 0 : 1).ignoresSafeArea()
                     BesideStack(session: session) { beside(pages: $0) }
-                        .environment(\.listBeside, true)
+                        // (The conversation says the sync's state itself where the list is not
+                        // whole: too narrow for it, or not there.)
+                        .environment(\.listBeside, fold == .full)
                         .id(searching ? "search" : open ?? "")
                 }
+                .motion(Motion.standard(), value: fold)
             } else {
                 // Narrow: one stack, as it always was. The conversation and the search are pages
                 // over the list.
@@ -255,6 +292,17 @@ struct RoomsView: View {
     /// its own, as on the web), or while neither is, what to do (in the web's words). `pages`
     /// pushes a page over either (`RoomPage`).
     @ViewBuilder private func beside(pages: @escaping (RoomPage) -> Void) -> some View {
+        Group { besideContent(pages: pages) }
+            // Where the list is hidden, the way to show it again, at the start of the bar.
+            .toolbar {
+                if fold == .hidden {
+                    ToolbarItem(placement: .topBarLeading) { ShowListButton(show: showList) }
+                }
+            }
+    }
+
+    /// What stands beside the list, as said above.
+    @ViewBuilder private func besideContent(pages: @escaping (RoomPage) -> Void) -> some View {
         if searching {
             SearchView(session: session, pages: pages)
                 .toolbar {
@@ -274,12 +322,16 @@ struct RoomsView: View {
         }
     }
 
-    /// The list, with what stands over it and what it opens.
+    /// The list, with what stands over it and what it opens. Made compact (or hidden) beside
+    /// the conversation: the rooms' pictures in a rail, under the bar's buttons one under the
+    /// other (`railTop`), without the bar, the banners and the bars over the list, which have
+    /// no room there (the conversation says the sync's state and the suspension itself).
     private var rooms: some View {
+        let compact = fold != .full
         // The list itself, in its sections: RoomList.swift. (Nothing is sought in it
         // here: finding a room by name is the search's, SearchView.swift.) Side by side,
         // the open room lit.
-        RoomListView(session: session, sought: "", path: path, chosen: wide && !searching ? open : nil) { notices }
+        return RoomListView(session: session, sought: "", path: path, chosen: wide && !searching ? open : nil, fold: fold) { notices }
         .navigationTitle(t("Rooms"))
         // Placed as on Android: the account at the start of the bar, the search at its
         // end, and what can be started from a "+" in the lower corner (where iOS's Mail
@@ -287,50 +339,93 @@ struct RoomsView: View {
         // as on Android: not shown, but still the bar's name to VoiceOver.
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
-            ToolbarItem(placement: .topBarLeading) {
-                // The account's screen: who is signed in, the settings (notifications
-                // among them), security, the devices, and signing out. (The user's own
-                // picture and name, as on Android: AccountPicture.swift.)
-                AccountPicture(session: session, again: accounting) { accounting = true }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                // (In the words' colour, as Android's: RoomBarButtons.swift.)
-                Button { if wide { searching = true } else { stack.append(.search) } } label: {
-                    Image(systemName: "magnifyingglass")
+            // (Compact, none: the rail has them at its top, `railTop`.)
+            if !compact {
+                ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1).accessibilityHidden(true) }
+                ToolbarItem(placement: .topBarLeading) {
+                    // The account's screen: who is signed in, the settings (notifications
+                    // among them), security, the devices, and signing out. (The user's own
+                    // picture and name, as on Android: AccountPicture.swift.)
+                    AccountPicture(session: session, again: accounting) { accounting = true }
                 }
-                .tint(Theme.onSurface)
-                .accessibilityLabel(t("Search"))
-                .accessibilityIdentifier("search-open")
-            }
-            // (Not while parental control holds, and then no bar for it either: Parental.swift;
-            // nor while the account is suspended: nothing new can be started then.)
-            if !ParentalControl.shared.locked && session.account != .suspended {
-                ToolbarItemGroup(placement: .bottomBar) {
-                    Spacer()
-                    // (iOS's own menu, as the design inventory's 6.4 keeps it.)
-                    Menu {
-                        ForEach(Starting.allCases) { kind in
-                            Button { starting = kind } label: { Label(kind.title, systemImage: kind.symbol) }
-                                .accessibilityIdentifier("start-\(kind.rawValue)")
-                        }
-                    } label: {
-                        Image(systemName: "plus")
-                            .accessibilityLabel(t("New chat, room or space"))
+                // Side by side: the list whole, compact or hidden (ListFold.swift).
+                if wide {
+                    ToolbarItem(placement: .topBarTrailing) { ListViewMenu(fold: folding) }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    // (In the words' colour, as Android's: RoomBarButtons.swift.)
+                    Button { if wide { searching = true } else { stack.append(.search) } } label: {
+                        Image(systemName: "magnifyingglass")
                     }
-                    .accessibilityIdentifier("start")
+                    .tint(Theme.onSurface)
+                    .accessibilityLabel(t("Search"))
+                    .accessibilityIdentifier("search-open")
+                }
+                // (Not while parental control holds, and then no bar for it either: Parental.swift;
+                // nor while the account is suspended: nothing new can be started then.)
+                if canStart {
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        Spacer()
+                        startMenu()
+                    }
                 }
             }
         }
+        // Compact: no bar over the rail; its buttons at its top instead.
+        .toolbar(compact ? .hidden : .automatic, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) { if fold == .compact { railTop } }
         // (Each of the bars over the list comes and goes as a bar does: `View.bar`.)
-        .syncLine(session, placement: .card)
+        .syncLine(session, placement: .card, shown: !compact)
         // Suspended by the server's admin: said over the list for as long as it lasts.
-        .suspendedLine(session)
+        .suspendedLine(session, shown: !compact)
         // A call that is going on, in whichever conversation: a touch leads there (Calls.swift).
-        // (Side by side, not the open conversation's: that one says it itself.)
-        .bar(.top, CallElsewhere.call(session, outside: wide ? open : nil)) {
+        // (Side by side, not the open conversation's: that one says it itself. In the rail, by
+        // the mark on its room's picture.)
+        .bar(.top, compact ? nil : CallElsewhere.call(session, outside: wide ? open : nil)) {
             CallBar(state: $0, people: [], ownId: session.userId, elsewhere: true)
         }
+    }
+
+    /// Whether something new can be started from the "+": not while parental control holds, nor
+    /// while the account is suspended.
+    private var canStart: Bool { !ParentalControl.shared.locked && session.account != .suspended }
+
+    /// What can be started, from the "+". (iOS's own menu, as the design inventory's 6.4 keeps it.)
+    /// `touch`: touched over 44 points, where it stands outside a bar (the rail's top).
+    private func startMenu(touch: Bool = false) -> some View {
+        Menu {
+            ForEach(Starting.allCases) { kind in
+                Button { starting = kind } label: { Label(kind.title, systemImage: kind.symbol) }
+                    .accessibilityIdentifier("start-\(kind.rawValue)")
+            }
+        } label: {
+            Image(systemName: "plus")
+                .touchFrame(touch)
+                .accessibilityLabel(t("New chat, room or space"))
+        }
+        .accessibilityIdentifier("start")
+    }
+
+    /// The top of the list made compact: what its bar holds whole, one under the other in the
+    /// rail's width, each touched over 44 points: the account (its picture), the list's view,
+    /// the search and the "+". As Material's navigation rail has its menu and its button at
+    /// its top.
+    private var railTop: some View {
+        VStack(spacing: Space.xs) {
+            AccountPicture(session: session, again: accounting, pictureOnly: true) { accounting = true }
+            ListViewMenu(fold: folding, touch: true)
+            Button { searching = true } label: {
+                Image(systemName: "magnifyingglass").touchFrame(true)
+            }
+            .tint(Theme.onSurface)
+            .accessibilityLabel(t("Search"))
+            .accessibilityIdentifier("search-open")
+            if canStart { startMenu(touch: true) }
+        }
+        .padding(.vertical, Space.s)
+        .frame(maxWidth: .infinity)
+        .background(Palette.page)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.outlineVariant).frame(height: 1) }
     }
 
     /// What the user should know or do before anything else: someone who wants to compare

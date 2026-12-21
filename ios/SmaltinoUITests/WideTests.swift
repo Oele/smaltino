@@ -156,6 +156,111 @@ final class WideTests: RoomTest {
         XCTAssertFalse(row.isSelected, "no room lit in the list of the one stack")
     }
 
+    /// The list beside the conversation is full, compact or hidden, as chosen from its "List
+    /// view" menu (RoomsView.swift, `ListFold`): compact, a rail of the rooms' pictures with
+    /// what waits in each, the open one lit, one touched opening its room; hidden, the
+    /// conversation alone, with "Show the list" at the start of its bar, which brings back the
+    /// rail it was before. The choice is kept on the device, past a new start of the app. As
+    /// the web's and Android's.
+    func testTheListFullCompactOrHidden() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "side by side in any orientation: an iPad's")
+        onItsSide()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("ria\(run)", "ria-secret-1", signedIn: true)
+        let pip = try await lab.register("pip\(run)", "pip-secret-1", signedIn: true)
+        let (kiln, glaze) = ("Kiln \(run)", "Glaze \(run)")
+        let glazeId = try await pip.createRoom(named: glaze, invite: [me.userId])
+        try await me.join(glazeId)
+        try await pip.send("the glaze is mixed", to: glazeId)
+        let kilnId = try await pip.createRoom(named: kiln, invite: [me.userId])
+        try await me.join(kilnId)
+        try await pip.send("the kiln is hot", to: kilnId)
+
+        signIn(lab, "ria\(run)", "ria-secret-1")
+        let kilnRow = app.buttons["room \(kiln)"]
+        let glazeRow = app.buttons["room \(glaze)"]
+        XCTAssertTrue(kilnRow.waitForExistence(timeout: 60), "the room in the list")
+        XCTAssertTrue(glazeRow.waitForExistence(timeout: 30), "the other room in the list")
+        notNowToSavingThePassword(seconds: 5)
+        tap(kilnRow, until: message("the kiln is hot"), "the conversation beside the list")
+        chosen(kilnRow, "the open room, lit in the list")
+        let view = app.buttons["list-view"]
+        XCTAssertTrue(view.waitForExistence(timeout: 30), "the list's view, in its bar")
+        XCTAssertEqual(view.label, "List view")
+        XCTAssertFalse(app.buttons["show-list"].exists, "no way to show a list that is there")
+        shot("fold-full")
+
+        // Compact: a rail of the rooms' pictures beside the conversation, the open one lit.
+        let rail = element("list-rail")
+        chooseFold("Compact list", until: rail)
+        XCTAssertTrue(kilnRow.waitForNonExistence(timeout: 10), "the list's rows, gone")
+        let kilnRail = app.buttons["rail \(kiln)"]
+        let glazeRail = app.buttons["rail \(glaze)"]
+        XCTAssertTrue(kilnRail.waitForExistence(timeout: 30), "the room, in the rail")
+        XCTAssertTrue(glazeRail.waitForExistence(timeout: 30), "the other room, in the rail")
+        chosen(kilnRail, "the open room, lit in the rail")
+        XCTAssertFalse(glazeRail.isSelected, "the other room, not")
+        XCTAssertTrue(kilnRail.label.hasPrefix(kiln), "the room's name, to VoiceOver: \(kilnRail.label)")
+        XCTAssertLessThanOrEqual(rail.frame.width, 100, "a narrow rail: \(rail.frame.width)")
+        XCTAssertLessThanOrEqual(kilnRail.frame.maxX, message("the kiln is hot").frame.minX, "the rail beside the conversation")
+        XCTAssertTrue(app.buttons["account"].exists, "the account, at the rail's top")
+        XCTAssertTrue(app.buttons["search-open"].exists, "the search, at the rail's top")
+        XCTAssertTrue(view.exists, "the list's view, at the rail's top")
+        // Something new in the other room: its picture says how much waits there.
+        try await pip.send("the glaze ran", to: glazeId)
+        try await eventually("what waits in the other room, on its picture") { glazeRail.label.contains("2 unread") }
+        shot("fold-compact")
+
+        // A picture touched opens its room, lit in its place.
+        tap(glazeRail, until: message("the glaze ran"), "the other room, from the rail")
+        chosen(glazeRail, "the room opened, lit in the rail")
+        XCTAssertTrue(message("the kiln is hot").waitForNonExistence(timeout: 10), "the first room, gone from beside it")
+
+        // Hidden: the conversation alone, with the way to show the list at the start of its bar.
+        let show = app.buttons["show-list"]
+        chooseFold("Hide the list", until: show)
+        XCTAssertTrue(rail.waitForNonExistence(timeout: 10), "no rail")
+        XCTAssertFalse(glazeRow.exists, "no list")
+        XCTAssertEqual(show.label, "Show the list")
+        XCTAssertTrue(message("the glaze ran").exists, "the conversation, still open")
+        XCTAssertLessThan(message("the glaze ran").frame.minX, 200, "the conversation from the screen's start")
+        shot("fold-hidden")
+
+        // Kept past a new start of the app.
+        app.terminate()
+        app.launchArguments = app.launchArguments.filter { $0 != "--forget-everything" }
+        app.launch()
+        XCTAssertTrue(message("the glaze ran").waitForExistence(timeout: 60), "the room, open again")
+        XCTAssertTrue(show.waitForExistence(timeout: 30), "the list, still hidden")
+        XCTAssertFalse(rail.exists, "no rail")
+
+        // Shown again: the rail, as it was before it was hidden.
+        tap(show, until: rail, "the rail again")
+        chosen(glazeRail, "the open room, lit in the rail again")
+        XCTAssertTrue(show.waitForNonExistence(timeout: 10), "no way to show the list, which is there")
+
+        // And full again, from the rail's top.
+        chooseFold("Full list", until: glazeRow)
+        XCTAssertTrue(rail.waitForNonExistence(timeout: 10), "no rail")
+        chosen(glazeRow, "the open room, lit in the list")
+    }
+
+    /// Chooses how the list stands from its "List view" menu, until `then` is there.
+    private func chooseFold(_ name: String, until then: XCUIElement) {
+        let view = app.buttons["list-view"]
+        let choice = app.buttons[name]
+        for _ in 0..<3 where !then.exists {
+            XCTAssertTrue(view.waitForExistence(timeout: 30), "the list's view")
+            notNowToSavingThePassword(seconds: 0)
+            view.tap()
+            XCTAssertTrue(choice.waitForExistence(timeout: 10), name)
+            choice.tap()
+            if then.waitForExistence(timeout: 10) { return }
+        }
+        XCTAssertTrue(then.waitForExistence(timeout: 30), name)
+    }
+
     /// Whether a row of the list stands at the start, before the message that says `text`.
     private func standsBefore(_ row: XCUIElement, _ text: String) -> Bool {
         let said = message(text)

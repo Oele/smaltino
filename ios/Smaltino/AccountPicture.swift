@@ -14,6 +14,8 @@ import SwiftUI
 struct AccountPicture: View {
     let session: Session
     var again = false
+    /// Its picture only, without the name: at the top of the list made compact (ListFold.swift).
+    var pictureOnly = false
     /// Opens the account's screen.
     let open: () -> Void
     @State private var me: Person?
@@ -23,13 +25,17 @@ struct AccountPicture: View {
         Button(action: open) {
             HStack(spacing: Space.s) {
                 Avatar(session: session, id: session.userId, name: name, mxc: me?.avatarUrl, size: 32)
-                Text(name)
-                    .font(.titleMedium)
-                    .foregroundStyle(Theme.onSurface)
-                    .lineLimit(1)
+                if !pictureOnly {
+                    Text(name)
+                        .font(.titleMedium)
+                        .foregroundStyle(Theme.onSurface)
+                        .lineLimit(1)
+                }
             }
             // (A long name gives way to the search beside it.)
-            .frame(maxWidth: 240, alignment: .leading)
+            .frame(maxWidth: pictureOnly ? nil : 240, alignment: .leading)
+            .frame(minWidth: pictureOnly ? Touch.least : nil, minHeight: pictureOnly ? Touch.least : nil)
+            .contentShape(Rectangle())
         }
         .accessibilityLabel(t("Account"))
         .accessibilityValue(name)

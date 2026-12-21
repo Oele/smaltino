@@ -82,18 +82,21 @@ extension View {
     /// reach it (`SyncLine`), as a card over a list or a band over a conversation: it comes
     /// and goes as a bar does. None over a conversation beside the list (a wide screen): the
     /// list's is beside it, as on the web.
-    func syncLine(_ session: Session, placement: BannerPlacement = .top) -> some View {
-        modifier(SyncLining(session: session, placement: placement))
+    /// (None either where `shown` is false: over the list made compact, which is too narrow
+    /// for it, and has the conversation beside it say it: ListFold.swift.)
+    func syncLine(_ session: Session, placement: BannerPlacement = .top, shown: Bool = true) -> some View {
+        modifier(SyncLining(session: session, placement: placement, shown: shown))
     }
 }
 
 private struct SyncLining: ViewModifier {
     let session: Session
     let placement: BannerPlacement
+    let shown: Bool
     @Environment(\.listBeside) private var listBeside
 
     func body(content: Content) -> some View {
-        content.bar(.top, listBeside ? nil : SyncLine.of(session)) { SyncLine(said: $0, placement: placement) }
+        content.bar(.top, listBeside || !shown ? nil : SyncLine.of(session)) { SyncLine(said: $0, placement: placement) }
     }
 }
 
@@ -103,7 +106,7 @@ private struct ListBesideKey: EnvironmentKey {
 
 extension EnvironmentValues {
     /// Whether the room list stands beside what is shown, with its own line of the sync over
-    /// it (RoomsView.swift: a wide screen).
+    /// it (RoomsView.swift: a wide screen, the list whole there).
     var listBeside: Bool {
         get { self[ListBesideKey.self] }
         set { self[ListBesideKey.self] = newValue }
