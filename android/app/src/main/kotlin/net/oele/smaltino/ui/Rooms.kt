@@ -224,8 +224,6 @@ fun RoomsScreen(
 ) {
     val list by rooms.list.collectAsStateWithLifecycle()
     val sought = rooms.sought
-    val security by trust.security.collectAsStateWithLifecycle()
-    val verification by trust.verification.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val settings = remember(context) { context.getSharedPreferences("smaltino", Context.MODE_PRIVATE) }
@@ -305,50 +303,10 @@ fun RoomsScreen(
                 BandOf(call?.takeIf { it.account == client.userId() && !callScreen }) { inCall ->
                     CallBar(client, inCall, emptyList(), elsewhere = true, onOpen = { onOpen(inCall.roomId) })
                 }
-                // Someone wants to compare emoji: a new sign-in asking a verified device, a
-                // verified device offering to a new one, or another person.
-                BandOf(verification as? Verification.Requested) { request ->
-                    Banner(
-                        Tone.Info,
-                        when {
-                            !request.isSelf -> t("{name} asks to verify with you.", "name" to (request.userName ?: localpart(request.userId)))
-                            security?.device == DeviceTrust.VERIFIED -> t("Another device asks to be verified.")
-                            else -> t("Another device offers to verify this one.")
-                        },
-                        icon = Drawing.Verified,
-                        actions = listOf(BannerAction(t("Respond"), onAccount, main = true)),
-                    )
-                }
-                // What the user should do about the account's safety: something to act on.
-                BandOf(security?.let(::advice)) { advised ->
-                    Banner(
-                        Tone.Warning,
-                        advised.text,
-                        icon = advised.drawing,
-                        actions = listOf(BannerAction(advised.action, onAccount, main = true)),
-                    )
-                }
-                // From Android 13 on, notifications have to be asked for. Asked once, here.
-                val asking = LocalContext.current
-                val notifier = (asking.applicationContext as SmaltinoApplication).notifier
-                val decisions by notifier.changes.collectAsStateWithLifecycle()
-                val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-                    // Hearing of messages later takes being woken for them, or else staying
-                    // connected (where the build can): that only where the device is not woken through push.
-                    notifier.want(granted)
-                    if (granted && Push.needsConnection()) Built.staying?.want(asking, true)
-                }
-                val undecided = remember(decisions) { !notifier.decided() && !notifier.allowed() }
-                Band(undecided && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    Banner(
-                        Tone.Info,
-                        t("Hear of new messages while Smaltino is in the background?"),
-                        Modifier.testTag("notify-offer"),
-                        actions =listOf(BannerAction(t("Turn on"), { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }, main = true)),
-                        onDismiss = { notifier.want(false) },
-                    )
-                }
             }
+            // What the list says about the account: over the conversation instead where the
+            // list is compact or hidden beside it (ListNotices), not over both.
+            if (!listFoldedAway()) ListNotices(trust, onAccount)
             // The room a long press asked about, while what can be done about it is shown.
             var tended by remember { mutableStateOf<RoomSummary?>(null) }
             tended?.let { room -> RoomMenu(client, room, onDismiss = { tended = null }) }
@@ -783,6 +741,63 @@ private fun Me(client: Client, onClick: () -> Unit, compact: Boolean = false) {
     ) {
         Avatar(client, client.userId(), me?.avatarUrl, name, if (compact) 40.dp else 32.dp)
         if (!compact) Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * What the list says over itself about the account, each in a band that opens out as it
+ * comes and folds away as it goes: that someone wants to compare emoji, what to do about the
+ * account's safety (to verify this device, or to set up recovery), and from Android 13 on the
+ * offer to be told of new messages. Over the conversation instead where the list is compact or
+ * hidden beside it on a wide window ([listFoldedAway]), as the web has them there; never over
+ * both. [onAccount] leads to the account's screen, where each is answered.
+ */
+@Composable
+fun ListNotices(trust: Trust, onAccount: () -> Unit) {
+    val security by trust.security.collectAsStateWithLifecycle()
+    val verification by trust.verification.collectAsStateWithLifecycle()
+    // Someone wants to compare emoji: a new sign-in asking a verified device, a
+    // verified device offering to a new one, or another person.
+    BandOf(verification as? Verification.Requested) { request ->
+        Banner(
+            Tone.Info,
+            when {
+                !request.isSelf -> t("{name} asks to verify with you.", "name" to (request.userName ?: localpart(request.userId)))
+                security?.device == DeviceTrust.VERIFIED -> t("Another device asks to be verified.")
+                else -> t("Another device offers to verify this one.")
+            },
+            icon = Drawing.Verified,
+            actions = listOf(BannerAction(t("Respond"), onAccount, main = true)),
+        )
+    }
+    // What the user should do about the account's safety: something to act on.
+    BandOf(security?.let(::advice)) { advised ->
+        Banner(
+            Tone.Warning,
+            advised.text,
+            icon = advised.drawing,
+            actions = listOf(BannerAction(advised.action, onAccount, main = true)),
+        )
+    }
+    // From Android 13 on, notifications have to be asked for. Asked once, here.
+    val asking = LocalContext.current
+    val notifier = (asking.applicationContext as SmaltinoApplication).notifier
+    val decisions by notifier.changes.collectAsStateWithLifecycle()
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        // Hearing of messages later takes being woken for them, or else staying
+        // connected (where the build can): that only where the device is not woken through push.
+        notifier.want(granted)
+        if (granted && Push.needsConnection()) Built.staying?.want(asking, true)
+    }
+    val undecided = remember(decisions) { !notifier.decided() && !notifier.allowed() }
+    Band(undecided && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Banner(
+            Tone.Info,
+            t("Hear of new messages while Smaltino is in the background?"),
+            Modifier.testTag("notify-offer"),
+            actions = listOf(BannerAction(t("Turn on"), { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }, main = true)),
+            onDismiss = { notifier.want(false) },
+        )
     }
 }
 

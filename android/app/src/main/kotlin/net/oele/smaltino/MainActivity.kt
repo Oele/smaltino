@@ -95,6 +95,7 @@ import net.oele.smaltino.ui.isDark
 import net.oele.smaltino.ui.rememberRooms
 import net.oele.smaltino.ui.rememberTrust
 import net.oele.smaltino.ui.ListBeside
+import net.oele.smaltino.ui.ListNotices
 import net.oele.smaltino.ui.NothingOpen
 import net.oele.smaltino.ui.besideChange
 import net.oele.smaltino.ui.wideWindow
@@ -793,6 +794,7 @@ private fun Chat(signedIn: Account, client: Client) {
                     onOpenRoom = ::go,
                     onVerifying = { openAccount() },
                     backToRooms = !wide || searching,
+                    listNotices = { ListNotices(trust) { openAccount() } },
                 )
             }
             Kind.OPENING -> {

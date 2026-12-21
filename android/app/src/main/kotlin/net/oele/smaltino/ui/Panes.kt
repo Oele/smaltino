@@ -151,6 +151,15 @@ class ListFolding internal constructor(private val settings: SharedPreferences) 
 val LocalListFolding = compositionLocalOf<ListFolding?> { null }
 
 /**
+ * Whether the list is compact or hidden beside the conversation, on a wide window, as chosen:
+ * what it says over itself in full ([ListNotices]) stands over the conversation then, as on
+ * the web. (By the fold chosen, not the one drawn: while the full list moves out of sight, they
+ * stand over the conversation already, never in both places at once.)
+ */
+@Composable
+fun listFoldedAway(): Boolean = LocalListFolding.current.let { it != null && it.fold != ListFold.FULL }
+
+/**
  * The list beside what is open ([detail]), on a [wide] window: the list as wide as the user
  * made it, a line between the two, and on that line the handle that makes the list wider or
  * narrower (dragged; a double touch puts it back). Or, as chosen over it ([ListFold]), a rail

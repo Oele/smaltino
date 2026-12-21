@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "With the list compact or hidden, requests to verify and reminders about recovery and notifications show above the conversation."
+nl = "Met de lijst compact of verborgen staan verificatieverzoeken en herinneringen over herstel en meldingen boven het gesprek."
+es = "Con la lista compacta u oculta, las solicitudes de verificación y los avisos sobre la recuperación y las notificaciones aparecen sobre la conversación."

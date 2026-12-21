@@ -255,7 +255,9 @@ class WideTest : AppTest() {
     /**
      * Beside the conversation the list shows in full, compact (a rail of the rooms' pictures,
      * with what waits in each) or not at all, as chosen over it; hidden, the room's bar has the
-     * way to show it again, as it last showed. The choice is kept on the device; a narrow
+     * way to show it again, as it last showed. What the full list says over itself about the
+     * account (here: that recovery is not set up) stands over the conversation instead while
+     * it is compact or hidden, and never in both. The choice is kept on the device; a narrow
      * screen shows one pane at a time, as ever, without it.
      */
     @Test
@@ -290,6 +292,9 @@ class WideTest : AppTest() {
         waitFor("the list's view button", hasTestTag("list-view") and hasContentDescription(t("List view")))
         app.onNode(hasText("Kiln shifts") and inList).performClick()
         waitFor("the conversation beside the list", hasText("the kiln is on at nine"))
+        // The account's first device vouches for itself; the full list says what it lacks.
+        waitFor("the recovery banner over the list", recovery and inList)
+        assertTrue("the recovery banner over the conversation too", !shownNow(recovery and inDetail))
         quiet()
         shot("list-full")
 
@@ -300,6 +305,8 @@ class WideTest : AppTest() {
         assertTrue("no edge to drag beside the rail", !shownNow(hasTestTag("list-edge")))
         waitFor("the open room lit in the rail", railRoom("Kiln shifts") and isSelected())
         waitFor("the conversation, still beside it", hasText("the kiln is on at nine"))
+        // The rail has no room for it: the banner stands over the conversation.
+        overTheConversation("compact", "the kiln is on at nine")
         // What waits in another room shows on its picture, and is said with its name.
         runBlocking { rooms.getValue("Wheel bookings").second.sendText("and booked after lunch") }
         waitFor("the unread count on the other room's picture", railRoom("Wheel bookings") and hasContentDescription(t("{unread} unread", "unread" to 2), substring = true))
@@ -319,6 +326,7 @@ class WideTest : AppTest() {
         waitFor("the way to show the list", hasTestTag("show-list") and hasContentDescription(t("Show the list")))
         waitFor("the conversation, still open", hasText("and booked after lunch"))
         assertTrue("no way back to rooms beside it", !shownNow(hasContentDescription(t("Back to rooms"))))
+        overTheConversation("hidden", "and booked after lunch")
         quiet()
         shot("list-hidden")
 
@@ -327,6 +335,7 @@ class WideTest : AppTest() {
         waitFor("the conversation, on coming back", hasText("and booked after lunch"))
         waitFor("still with the way to show the list", hasTestTag("show-list"))
         assertTrue("the list still hidden", !shownNow(hasTestTag("list-rail")) && !shownNow(hasTestTag("list-pane")))
+        overTheConversation("hidden, started again", "and booked after lunch")
         // Shown again as it last showed: compact.
         app.onNode(hasTestTag("show-list")).performClick()
         waitFor("the rail again", hasTestTag("list-rail"))
@@ -350,7 +359,28 @@ class WideTest : AppTest() {
         waitFor("the full list again", hasTestTag("list-pane"))
         waitFor("with its edge", hasTestTag("list-edge"))
         waitUntil("the rail gone") { !shownNow(hasTestTag("list-rail")) }
+        // Over the full list again, and no longer over the conversation.
+        waitFor("the recovery banner over the list again", recovery and inList)
+        waitUntil("the recovery banner gone from over the conversation") { !shownNow(recovery and inDetail) }
         for ((_, timeline) in rooms.values) timeline.close()
+    }
+
+    /** The banner that says recovery is not set up: the account's first device lacks it. */
+    private val recovery get() = hasText(t("If you lose this device now, your message history is lost with it."))
+
+    private val inDetail = hasAnyAncestor(hasTestTag("detail-pane"))
+
+    /**
+     * That the recovery banner stands over the conversation beside the list ([said] one of its
+     * messages, under it), once: not over the list as well.
+     */
+    private fun overTheConversation(where: String, said: String) {
+        waitFor("$where: the recovery banner over the conversation", recovery and inDetail)
+        app.waitForIdle()
+        val banner = app.onNode(recovery and inDetail).fetchSemanticsNode().boundsInRoot
+        val message = app.onNode(hasText(said) and inDetail).fetchSemanticsNode().boundsInRoot
+        assertTrue("$where: the banner $banner not over the message $message", banner.bottom <= message.top + 1)
+        assertTrue("$where: the banner more than once", app.onAllNodes(recovery).fetchSemanticsNodes().size == 1)
     }
 
     /** Whatever was announced, put aside, and its banner gone from over the app. */
