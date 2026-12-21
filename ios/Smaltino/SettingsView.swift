@@ -79,6 +79,8 @@ struct SettingsView: View {
     /// Whether it was opened for the choice of when pictures show (MediaOffer.swift): that is
     /// brought into sight.
     var sought = false
+    /// Whether the choice of when pictures show has been laid out on the page (`sought`).
+    @State private var choiceThere = false
 
     @State private var hearing = HearingKept()
     /// The keyword being written.
@@ -177,11 +179,20 @@ struct SettingsView: View {
                 .raised()
             }
             .surfaces()
-            // (Opened for the choice of pictures: that in the middle of the page.)
+            // (Opened for the choice of pictures: that in the middle of the page. Again until
+            // the page has laid it out, and once more then: gone to on a page not laid out yet,
+            // as the sheet came up late, it went by guessed heights, short of the choice,
+            // which stood under the screen (MediaOfferTests, 21 December 2026). As Android
+            // brings it into sight again for a second.)
             .task {
                 guard sought else { return }
                 try? await Task.sleep(for: .milliseconds(350))
-                page.scrollTo(Self.showMedia, anchor: .center)
+                for _ in 0..<12 {
+                    let there = choiceThere
+                    page.scrollTo(Self.showMedia, anchor: .center)
+                    if there { return }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
             }
             // Another size of text makes all of the page above the choice longer or shorter,
             // and the choice would be gone from under the finger: it is kept in sight.
@@ -438,6 +449,7 @@ struct SettingsView: View {
             }
             .padding(.vertical, Space.xxs)
             .id(Self.showMedia)
+            .onAppear { choiceThere = true }
             Setting(t("Pictures in invitations"),
                     rules.invitePictures ? t("On: an invitation shows the picture of the room and of who invited you.")
                         : t("Off: an invitation shows initials, not pictures, which someone you do not know could choose."),
