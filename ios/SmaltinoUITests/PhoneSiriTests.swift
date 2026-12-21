@@ -12,14 +12,15 @@ import XCTest
 /// What Siri's own screen shows is read as words, and kept only where they are about
 /// Smaltino's messages; no picture is taken while Siri is up (docs/IOS-DEVICE.md, "Privacy").
 ///
-/// Where Siri takes none of the requests to the app, the test skips and says so: Siri in Dutch
-/// took none there in December 2026 ("Daar zie ik geen app voor"), although the app may be
-/// used with Siri and has the phrases (AppIntentVocabulary.plist). In the car, where a touch on
-/// a conversation hands it to Siri, Siri does ask the app (PhoneCarPlayTests).
+/// Where Siri takes none of the requests to the app, the test skips and says so: Siri took none
+/// there in December 2026, in Dutch ("Daar zie ik geen app voor") or in English, although the
+/// app may be used with Siri, has the phrases (AppIntentVocabulary.plist) and tells Siri its
+/// names (Smaltino-Info.plist). In the car, where a touch on a conversation hands it to Siri,
+/// Siri does ask the app (PhoneCarPlayTests).
 ///
 /// First, and whatever comes of it, Siri is asked to open the app by its name, the app out of
 /// sight (`siri-open`): whether Siri knows the app by that name at all, apart from its
-/// messages.
+/// messages. It did not then: in Dutch and in English Siri searched the web.
 final class PhoneSiriTests: AppTest {
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
