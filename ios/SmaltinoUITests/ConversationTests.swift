@@ -87,6 +87,22 @@ func askProxy(_ proxy: String, _ method: String, _ path: String, _ body: [String
     return (try? JSONSerialization.jsonObject(with: data)) ?? [String: Any]()
 }
 
+/// The lab proxy's log of the requests that `query` selects (`POST /_proxy/log`), once each
+/// of them is over: answered ("done") or given up by its client ("gone"). The proxy notes what
+/// a client got only after it has sent it, so a log read the moment the app has its answer
+/// can still show that request under way, its status null. Waits five seconds at most, then
+/// gives the log as it is, for the caller's assertion to show. (As the core tests'
+/// `Proxy::log_settled`. Not for a request that is meant to be still held.)
+func proxyLogSettled(_ proxy: String, _ query: [String: Any]) async throws -> [[String: Any]] {
+    let until = Date().addingTimeInterval(5)
+    while true {
+        let log = try await askProxy(proxy, "POST", "/_proxy/log", query) as? [[String: Any]] ?? []
+        let over = log.allSatisfy { ["done", "gone"].contains($0["state"] as? String) }
+        if over || Date() > until { return log }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+}
+
 /// A conversation's own furniture: links shown with what their page says, effects, the day
 /// of what is at the top, the way to a date and to what is new, and the distances in a
 /// message. As the web's and Android's tests of the same.

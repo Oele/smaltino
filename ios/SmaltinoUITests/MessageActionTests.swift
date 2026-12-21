@@ -429,12 +429,14 @@ final class MessageActionTests: RoomTest {
         note("pinned-unpin-long-ax2 screen \(screen), toast \(frame), line \(font.lineHeight), "
              + "need at least \(lines) lines, label \(label), hittable \(hittable)")
 
-        func changes() async throws -> [[String: Any]]? {
-            try await askProxy(proxy, "POST", "/_proxy/log", ["method": "PUT", "path": path]) as? [[String: Any]]
+        // (Read once the proxy has noted each answer: the app can show the refusal, and have
+        // the retry's answer, before the proxy has noted what it sent.)
+        func changes() async throws -> [[String: Any]] {
+            try await proxyLogSettled(proxy, ["method": "PUT", "path": path])
         }
         let puts = try await changes()
-        XCTAssertEqual(puts?.count, 1)
-        let refused = try XCTUnwrap(puts?.first)
+        XCTAssertEqual(puts.count, 1)
+        let refused = try XCTUnwrap(puts.first)
         XCTAssertEqual(refused["rule"] as? Int, id)
         XCTAssertEqual(refused["status"] as? Int, 403)
         XCTAssertTrue(refused["upstream"] is NSNull)
@@ -451,9 +453,9 @@ final class MessageActionTests: RoomTest {
         close.tap()
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))
         let retried = try await changes()
-        XCTAssertEqual(retried?.count, 2)
-        XCTAssertEqual(retried?.last?["upstream"] as? Int, 200)
-        XCTAssertEqual(retried?.last?["status"] as? Int, 200)
+        XCTAssertEqual(retried.count, 2)
+        XCTAssertEqual(retried.last?["upstream"] as? Int, 200)
+        XCTAssertEqual(retried.last?["status"] as? Int, 200)
         XCTAssertTrue(captured && onSheet && hittable, "the reason over the open list")
         XCTAssertEqual(label, said, "the whole refusal, in the app's words, in the accessibility label")
         XCTAssertFalse(label.contains("kiln"), "none of the server's words")
@@ -702,9 +704,15 @@ final class MessageActionTests: RoomTest {
         let rulePath = "/_proxy/rules/\(id)"
         addTeardownBlock { _ = try await askProxy(proxy, "DELETE", rulePath) }
         func onlyPut(_ state: String) async throws -> Int? {
-            let log = try await askProxy(proxy, "POST", "/_proxy/log", [
-                "method": "PUT", "path": path, "bodies": true,
-            ]) as? [[String: Any]]
+            let query: [String: Any] = ["method": "PUT", "path": path, "bodies": true]
+            // (Done: read once the proxy has noted the answer, which it does only after the
+            // app has it. Held: as it is now.)
+            let log: [[String: Any]]?
+            if state == "done" {
+                log = try await proxyLogSettled(proxy, query)
+            } else {
+                log = try await askProxy(proxy, "POST", "/_proxy/log", query) as? [[String: Any]]
+            }
             guard let log, log.count == 1, let put = log.first, put["rule"] as? Int == id,
                   put["fault"] as? String == "stall", put["state"] as? String == state,
                   let body = put["body"] as? String,
