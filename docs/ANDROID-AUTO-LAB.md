@@ -17,7 +17,8 @@ on this machine, joined to Android Auto on an emulator of its own, against a lab
   `scripts/test-android.sh` never takes it unless `ANDROID_SERIAL` names it. It needs
   emulator 37.3.10 or later.
 - **A Google account** signed in on `auto`: a test account made for this, never a person's
-  own. Google Play needs one, and so does Android Auto's voice.
+  own. Google Play needs one, and so does Android Auto's voice. Case r needs it to be a
+  personal Google account, not a Workspace one (see step 2 below).
 - **Android Auto** (`com.google.android.projection.gearhead`), with its developer settings on:
   "Unknown sources" (a Smaltino build not from Google Play) and its head unit server.
 - **The head unit**: `extras;google;auto` from the SDK manager, version 2.0.
@@ -43,6 +44,16 @@ Done once; this is what it takes when `auto` is made anew.
    in no log. Google's welcome page and the Play Store's terms are for the account's owner to
    accept; decline everything optional (backup, payment, offers). A sign-in that asks for
    more (a phone to confirm on, a code) is also the owner's.
+   Take no UI dump (uiautomator) while Google's sign-in page holds a typed password: the
+   page is a WebView, and it puts the password's text in the dump. Type the password, press
+   Enter (`input keyevent 66`), and dump, with the account's address redacted, only once the
+   page has changed; as a guard, first send DEL keys (`input keyevent 123 67 67 …`), which
+   empty a password field that is still there and do nothing on a page that moved on. No
+   screenshots of the sign-in pages.
+   Case r needs a personal Google account (`@gmail.com`): for a Google Workspace account the
+   Assistant answers "Reply" with "ask your Google Workspace administrator for permission"
+   and never listens. With both signed in, Gemini and the Google app are switched to the
+   personal one in step 8.
 3. **Android Auto.** The system image has a stub of it, and Google Play says Android Auto "is
    not compatible with your device" on every emulator. So the app comes from outside Play: a
    copy of the release that Play distributes, as a bundle of split APKs (`.apkm`, a zip) for
@@ -90,6 +101,10 @@ Done once; this is what it takes when `auto` is made anew.
    2026-12-20: Gemini 1.0.1029085851, Google app 17.84.16.) Since then Google's push works on
    `auto` as well: smaltino gets a Firebase token and leaves "Stay connected" off, so the test
    turns it on in smaltino's settings (the lab server's pushes reach no phone).
+   For the personal account (case r, step 2): in the Gemini app the account button at the
+   top right, the account list, the personal account's row; then "Let's get started", "Use
+   Gemini", and "Not now" to "Take a moment to verify your age". The Google app follows to
+   the same account. (Done on 2026-12-21; the Workspace account stays signed in.)
 9. **whisper.cpp's model**: `ggml-base.bin` (multilingual base, 142 MiB, MIT) from
    whisper.cpp's model repository on Hugging Face (`ggerganov/whisper.cpp`), checked against
    the SHA-256 Hugging Face publishes for it (`60ed5bc3…a2efe`, kept in `SHA256SUMS` beside it)
@@ -214,6 +229,20 @@ The test reads the car three ways:
 
 ## Results
 
+2026-12-21: the same Android Auto, with a personal Google account signed in beside the
+Workspace one, and Gemini and the Google app switched to it (step 8); smaltino's dev build
+of that day. Case r on each lab server, then the other cases once on Asaroton, in day mode:
+
+| Case | Asaroton | Synapse |
+|---|---|---|
+| r Reply on the heads-up | passed | passed |
+| a, b, c, d, e, g, h, i | passed | |
+
+- r: the Assistant listened. The car said “What's the message? I got. See you in the garden.
+  Ready to send it? Okay.” (on Synapse “Okay, it's sent.”), and the answer arrived as “See
+  you in the garden.”
+- The other cases said and did what they did on 2026-12-20, evening.
+
 2026-12-20, evening: the same Android Auto, with Gemini and the Google app 17.84.16 set up
 (see "Setting it up"), smaltino's dev build with the answer that was not sent said in the
 conversation. One whole run on each lab server in day mode, the car's words written down:
@@ -320,9 +349,8 @@ What the car did:
 - **Voice is the weak part.** The Assistant takes espeak's WAVs and writes what it heard,
   but not always, so the answering cases try up to three times, each with a message of its
   own. The last question ("send it?") is not taken spoken, so the test touches "Send", as a
-  driver may. "Reply" on the heads-up does not listen here (case r): the Assistant says the
-  Google Workspace administrator has to allow it for the test account. Whether it listens in
-  a car, or with a personal Google account, is not known from this.
+  driver may. "Reply" on the heads-up listens only for a personal Google account (case r):
+  for a Workspace account the Assistant says the administrator has to allow it.
 - **Words from the recordings are whisper's**: the base model hears the car's voice well, but
   a name can come out spelt another way (Quinn is also accepted as "Quin", "Queen" or "Gwen").
 - **Android Auto from outside the Play Store** does not update itself. Google can still
