@@ -412,8 +412,17 @@ final class AttachPanelTests: RoomTest {
             return XCTFail("ours, in iOS's sheet to choose from")
         }
         shot("limited-chooser")
-        chosen.tap()
-        XCTAssertTrue(chosen.isSelected, "Meadow selected in the system photo picker")
+        // iOS's sheet does not show what was chosen before the same way each time. A first
+        // answer's came with nothing chosen, or, after the photos were taken back, with Meadow
+        // and Pond chosen as a run before had left them ("Show Selected (2)", 21 December
+        // 2026); the one to choose more came with Meadow chosen, or once with nothing, so that
+        // Pond alone was then allowed (20 December). What it shows is iOS's; that the tile
+        // opens it and the row shows what is allowed after, is the app's. So each sheet is
+        // left with what the test means chosen: Meadow alone here, both of them further on.
+        let pond = NSPredicate(format: "label CONTAINS '2025' AND label BEGINSWITH 'Live Photo,'")
+        let choices = [app!, springboard].map { $0.images.matching(pond).firstMatch }
+        have(chosen, chosen: true, "Meadow selected in the system photo picker")
+        if let other = firstThere(choices, seconds: 5) { have(other, chosen: false, "Pond not selected in the system photo picker") }
         let done = [app!, springboard].map {
             $0.buttons.matching(NSPredicate(format: "label IN {'Done', 'Continue', 'Allow', 'Add'}")).firstMatch
         }
@@ -440,12 +449,10 @@ final class AttachPanelTests: RoomTest {
 
         // Add Pond using the same open sheet; both newly permitted photos should appear.
         more.tap()
-        let pond = NSPredicate(format: "label CONTAINS '2025' AND label BEGINSWITH 'Live Photo,'")
-        let choices = [app!, springboard].map { $0.images.matching(pond).firstMatch }
         guard let second = firstThere(choices) else { return XCTFail("Pond in the system photo picker") }
         shot("limited-choose-more")
-        second.tap()
-        XCTAssertTrue(second.isSelected, "Pond selected")
+        if let meadow = firstThere(mine, seconds: 5) { have(meadow, chosen: true, "Meadow still selected in the system photo picker") }
+        have(second, chosen: true, "Pond selected")
         guard let update = firstThere(done, seconds: 10) else { return XCTFail("the chooser's button to confirm both photos") }
         update.tap()
         try await eventually("both imported photos available after choosing more") { more.exists && imported.count == 2 }
@@ -649,6 +656,27 @@ final class AttachPanelTests: RoomTest {
             keepTree("cancel-\(what)", of: app)
             XCTFail("\(what): gone")
         }
+    }
+
+    /// Leaves `photo` in iOS's sheet chosen or not, as `chosen` says, whichever it showed:
+    /// touched only where it does not show so within a moment (in which the sheet may still
+    /// be marking what it has chosen), and once more where a touch did not take.
+    private func have(_ photo: XCUIElement, chosen: Bool, _ what: String) {
+        if shows(photo, chosen: chosen, seconds: 1.5) { return }
+        photo.tap()
+        if shows(photo, chosen: chosen, seconds: 3) { return }
+        photo.tap()
+        XCTAssertTrue(shows(photo, chosen: chosen, seconds: 3), what)
+    }
+
+    /// Whether `element` shows chosen, or not, as `chosen` says, within `seconds`.
+    private func shows(_ element: XCUIElement, chosen: Bool, seconds: TimeInterval) -> Bool {
+        let until = Date().addingTimeInterval(seconds)
+        while element.isSelected != chosen {
+            if Date() >= until { return false }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        return true
     }
 
     /// The first of `elements` that is there, within `seconds`.
