@@ -37,6 +37,30 @@ Use `AppTest.shot` for screenshots. It checks that Smaltino is in front and look
 
 The device runner disables XCTest recordings, automatic attachments and failure diagnostics. It copies the allowlisted app screenshots and test notes from the result bundle, then removes the remote bundle. With `SMALTINO_IPHONE_KEEP_RESULTS=1` it first copies the bundle itself, but only when every attachment in it is one of the allowlisted ones. Results in `.lab/ios-device/` include build and test logs, summaries, screenshots and optional gateway or lab access logs. Keep these out of version control and review them before sharing a failure report.
 
+## CarPlay Simulator
+
+Xcode 27 has no separate CarPlay Simulator app. It is a plug-in of Xcode's Device Hub (`Xcode.app/Contents/Applications/DeviceHub.app`). It acts as a car on a USB cable, so it needs the cabled test device, not a simulator:
+
+1. Open Device Hub (`open -a /Applications/Xcode.app/Contents/Applications/DeviceHub.app`). If no window is open, choose File → New Window.
+2. Select the test device in the sidebar.
+3. Choose Device → CarPlay Simulator, or right-click the device and choose CarPlay Simulator. A window called "CarPlay Simulator - NAME" opens and connects to the device. The toolbar's Connected/Disconnected button connects or disconnects it.
+
+Notes:
+
+- If nothing opens and the log shows `com.apple.CarPlaySimulator:Plugin failed to get device`, restart Device Hub with Device Hub → Quit and Keep Simulators Running. A Device Hub that was started before the device was plugged in does not find it.
+- Siri in the CarPlay Simulator uses the Mac's microphone, so Device Hub needs Microphone access in Privacy & Security. Without it, touching a conversation starts Siri, the session fails (`AirPlay Session Failed … -10879`, CoreAudio `Could not find default device`) and the device leaves CarPlay.
+- The car's screen has no accessibility elements. Drive it with clicks in the window and take pictures with `screencapture -l WINDOW_ID`, which captures only that window.
+
+`PhoneCarPlayTests` keeps Smaltino signed in to the lab during a CarPlay session. It sets up conversations with unread messages and then waits. `scripts/carplay-session.py` asks for a session and controls it while the test waits. For example, it can send a message from one of the other accounts, lock or wake the device, or say something to Siri on the device. It also reads what the app's CarPlay list shows. Without a session request the test skips at once.
+
+```sh
+scripts/carplay-session.py asaroton hold 60
+scripts/ios-device.sh test asaroton PhoneCarPlayTests   # holds until the session ends
+scripts/carplay-session.py asaroton send tom kiln "The kiln is at 900 degrees."
+scripts/carplay-session.py asaroton state car-items
+scripts/carplay-session.py asaroton end
+```
+
 ## Running on a shared Mac
 
 The runner serializes physical-device runs and waits for conflicting builds and scheduled suites. Device builds use a separate remote checkout. `scripts/ios-device.sh forget` removes that checkout. Development and release builds use different APNs environments; the device test build requests the sandbox.

@@ -30,9 +30,11 @@ enum Phone {
     /// opens a link through iOS, which gives it to Safari only where the app does not claim
     /// it; the test then brings the app back at once.) They only find notifications through
     /// `notifications(_:)` and only keep images through `AppTest.shot`. All other tests skip
-    /// on a physical device.
+    /// on a physical device. PhoneCarPlayTests holds the app open for the CarPlay Simulator
+    /// and only does what its session asks; anything it says to Siri is about Smaltino's
+    /// messages.
     static let cleared: Set<String> = [
-        "PhoneTests", "PhoneCallTests", "PhoneNotificationTests", "PhoneLinkTests", "ChatTests",
+        "PhoneTests", "PhoneCallTests", "PhoneNotificationTests", "PhoneLinkTests", "PhoneCarPlayTests", "ChatTests",
         "PushTests/testWhatANotificationShowsIsChosenOnTheDevice",
         "NotificationFilterTests/testOutOfSightWhatParentalControlBarsShowsNothingAtAll",
     ]
