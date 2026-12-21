@@ -815,7 +815,9 @@ async fn a_beginning_in_a_request_given_up_does_not_end_the_next() {
             |answers| answered(answers).first().copied(),
         )
         .await;
-    let first_delivered = answered(&proxy.log(&carrying(&first)).await);
+    // (Read once the proxy has noted each answer: an earlier one with the first request's
+    // messages could be in the client's hands and still without its status here.)
+    let first_delivered = answered(&proxy.log_settled(&carrying(&first)).await);
     assert_eq!(
         first_delivered.first(),
         Some(&delivered),
@@ -1520,7 +1522,8 @@ async fn first_message_to_someone_whose_device_was_not_announced() {
     })
     .await;
     let asked = json!({ "method": "POST", "path": "/keys/query", "body": dirk_id.as_str() });
-    let asked = proxy.log(&asked).await;
+    // (Once the proxy has noted the answer, which it does after the client has it.)
+    let asked = proxy.log_settled(&asked).await;
     assert!(
         asked.iter().any(|a| a.state == "done"),
         "cora did not ask for dirk's devices: {asked:#?}"
@@ -7016,7 +7019,9 @@ async fn a_key_the_backup_lacks_is_asked_for_once() {
         .await;
     let asked = std::time::Instant::now();
     tokio::time::sleep(QUIET).await;
-    let passed = proxy.log(&ours).await;
+    // (Once the proxy has noted each answer: one that came at the end of the quiet time
+    // would show no status yet.)
+    let passed = proxy.log_settled(&ours).await;
     assert!(
         passed.iter().all(|p| p.status == Some(404)),
         "the backup had a key it was not given: {passed:#?}"
@@ -7173,7 +7178,9 @@ async fn a_key_put_in_the_backup_later_is_still_found() {
         has_text(items, "unshared 0").and(has_text(items, "unshared 1"))
     })
     .await;
-    let passed = proxy.log(&ours).await;
+    // (The last lookup's answer brought the key the messages were read with: read once the
+    // proxy has noted it, which it does after the app has it.)
+    let passed = proxy.log_settled(&ours).await;
     eprintln!(
         "lookups: {:?}",
         passed.iter().map(|p| p.status).collect::<Vec<_>>()
@@ -8099,8 +8106,10 @@ async fn recovery_that_is_not_there_is_not_asked_for_again() {
     tokio::time::sleep(QUIET).await;
     other.stop_sync().await;
     let other_device = api_login(&lab, &name, password).await;
+    // (Once the proxy has noted each answer: one still without its status would slip past
+    // the check for "not found".)
     let started_again = proxy
-        .log(&json!({
+        .log_settled(&json!({
             "method": "GET", "path": GLOBAL_ACCOUNT_DATA, "token": token(&rena),
             "since": signed_in.last().map_or(0, |p| p.id),
         }))
@@ -8281,8 +8290,10 @@ async fn recovery_set_up_here_stays_set_up_until_sync_brings_it_back() {
     })
     .await;
     tokio::time::sleep(Duration::from_secs(3)).await;
+    // (Once the proxy has noted each answer: one still without its status would slip past
+    // the check for "not found".)
     let asked = proxy
-        .log(&json!({
+        .log_settled(&json!({
             "method": "GET", "path": GLOBAL_ACCOUNT_DATA, "token": token(&ruud), "since": before,
         }))
         .await;
@@ -8362,7 +8373,9 @@ async fn a_status_that_is_not_there_is_asked_for_once() {
     for _ in 0..3 {
         assert_eq!(sem.status_of(toon_id.as_str()).await.unwrap(), None);
     }
-    let asked = proxy.log(&fields(&toon_id)).await;
+    // (Read once the proxy has noted both answers: it does so after the app has them, and
+    // the app is done with the second the moment `status_of` returns.)
+    let asked = proxy.log_settled(&fields(&toon_id)).await;
     assert_eq!(
         asked.iter().map(|p| p.status).collect::<Vec<_>>(),
         [Some(404), Some(404)],

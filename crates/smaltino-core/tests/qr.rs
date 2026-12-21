@@ -827,7 +827,10 @@ impl Server {
             return;
         };
         let asked = async |path: &str| proxy.log(&serde_json::json!({ "path": path })).await;
-        let refused = asked(r"/io\.element\.msc4388/").await;
+        // (Read once the proxy has noted each answer, which it does after the device has it.)
+        let refused = proxy
+            .log_settled(&serde_json::json!({ "path": r"/io\.element\.msc4388/" }))
+            .await;
         assert!(
             !refused.is_empty() && refused.iter().all(|r| r.status == Some(404)),
             "MSC4388 asked for and refused: {refused:#?}"
