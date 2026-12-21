@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "A conversation just opened no longer leaves its latest message under the box you write in, or off the screen, as older messages come in."
+nl = "Een net geopend gesprek laat zijn laatste bericht niet meer onder het vak waarin je schrijft of buiten beeld staan als oudere berichten binnenkomen."
+es = "Una conversación recién abierta ya no deja su último mensaje bajo el cuadro donde escribes, o fuera de la pantalla, cuando llegan mensajes anteriores."

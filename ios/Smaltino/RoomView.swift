@@ -583,6 +583,8 @@ struct RoomView: View {
     /// How high the line of who is typing is (one line of its words, as the text size has
     /// it): the place the messages keep for it under the latest.
     @State private var typingHigh: CGFloat = 16
+    /// Where the stack of messages says it ends, and where it put its end (ConversationFurniture.swift).
+    @State private var stackEnd = StackEnd()
     /// The space the message stack and the tall picker both keep below the receipts.
     private var messagePadding: CGFloat { thread == nil ? max(Space.s, typingHigh) : Space.s }
 
@@ -704,7 +706,11 @@ struct RoomView: View {
                 if at != nil {
                     NewerMessages(conversation: conversation, ready: !looking, scroller: scroller) { onAt(nil) }
                 }
+                // Where the stack put its end, to keep its height true (ConversationFurniture.swift).
+                MessagesEnd(end: stackEnd)
+                    .id(stackEnd.turn)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).maxY } action: { stackEnd.stack($0) }
             // (So that it can be told which messages are in sight: ConversationFurniture.swift.)
             .modifier(MessagesInSight())
             .padding(.leading, MessageMeasure.inset.leading)
@@ -712,7 +718,8 @@ struct RoomView: View {
             // Under the latest, the place of the line of who is typing, which stands over it
             // (not in a thread, where nobody is said to type): no band of its own between the
             // messages and the box, and nothing moves as people start and stop.
-            .padding(.bottom, messagePadding)
+            // (Less the stack's spacing before the mark at its end.)
+            .padding(.bottom, messagePadding - Space.xxs)
             .id(Self.all)
         }
         .defaultScrollAnchor(.bottom)

@@ -548,6 +548,73 @@ private struct UnreadAbove: View {
 /// the web, in its pixels).
 private let awayFromEnd: CGFloat = 240
 
+/// The height of the stack of messages kept true. The stack lays a change out twice: first
+/// with its rows' heights guessed, then as they turned out to be. Where a second change came
+/// just as the first was being laid out (a conversation's first page, and right after it the
+/// older one, 50 ms apart), the second pass could be lost: the stack kept the height it had
+/// guessed while its rows stood where they turned out to be, lower, the scroll view took
+/// that height for its content, and the latest stood under the box (by 71 points, a card's
+/// buttons there taking no touch, which went to the plus) or off the screen (by 213),
+/// until something else had the conversation laid out again (MediaOfferTests, 3 times in
+/// 31, 21 December 2026). So the stack ends in a mark of no height (`MessagesEnd`): where
+/// the mark stands below the stack's end, the stack is laid out again, by a new identity
+/// for the mark. A moment later only, for in an ordinary change the second pass follows the
+/// first at once; and three times at most, until the two agree again.
+@MainActor @Observable
+final class StackEnd {
+    /// The identity of the mark at the stack's end, new for each time it is laid out again.
+    private(set) var turn = 0
+    @ObservationIgnored private var said: CGFloat = 0
+    @ObservationIgnored private var placed: CGFloat = 0
+    @ObservationIgnored private var times = 0
+    @ObservationIgnored private var looking = false
+
+    /// Where the stack says it ends: its frame's foot, in the scroll view's content.
+    func stack(_ end: CGFloat) {
+        said = end
+        check()
+    }
+
+    /// Where the stack put the mark after its rows, in the same space.
+    func mark(_ end: CGFloat) {
+        placed = end
+        check()
+    }
+
+    private var short: Bool { placed > said + 1 }
+
+    private func check() {
+        guard short else {
+            times = 0
+            return
+        }
+        guard !looking, times < 3 else { return }
+        looking = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [self] in
+            looking = false
+            guard short else {
+                times = 0
+                return
+            }
+            times += 1
+            turn += 1
+        }
+    }
+}
+
+/// The last of the stack of messages: a mark of no height where the stack put its end
+/// (`StackEnd`). The stack's spacing before it is taken off the space under the stack.
+struct MessagesEnd: View {
+    let end: StackEnd
+
+    var body: some View {
+        Color.clear
+            .frame(height: 0)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).minY } action: { end.mark($0) }
+            .accessibilityHidden(true)
+    }
+}
+
 /// On the stack of messages: iOS is to tell which of them are in sight (from iOS 18 on,
 /// which is where `ScrollWatched` hears it). Before that, the foot of the stack tells how
 /// far it is from the foot of what is on screen (`EndWatched`).

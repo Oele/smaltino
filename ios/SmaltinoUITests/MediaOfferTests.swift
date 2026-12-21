@@ -59,6 +59,7 @@ final class MediaOfferTests: RoomTest {
         // More choices: the settings, at the choice of when pictures show.
         XCTAssertTrue(more.waitForExistence(timeout: 30), "the offer again")
         let choice = app.segmentedControls["show-media"]
+        inSight(more, "more choices")
         tap(more, until: choice, "the settings, at the choice")
         try await eventually("the choice in sight") { choice.isHittable }
         XCTAssertTrue(app.navigationBars["Settings"].exists, "the settings")
@@ -76,6 +77,7 @@ final class MediaOfferTests: RoomTest {
         shot("media-offer-dark")
 
         // Always show: both pictures at once, and the offer gone.
+        inSight(always, "always show")
         always.tap()
         XCTAssertTrue(offer.waitForNonExistence(timeout: 30), "the offer, gone")
         let shown = app.descendants(matching: .any).matching(identifier: "media")
@@ -108,6 +110,7 @@ final class MediaOfferTests: RoomTest {
         open(room)
         let offer = element("media-offer")
         XCTAssertTrue(offer.waitForExistence(timeout: 60), "the choice, offered")
+        inSight(element("media-offer-keep"), "keep as is")
         element("media-offer-keep").tap()
         XCTAssertTrue(offer.waitForNonExistence(timeout: 30), "the offer, gone")
         XCTAssertTrue(element("media-hidden").exists, "the picture still waits")
@@ -140,6 +143,7 @@ final class MediaOfferTests: RoomTest {
         // (Once the conversation stands still: a touch while it moved went to the box under
         // the card, and on to a poll.)
         still(element("media-offer-more"))
+        inSight(element("media-offer-more"), "more choices")
         tap(element("media-offer-more"), until: choice, "the settings, at the choice")
         try await eventually("the choice in sight") { choice.isHittable }
         let privateRooms = choice.buttons["In private rooms"]
@@ -210,6 +214,22 @@ final class MediaOfferTests: RoomTest {
                                       as: "m.image", info: ["w": 120, "h": 80], to: roomId)
         }
         return (reader, room)
+    }
+
+    /// Waits until `button` on the card stands wholly above the box, where a touch reaches it.
+    /// XCTest touches a button the box partly covers in the sliver that shows of it, 2 points
+    /// over the box, and the plus beside the box took that touch: its panel opened, and the
+    /// next touch, meant for "More choices", went to the panel's Poll. The card stood that
+    /// low, or off the screen, while the stack of messages kept a height it had only guessed
+    /// (`StackEnd` in ConversationFurniture.swift, 21 December 2026).
+    private func inSight(_ button: XCUIElement, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        let box = element("composer-box")
+        let until = Date().addingTimeInterval(10)
+        while Date() < until {
+            if button.exists, box.exists, button.frame.maxY <= box.frame.minY, button.isHittable { return }
+            Thread.sleep(forTimeInterval: 0.3)
+        }
+        XCTFail("\(what): not above the box: \(button.frame), the box \(box.frame)", file: file, line: line)
     }
 
     /// Opens `room` from the list: until a picture waits in it, or `until`.
