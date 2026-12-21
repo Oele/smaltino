@@ -30,6 +30,9 @@
 #                                     for it and clears away again: three in the main
 #                                     checkout, two in one beside it. SMALTINO_IOS_WORKERS=N
 #                                     says otherwise (1: one after the other).
+#                                     SMALTINO_IOS_ITERATIONS=N runs what was chosen N times
+#                                     over, for a test that fails now and then; a test that
+#                                     failed is not run again.
 #                                     SMALTINO_IOS_APPLE=ADDRESS also has Apple deliver a real
 #                                     notification (PushTests): the address, for notifications,
 #                                     of a push gateway that has Apple's key and that the lab
@@ -262,7 +265,7 @@ run_tests() {
         TEST_RUNNER_SMALTINO_STORE_SHOTS="${SMALTINO_STORE_SHOTS:-}" \
         xcodebuild test-without-building -xctestrun "$xctestrun" \
         -destination "platform=iOS Simulator,name=$name" -derivedDataPath "ios/build/run-$server" \
-        -resultBundlePath "ios/build/results-$server.xcresult" -quiet "${workers[@]}" "${only[@]}" 2>&1 \
+        -resultBundlePath "ios/build/results-$server.xcresult" -quiet "${workers[@]}" "${only[@]}" "${iterations[@]}" 2>&1 \
         | tee "${nightly_log[@]}" > "$log" || status=1
     kill "$way" "$PROXY_PID" 2> /dev/null || true
     wait "$way" "$PROXY_PID" 2> /dev/null || true
@@ -350,6 +353,9 @@ case "$command" in
             [ -z "$tree" ] && count=3 || count=2
         fi
         workers=()
+        # (xcodebuild's -test-iterations: see the top.)
+        iterations=()
+        [ -z "${SMALTINO_IOS_ITERATIONS:-}" ] || iterations=(-test-iterations "$SMALTINO_IOS_ITERATIONS")
         [ "${count:-1}" -le 1 ] || workers=(-parallel-testing-enabled YES -parallel-testing-worker-count "$count")
         mkdir -p "$kept"
         # The lab servers first, one after the other: one that does not start stops this
