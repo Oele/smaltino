@@ -71,6 +71,34 @@ SMALTINO_LAB_URL=http://localhost:38008 cargo test -p smaltino-core --test fault
 (cd web && SHOTS=1 pnpm exec playwright test screens) # screenshots into .lab/shots/
 ```
 
+## Hosting the web app
+
+After `scripts/build-web.sh`, `(cd web && pnpm build)` puts the web app in `web/dist`: static
+files for any web server, served over HTTPS. The browser talks to each user's homeserver
+directly, so nothing is proxied. [deploy/chat.cluephone.org.conf](deploy/chat.cluephone.org.conf)
+is the nginx site of the copy at chat.cluephone.org, with the Content-Security-Policy and the
+caching the app expects.
+
+Put an optional `config.json` beside `index.html` to set up your copy:
+
+```json
+{ "default_server": "example.org" }
+```
+
+- `default_server`: the server the sign-in form suggests, as a server name or an address.
+  A browser that has signed in before gets the server it used last instead. Without it, the
+  field starts empty.
+
+Every setting is optional. The app reads the file once each time the page loads, from the
+same origin, checked with the server rather than taken from the browser's cache, so a change
+counts from the next load. A missing file, a file that is not JSON or a setting of the wrong
+type counts as no setting, and the app shows no error for it. The repository has no
+`config.json`: each host writes its own. (`map.json`, which the build puts beside
+`index.html` from `web/public`, says where map tiles come from.)
+
+`scripts/publish-web.sh` publishes `.lab/web/config.json` (or the file `SMALTINO_WEB_CONFIG`
+names) as the site's `config.json` where there is one, and none otherwise.
+
 ## Android
 
 For Android, `scripts/build-android.sh` compiles the core for phones (64-bit ARM) and for

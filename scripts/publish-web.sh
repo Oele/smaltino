@@ -19,21 +19,31 @@ git diff --quiet HEAD -- web crates \
 revision=$(git rev-parse --short HEAD)
 build=$(scripts/mobile-build-number.sh)
 scripts/build-web.sh
-# The sign-in form starts with this server filled in.
 # The page is told which version it is: it compares that with version.txt (web/src/update.ts).
 # With a key for Giphy at hand (~/.config/smaltino/giphy.key, not in git), it offers a search
 # for GIFs; without one it does not. With the push gateway's address (~/.config/smaltino/push-url,
 # as for the Android app), a browser is woken with no tab open (Web Push); without, not.
 (cd web \
-    && VITE_SMALTINO_SERVER=cluephone.org VITE_SMALTINO_VERSION="$revision" VITE_SMALTINO_BUILD="$build" \
+    && VITE_SMALTINO_VERSION="$revision" VITE_SMALTINO_BUILD="$build" \
         VITE_GIPHY_KEY=$(cat ~/.config/smaltino/giphy.key 2>/dev/null || true) \
         VITE_SMALTINO_PUSH=$(tr -d '[:space:]' < ~/.config/smaltino/push-url 2>/dev/null || true) pnpm build)
 # Existing pages compare the revision alone when checking for updates.
 [ "$(git rev-parse --short HEAD)" = "$revision" ] || { echo "publish-web: HEAD changed during build" >&2; exit 1; }
 printf '%s\n' "$revision" > web/dist/version.txt
+# What this site says to the app, such as the server its sign-in form suggests (config.json,
+# README "Hosting the web app"), where this host has one: not in git, kept with this
+# checkout's lab folder (or SMALTINO_WEB_CONFIG). Without it the site has none, and the
+# sign-in form starts empty.
+config=${SMALTINO_WEB_CONFIG:-.lab/web/config.json}
+if [ -e "$config" ]; then
+    python3 -c 'import json, sys; json.load(open(sys.argv[1]))' "$config" \
+        || { echo "publish-web: $config is not JSON" >&2; exit 1; }
+    cp "$config" web/dist/config.json
+fi
 
 # A copy made right after a file is written can come out as zeroes on this machine.
 sync web/dist/assets/* web/dist/core/* web/dist/sw.js
+[ ! -e web/dist/config.json ] || sync web/dist/config.json
 
 # The new files first and the page that names them last, so no one gets a page whose files
 # are missing; what the old page named goes after that.

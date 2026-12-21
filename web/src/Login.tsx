@@ -4,6 +4,7 @@ import { Client, type KeptAccount, type SignInAgain, type SignInWays, signInWays
 import { QrSignInDialog } from "./QrSignIn";
 import { ErrorText } from "./ErrorText";
 import { TextInput } from "./TextInput";
+import { loadSiteConfig, siteConfigNow } from "./siteConfig";
 import { webAddress } from "./webAddress";
 
 const LAST_SERVER_KEY = "smaltino.last-server";
@@ -38,10 +39,13 @@ export function Login({
   /** Reads what was kept of the account that could not be brought back again ("Try again"). */
   onReadAgain?: () => void;
 }) {
-  // The server used here before, or the one this copy of the app was published for.
+  // The server used here before, else the one whoever hosts this copy of the app suggests
+  // (config.json beside the page: siteConfig.ts), else none.
   const [homeserver, setHomeserver] = useState(
-    () => again?.homeserver ?? unread?.homeserver ?? localStorage.getItem(LAST_SERVER_KEY) ?? import.meta.env.VITE_SMALTINO_SERVER ?? "",
+    () => again?.homeserver ?? unread?.homeserver ?? localStorage.getItem(LAST_SERVER_KEY) ?? siteConfigNow()?.defaultServer ?? "",
   );
+  // Whether the field has been typed in: a suggestion that comes later leaves it as it is.
+  const typed = useRef(false);
   const [username, setUsername] = useState(again?.userId ?? unread?.userId ?? "");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -54,7 +58,9 @@ export function Login({
   const [ways, setWays] = useState<{ of: string; ways: SignInWays }>();
   const asked = useRef("");
   function askWays() {
-    const server = homeserver.trim();
+    askWaysOf(homeserver.trim());
+  }
+  function askWaysOf(server: string) {
     if (!server || asked.current === server) return;
     asked.current = server;
     signInWays(server).then(
@@ -64,6 +70,21 @@ export function Login({
     );
   }
   useEffect(askWays, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // The host's suggestion, where it was not read yet when the form opened (it is asked for as
+  // the page loads: main.tsx), and nothing came before it: filled in when it comes, as long as
+  // nothing has been typed meanwhile.
+  useEffect(() => {
+    if (homeserver !== "" || siteConfigNow()) return;
+    let current = true;
+    loadSiteConfig().then(({ defaultServer }) => {
+      if (!current || typed.current || !defaultServer) return;
+      setHomeserver(defaultServer);
+      askWaysOf(defaultServer);
+    });
+    return () => {
+      current = false;
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const known = ways && ways.of === homeserver.trim() ? ways.ways : undefined;
   // At the server's own page, where the server offers nothing else.
   const throughBrowser = known !== undefined && (known.browser || known.sso);
@@ -126,7 +147,10 @@ export function Login({
           name="homeserver"
           inputMode="url"
           value={homeserver}
-          onChange={setHomeserver}
+          onChange={(value) => {
+            typed.current = true;
+            setHomeserver(value);
+          }}
           onBlur={askWays}
           placeholder="example.org"
           autoCapitalize="none"

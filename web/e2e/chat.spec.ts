@@ -440,6 +440,89 @@ test("the sign-in button can be pressed once there is something to sign in with"
   await expect(button).toBeDisabled();
 });
 
+/**
+ * Serves the site's config.json to the profile of `page`: what `says()` gives when it is asked,
+ * once `held` lets the answer go, as from a slow server (undefined: as a site that has none).
+ */
+async function hostSays(page: Page, says: () => string | undefined, held: Promise<void> = Promise.resolve()) {
+  await page.context().route(
+    (url) => url.pathname === "/config.json",
+    async (route) => {
+      await held;
+      const said = says();
+      await (said === undefined ? route.fulfill({ status: 404, body: "" }) : route.fulfill({ contentType: "application/json", body: said }));
+    },
+  );
+}
+
+/** Once the page has had its config.json (asked for from here on) and a moment to read it. */
+async function configRead(page: Page, asking: () => Promise<unknown>) {
+  const answered = page.waitForResponse((response) => new URL(response.url()).pathname === "/config.json", { timeout: 30_000 });
+  await asking();
+  await answered;
+  await page.waitForTimeout(500);
+}
+
+// The web app suggests no server of its own: whoever hosts it may suggest one in config.json
+// beside the page (README, "Hosting the web app"). A site without one, or with one that is
+// not JSON or says the wrong kind of thing, suggests nothing, and nobody is told of it.
+test("the sign-in form starts empty where the site has no config.json, or one that says no server", async ({ browser }) => {
+  const page = await openPage(browser);
+  const server = page.getByLabel("Server");
+  // (This test's development server has no config.json.)
+  await configRead(page, () => openSignInForm(page));
+  await expect(server).toHaveValue("");
+  let said: string | undefined;
+  await hostSays(page, () => said);
+  for (said of ["default_server: example.org", '{"default_server": 7}', '["example.org"]', '{"default_server": "  "}', "null"]) {
+    await configRead(page, () => page.reload());
+    await expect(server, said).toBeVisible();
+    await expect(server, said).toHaveValue("");
+    await expect(page.getByRole("alert"), said).toHaveCount(0);
+  }
+});
+
+// The server config.json names is filled in on a fresh profile, also where it comes after the
+// form opened (unless something was typed by then); signed in here once, the server used comes
+// first, whatever the site suggests.
+test("the sign-in form suggests the server the site's config.json names, after the one last used here", async ({ browser }) => {
+  const ann = await register(`ann${runId()}`);
+  let suggests = LAB;
+  const says = () => JSON.stringify({ default_server: suggests });
+
+  const a = await openPage(browser);
+  await hostSays(a, says);
+  await openSignInForm(a);
+  await expect(a.getByLabel("Server")).toHaveValue(LAB);
+  // Signed in with as it is.
+  await a.getByLabel("Username").fill(ann.name);
+  await a.getByLabel("Password").fill(ann.password);
+  await a.getByRole("button", { name: "Sign in" }).click();
+  await expect(a.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  // The site suggests another now; signed out, the form has the one used here.
+  suggests = "elsewhere.invalid";
+  await configRead(a, () => signOut(a));
+  await expect(a.getByLabel("Server")).toHaveValue(LAB);
+
+  // Slow to come: the form opens empty, and has it once it comes.
+  suggests = LAB;
+  let release!: () => void;
+  const b = await openPage(browser);
+  await hostSays(b, says, new Promise((go) => (release = go)));
+  await openSignInForm(b);
+  await expect(b.getByLabel("Server")).toHaveValue("");
+  release();
+  await expect(b.getByLabel("Server")).toHaveValue(LAB);
+
+  // Slow to come, and something typed meanwhile: that stays.
+  const c = await openPage(browser);
+  await hostSays(c, says, new Promise((go) => (release = go)));
+  await openSignInForm(c);
+  await c.getByLabel("Server").fill("typed.invalid");
+  await configRead(c, async () => release());
+  await expect(c.getByLabel("Server")).toHaveValue("typed.invalid");
+});
+
 // Opening a room in the instant of joining it used to show events twice: matrix-sdk-ui 0.19.1
 // applied an update a second time when it arrived while the timeline was being built (see
 // vendor/README.md). Invitations that are already waiting at sign-in set that up reliably.

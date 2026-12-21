@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "The web app no longer suggests a server of its own: whoever hosts it can suggest one in config.json."
+nl = "De webapp stelt geen eigen server meer voor: wie hem host, kan er een voorstellen in config.json."
+es = "La aplicación web ya no propone un servidor propio: quien la aloja puede proponer uno en config.json."

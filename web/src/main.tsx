@@ -23,6 +23,7 @@ import "./theme.css";
 import "./tokens.css";
 import "./styles.css";
 import { keepUpToDate } from "./update";
+import { loadSiteConfig } from "./siteConfig";
 import { applyFonts } from "./fonts";
 import { applyAppearance } from "./appearance";
 import { applyTextSize } from "./textSize";
@@ -39,6 +40,9 @@ try {
 }
 
 keepUpToDate();
+// What whoever hosts this copy of the app says about it (config.json), asked for at once: the
+// sign-in form has it at hand when it opens.
+void loadSiteConfig();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
