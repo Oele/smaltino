@@ -50,14 +50,18 @@ Notes:
 - If nothing opens and the log shows `com.apple.CarPlaySimulator:Plugin failed to get device`, restart Device Hub with Device Hub → Quit and Keep Simulators Running. A Device Hub that was started before the device was plugged in does not find it.
 - Siri in the CarPlay Simulator uses the Mac's microphone, so Device Hub needs Microphone access in Privacy & Security. Without it, touching a conversation starts Siri, the session fails (`AirPlay Session Failed … -10879`, CoreAudio `Could not find default device`) and the device leaves CarPlay.
 - The car's screen has no accessibility elements. Drive it with clicks in the window and take pictures with `screencapture -l WINDOW_ID`, which captures only that window.
+- What Siri says in the car comes out of Device Hub. To hear it, record Device Hub's sound (ScreenCaptureKit, audio of one app) and write it down with whisper.cpp. Digital silence (-90 dB) in a read-out marks words Siri left out.
+- Give Siri only test sound: make a virtual input (BlackHole 2ch) the Mac's default input. In December 2026 Siri's input did open on it after a Device Hub restart, and TCC allowed Device Hub the microphone. Siri still heard nothing that `say -a "BlackHole 2ch"` played into it. Words for Siri go in through the session test instead (`siri TEXT`, `XCUIDevice.siriService`). Siri then answers in the car, but it cannot be answered back by voice.
+- Siri in the CarPlay Simulator draws over the car's screen. Take no pictures while it is there.
 
-`PhoneCarPlayTests` keeps Smaltino signed in to the lab during a CarPlay session. It sets up conversations with unread messages and then waits. `scripts/carplay-session.py` asks for a session and controls it while the test waits. For example, it can send a message from one of the other accounts, lock or wake the device, or say something to Siri on the device. It also reads what the app's CarPlay list shows. Without a session request the test skips at once.
+`PhoneCarPlayTests` keeps Smaltino signed in to the lab during a CarPlay session. It sets up conversations with unread messages and then waits. `scripts/carplay-session.py` asks for a session and controls it while the test waits. For example, it can send a message from one of the other accounts, lock or wake the device, or say something to Siri on the device. It also reads what the app's CarPlay list shows. The test starts the app with `--ask-siri` and answers iOS's question with OK, if iOS still has to ask whether Siri may use the app. Without a session request the test skips at once.
 
 ```sh
 scripts/carplay-session.py asaroton hold 60
 scripts/ios-device.sh test asaroton PhoneCarPlayTests   # holds until the session ends
 scripts/carplay-session.py asaroton send tom kiln "The kiln is at 900 degrees."
 scripts/carplay-session.py asaroton state car-items
+scripts/carplay-session.py asaroton siri "Stuur een bericht naar Tom Baker met Smaltino"
 scripts/carplay-session.py asaroton end
 ```
 

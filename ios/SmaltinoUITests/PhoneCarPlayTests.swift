@@ -64,9 +64,26 @@ final class PhoneCarPlayTests: AppTest {
             quiet.append(room)
         }
 
-        app.launchArguments += ["--car-lab"]
+        // iOS asks once whether Siri may use the app (`--ask-siri`, a build for testing asks only
+        // then): OK, as a user who wants Siri in the car says. Where it was said before, iOS
+        // does not ask again (siri-asked: not asked).
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        var siriAsked = "not asked"
+        let askedForSiri = addUIInterruptionMonitor(withDescription: "Siri") { alert in
+            guard alert.label.contains("Siri"), alert.buttons["OK"].exists else { return false }
+            alert.buttons["OK"].tap()
+            siriAsked = "asked, OK"
+            return true
+        }
+        defer { removeUIInterruptionMonitor(askedForSiri) }
+        app.launchArguments += ["--car-lab", "--ask-siri"]
         signIn(lab, me, password)
         XCTAssertTrue(app.buttons["room Room 10"].waitForExistence(timeout: 90), "the rooms, in the list")
+        let siriAlert = springboard.alerts.containing(NSPredicate(format: "label CONTAINS 'Siri'")).firstMatch
+        if siriAlert.waitForExistence(timeout: 10), siriAlert.buttons["OK"].exists {
+            siriAlert.buttons["OK"].tap()
+            siriAsked = "asked, OK"
+        }
         // Written to Cara while the app is open, so that it holds every message.
         try await tom.send("Are you on your way?", to: direct)
         try await tom.send("The kiln is at 900 degrees.", to: kiln)
@@ -84,6 +101,7 @@ final class PhoneCarPlayTests: AppTest {
         var state: [String: Any] = [
             "run": run, "me": cara.userId, "password": password, "rooms": rooms,
             "tokens": ["tom": tom.token ?? "", "cara": cara.token ?? ""], "done": 0, "log": [String](),
+            "siri-asked": siriAsked,
         ]
         var log: [String] = []
         func note(_ line: String) {
