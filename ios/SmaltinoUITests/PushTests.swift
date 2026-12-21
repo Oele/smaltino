@@ -2,9 +2,9 @@ import XCTest
 
 /// Notifications: offered in a notice above the rooms, and the homeserver told how to wake
 /// this device through the gateway once the user asks; a token Apple replaces; off and on
-/// again in the settings; a notification touched opens its room; gone at signing out. While
-/// the app is on screen, one for another room than the conversation on screen is shown over
-/// it, as in Element X; one for that conversation is not.
+/// again in the settings, and in iOS's own; a notification touched opens its room; gone at
+/// signing out. While the app is on screen, one for another room than the conversation on
+/// screen is shown over it, as in Element X; one for that conversation is not.
 ///
 /// Apple is stood in for, since a test is not to depend on it: the app is started with the
 /// token Apple would give (`--push-token`) and with a gateway's address (`--push-gateway`:
@@ -475,6 +475,142 @@ final class PushTests: AppTest {
         let missed = shown().filter { $0.hasPrefix("Missed call") }
         XCTAssertFalse(missed.contains { $0.contains("xia\(run)") || $0.contains(glaze) }, "who called, with nothing: \(missed)")
         try await xia.leaveCall(in: glazeId)
+    }
+
+    private let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+
+    /// Allows Smaltino's notifications in iOS's settings, or takes them back there, as a user
+    /// does outside the app: Settings → Apps → Smaltino → Notifications, the switch "Allow
+    /// Notifications". The app is out of sight meanwhile. (Smaltino is found on the page of
+    /// the apps by its search field: a list drawn up under a finger glides on, and a touch
+    /// then only stops it.)
+    private func allowInIOSSettings(_ allowed: Bool) {
+        let allow = settings.switches["Allow Notifications"]
+        for _ in 0..<2 where !allow.exists {
+            settings.terminate()
+            settings.launch()
+            let apps = settings.descendants(matching: .any).matching(NSPredicate(format: "label == 'Apps'")).firstMatch
+            for _ in 0..<8 where !(apps.exists && apps.isHittable) { settings.swipeUp() }
+            guard settingsStep(apps, until: settings.navigationBars["Apps"]) else { continue }
+            let search = settings.searchFields.firstMatch
+            guard search.waitForExistence(timeout: 5) else { continue }
+            search.tap()
+            search.typeText("Smaltino")
+            // (Smaltino's page is known by its row for notifications, which the apps' has not.)
+            let ours = settings.buttons["net.oele.smaltino"]
+            let notifications = settings.descendants(matching: .any).matching(NSPredicate(format: "label == 'Notifications'")).firstMatch
+            guard ours.waitForExistence(timeout: 5), settingsStep(ours, until: notifications) else { continue }
+            _ = settingsStep(notifications, until: allow)
+        }
+        guard allow.exists else {
+            keepSettingsTree("settings-notifications-\(allowed ? "allowing" : "taking-back")")
+            return XCTFail("the switch \"Allow Notifications\" in iOS's settings")
+        }
+        let wanted = allowed ? "1" : "0"
+        for _ in 0..<3 where allow.value as? String != wanted {
+            // The switch inside the row, where iOS has one; the row's right end otherwise.
+            let inner = allow.switches.firstMatch
+            if inner.exists { inner.tap() } else { allow.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+            _ = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", wanted), object: allow)],
+                                 timeout: 5)
+        }
+        XCTAssertEqual(allow.value as? String, wanted, "notifications \(allowed ? "allowed" : "taken back") in iOS's settings")
+        shot(allowed ? "ios-settings-allowed" : "ios-settings-taken-back")
+    }
+
+    /// Touches `row` of the Settings, once it stands still, until `then` is there.
+    private func settingsStep(_ row: XCUIElement, until then: XCUIElement) -> Bool {
+        for _ in 0..<3 where !then.exists {
+            Thread.sleep(forTimeInterval: 1.5)
+            guard row.exists else { break }
+            row.tap()
+            if then.waitForExistence(timeout: 5) { return true }
+        }
+        return then.exists
+    }
+
+    /// The Settings' elements, as a file beside the pictures, for a page that was not found.
+    private func keepSettingsTree(_ name: String) {
+        guard let folder = ProcessInfo.processInfo.environment["SMALTINO_SHOTS"], !folder.isEmpty else { return }
+        let url = URL(fileURLWithPath: folder, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try? settings.debugDescription.write(to: url.appendingPathComponent("\(name).txt"), atomically: true, encoding: .utf8)
+    }
+
+    /// The app in front again, from iOS's settings; started anew where iOS stopped it.
+    private func backInFront(_ room: XCUIElement) {
+        settings.terminate()
+        if app.state == .notRunning {
+            app.launchArguments.removeAll { $0 == "--forget-everything" }
+            app.launch()
+        } else {
+            app.activate()
+        }
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30), "the app, in front again")
+        XCTAssertTrue(room.waitForExistence(timeout: 60), "the rooms, in front again")
+    }
+
+    /// Whether the switch for notifications in the app's settings is on: looked at, and the
+    /// rooms shown again.
+    private func switchedOn() -> Bool {
+        openSettings()
+        let on = isOn(toggle("notify"))
+        closeAccount()
+        return on
+    }
+
+    /// Taken back in iOS's settings, not in the app: in front again, the app sees it, and the
+    /// homeserver forgets how to wake this device, as when notifications are switched off in
+    /// the app. The app's switch says they are off, and iOS is not asked again. Allowed there
+    /// again, the device is registered anew: the user did not switch them off. And taken back
+    /// while the app was not running, the pusher goes at its start.
+    func testNotificationsTakenBackInIOSSettingsTakeThePusherAway() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ivo\(run)"
+        let ivo = try await lab.register(me, "ivo-secret-1", signedIn: true)
+        let room = "Kiln \(run)"
+        _ = try await ivo.createRoom(named: room, invite: [])
+        let token = String(repeating: "d4", count: 32)
+
+        app.launchArguments += ["--push-gateway", gateway, "--push-token", token]
+        signIn(lab, me, "ivo-secret-1")
+        let turnOn = app.buttons["notice Turn on"]
+        XCTAssertTrue(turnOn.waitForExistence(timeout: 60), "the notice that offers notifications")
+        answer(turnOn, allowing: true)
+        XCTAssertTrue(turnOn.waitForNonExistence(timeout: 30), "the notice, once answered")
+        try await eventually("the homeserver knows how to wake this device") { try await self.woken(ivo) == [token] }
+        let row = app.buttons["room \(room)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room, in the list")
+        XCTAssertTrue(switchedOn(), "the switch, on")
+
+        // Taken back in iOS's settings: in front again, the pusher goes; the switch says off;
+        // nothing is asked of iOS, nor offered above the rooms. (Allowed again at the end,
+        // whatever happens, for the tests that run on this simulator after it.)
+        addTeardownBlock { MainActor.assumeIsolated { self.allowInIOSSettings(true) } }
+        allowInIOSSettings(false)
+        backInFront(row)
+        try await eventually("no pusher once taken back in iOS's settings") { try await self.woken(ivo).isEmpty }
+        XCTAssertFalse(springboard.buttons["Allow"].waitForExistence(timeout: 3), "iOS asked again")
+        XCTAssertFalse(turnOn.exists, "offered again above the rooms")
+        XCTAssertFalse(switchedOn(), "the switch, once taken back in iOS's settings")
+        shot("notifications-taken-back")
+
+        // Allowed there again: registered anew, the switch on.
+        allowInIOSSettings(true)
+        backInFront(row)
+        try await eventually("the pusher again, allowed in iOS's settings") { try await self.woken(ivo) == [token] }
+        XCTAssertTrue(switchedOn(), "the switch, allowed again")
+
+        // Taken back while the app was not running: gone at its start.
+        app.terminate()
+        allowInIOSSettings(false)
+        app.launchArguments = ["--push-gateway", gateway, "--push-token", token]
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room, after a restart")
+        try await eventually("no pusher after a start with notifications taken back") { try await self.woken(ivo).isEmpty }
+        XCTAssertFalse(springboard.buttons["Allow"].waitForExistence(timeout: 3), "iOS asked again at the start")
+        XCTAssertFalse(switchedOn(), "the switch, after the start")
     }
 
     func testNoToTheOfferIsRememberedAndTellsTheHomeserverNothing() async throws {

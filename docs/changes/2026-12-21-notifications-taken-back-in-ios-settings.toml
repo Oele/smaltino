@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "Turning notifications off in iOS's Settings now also has your server stop sending them to this device; turned on there again, they come again."
+nl = "Zet je meldingen uit in de Instellingen van iOS, dan stuurt je server ze nu ook niet meer naar dit apparaat; zet je ze daar weer aan, dan komen ze weer."
+es = "Al desactivar las notificaciones en los Ajustes de iOS, tu servidor ya no las envía a este dispositivo; activadas allí de nuevo, vuelven a llegar."

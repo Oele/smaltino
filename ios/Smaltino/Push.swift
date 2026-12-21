@@ -159,12 +159,21 @@ final class Push {
     /// at every start, since a token is replaced now and then. Allowed by a build that did not
     /// ask to be shown in the car, iOS is asked again, once: it asks the user nothing a second
     /// time. And Siri is asked about, where it is still to be (Siri.swift).
+    ///
+    /// Refused, as after the user took it back in iOS's settings, which they can do while the
+    /// app is not in front: the homeserver of every account forgets how to wake this device,
+    /// as when notifications are switched off here, and iOS is not asked again (only its own
+    /// settings can change it). What the user wanted stays: allowed there again, the device is
+    /// registered anew the next time the app comes to the front, as on Android (Push.kt,
+    /// `follow`). Not for a status still to be settled (`.notDetermined`): a device woken no
+    /// more on a doubt would hear of nothing until the app comes to the front.
     private func look() {
         guard wanted == true, Self.built else { return }
         Task {
             let center = UNUserNotificationCenter.current()
             let status = await center.notificationSettings().authorizationStatus
             refused = status == .denied
+            if refused { await forgetEveryone(toldOnly: true) }
             guard status == .authorized else { return }
             register()
             if !UserDefaults.standard.bool(forKey: Self.askedAllKey) {
@@ -203,15 +212,23 @@ final class Push {
     /// this device any more, where one did.
     func turnOff() {
         want(false)
+        guard session != nil else { return }
+        Task {
+            await forgetEveryone(toldOnly: false)
+            try? await UNUserNotificationCenter.current().setBadgeCount(0)
+        }
+    }
+
+    /// The homeserver of the account on screen forgets how to wake this device, and that of
+    /// every other account: switched off here (`turnOff`). Or only those that were told of a
+    /// token (`toldOnly`), where iOS no longer lets the app notify (`look`): that is looked at
+    /// each time the app comes to the front, and the others have nothing left to forget.
+    private func forgetEveryone(toldOnly: Bool) async {
         guard let session else { return }
         let shown = session.userId
-        let client = session.client
-        Task {
-            await forget(client, of: shown)
-            for other in here?.accounts ?? [] where other != shown {
-                await here?.aside(other) { client in await self.forget(client, of: other) }
-            }
-            try? await UNUserNotificationCenter.current().setBadgeCount(0)
+        if !toldOnly || Self.told(shown) != nil { await forget(session.client, of: shown) }
+        for other in here?.accounts ?? [] where other != shown && (!toldOnly || Self.told(other) != nil) {
+            await here?.aside(other) { client in await self.forget(client, of: other) }
         }
     }
 
