@@ -941,10 +941,12 @@ audio.player { width: min(100%, 320px); }
 /* Naming someone: the list of people while typing an @ (over the box, which it is placed in),
    and how they look in a message. */
 /* Its people are list rows of two lines (ListRow.tsx), five of them in sight at most, the one
-   the keys are on lit as chosen. */
+   the keys are on lit as chosen. No higher than the room under the header over it allows
+   (--offers-room), and on a short window over the top of the box (--offers-over), as
+   RoomView.tsx measures them. */
 .mention-list {
-  position: absolute; left: 1rem; bottom: calc(100% - 1px); z-index: 2; width: min(24rem, calc(100% - 2rem));
-  max-height: min(calc(5 * 4.5rem + var(--space-s)), 50vh); overflow-y: auto; margin: 0; padding: var(--space-xs) 0; list-style: none;
+  position: absolute; left: 1rem; bottom: calc(100% - 1px - var(--offers-over, 0px)); z-index: 2; width: min(24rem, calc(100% - 2rem));
+  max-height: min(calc(5 * 4.5rem + var(--space-s)), var(--offers-room, 50vh)); overflow-y: auto; margin: 0; padding: var(--space-xs) 0; list-style: none;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-l); box-shadow: 0 -4px 16px rgb(0 0 0 / 0.12);
 }
 .formatted a[href^="https://matrix.to/#/@"] {

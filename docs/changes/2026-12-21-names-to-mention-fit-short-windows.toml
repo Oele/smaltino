@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "On a short window the names suggested to mention stay under the conversation's header and scroll, instead of running off the top."
+nl = "In een laag venster blijven de voorgestelde namen om te vermelden onder de kop van het gesprek en scrollen ze, in plaats van boven uit beeld te raken."
+es = "En una ventana baja, los nombres sugeridos para mencionar quedan bajo la cabecera de la conversación y se desplazan, en vez de salirse por arriba."

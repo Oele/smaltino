@@ -3368,6 +3368,88 @@ test("naming someone: an @ completes their name, and the message stands out for 
   await expect(q.getByRole("complementary", { name: `About ${quinn.name}` })).toBeVisible();
 });
 
+// The people offered for a name stay under the room's header and in the window, however short
+// it is: no higher than the room between the header and the box, scrolling, and where that is
+// less than a row and a half, over the card of an answer (never over the field) as far as
+// gives them one and a half. On a window 640 by 300 with an answer open the five offered ran
+// out at the window's top, the first half out of sight; at 360 by 400 they lay over the header.
+// As on Android (MentionTest.theWordsStayInSightWhileNamesAreOffered).
+test("the people offered for a name stay under the header and in the window, however short it is", async ({ browser }) => {
+  const run = runId();
+  const cas = await register(`cas${run}`);
+  // Five who all fit "@potter", as many as are offered.
+  const potters = await Promise.all(["a", "b", "c", "d", "e"].map((letter) => register(`potter${letter}${run}`)));
+  const first = await apiToken(potters[0]!);
+  const name = `Kiln ${run}`;
+  const roomId = await createPlainRoom(first, name, [cas, ...potters.slice(1)]);
+  await Promise.all([cas, ...potters.slice(1)].map(async (one) => joinRoom(await apiToken(one), roomId)));
+  await sendRaw(first, roomId, { msgtype: "m.text", body: "The kiln cooled overnight" });
+  const page = await openPage(browser);
+  await signIn(page, cas);
+  await openRow(page, name);
+  const said = messages(page).locator("li.message").filter({ hasText: "The kiln cooled overnight" });
+  await said.hover();
+  await said.getByRole("button", { name: "Reply", exact: true }).click();
+  await expect(page.getByRole("group", { name: /^Replying to/ })).toBeVisible();
+
+  const people = page.getByRole("listbox", { name: "People to mention" });
+  // Three short lines, and a fourth with the name being written.
+  await page.setViewportSize({ width: 640, height: 300 });
+  await composer(page).fill("So\nit\nis\n@pott");
+  await composer(page).pressSequentially("er");
+  await expect(people.getByRole("option")).toHaveCount(5);
+  // (Measured as the window is now, and again after it changed with the list open.)
+  for (const size of [{ width: 640, height: 300 }, { width: 360, height: 400 }]) {
+    await page.setViewportSize(size);
+    await expect(async () => {
+      const at = await people.evaluate((list) => {
+        const header = document.querySelector(".room > header")!.getBoundingClientRect();
+        const box = list.getBoundingClientRect();
+        const field = document.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+        const words = field.getBoundingClientRect();
+        // What is at the start of the field's last line, where the name is being written.
+        const there = document.elementFromPoint(words.left + 12, words.bottom - 12);
+        return {
+          header: header.bottom,
+          top: box.top,
+          bottom: box.bottom,
+          height: box.height,
+          row: list.querySelector<HTMLElement>(":scope > li")!.offsetHeight,
+          window: window.innerHeight,
+          scrolls: getComputedStyle(list).overflowY === "auto" && list.scrollHeight > list.clientHeight + 1,
+          field: { top: words.top, bottom: words.bottom },
+          fieldShows: there !== null && field.parentElement!.contains(there),
+        };
+      });
+      const state = JSON.stringify(at);
+      expect(at.top, `${size.width}x${size.height}: under the header ${state}`).toBeGreaterThanOrEqual(at.header);
+      expect(at.bottom, `${size.width}x${size.height}: in the window ${state}`).toBeLessThanOrEqual(at.window);
+      expect(at.bottom, `${size.width}x${size.height}: over the field, not on it ${state}`).toBeLessThanOrEqual(at.field.top);
+      expect(at.scrolls, `${size.width}x${size.height}: the rest scrolled to ${state}`).toBe(true);
+      expect(at.field.bottom, `${size.width}x${size.height}: the field in the window ${state}`).toBeLessThanOrEqual(at.window);
+      expect(at.fieldShows, `${size.width}x${size.height}: the field's last line in sight ${state}`).toBe(true);
+      // A row and a half, where there is that much room between the header and the field.
+      const room = at.field.top - at.header - 2 * 8;
+      expect(at.height, `${size.width}x${size.height}: a row and a half where there is room ${state}`).toBeGreaterThanOrEqual(Math.min(1.5 * at.row, room) - 1);
+    }).toPass({ timeout: 10_000 });
+    await expect(composer(page)).toBeVisible();
+    // Scrolled, the last of the five comes into sight in the list, still under the header.
+    const last = people.getByRole("option").last();
+    await last.scrollIntoViewIfNeeded();
+    const seen = await last.evaluate((row) => {
+      const list = row.parentElement!.getBoundingClientRect();
+      const it = row.getBoundingClientRect();
+      return { inside: it.top >= list.top - 1 && it.bottom <= list.bottom + 1, scrolled: row.parentElement!.scrollTop > 0 };
+    });
+    expect(seen, `${size.width}x${size.height}: the last one scrolled into sight`).toEqual({ inside: true, scrolled: true });
+    await people.evaluate((list) => list.scrollTo({ top: 0 }));
+  }
+  // A name chosen: the list goes, the name in the box.
+  await people.getByRole("option").first().click();
+  await expect(people).toHaveCount(0);
+  await expect(composer(page)).toHaveValue(/@potter/);
+});
+
 // Someone named in a message is pointed at, whether their name was chosen from those offered
 // or typed out in full, and also after the box was away and came back. Checked in the events as the server has
 // them: the person in `m.mentions`, a link to them in the formatting.

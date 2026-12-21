@@ -4320,6 +4320,9 @@ function standsAlone(text: string, at: number, end: number): boolean {
   return after === text.length || /\s/.test(text[after]!);
 }
 
+/** How far the people offered for a name keep from the header over them and from the field, in pixels (--space-s). */
+const OFFERS_GAP = 8;
+
 /** What makes the layer of pills lay its words out as the field does, taken from the field. */
 const LAID_OUT_AS_THE_FIELD = [
   "fontFamily", "fontSize", "fontWeight", "fontStyle", "fontStretch", "fontVariant", "fontFeatureSettings", "fontVariationSettings",
@@ -4578,6 +4581,43 @@ function Composer({
     if (tabbed !== undefined && !tabQuery(text, caret, tabbed)) setTabbed(undefined);
   }, [text, caret, tabbed]);
   const current = Math.min(chosen, Math.max(choices.length - 1, 0));
+  // The people offered stay under the header over the box (the room's, or a thread's), in the
+  // window: as high as the room between that header and the box allows, five rows at most
+  // (styles.css), scrolling. Where that is less than a row and a half, they reach down over
+  // what stands over the field in the box (the card of an answer) as far as that gives them a
+  // row and a half, never over the field. (On a short window with an answer open they ran over
+  // the header, and out at the window's top.) As on Android and iOS.
+  const offers = useRef<HTMLUListElement>(null);
+  const offered = choices.length;
+  useLayoutEffect(() => {
+    const list = offers.current;
+    const form = list?.parentElement;
+    if (!list || !form) return;
+    const fit = () => {
+      const head = form.closest(".side")?.querySelector(":scope > .side-head") ?? form.closest(".room")?.querySelector(":scope > header");
+      const ceiling = Math.max(0, head?.getBoundingClientRect().bottom ?? 0) + OFFERS_GAP;
+      // (Where the list ends by its style: a pixel over the box's top edge.)
+      const foot = form.getBoundingClientRect().top + 1;
+      const field = (box.current ?? form).getBoundingClientRect().top - OFFERS_GAP;
+      const style = getComputedStyle(list);
+      const frame = ["paddingTop", "paddingBottom", "borderTopWidth", "borderBottomWidth"] as const;
+      // (A row as it is laid out, not as drawn while the list grows in as it comes.)
+      const row = list.querySelector<HTMLElement>(":scope > li")?.offsetHeight ?? 0;
+      const least = Math.min(list.children.length, 1.5) * row + frame.reduce((sum, side) => sum + parseFloat(style[side]), 0);
+      const above = foot - ceiling;
+      const over = above >= least ? 0 : Math.max(0, Math.min(least - above, field - foot));
+      list.style.setProperty("--offers-over", `${over}px`);
+      list.style.setProperty("--offers-room", `${Math.max(0, above + over)}px`);
+    };
+    fit();
+    const watching = new ResizeObserver(fit);
+    watching.observe(form);
+    window.addEventListener("resize", fit);
+    return () => {
+      watching.disconnect();
+      window.removeEventListener("resize", fit);
+    };
+  }, [offered]);
   useEffect(() => setChosen(0), [completing?.start, completing?.query]);
 
   /** Lays files ready above the box, and puts the cursor in it: Enter sends them. */
@@ -4971,7 +5011,7 @@ function Composer({
       {preparing > 0 && <LoadingInline className="preparing" words={t("Getting the file ready…")} />}
       {problem && <ErrorText text={problem} assertive />}
       {choices.length > 0 && (
-        <ul className="mention-list" role="listbox" aria-label={t("People to mention")} id={listId}>
+        <ul ref={offers} className="mention-list" role="listbox" aria-label={t("People to mention")} id={listId}>
           {choices.map((member, index) => {
             const name = member.display_name?.trim() || localpart(member.user_id);
             // Someone with their address: a row of two lines, as everywhere else.
