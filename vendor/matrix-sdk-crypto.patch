@@ -58,6 +58,126 @@ diff -ruN a/src/backups/mod.rs b/src/backups/mod.rs
      }
  
      /// Get the backup keys we have saved in our crypto store.
+diff -ruN a/src/gossiping/machine.rs b/src/gossiping/machine.rs
+--- a/src/gossiping/machine.rs
++++ b/src/gossiping/machine.rs
+@@ -11,6 +11,11 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-21: a secret request from one of our own devices
++// that came before that device was verified is answered once it is
++// (`waiting_for_verification`). See vendor/README.md and
++// vendor/matrix-sdk-crypto.patch in the smaltino repository.
+ 
+ // TODO
+ //
+@@ -29,6 +34,7 @@
+         Arc,
+         atomic::{AtomicBool, Ordering},
+     },
++    time::Duration,
+ };
+ 
+ use matrix_sdk_common::locks::RwLock as StdRwLock;
+@@ -39,6 +45,7 @@
+     events::secret::request::{
+         RequestAction, SecretName, ToDeviceSecretRequestEvent as SecretRequestEvent,
+     },
++    time::Instant,
+ };
+ use tracing::{Span, debug, field::debug, info, instrument, trace, warn};
+ use vodozemac::Curve25519PublicKey;
+@@ -69,6 +76,14 @@
+     types::events::{olm_v1::DecryptedSecretPushEvent, secret_push::SecretPushContent},
+ };
+ 
++/// (smaltino) How long a secret request from one of our own devices that is not verified
++/// yet is kept, to be answered if the device is verified meanwhile: as long as a
++/// verification may last.
++const UNVERIFIED_REQUEST_KEPT: Duration = Duration::from_secs(600);
++
++/// (smaltino) How many such requests are kept at most.
++const UNVERIFIED_REQUESTS_KEPT_AT_MOST: usize = 64;
++
+ #[derive(Clone, Debug)]
+ pub(crate) struct GossipMachine {
+     inner: Arc<GossipMachineInner>,
+@@ -82,6 +97,12 @@
+     outgoing_requests: StdRwLock<BTreeMap<OwnedTransactionId, OutgoingRequest>>,
+     incoming_key_requests: StdRwLock<BTreeMap<RequestInfo, RequestEvent>>,
+     wait_queue: WaitQueue,
++    /// (smaltino) Secret requests from our own devices that were not verified when they
++    /// came, with when they came: each is answered if its device is verified within
++    /// [`UNVERIFIED_REQUEST_KEPT`]. A device that has just been verified asks for the
++    /// secrets the moment it is done, beside its `m.key.verification.done`, and the
++    /// requests can arrive here before the done that makes it verified.
++    waiting_for_verification: StdRwLock<BTreeMap<RequestInfo, (SecretRequestEvent, Instant)>>,
+     users_for_key_claim: Arc<StdRwLock<BTreeMap<OwnedUserId, BTreeSet<OwnedDeviceId>>>>,
+ 
+     /// Whether we should respond to incoming `m.room_key_request` messages.
+@@ -114,6 +135,7 @@
+                 outgoing_requests: Default::default(),
+                 incoming_key_requests: Default::default(),
+                 wait_queue: WaitQueue::new(),
++                waiting_for_verification: Default::default(),
+                 users_for_key_claim,
+                 room_key_forwarding_enabled,
+                 room_key_requests_enabled,
+@@ -236,6 +258,8 @@
+         let mut changed_sessions = Vec::new();
+ 
+         let incoming_key_requests = mem::take(&mut *self.inner.incoming_key_requests.write());
++        // (smaltino) Taken before the new requests, which may be kept in their place.
++        let waiting = mem::take(&mut *self.inner.waiting_for_verification.write());
+ 
+         for event in incoming_key_requests.values() {
+             if let Some(s) = match event {
+@@ -249,6 +273,24 @@
+             }
+         }
+ 
++        // (smaltino) The secret requests that waited for their device to be verified, which
++        // it may be by now; one that came again or was cancelled was taken above.
++        for (info, (event, since)) in waiting {
++            if incoming_key_requests.contains_key(&info) || since.elapsed() > UNVERIFIED_REQUEST_KEPT
++            {
++                continue;
++            }
++            let device =
++                self.inner.store.get_device(&event.sender, &event.content.requesting_device_id);
++            if !device.await?.is_some_and(|device| device.is_verified()) {
++                self.inner.waiting_for_verification.write().insert(info, (event, since));
++                continue;
++            }
++            if let Some(s) = Box::pin(self.handle_secret_request(cache, &event)).await? {
++                changed_sessions.push(s);
++            }
++        }
++
+         Ok(changed_sessions)
+     }
+ 
+@@ -453,10 +495,18 @@
+                         Err(e) => Err(e),
+                     }
+                 } else {
++                    // (smaltino) Kept for a while: the device may be verified in a moment.
++                    let mut waiting = self.inner.waiting_for_verification.write();
++                    let kept = waiting.len() < UNVERIFIED_REQUESTS_KEPT_AT_MOST;
++                    if kept {
++                        let info = RequestEvent::from(event.clone()).to_request_info();
++                        waiting.insert(info, (event.clone(), Instant::now()));
++                    }
+                     info!(
+                         user_id = ?device.user_id(),
+                         device_id = ?device.device_id(),
+                         ?secret_name,
++                        kept,
+                         "Received a secret request that we won't serve, the device isn't trusted",
+                     );
+ 
 diff -ruN a/src/machine/tests/olm_encryption.rs b/src/machine/tests/olm_encryption.rs
 --- a/src/machine/tests/olm_encryption.rs
 +++ b/src/machine/tests/olm_encryption.rs

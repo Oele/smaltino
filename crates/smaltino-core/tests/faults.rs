@@ -465,6 +465,88 @@ async fn both_done(
     wait_for(phone_security, "the phone trusted", is_trusted).await;
 }
 
+/// The phone confirms first, and has the laptop's "done" before the laptop's MAC: the done
+/// sent by the test, with the laptop's access token (see the test below). The done the laptop
+/// sends itself, behind its MAC, is answered at the proxy without reaching the server. Ready for
+/// the laptop to confirm; returns which requests are the laptop's own done.
+async fn with_an_early_done(
+    proxy: &Proxy,
+    lab: &str,
+    comparing: &mut Comparing,
+) -> serde_json::Value {
+    let Comparing {
+        laptop,
+        phone,
+        phone_stage,
+        ..
+    } = comparing;
+    // The phone confirms first; its MAC names the flow.
+    phone.confirm_verification().await.unwrap();
+    wait_for(phone_stage, "the phone waiting for the laptop", |stage| {
+        (*stage == Verification::Confirmed).then_some(())
+    })
+    .await;
+    let phone_mac = json!({
+        "method": "PUT", "path": r"/sendToDevice/m\.key\.verification\.mac/",
+        "token": token(phone), "bodies": true,
+    });
+    let flow_id = proxy
+        .wait_for("the phone's MAC sent", &phone_mac, |sent| {
+            sent.iter()
+                .find(|s| s.state == "done" && s.status == Some(200))
+                .and_then(flow_of)
+        })
+        .await;
+
+    // The laptop's done reaches the phone ahead of the laptop's MAC.
+    let early_done = json!({
+        "messages": { phone.user_id(): { phone.device_id(): { "transaction_id": flow_id } } },
+    });
+    let response = reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/sendToDevice/m.key.verification.done/early-{}",
+            common::run()
+        ))
+        .bearer_auth(token(laptop))
+        .json(&early_done)
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(
+        response.status().is_success(),
+        "the early done: {response:?}"
+    );
+    let phone_sync = json!({ "path": SYNC, "body": ENCRYPTION, "token": token(phone) });
+    let carries_done = json!({ "response": r"m\.key\.verification\.done" });
+    let delivered = proxy
+        .wait_for(
+            "the early done at the phone",
+            &with(&phone_sync, carries_done),
+            |answers| answers.iter().find(|a| a.state == "done").map(|a| a.id),
+        )
+        .await;
+    proxy
+        .wait_for(
+            "the phone done with that answer",
+            &with(&phone_sync, json!({ "since": delivered })),
+            |next| (!next.is_empty()).then_some(()),
+        )
+        .await;
+
+    // When the laptop confirms, its MAC goes to the phone, its done no further than the proxy.
+    let laptop_done = json!({
+        "method": "PUT", "path": r"/sendToDevice/m\.key\.verification\.done/",
+        "token": token(laptop),
+    });
+    proxy
+        .add(&with(
+            &laptop_done,
+            json!({ "action": "answer", "json": {} }),
+        ))
+        .await;
+    laptop_done
+}
+
 /// The other device's "done" can overtake its MAC on the way here. An app on an SDK that
 /// sends its done the moment it is due does that when this device's MAC reaches it while
 /// its own MAC is still on its way: smaltino did until 2026-12-01
@@ -488,81 +570,15 @@ async fn a_verification_done_that_arrives_before_its_mac_still_ends_it() {
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
     let name = format!("mira{}", common::run());
+    let mut comparing = comparing_through(&lab, &proxy, &store, &name).await;
+    let laptop_done = with_an_early_done(&proxy, &lab, &mut comparing).await;
     let Comparing {
         laptop,
         mut laptop_stage,
-        phone,
         mut phone_stage,
         mut phone_security,
-        _kept,
-    } = comparing_through(&lab, &proxy, &store, &name).await;
-
-    // The phone confirms first; its MAC names the flow.
-    phone.confirm_verification().await.unwrap();
-    wait_for(
-        &mut phone_stage,
-        "the phone waiting for the laptop",
-        |stage| (*stage == Verification::Confirmed).then_some(()),
-    )
-    .await;
-    let phone_mac = json!({
-        "method": "PUT", "path": r"/sendToDevice/m\.key\.verification\.mac/",
-        "token": token(&phone), "bodies": true,
-    });
-    let flow_id = proxy
-        .wait_for("the phone's MAC sent", &phone_mac, |sent| {
-            sent.iter()
-                .find(|s| s.state == "done" && s.status == Some(200))
-                .and_then(flow_of)
-        })
-        .await;
-
-    // The laptop's done reaches the phone ahead of the laptop's MAC.
-    let early_done = json!({
-        "messages": { phone.user_id(): { phone.device_id(): { "transaction_id": flow_id } } },
-    });
-    let response = reqwest::Client::new()
-        .put(format!(
-            "{lab}/_matrix/client/v3/sendToDevice/m.key.verification.done/early-{}",
-            common::run()
-        ))
-        .bearer_auth(token(&laptop))
-        .json(&early_done)
-        .send()
-        .await
-        .expect("lab server reachable");
-    assert!(
-        response.status().is_success(),
-        "the early done: {response:?}"
-    );
-    let phone_sync = json!({ "path": SYNC, "body": ENCRYPTION, "token": token(&phone) });
-    let carries_done = json!({ "response": r"m\.key\.verification\.done" });
-    let delivered = proxy
-        .wait_for(
-            "the early done at the phone",
-            &with(&phone_sync, carries_done),
-            |answers| answers.iter().find(|a| a.state == "done").map(|a| a.id),
-        )
-        .await;
-    proxy
-        .wait_for(
-            "the phone done with that answer",
-            &with(&phone_sync, json!({ "since": delivered })),
-            |next| (!next.is_empty()).then_some(()),
-        )
-        .await;
-
-    // The laptop confirms: its MAC goes to the phone, its done no further than the proxy.
-    let laptop_done = json!({
-        "method": "PUT", "path": r"/sendToDevice/m\.key\.verification\.done/",
-        "token": token(&laptop),
-    });
-    proxy
-        .add(&with(
-            &laptop_done,
-            json!({ "action": "answer", "json": {} }),
-        ))
-        .await;
+        ..
+    } = comparing;
     laptop.confirm_verification().await.unwrap();
     both_done(&mut phone_stage, &mut laptop_stage, &mut phone_security).await;
     let held_back = proxy.log(&laptop_done).await;
@@ -573,6 +589,72 @@ async fn a_verification_done_that_arrives_before_its_mac_still_ends_it() {
                 .all(|done| done.fault.as_deref() == Some("answer")),
         "the laptop's own done was to stay at the proxy: {held_back:#?}"
     );
+}
+
+/// A device that is done comparing emoji asks the other devices of its account for the
+/// account's secrets (the keys of cross-signing and of the backup) at once, in the same batch
+/// of requests as its own "done", and the requests can reach the other device first: they go
+/// out side by side, each on a connection of its own over HTTP/1.1, and on a slow network one
+/// may wait where another does not. They are sent so when the other device's MAC and done come
+/// in together, or the done first (the test above). The SDK on the other side answered a secret
+/// request only from a device it had verified by then, and dropped these: the new device was
+/// verified, but never got the backup's key, nor the keys to verify others with. Its user
+/// could not read older encrypted messages there. Now such a request is kept for a while and
+/// answered once its device is verified (our change to matrix-sdk-crypto, vendor/README.md).
+/// Found with every answer of the lab proxy slowed (`LAB_PROXY_SLOW_MS=300`, the test above
+/// timed out with the phone verified and not backing up, 2026-12-21).
+///
+/// Here the phone's done stays at the proxy until the laptop has had what the phone asks for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_request_that_overtakes_its_done_is_answered_once_verified() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("tove{}", common::run());
+    let mut comparing = comparing_through(&lab, &proxy, &store, &name).await;
+    // With the laptop's done in early, the phone is done the moment the laptop's MAC comes,
+    // and sends its done and its secret requests in one batch.
+    with_an_early_done(&proxy, &lab, &mut comparing).await;
+    let Comparing {
+        laptop,
+        mut laptop_stage,
+        phone,
+        mut phone_stage,
+        mut phone_security,
+        ..
+    } = comparing;
+    let phone_done = json!({
+        "method": "PUT", "path": r"/sendToDevice/m\.key\.verification\.done/",
+        "token": token(&phone),
+    });
+    let done_kept = proxy
+        .add(&with(&phone_done, json!({ "action": "stall" })))
+        .await;
+    laptop.confirm_verification().await.unwrap();
+    let laptop_sync = json!({ "path": SYNC, "body": ENCRYPTION, "token": token(&laptop) });
+    let carries_requests = json!({ "response": r"m\.secret\.request" });
+    let delivered = proxy
+        .wait_for(
+            "the phone's secret requests at the laptop",
+            &with(&laptop_sync, carries_requests),
+            |answers| answers.iter().find(|a| a.state == "done").map(|a| a.id),
+        )
+        .await;
+    proxy
+        .wait_for(
+            "the laptop done with that answer",
+            &with(&laptop_sync, json!({ "since": delivered })),
+            |next| (!next.is_empty()).then_some(()),
+        )
+        .await;
+    proxy
+        .wait_for("the phone's done kept", &phone_done, |sent| {
+            sent.iter().any(|s| s.state == "held").then_some(())
+        })
+        .await;
+    proxy.remove(done_kept).await;
+    both_done(&mut phone_stage, &mut laptop_stage, &mut phone_security).await;
 }
 
 /// How long a done sent beside its MAC takes at most to show at the proxy, counted from

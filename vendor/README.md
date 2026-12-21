@@ -1505,3 +1505,39 @@ lab proxy slowed (`LAB_PROXY_SLOW_MS=300`, `scripts/lab-proxy.py`).
 
 When it can go: when a release of matrix-sdk stops sending with a token the app has given up,
 or has a way to end a session locally that does the same (the tests pass without the change).
+
+## matrix-sdk-crypto 0.21.0 + a secret request from a device verified a moment later is answered
+
+Ours, added on 2026-12-21, in `src/gossiping/machine.rs` (which says so at its top); about fifty
+lines in `matrix-sdk-crypto.patch`. Not upstream: 0.21.0 answers a secret request only from
+one of the account's devices that is verified when the request is handled, and drops it
+otherwise (looked at on 2026-12-21; the file's own TODO at its top says as much); not reported.
+
+Why it is needed: a device that is done comparing emoji asks the account's other devices for
+its secrets (the keys of cross-signing and of the backup) at once, in the same batch of
+requests as its own `m.key.verification.done`. The batch goes out side by side, each request
+on a connection of its own over HTTP/1.1, and a request can reach the server before the done.
+The batch holds both when the other device's MAC and done come in together, or the done first
+(`a_verification_done_that_arrives_before_its_mac_still_ends_it`). The other device then had
+the requests before the done that makes the new device verified for it, dropped them, and was
+never asked again: the new device was verified, but without the backup's key (it did not back
+up, nor read older messages from the backup) and without the keys to verify others with. Now
+a secret request from one of the account's own devices that is not verified yet is kept
+(`waiting_for_verification`, at most 64, for ten minutes, as long as a verification may last)
+and looked at again each time incoming requests are handled, after each sync answer: once its
+device is verified it is answered as if it had come then. A request that comes again, or is
+cancelled, takes the place of the kept one. A request from another account's device, or one
+the SDK does not know, is dropped as before.
+`a_secret_request_that_overtakes_its_done_is_answered_once_verified` in
+`crates/smaltino-core/tests/faults.rs` keeps the new device's done at the lab proxy until the
+other device has had the requests, and fails without the change ("the phone trusted": verified,
+not backing up); `a_verification_done_that_arrives_before_its_mac_still_ends_it` failed so
+without it with the lab proxy slowed (`LAB_PROXY_SLOW_MS=300`).
+
+Apps on matrix-sdk-crypto without the change, Element X among them, still drop such requests
+from a new Smaltino device. Sending the secret requests only once the done is through would
+mend that side too; not done yet.
+
+When it can go: when a release of matrix-sdk-crypto answers a secret request whose device is
+verified a moment after it came, or a device sends its secret requests only behind its done
+(the tests pass without the change).
