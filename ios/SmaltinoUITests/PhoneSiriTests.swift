@@ -132,16 +132,24 @@ final class PhoneSiriTests: AppTest {
     // MARK: Siri
 
     /// What came of a request to Siri: the handlers' steps it led to, and the words Siri's
-    /// screen showed about it (and how many other lines it showed).
+    /// screen showed about it (and how many other lines it showed, and of them how many were
+    /// where a web result comes from).
     private struct Heard {
         let steps: [String]
         let shown: [String]
         let other: Int
+        let web: Int
 
         var said: String {
-            (steps.map { "step: \($0)" } + shown.map { "siri showed: \($0)" }
-                + (other > 0 ? ["siri showed \(other) more line(s) not about Smaltino: not kept"] : []))
+            (steps.map { "step: \($0)" } + shown.map { "siri showed: \($0)" } + Self.untold(other, web))
                 .joined(separator: "\n")
+        }
+
+        /// What is said of the lines that were not kept: how many, and how many of them were
+        /// where a web result comes from (Siri searched the web).
+        static func untold(_ other: Int, _ web: Int) -> [String] {
+            (other > 0 ? ["siri showed \(other) more line(s) not about Smaltino: not kept"] : [])
+                + (web > 0 ? ["of them, \(web) where a web result comes from (Siri searched the web)"] : [])
         }
     }
 
@@ -157,7 +165,7 @@ final class PhoneSiriTests: AppTest {
     private func siri(_ phrases: [String], note: String, away: Away = .always,
                       until enough: ([String]) -> Bool) async -> (Heard, String?) {
         var tries: [String] = []
-        var last = Heard(steps: [], shown: [], other: 0)
+        var last = Heard(steps: [], shown: [], other: 0, web: 0)
         var taken: String?
         for phrase in phrases {
             last = await siri(phrase, until: enough)
@@ -182,6 +190,7 @@ final class PhoneSiriTests: AppTest {
         XCUIDevice.shared.siriService.activate(voiceRecognitionText: words)
         var shown: [String] = ["(asked: \(words))"]
         var other = 0
+        var web = 0
         var got: [String] = []
         var enoughAt: Date?
         while Date().timeIntervalSince(asked) < 75 {
@@ -189,12 +198,13 @@ final class PhoneSiriTests: AppTest {
             let seen = siriWords()
             for text in seen.kept where !shown.contains(text) { shown.append(text) }
             other = max(other, seen.other)
+            web = max(web, seen.web)
             if got.isEmpty, Date().timeIntervalSince(asked) > 20 { break }
             if enoughAt == nil, enough(got) { enoughAt = Date() }
             if let at = enoughAt, Date().timeIntervalSince(at) > 5 { break }
             try? await Task.sleep(for: .milliseconds(500))
         }
-        return Heard(steps: got, shown: shown, other: other)
+        return Heard(steps: got, shown: shown, other: other, web: web)
     }
 
     /// Asks Siri to open the app, out of sight (the home screen in front), in each of
@@ -218,11 +228,13 @@ final class PhoneSiriTests: AppTest {
             XCUIDevice.shared.siriService.activate(voiceRecognitionText: phrase)
             var shown: [String] = ["(asked: \(phrase))"]
             var other = 0
+            var web = 0
             var front: TimeInterval?
             while Date().timeIntervalSince(asked) < 15 {
                 let seen = siriWords()
                 for text in seen.kept where !shown.contains(text) { shown.append(text) }
                 other = max(other, seen.other)
+                web = max(web, seen.web)
                 if app.state == .runningForeground {
                     front = Date().timeIntervalSince(asked)
                     break
@@ -231,8 +243,7 @@ final class PhoneSiriTests: AppTest {
             }
             let came = front.map { "Smaltino came to the front: yes, after \(Int($0.rounded())) s" }
                 ?? "Smaltino came to the front: no (within 15 s)"
-            tries.append((shown.map { "siri showed: \($0)" } + [came]
-                + (other > 0 ? ["siri showed \(other) more line(s) not about Smaltino: not kept"] : []))
+            tries.append((shown.map { "siri showed: \($0)" } + [came] + Heard.untold(other, web))
                 .joined(separator: "\n"))
         }
         done()
@@ -253,25 +264,48 @@ final class PhoneSiriTests: AppTest {
         return label.isEmpty || label == "none" ? [] : label.components(separatedBy: " ¶¶ ")
     }
 
-    /// Words of Siri's that are about Smaltino's messages: they name the app, Tom or what he
-    /// or Ada wrote, say that Siri found no app or person for the request, or are one of
-    /// Siri's buttons. Nothing else Siri shows is kept, only counted: were Siri to show another
-    /// app's messages, none of them would be kept.
-    private static let about = ["smaltino", "tom baker", "tien minuten", "ten minutes", "eraan", "on my way",
+    /// Words of Siri's that are about Smaltino's messages: they name the app (`namesTheApp`),
+    /// Tom or what he or Ada wrote, say that Siri found no app or person for the request, or
+    /// are one of Siri's buttons. Nothing else Siri shows is kept, only counted: were Siri to
+    /// show another app's messages, none of them would be kept.
+    private static let about = ["tom baker", "tien minuten", "ten minutes", "eraan", "on my way",
                                 "geen app voor", "an app for that", "in je contacten", "in your contacts"]
+
+    /// The words before the app's name in what Siri is asked or answers, though written with a
+    /// capital: a verb or a word at the start ("Open Smaltino", "In Smaltino").
+    private static let leading: Set<String> = ["Open", "Opening", "Openen", "Start", "Starting", "Lees", "Read", "Stuur",
+                                              "Send", "Zeg", "Tell", "Markeer", "Mark", "In", "Met", "With", "Via"]
+
+    /// Whether `words` name the app, rather than someone of that name: Siri may show web results
+    /// (asked "Open Smaltino" in Dutch, December 2026), people among them ("Firstname Smaltino",
+    /// "firstnamesmaltino"), which are not kept. The app's name as it is written, not after a
+    /// first name; or the app's own site.
+    private static func namesTheApp(_ words: String) -> Bool {
+        if words.contains("smaltino.org") { return true }
+        var from = words.startIndex
+        while let at = words.range(of: "Smaltino", range: from..<words.endIndex) {
+            let word = words[..<at.lowerBound].split(separator: " ").last.map(String.init) ?? ""
+            let capitalized = word.first?.isUppercase == true && word.dropFirst().allSatisfy(\.isLowercase)
+            if !capitalized || leading.contains(word) { return true }
+            from = at.upperBound
+        }
+        return false
+    }
     private static let buttons: Set<String> = ["Open Messages", "Berichten openen", "Open", "Send", "Cancel", "Versturen",
                                                "Verstuur", "Annuleer", "Annuleren", "Stuur", "Ja", "Nee", "Yes", "No"]
 
     /// What Siri's own screen (com.apple.siri, where it is up) says in words: those about
-    /// Smaltino's messages, and how many others there are. From one snapshot of its elements
-    /// (their labels, never an image), which may fail as Siri goes: then nothing.
-    private func siriWords() -> (kept: [String], other: Int) {
+    /// Smaltino's messages, how many others there are, and how many of those say where a web
+    /// result comes from ("site.org › page"). From one snapshot of its elements (their labels,
+    /// never an image), which may fail as Siri goes: then nothing.
+    private func siriWords() -> (kept: [String], other: Int, web: Int) {
         let siri = XCUIApplication(bundleIdentifier: "com.apple.siri")
         guard [.runningForeground, .runningBackground].contains(siri.state), let tree = try? siri.snapshot() else {
-            return ([], 0)
+            return ([], 0, 0)
         }
         var kept: [String] = []
         var other = 0
+        var web = 0
         let wordy: Set<XCUIElement.ElementType> = [.staticText, .button, .textView, .textField]
         func walk(_ node: XCUIElementSnapshot, depth: Int) {
             guard depth < 40 else { return }
@@ -280,16 +314,17 @@ final class PhoneSiriTests: AppTest {
             words = words.trimmingCharacters(in: .whitespacesAndNewlines)
             if !words.isEmpty, wordy.contains(node.elementType) {
                 let folded = words.lowercased()
-                if Self.about.contains(where: folded.contains) || Self.buttons.contains(words) {
+                if Self.namesTheApp(words) || Self.about.contains(where: folded.contains) || Self.buttons.contains(words) {
                     kept.append(words)
                 } else {
                     other += 1
+                    if words.contains(" › ") { web += 1 }
                 }
             }
             for child in node.children { walk(child, depth: depth + 1) }
         }
         walk(tree, depth: 0)
-        return (kept, other)
+        return (kept, other, web)
     }
 
     /// Whether `someone` has read `roomId` up to `eventId` (or later) at the lab, within `seconds`.
