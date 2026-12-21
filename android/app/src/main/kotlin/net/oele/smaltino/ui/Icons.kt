@@ -146,6 +146,9 @@ enum class Drawing(private val lines: String) {
     Muted("M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10 21a2 2 0 0 0 4 0M3 3l18 18"),
     // A filter that leaves nothing (the room list's empty page): lines shorter one under another.
     Filter("M4 7h16M7 12h10M10 17h4"),
+    // A window with a pane down its start: how the list shows beside the conversation, and
+    // the way to show it again where it is hidden (the web's and iOS's "sidebar").
+    Panel("M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM9 4v16"),
     // What a row of the settings does (not on the web yet): a key, for a password or a
     // recovery key; a device of one's own, to verify with; once more from the start, for a new
     // identity; and up, to a newer version of a room.

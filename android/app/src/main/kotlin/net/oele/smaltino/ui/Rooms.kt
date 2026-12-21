@@ -107,6 +107,16 @@ import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.SyncState
 import net.oele.smaltino.core.Verification
 import net.oele.smaltino.onMain
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.ripple
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 
 /** The room list as the core keeps it up to date, with what narrows it down and asks for more. */
 class Rooms(client: Client, filter: RoomListFilter? = null, roomIds: List<String>? = null) {
@@ -221,6 +231,11 @@ fun RoomsScreen(
     val settings = remember(context) { context.getSharedPreferences("smaltino", Context.MODE_PRIVATE) }
     val filter = rooms.selectedFilter
 
+    // Beside the conversation on a wide window, as chosen over the list (Panes.kt): compact, a
+    // rail of the rooms' pictures, as Material's navigation rail; else the list in full.
+    val compact = LocalListFolding.current?.drawn == ListFold.COMPACT
+    // (Nothing new is started while parental control holds, nor while the account is suspended.)
+    val canStart = !LocalParentalLock.current && !LocalSuspended.current
     var choosing by rememberSaveable { mutableStateOf(false) }
     if (choosing) {
         NewSheet(onDismiss = { choosing = false }) {
@@ -230,18 +245,44 @@ fun RoomsScreen(
     }
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Me(client, onAccount) },
-                actions = {
-                    // The one search: conversations by name, and messages (Search.kt).
+            if (compact) {
+                // The rail's head, as Material's: the account, how the list shows, the search
+                // and the "+", one under the other.
+                Column(
+                    Modifier.fillMaxWidth().windowInsetsPadding(TopAppBarDefaults.windowInsets).padding(vertical = Space.xs),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Me(client, onAccount, compact = true)
+                    ListViewButton()
                     DrawnButton(Drawing.Search, t("Search"), onClick = onSearch, modifier = Modifier.testTag("search-open"))
-                },
-            )
+                    if (canStart) {
+                        // (Material's small one: the rail's head stays short beside the rooms.)
+                        SmallFloatingActionButton(
+                            onClick = { choosing = true },
+                            modifier = Modifier.padding(top = Space.xs).testTag("new"),
+                            elevation = FloatingActionButtonDefaults.bottomAppBarFabElevation(),
+                        ) {
+                            Icon(Drawing.Plus.image, contentDescription = t("New chat, room or space"), modifier = Modifier.size(24.dp))
+                        }
+                    }
+                }
+            } else {
+                TopAppBar(
+                    title = { Me(client, onAccount) },
+                    actions = {
+                        // How the list shows beside the conversation, on a wide window (Panes.kt).
+                        ListViewButton()
+                        // The one search: conversations by name, and messages (Search.kt).
+                        DrawnButton(Drawing.Search, t("Search"), onClick = onSearch, modifier = Modifier.testTag("search-open"))
+                    },
+                )
+            }
         },
         // What can be started: a large "+" in the corner, as in Element X, with a sheet of what it starts. (Not while parental control holds.)
         floatingActionButton = {
             // (Nor while the account is suspended: nothing new can be started then.)
-            if (!LocalParentalLock.current && !LocalSuspended.current) {
+            // (In the rail's head where the list is compact.)
+            if (canStart && !compact) {
                 FloatingActionButton(onClick = { choosing = true }, modifier = Modifier.testTag("new")) {
                     Icon(Drawing.Plus.image, contentDescription = t("New chat, room or space"), modifier = Modifier.size(24.dp))
                 }
@@ -249,60 +290,64 @@ fun RoomsScreen(
         },
     ) { inner ->
         Column(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner)) {
-            ConnectionNotice(sync, catchingUp)
-            // Suspended by the server's admin: said over the list for as long as it lasts.
-            Band(LocalSuspended.current) { SuspendedBanner() }
-            // A call that is going on, in whichever conversation: a touch leads there.
-            // (Of the account on screen: another's goes on, and shows when that one does.)
-            val call by Calls.state.collectAsStateWithLifecycle()
-            // (Not while the call has the whole screen, over this one.)
-            val callScreen by Calls.screen.collectAsStateWithLifecycle()
-            // (Each of these is a band: it opens out as it comes, and folds away as it goes.)
-            BandOf(call?.takeIf { it.account == client.userId() && !callScreen }) { inCall ->
-                CallBar(client, inCall, emptyList(), elsewhere = true, onOpen = { onOpen(inCall.roomId) })
-            }
-            // Someone wants to compare emoji: a new sign-in asking a verified device, a
-            // verified device offering to a new one, or another person.
-            BandOf(verification as? Verification.Requested) { request ->
-                Banner(
-                    Tone.Info,
-                    when {
-                        !request.isSelf -> t("{name} asks to verify with you.", "name" to (request.userName ?: localpart(request.userId)))
-                        security?.device == DeviceTrust.VERIFIED -> t("Another device asks to be verified.")
-                        else -> t("Another device offers to verify this one.")
-                    },
-                    icon = Drawing.Verified,
-                    actions = listOf(BannerAction(t("Respond"), onAccount, main = true)),
-                )
-            }
-            // What the user should do about the account's safety: something to act on.
-            BandOf(security?.let(::advice)) { advised ->
-                Banner(
-                    Tone.Warning,
-                    advised.text,
-                    icon = advised.drawing,
-                    actions = listOf(BannerAction(advised.action, onAccount, main = true)),
-                )
-            }
-            // From Android 13 on, notifications have to be asked for. Asked once, here.
-            val asking = LocalContext.current
-            val notifier = (asking.applicationContext as SmaltinoApplication).notifier
-            val decisions by notifier.changes.collectAsStateWithLifecycle()
-            val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-                // Hearing of messages later takes being woken for them, or else staying
-                // connected (where the build can): that only where the device is not woken through push.
-                if (granted && !Push.works) Built.staying?.want(asking, true)
-                notifier.want(granted)
-            }
-            val undecided = remember(decisions) { !notifier.decided() && !notifier.allowed() }
-            Band(undecided && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                Banner(
-                    Tone.Info,
-                    t("Hear of new messages while Smaltino is in the background?"),
-                    Modifier.testTag("notify-offer"),
-                    actions =listOf(BannerAction(t("Turn on"), { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }, main = true)),
-                    onDismiss = { notifier.want(false) },
-                )
+            // (Not over the rail, which has no room for words: the conversation beside it says
+            // what the connection is, and of a call elsewhere, over itself.)
+            if (!compact) {
+                ConnectionNotice(sync, catchingUp)
+                // Suspended by the server's admin: said over the list for as long as it lasts.
+                Band(LocalSuspended.current) { SuspendedBanner() }
+                // A call that is going on, in whichever conversation: a touch leads there.
+                // (Of the account on screen: another's goes on, and shows when that one does.)
+                val call by Calls.state.collectAsStateWithLifecycle()
+                // (Not while the call has the whole screen, over this one.)
+                val callScreen by Calls.screen.collectAsStateWithLifecycle()
+                // (Each of these is a band: it opens out as it comes, and folds away as it goes.)
+                BandOf(call?.takeIf { it.account == client.userId() && !callScreen }) { inCall ->
+                    CallBar(client, inCall, emptyList(), elsewhere = true, onOpen = { onOpen(inCall.roomId) })
+                }
+                // Someone wants to compare emoji: a new sign-in asking a verified device, a
+                // verified device offering to a new one, or another person.
+                BandOf(verification as? Verification.Requested) { request ->
+                    Banner(
+                        Tone.Info,
+                        when {
+                            !request.isSelf -> t("{name} asks to verify with you.", "name" to (request.userName ?: localpart(request.userId)))
+                            security?.device == DeviceTrust.VERIFIED -> t("Another device asks to be verified.")
+                            else -> t("Another device offers to verify this one.")
+                        },
+                        icon = Drawing.Verified,
+                        actions = listOf(BannerAction(t("Respond"), onAccount, main = true)),
+                    )
+                }
+                // What the user should do about the account's safety: something to act on.
+                BandOf(security?.let(::advice)) { advised ->
+                    Banner(
+                        Tone.Warning,
+                        advised.text,
+                        icon = advised.drawing,
+                        actions = listOf(BannerAction(advised.action, onAccount, main = true)),
+                    )
+                }
+                // From Android 13 on, notifications have to be asked for. Asked once, here.
+                val asking = LocalContext.current
+                val notifier = (asking.applicationContext as SmaltinoApplication).notifier
+                val decisions by notifier.changes.collectAsStateWithLifecycle()
+                val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                    // Hearing of messages later takes being woken for them, or else staying
+                    // connected (where the build can): that only where the device is not woken through push.
+                    if (granted && !Push.works) Built.staying?.want(asking, true)
+                    notifier.want(granted)
+                }
+                val undecided = remember(decisions) { !notifier.decided() && !notifier.allowed() }
+                Band(undecided && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Banner(
+                        Tone.Info,
+                        t("Hear of new messages while Smaltino is in the background?"),
+                        Modifier.testTag("notify-offer"),
+                        actions =listOf(BannerAction(t("Turn on"), { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }, main = true)),
+                        onDismiss = { notifier.want(false) },
+                    )
+                }
             }
             // The room a long press asked about, while what can be done about it is shown.
             var tended by remember { mutableStateOf<RoomSummary?>(null) }
@@ -354,7 +399,8 @@ fun RoomsScreen(
             }
             // Whether the chosen space's rooms are being asked for, with the list as it was meanwhile.
             val askingSpace = space != null && (inSpace?.space != space || askingAgain)
-            if (spaces.isNotEmpty()) {
+            // (The rail shows the rooms of the space and the filter chosen here, in full.)
+            if (spaces.isNotEmpty() && !compact) {
                 ChipSet(Modifier.fillMaxWidth().semantics { contentDescription = t("Spaces") }, scroll = true, inset = Space.m) {
                     Chip(t("All spaces"), onClick = { onSpace(null) }, chosen = space == null)
                     for (one in spaces) {
@@ -362,7 +408,7 @@ fun RoomsScreen(
                     }
                 }
             }
-            ConversationFilter(filter) { rooms.selectedFilter = it }
+            if (!compact) ConversationFilter(filter) { rooms.selectedFilter = it }
             // Keep the preceding scope visible while the next Space's hierarchy is fetched.
             // Apply the resolved scope in the core so it searches beyond the first page.
             val within = remember(inSpace, space == null) {
@@ -416,6 +462,29 @@ fun RoomsScreen(
                 when {
                     // While the rooms come, rows in their shape, as many as a screen holds.
                     shown == null -> LoadingRows(RowShape.TwoLine, ROOMS_WAITING, t("Loading your conversations…"))
+                    // Compact: the rooms' pictures, in the list's order (its sections one after
+                    // the other, folded or not), what waits in each on it.
+                    compact -> {
+                        val settled = filled(true)
+                        val sections = if (filter == RoomListFilter.ALL) conversationSections
+                            else listOf(CONVERSATIONS to { _: RoomSummary -> true })
+                        val railed = sections.flatMap { (_, holds) -> listed.filter(holds) }
+                        LazyColumn(
+                            Modifier.fillMaxSize().clipToBounds().testTag("conversation-rail"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            contentPadding = PaddingValues(bottom = Space.l),
+                        ) {
+                            items(railed, key = { it.id }) { room ->
+                                RailRoom(
+                                    client,
+                                    room,
+                                    moving(settled),
+                                    selected = room.id == selected,
+                                    onMore = { tended = room }.takeIf { room.membership != Membership.INVITED },
+                                ) { onOpen(room.id) }
+                            }
+                        }
+                    }
                     // (Nothing is said to be empty before the chosen space's rooms are known: where
                     // they could not be had, what went wrong is said in their place, in the list.)
                     // A filter that leaves nothing: said, with the way back to the whole list (the
@@ -691,7 +760,7 @@ private fun LeftRoomsSheet(
 
 /** The signed-in account in the top bar: its picture and its display name, as Element shows it. */
 @Composable
-private fun Me(client: Client, onClick: () -> Unit) {
+private fun Me(client: Client, onClick: () -> Unit, compact: Boolean = false) {
     val me by produceState<Person?>(null, client) {
         value = try {
             client.profile()
@@ -701,18 +770,19 @@ private fun Me(client: Client, onClick: () -> Unit) {
     }
     val name = me?.displayName ?: localpart(client.userId())
     // One's own picture and name lead to the account: lit as a pill when touched.
+    // (In the rail: the picture alone, as large as a room's there.)
     Row(
         Modifier
             .clip(RoundedCornerShape(Radius.full))
             .clickable(onClickLabel = t("Open your account"), role = Role.Button, onClick = onClick)
-            .padding(end = Space.s)
+            .then(if (compact) Modifier.size(RAIL_TOUCH) else Modifier.padding(end = Space.s))
             .testTag("me")
             .semantics { contentDescription = t("Account") },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Space.s),
+        horizontalArrangement = if (compact) Arrangement.Center else Arrangement.spacedBy(Space.s),
     ) {
-        Avatar(client, client.userId(), me?.avatarUrl, name, 32.dp)
-        Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Avatar(client, client.userId(), me?.avatarUrl, name, if (compact) 40.dp else 32.dp)
+        if (!compact) Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -921,6 +991,96 @@ internal fun RoomRow(
         onClick = onOpen,
     )
 }
+
+/**
+ * A room in the compact list (the rail, Panes.kt): its picture, as in its row, and on it what
+ * its row has at its end: at its top end how much waits to be read ([UnreadBadge], "@" before
+ * the number where someone named the user) or the dot of a room marked as unread, and at its
+ * bottom end a call's drawing where a call is going on. The open room stands on the tonal
+ * ground, as Material's rail lights the destination it is at. To what reads the screen out it
+ * is one button, its name and then what its marks say ("Kiln, 2 unread"), as on the web and
+ * iOS; a long press leads to what can be done about it, as on its row ([onMore]).
+ */
+@Composable
+private fun RailRoom(
+    client: Client,
+    room: RoomSummary,
+    modifier: Modifier = Modifier,
+    selected: Boolean,
+    onMore: (() -> Unit)?,
+    onOpen: () -> Unit,
+) {
+    val unread = (if (room.unreadNotifications > 0u) room.unreadNotifications else room.unreadMessages).toLong()
+    val invited = room.membership == Membership.INVITED
+    val name = room.name.ifEmpty { t("Unnamed room") }
+    val calling = room.inCall.isNotEmpty()
+    val dotted = unread == 0L && room.markedUnread
+    val named = room.unreadMentions > 0u
+    val picture = if (invited && !LocalPictureRules.current.invitePictures) null else room.avatarUrl
+    val said = listOfNotNull(
+        name,
+        when {
+            unread > 0 && named -> t("{unread} unread, with a mention of you", "unread" to unread)
+            unread > 0 -> t("{unread} unread", "unread" to unread)
+            dotted -> t("Marked as unread")
+            else -> null
+        },
+        t("Invitation").takeIf { invited },
+        t("A call is going on").takeIf { calling },
+        t("Muted").takeIf { room.isMuted },
+    ).joinToString(", ")
+    val more = onMore?.let { t("More about {name}", "name" to name) }
+    val pressed = remember { MutableInteractionSource() }
+    Box(
+        modifier
+            .padding(vertical = Space.xxs)
+            .size(RAIL_ROOM)
+            .combinedClickable(
+                interactionSource = pressed,
+                indication = null,
+                role = Role.Button,
+                onLongClick = onMore,
+                onLongClickLabel = more,
+                onClick = onOpen,
+            )
+            // (Before what clears the rest: a tag after it would be cleared with it.)
+            .testTag("rail-room")
+            .clearAndSetSemantics {
+                contentDescription = said
+                this.selected = selected
+                role = Role.Button
+                onClick { onOpen(); true }
+                if (onMore != null) onLongClick(more) { onMore(); true }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        // (The ground and the touch's ripple within the rounded square; the marks over its edge.)
+        Box(
+            Modifier.matchParentSize().clip(RoundedCornerShape(Radius.l))
+                .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
+                .indication(pressed, ripple()),
+        )
+        Avatar(client, room.id, picture, name, 40.dp)
+        Box(Modifier.align(Alignment.TopEnd)) {
+            if (unread > 0) UnreadBadge(unread, mention = named) else if (dotted) MarkedUnreadDot()
+        }
+        if (calling) {
+            Icon(
+                Drawing.Call.image,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.BottomEnd).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.background).padding(Space.xxs).size(16.dp),
+            )
+        }
+    }
+}
+
+/** A room's place in the rail: Material's 56 for a destination, the picture of 40 in it. */
+private val RAIL_ROOM = 56.dp
+
+/** The account's picture in the rail's head: as large as a room's, in a touch's 48. */
+private val RAIL_TOUCH = 48.dp
 
 /**
  * An invitation in the list: its row ([RoomRow]: the room, who sent it and their Matrix ID),

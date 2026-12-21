@@ -298,7 +298,8 @@ fun RoomScreen(
     onPinnedOpened: () -> Unit = {},
     /**
      * Whether its bar has the way back to the rooms: not beside the list on a wide window,
-     * where the list is in sight (as on the web). [onBack] is still where the room is left.
+     * where the list is in sight (as on the web), or the way to show it where it is hidden
+     * there. [onBack] is still where the room is left.
      */
     backToRooms: Boolean = true,
 ) {
@@ -495,6 +496,9 @@ fun RoomScreen(
                             DrawnButton(Drawing.Back, t("Back to the conversation"), onClick = { thread = null })
                         } else if (backToRooms) {
                             DrawnButton(Drawing.Back, t("Back to rooms"), onClick = onBack)
+                        } else {
+                            // Beside a list that was hidden: the way to show it (Panes.kt).
+                            ShowTheList()
                         }
                     },
                     title = { title() },
@@ -4590,7 +4594,7 @@ fun OpeningScreen(onBack: () -> Unit, backToRooms: Boolean = true) {
     Scaffold(
         topBar = {
             TopAppBar(
-                navigationIcon = { if (backToRooms) DrawnButton(Drawing.Back, t("Back to rooms"), onClick = onBack) },
+                navigationIcon = { if (backToRooms) DrawnButton(Drawing.Back, t("Back to rooms"), onClick = onBack) else ShowTheList() },
                 title = {},
             )
         },

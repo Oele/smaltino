@@ -1,7 +1,10 @@
 package net.oele.smaltino.ui
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,14 +22,23 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.VerticalDragHandle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,9 +54,13 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.Dp
@@ -82,10 +98,66 @@ private val WIDE_FROM = 840.dp
 private val LOW_UNDER = 480.dp
 
 /**
+ * How much of the list shows beside the conversation, on a wide window, as the user chose it
+ * over the list ("List view"): in [FULL], as a rail of the rooms' pictures ([COMPACT], as
+ * wide as Material's navigation rail), or not at all ([HIDDEN]: the conversation alone, its
+ * bar with the way to show the list again). Kept on the device, as [kept]. As on the web and
+ * iOS.
+ */
+enum class ListFold(val kept: String) {
+    FULL("full"),
+    COMPACT("compact"),
+    HIDDEN("hidden"),
+}
+
+/**
+ * The list's [fold] beside the conversation, and the ways to change it: given to what is
+ * drawn beside the conversation ([LocalListFolding]) where the window is wide.
+ */
+class ListFolding internal constructor(private val settings: SharedPreferences) {
+    /** How much of the list shows now. */
+    var fold by mutableStateOf(read(LIST_FOLD) ?: ListFold.FULL)
+        private set
+
+    /** How it last showed, full or compact: what "Show the list" brings back. */
+    private var lastShown by mutableStateOf(read(LIST_FOLD_SHOWN)?.takeIf { it != ListFold.HIDDEN } ?: ListFold.FULL)
+
+    /** How the list is drawn: as it shows, or while hidden as it last showed (as it goes). */
+    val drawn: ListFold get() = if (fold == ListFold.HIDDEN) lastShown else fold
+
+    /** Whether the list's width is on its way to the fold just chosen. */
+    internal var moving by mutableStateOf(false)
+
+    init {
+        if (fold != ListFold.HIDDEN) lastShown = fold
+    }
+
+    private fun read(key: String) = settings.getString(key, null)?.let { kept -> ListFold.entries.firstOrNull { it.kept == kept } }
+
+    /** Shows the list as [to], from now on on this device. */
+    fun choose(to: ListFold) {
+        if (to == fold) return
+        moving = true
+        fold = to
+        if (to != ListFold.HIDDEN) lastShown = to
+        settings.edit().putString(LIST_FOLD, to.kept).putString(LIST_FOLD_SHOWN, lastShown.kept).apply()
+    }
+
+    /** Shows the hidden list again, as it last showed. */
+    fun show() = choose(lastShown)
+}
+
+/** The list's fold, beside the conversation on a wide window; null where the window is narrow. */
+val LocalListFolding = compositionLocalOf<ListFolding?> { null }
+
+/**
  * The list beside what is open ([detail]), on a [wide] window: the list as wide as the user
  * made it, a line between the two, and on that line the handle that makes the list wider or
- * narrower (dragged; a double touch puts it back). Not [wide]: [detail] alone, which then
- * holds the list itself. [detail] is drawn in one place either way, so that what it shows
+ * narrower (dragged; a double touch puts it back). Or, as chosen over it ([ListFold]), a rail
+ * of its rooms' pictures in its place, or nothing: [detail] takes the window's width then.
+ * The list's width moves to the one chosen at `medium`, as something that changes inside the
+ * screen (Moving.kt: the system's animator scale skips it where a user asks for less motion).
+ * Not [wide]: [detail] alone, which then holds the list itself. [detail] is drawn in one place either way, so that what it shows
  * stays as it was when the window changes between the two, as when the device is turned or
  * unfolded. [covered]: something lies over both, the whole window: what is under it is out
  * of reach of what reads the screen out.
@@ -108,30 +180,104 @@ fun ListBeside(wide: Boolean, list: @Composable () -> Unit, covered: Boolean = f
         chosen.let { if (it == null) editor.remove(LIST_WIDTH) else editor.putFloat(LIST_WIDTH, it.value) }
         editor.apply()
     }
+    val folding = remember(settings) { ListFolding(settings) }
+    val fold = folding.fold
+    // The rail and the full list are drawn as they are while the pane moves to its width:
+    // what does not fit yet, or no longer, is cut off at the pane's end.
+    val goal = when (fold) {
+        ListFold.FULL -> width
+        ListFold.COMPACT -> RAIL_WIDTH
+        ListFold.HIDDEN -> 0.dp
+    }
+    val drawnWidth = if (folding.drawn == ListFold.COMPACT) RAIL_WIDTH else width
+    // (A drag of the edge, or a window that changes, sets the width at once.)
+    val pane by animateDpAsState(
+        goal,
+        if (folding.moving) tween(Motion.medium, easing = Motion.standard) else snap(),
+        label = "list width",
+        finishedListener = { folding.moving = false },
+    )
+    val listShown = wide && (fold != ListFold.HIDDEN || pane > 0.dp)
     Box(Modifier.fillMaxSize().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
+        CompositionLocalProvider(LocalListFolding provides folding.takeIf { wide }) {
         Row(Modifier.fillMaxSize()) {
-            if (wide) {
+            if (listShown) {
                 // (What lies at the window's far end, as a navigation bar there, is the
                 // conversation's to keep clear of, not the list's; and the other way round.)
                 Box(
-                    Modifier.width(width).fillMaxHeight().testTag("list-pane")
+                    Modifier.width(pane).fillMaxHeight().clipToBounds()
+                        .testTag(if (folding.drawn == ListFold.COMPACT) "list-rail" else "list-pane")
                         .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.End)),
-                ) { list() }
+                ) {
+                    Box(Modifier.wrapContentWidth(Alignment.Start, unbounded = true).width(maxOf(pane, drawnWidth)).fillMaxHeight()) { list() }
+                }
                 VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
             Box(
                 Modifier.weight(1f).fillMaxHeight().then(
-                    if (wide) {
+                    if (listShown) {
                         Modifier.clipToBounds().testTag("detail-pane")
                             .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Start))
+                    } else if (wide) {
+                        Modifier.clipToBounds().testTag("detail-pane")
                     } else {
                         Modifier
                     },
                 ),
             ) { detail() }
         }
-        if (wide) ListEdge(width, widest, ::widen)
+        if (wide && fold == ListFold.FULL && !folding.moving) ListEdge(width, widest, ::widen)
+        }
     }
+}
+
+/**
+ * Over the list, on a wide window: the way to choose how it shows beside the conversation,
+ * in full, compact or not at all ([ListFold]), in a menu of the three, the one it is now
+ * ticked (and chosen, to what reads the screen out). Nothing where the window is narrow.
+ */
+@Composable
+fun ListViewButton() {
+    val folding = LocalListFolding.current ?: return
+    var open by remember { mutableStateOf(false) }
+    val label = t("List view")
+    Box {
+        DrawnButton(Drawing.Panel, label, onClick = { open = true }, modifier = Modifier.testTag("list-view"))
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            modifier = Modifier.semantics { paneTitle = label }.testTag("list-view-menu"),
+        ) {
+            for ((fold, words) in listOf(
+                ListFold.FULL to t("Full list"),
+                ListFold.COMPACT to t("Compact list"),
+                ListFold.HIDDEN to t("Hide the list"),
+            )) {
+                val now = folding.fold == fold
+                DropdownMenuItem(
+                    text = { Text(words) },
+                    modifier = Modifier.semantics { role = Role.RadioButton; selected = now }.testTag("list-fold-${fold.kept}"),
+                    trailingIcon = if (now) { { Icon(Drawing.Save.image, contentDescription = null) } } else null,
+                    onClick = {
+                        open = false
+                        folding.choose(fold)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Where the list is hidden beside the conversation: the way to show it again, as it last
+ * showed, at the start of the bar over what is open (where the way back to the rooms is on a
+ * narrow screen). Nothing while the list is in sight, or where the window is narrow.
+ */
+@Composable
+fun ShowTheList(modifier: Modifier = Modifier) {
+    val folding = LocalListFolding.current ?: return
+    if (folding.fold != ListFold.HIDDEN) return
+    DrawnButton(Drawing.Panel, t("Show the list"), onClick = folding::show, modifier = modifier.testTag("show-list"))
 }
 
 /**
@@ -197,6 +343,8 @@ fun besideChange(): ContentTransform =
 fun NothingOpen() {
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).testTag("nothing-open")) {
         EmptyState(t("Pick a conversation, or start a new one."), size = EmptySize.Page, icon = Drawing.Chat)
+        // (Where the list is hidden: the way to show it, where a bar's would be.)
+        ShowTheList(Modifier.align(Alignment.TopStart).padding(Space.xs))
     }
 }
 
@@ -213,3 +361,10 @@ private val EDGE_STRIP = 16.dp
 
 /** Where the list's width is kept, in dp, once the user has changed it. */
 private const val LIST_WIDTH = "list-width"
+
+/** Where the list's fold is kept ([ListFold.kept]), and how it last showed, full or compact. */
+private const val LIST_FOLD = "list-fold"
+private const val LIST_FOLD_SHOWN = "list-fold-shown"
+
+/** The compact list's width: Material's navigation rail. */
+val RAIL_WIDTH = 80.dp

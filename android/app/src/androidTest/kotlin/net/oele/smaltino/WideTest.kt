@@ -70,8 +70,10 @@ class WideTest : AppTest() {
         shell("wm size reset")
         if (turning.toIntOrNull() != null) shell("settings put system accelerometer_rotation $turning")
         if (turned.toIntOrNull() != null) shell("settings put system user_rotation $turned")
-        // (The list's width as the test left it is not kept for what comes after.)
-        instrumentation.targetContext.getSharedPreferences("smaltino", Context.MODE_PRIVATE).edit().remove("list-width").commit()
+        // (The list's width and how much of it shows, as the test left them, are not kept for
+        // what comes after.)
+        instrumentation.targetContext.getSharedPreferences("smaltino", Context.MODE_PRIVATE).edit()
+            .remove("list-width").remove("list-fold").remove("list-fold-shown").commit()
     }
 
     /**
@@ -237,4 +239,127 @@ class WideTest : AppTest() {
         assertTrue("nothing lit in a list by itself", !shownNow(hasText("Clay orders") and isSelected()))
         for ((_, timeline) in rooms.values) timeline.close()
     }
+
+    /** A room's picture in the compact list, by its name (said first, then what waits in it). */
+    private fun railRoom(name: String) = hasTestTag("rail-room") and hasContentDescription(name, substring = true)
+
+    /** Chooses one of the three ways the list shows, from the "List view" button over it. */
+    private fun listView(choice: String) {
+        app.onNode(hasTestTag("list-view")).performClick()
+        val inMenu = hasAnyAncestor(hasTestTag("list-view-menu"))
+        waitFor("the list's three ways to show", hasText(choice) and inMenu)
+        app.onNode(hasText(choice) and inMenu).performClick()
+        app.waitForIdle()
+    }
+
+    /**
+     * Beside the conversation the list shows in full, compact (a rail of the rooms' pictures,
+     * with what waits in each) or not at all, as chosen over it; hidden, the room's bar has the
+     * way to show it again, as it last showed. The choice is kept on the device; a narrow
+     * screen shows one pane at a time, as ever, without it.
+     */
+    @Test
+    fun theListFullCompactOrHidden() {
+        val me = register("ola$run", "ola-secret-1")
+        register("pim$run", "pim-secret-1")
+        val pim = peer("pim$run", "pim-secret-1")
+        signIn("ola$run", "ola-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val ola = account.everyone().single()
+        val said = mapOf("Kiln shifts" to "the kiln is on at nine", "Wheel bookings" to "the wheel is free")
+        val rooms = said.mapValues { (name, words) ->
+            runBlocking {
+                val room = pim.createRoom(name, listOf(me), false, null)
+                ola.join(room)
+                val timeline = pim.openTimeline(
+                    room,
+                    object : TimelineListener {
+                        override fun onUpdate(items: List<TimelineItem>) = Unit
+                    },
+                )
+                timeline.sendText(words)
+                room to timeline
+            }
+        }
+        for (words in said.values) waitFor("the last message in the list", hasText(words, substring = true))
+        manager.cancelAll()
+
+        // Wide: the full list, and over it the way to choose how it shows.
+        screen("2400x1500")
+        waitFor("the list in a pane of its own", hasTestTag("list-pane"))
+        waitFor("the list's view button", hasTestTag("list-view") and hasContentDescription(t("List view")))
+        app.onNode(hasText("Kiln shifts") and inList).performClick()
+        waitFor("the conversation beside the list", hasText("the kiln is on at nine"))
+        quiet()
+        shot("list-full")
+
+        // Compact: a rail of pictures in the list's place, the open room lit there.
+        listView(t("Compact list"))
+        waitFor("the rail", hasTestTag("list-rail"))
+        waitUntil("the full list gone") { !shownNow(hasTestTag("list-pane")) }
+        assertTrue("no edge to drag beside the rail", !shownNow(hasTestTag("list-edge")))
+        waitFor("the open room lit in the rail", railRoom("Kiln shifts") and isSelected())
+        waitFor("the conversation, still beside it", hasText("the kiln is on at nine"))
+        // What waits in another room shows on its picture, and is said with its name.
+        runBlocking { rooms.getValue("Wheel bookings").second.sendText("and booked after lunch") }
+        waitFor("the unread count on the other room's picture", railRoom("Wheel bookings") and hasContentDescription(t("{unread} unread", "unread" to 2), substring = true))
+        assertTrue("the rail as wide as Material's rail", abs(width("list-rail") - 80f) < 2f)
+        // (What was announced put aside, for the picture.)
+        quiet()
+        shot("list-compact")
+        // A picture touched opens its room, lit in its turn.
+        app.onNode(railRoom("Wheel bookings")).performClick()
+        waitFor("the other conversation", hasText("and booked after lunch"))
+        waitFor("that room lit", railRoom("Wheel bookings") and isSelected())
+        waitUntil("the first no longer lit") { !shownNow(railRoom("Kiln shifts") and isSelected()) }
+
+        // Hidden: the conversation alone, with the way to show the list in its bar.
+        listView(t("Hide the list"))
+        waitUntil("the rail gone") { !shownNow(hasTestTag("list-rail")) && !shownNow(hasTestTag("list-pane")) }
+        waitFor("the way to show the list", hasTestTag("show-list") and hasContentDescription(t("Show the list")))
+        waitFor("the conversation, still open", hasText("and booked after lunch"))
+        assertTrue("no way back to rooms beside it", !shownNow(hasContentDescription(t("Back to rooms"))))
+        quiet()
+        shot("list-hidden")
+
+        // Kept on the device: a new start of the app has it hidden still.
+        startAgain()
+        waitFor("the conversation, on coming back", hasText("and booked after lunch"))
+        waitFor("still with the way to show the list", hasTestTag("show-list"))
+        assertTrue("the list still hidden", !shownNow(hasTestTag("list-rail")) && !shownNow(hasTestTag("list-pane")))
+        // Shown again as it last showed: compact.
+        app.onNode(hasTestTag("show-list")).performClick()
+        waitFor("the rail again", hasTestTag("list-rail"))
+        waitFor("the room lit", railRoom("Wheel bookings") and isSelected())
+        assertTrue("the way to show it gone", !shownNow(hasTestTag("show-list")))
+
+        // A device held upright: one pane at a time, as ever, without any of it.
+        screen(null)
+        waitUntil("one pane") { !shownNow(hasTestTag("list-rail")) && !shownNow(hasTestTag("list-pane")) }
+        waitFor("the way back to rooms", hasContentDescription(t("Back to rooms")))
+        assertTrue("no way to show the list on a narrow screen", !shownNow(hasTestTag("show-list")))
+        back()
+        waitFor("the list by itself", hasContentDescription(t("New chat, room or space")))
+        waitFor("its rows in full", hasText("and booked after lunch", substring = true))
+        assertTrue("no list view on a narrow screen", !shownNow(hasTestTag("list-view")))
+
+        // Wide again: compact, as chosen; and full again from there, with its edge.
+        screen("2400x1500")
+        waitFor("the rail, as chosen", hasTestTag("list-rail"))
+        listView(t("Full list"))
+        waitFor("the full list again", hasTestTag("list-pane"))
+        waitFor("with its edge", hasTestTag("list-edge"))
+        waitUntil("the rail gone") { !shownNow(hasTestTag("list-rail")) }
+        for ((_, timeline) in rooms.values) timeline.close()
+    }
+
+    /** Whatever was announced, put aside, and its banner gone from over the app. */
+    private fun quiet() {
+        manager.cancelAll()
+        Thread.sleep(800)
+    }
+
+    /** How wide what has [tag] is, in dp. */
+    private fun width(tag: String): Float =
+        app.onNodeWithTag(tag).fetchSemanticsNode().size.width / instrumentation.targetContext.resources.displayMetrics.density
 }
