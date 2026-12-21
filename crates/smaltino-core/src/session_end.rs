@@ -13,9 +13,15 @@
 //!   ([`App::login_again`], [`App::begin_oauth_again`], [`App::begin_sso_again`]), and the
 //!   device keeps its keys and what its store holds. The app keeps both until then.
 //!
-//! Either way nothing more is asked with the refused tokens: the sync is stopped at once
+//! Either way nothing more is asked with the refused tokens: the client gives the access
+//! token up (`Client::give_up_access_token`, our change to the SDK, vendor/README.md), so
+//! that what is still under way in it asks nothing more, the sync is stopped at once
 //! (it would go on trying a soft logout forever, as if it were offline), and it is not
-//! started again ([`App::start_sync`] does nothing from then on). And the end is kept: a
+//! started again ([`App::start_sync`] does nothing from then on). What the SDK does by itself
+//! went on asking before: a device deleted while the SDK was still setting up its
+//! encryption after the sign-in, as on a slow network, asked for the recovery's account data
+//! twice more, refused both times (`tests/faults.rs`,
+//! `session_end_device_deleted_is_signed_out_and_asks_nothing_more`). And the end is kept: a
 //! listener that comes later hears of it too (`App::subscribe_sync_state`), such as the
 //! web app's, which listens only once it is on screen, after the first requests of a
 //! restored session may have been refused already.
@@ -88,6 +94,7 @@ pub(crate) fn watch(
             }
         };
         tracing::warn!(?ended, "the server refused this device's session");
+        client.give_up_access_token();
         end.send_replace(Some(ended));
         // Nothing waiting to be sent goes out with the refused tokens either.
         client.send_queue().set_enabled(false).await;

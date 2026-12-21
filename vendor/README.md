@@ -1476,3 +1476,32 @@ not there" counts a whole session in the browser.
 
 When it can go: when a release of matrix-sdk works the recovery's state out without asking
 for what sync showed is not there: when the tests above pass without this change.
+
+## matrix-sdk 0.21.0 + an access token given up goes out no more
+
+Ours, added on 2026-12-21, in `src/client/mod.rs` and `src/authentication/mod.rs` of
+`matrix-sdk/` (each says so at its top); about fifty lines in `matrix-sdk.patch`. Not
+upstream: 0.21.0 sends every request with the access token it holds, also one the server has
+refused for good (looked at on 2026-12-21); not reported.
+
+Why it is needed: when the server ends a session (`M_UNKNOWN_TOKEN` that no refresh mends: the
+device was deleted, or signed out from elsewhere), the core stops the sync and the send queue
+(`crates/smaltino-core/src/session_end.rs`). What the SDK does by itself went on: right after a
+sign-in it sets up encryption, one request after another (cross-signing, then the backup and
+the recovery), and each step that failed with the refusal was followed by the next, refused
+again. On a slow network a device deleted that early asked twice more after the end; a device
+whose session the server ended while the app was closed meets the same at its next start.
+`Client::give_up_access_token` marks the access token held now as given up, until new tokens
+are set (a sign-in, a refresh). `Client::send_inner`, through which the client's requests go,
+then sends nothing that needs the token: such a request fails at once, before anything goes
+out (also before the supported versions are asked for its path), with the error a request
+made without a token gets (`IntoHttpError::Authentication`); one that can do without goes out
+without it. The core gives the token up the moment it takes the session as ended.
+`session_end_while_encryption_is_set_up_asks_nothing_more` in
+`crates/smaltino-core/tests/faults.rs` keeps the upload of the cross-signing keys at the lab
+proxy until the session has ended, and fails without the change;
+`session_end_device_deleted_is_signed_out_and_asks_nothing_more` failed without it with the
+lab proxy slowed (`LAB_PROXY_SLOW_MS=300`, `scripts/lab-proxy.py`).
+
+When it can go: when a release of matrix-sdk stops sending with a token the app has given up,
+or has a way to end a session locally that does the same (the tests pass without the change).

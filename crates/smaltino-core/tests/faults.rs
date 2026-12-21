@@ -7723,6 +7723,82 @@ async fn session_end_device_deleted_is_signed_out_and_asks_nothing_more() {
     );
 }
 
+/// Right after a sign-in the SDK sets up encryption by itself, one request after another:
+/// cross-signing, then the backup and the recovery. A device deleted meanwhile went on with it
+/// after the server had refused the session, each next request refused again: two more on a
+/// slow network (`session_end_device_deleted_is_signed_out_and_asks_nothing_more` with every
+/// answer of the lab proxy slowed, `LAB_PROXY_SLOW_MS=300`, 2026-12-21). Now the core gives
+/// the refused token up at the SDK (`Client::give_up_access_token`, our change to matrix-sdk,
+/// vendor/README.md), and what was still under way asks nothing more with it.
+///
+/// Here the upload of the cross-signing keys stays at the proxy until the session has ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn session_end_while_encryption_is_set_up_asks_nothing_more() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let signing_keys = json!({ "method": "POST", "path": r"/keys/device_signing/upload$" });
+    let kept = proxy
+        .add(&with(&signing_keys, json!({ "action": "stall" })))
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("kira{}", common::run());
+    register(&lab, &name, "kira-secret-1").await;
+    let (kira, _kira_list, _kira_rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "kira-secret-1").await;
+    let (on_state, mut states) = collecting::<SyncState>();
+    let _state_sub = kira.subscribe_sync_state(on_state);
+    proxy
+        .wait_for("the cross-signing keys kept", &signing_keys, |sent| {
+            sent.iter().any(|s| s.state == "held").then_some(())
+        })
+        .await;
+    let refused = token(&kira);
+    let session = kira.session().clone();
+    let looker = api_login(&lab, &name, "kira-secret-1").await;
+
+    delete_device(
+        &lab,
+        &name,
+        "kira-secret-1",
+        session.matrix.meta.device_id.as_str(),
+    )
+    .await;
+    // Something new for the device ends the long polls of its syncs, so that their next
+    // requests meet the refusal now. (A long poll under way when the device was deleted met
+    // it only when it ended by itself, on Synapse after 30 seconds: longer than the client
+    // waits for the upload kept at the proxy.)
+    something_new(&lab, &looker, &session).await;
+    wait_for(&mut states, "signed out", |seen| {
+        seen.iter()
+            .any(|s| matches!(s, SyncState::SignedOut))
+            .then_some(())
+    })
+    .await;
+    // (What was on its way when the answer came has a moment to come back.)
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let before = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
+    // The upload goes on to the server, which refuses it; the SDK takes up what comes after.
+    proxy.remove(kept).await;
+    proxy
+        .wait_for("the cross-signing keys refused", &signing_keys, |sent| {
+            sent.iter()
+                .any(|s| s.state == "done" && s.status == Some(401))
+                .then_some(())
+        })
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let since: Vec<String> = proxy
+        .log(&json!({ "token": refused, "since": before }))
+        .await
+        .iter()
+        .map(|p| format!("{} {}", p.method, p.path))
+        .collect();
+    assert!(
+        since.is_empty(),
+        "after the session ended: asked with the refused token: {since:#?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, told in order
 async fn session_end_a_server_out_of_reach_or_failing_signs_nobody_out() {

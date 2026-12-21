@@ -134,6 +134,61 @@ diff -ruN a/src/account.rs b/src/account.rs
  #[cfg(test)]
  mod tests {
      use assert_matches::assert_matches;
+diff -ruN a/src/authentication/mod.rs b/src/authentication/mod.rs
+--- a/src/authentication/mod.rs
++++ b/src/authentication/mod.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-21: an access token that the app gave up goes out no more
++// (`Client::give_up_access_token`). See vendor/README.md and vendor/matrix-sdk.patch in the
++// smaltino repository.
+ 
+ //! Types and functions related to authentication in Matrix.
+ 
+@@ -60,6 +64,10 @@
+     /// access token to try to refresh it, or wait for it to be refreshed. If we
+     /// make a request without the access token we will get the wrong error.
+     access_token_expired: bool,
++
++    /// (smaltino) Whether the access token was given up: the server ended the session, and
++    /// nothing more is to be sent with it (`Client::give_up_access_token`).
++    access_token_given_up: bool,
+ }
+ 
+ pub(crate) type SessionCallbackError = Box<dyn std::error::Error + Send + Sync>;
+@@ -152,6 +160,7 @@
+             inner: session_tokens,
+             // We just got the tokens, so we assume that they are not expired.
+             access_token_expired: false,
++            access_token_given_up: false,
+         };
+ 
+         if let Some(tokens) = self.tokens.get() {
+@@ -174,6 +183,21 @@
+             }
+         }
+     }
++
++    /// (smaltino) Gives up the access token held now, until new tokens are set: see
++    /// `Client::give_up_access_token`.
++    pub(crate) fn give_up_access_token(&self) {
++        if let Some(tokens) = self.tokens.get() {
++            let mut tokens = tokens.lock();
++            tokens.access_token_expired = true;
++            tokens.access_token_given_up = true;
++        }
++    }
++
++    /// (smaltino) Whether the access token held now was given up.
++    pub(crate) fn is_access_token_given_up(&self) -> bool {
++        self.tokens.get().is_some_and(|tokens| tokens.lock().access_token_given_up)
++    }
+ }
+ 
+ /// An enum over all the possible authentication APIs.
 diff -ruN a/src/client/archived_rooms.rs b/src/client/archived_rooms.rs
 --- a/src/client/archived_rooms.rs
 +++ b/src/client/archived_rooms.rs
@@ -345,7 +400,7 @@ diff -ruN a/src/client/builder/mod.rs b/src/client/builder/mod.rs
 diff -ruN a/src/client/mod.rs b/src/client/mod.rs
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
-@@ -14,6 +14,25 @@
+@@ -14,6 +14,28 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -368,10 +423,23 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
 +// wrote until sync brings it back (`account_data_written_here`), and which the server
 +// said is not there (`account_data_not_found`), so that the recovery's checks need not ask
 +// the server again for what is not there. Same places.
++//
++// Changed for smaltino on 2026-12-21: an access token that the app gave up goes out no more
++// (`Client::give_up_access_token`). Same places.
  
  #[cfg(feature = "unstable-msc4536")]
  use std::sync::OnceLock as StdOnceLock;
-@@ -150,6 +169,7 @@
+@@ -87,7 +109,8 @@
+             uiaa,
+             user_directory::search_users,
+         },
+-        error::{ErrorKind, FromHttpResponseError, UnknownTokenErrorData},
++        auth_scheme::{AuthScheme, SendAccessToken},
++        error::{ErrorKind, FromHttpResponseError, IntoHttpError, UnknownTokenErrorData},
+         path_builder::PathBuilder,
+     },
+     assign,
+@@ -150,6 +173,7 @@
      },
  };
  
@@ -379,7 +447,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  mod builder;
  pub(crate) mod caches;
  pub(crate) mod futures;
-@@ -200,6 +220,17 @@
+@@ -200,6 +224,17 @@
      TokensRefreshed,
  }
  
@@ -397,7 +465,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  /// Information about the server vendor obtained from the federation API.
  #[derive(Debug, Clone, PartialEq, Eq)]
  #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-@@ -269,6 +300,21 @@
+@@ -269,6 +304,21 @@
      #[cfg(feature = "e2e-encryption")]
      pub(crate) backup_modify_lock: Mutex<()>,
  
@@ -419,7 +487,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Lock ensuring that we're going to attempt to upload backups for a single
      /// requester.
      #[cfg(feature = "e2e-encryption")]
-@@ -344,6 +390,13 @@
+@@ -344,6 +394,13 @@
      /// The sliding sync version.
      sliding_sync_version: StdRwLock<SlidingSyncVersion>,
  
@@ -433,7 +501,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Default presence state to send with generated sync requests.
      ///
      /// This is process-local. Consumers that create clients in multiple
-@@ -462,6 +515,8 @@
+@@ -462,6 +519,8 @@
          broadcast::Sender<Option<DuplicateOneTimeKeyErrorMessage>>,
  
      pub(crate) media_fetcher: RwLock<Arc<dyn MediaFetcher>>,
@@ -442,7 +510,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  
      /// When `Some`, `m.call` auto-sync is enabled and the held
      /// [`AutomaticCallStatus`] owns the event handler registration. Dropping
-@@ -519,6 +574,8 @@
+@@ -519,6 +578,8 @@
              homeserver: StdRwLock::new(homeserver),
              auth_ctx,
              sliding_sync_version: StdRwLock::new(sliding_sync_version),
@@ -451,7 +519,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
              sync_presence,
              http_client,
              base_client,
-@@ -554,6 +611,8 @@
+@@ -554,6 +615,8 @@
              #[cfg(feature = "e2e-encryption")]
              duplicate_key_upload_error_sender: broadcast::channel(1).0,
              media_fetcher: RwLock::new(media_fetcher),
@@ -460,7 +528,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
              #[cfg(feature = "unstable-msc4426")]
              automatic_call_status: StdMutex::new(None),
          };
-@@ -833,6 +892,21 @@
+@@ -833,6 +896,21 @@
          *lock = version;
      }
  
@@ -482,7 +550,46 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Get the default presence state used by generated sync requests.
      pub(crate) fn sync_presence(&self) -> PresenceState {
          self.inner.sync_presence.read().unwrap().clone()
-@@ -2475,6 +2549,19 @@
+@@ -941,6 +1019,18 @@
+         self.auth_ctx().access_token()
+     }
+ 
++    /// (smaltino) Sends nothing more with the access token held now: for a session that
++    /// the server ended (`M_UNKNOWN_TOKEN` that no refresh mends) and that the app has
++    /// given up. From then on a request that needs the token fails at once, before anything
++    /// goes out, with the error of a request made without one
++    /// ([`IntoHttpError::Authentication`]); one that can do without goes out without it.
++    /// What the client does by itself meanwhile, such as setting up encryption after a
++    /// sign-in, so asks nothing more with the refused token. New tokens, from a sign-in or a
++    /// refresh, are used again.
++    pub fn give_up_access_token(&self) {
++        self.auth_ctx().give_up_access_token();
++    }
++
+     /// Set the presence state for the current user.
+     ///
+     /// The presence state is stored as the default used by future generated
+@@ -2448,7 +2538,18 @@
+         HttpError: From<FromHttpResponseError<Request::EndpointError>>,
+     {
+         let homeserver = self.homeserver().to_string();
+-        let access_token = self.access_token();
++        // (smaltino) A token given up goes out no more (`Client::give_up_access_token`): a
++        // request that needs one fails here, as it would without a token, and before the
++        // supported versions are asked for its path.
++        let given_up = self.auth_ctx().is_access_token_given_up();
++        let access_token = if given_up { None } else { self.access_token() };
++        if given_up {
++            let mut probe = http::Request::new(Vec::<u8>::new());
++            let none = Request::Authentication::authentication_input(SendAccessToken::None);
++            if let Err(e) = Request::Authentication::add_authentication(&mut probe, none) {
++                return Err(HttpError::IntoHttp(IntoHttpError::Authentication(e.into())));
++            }
++        }
+         let skip_auth = config.map(|c| c.skip_auth).unwrap_or(self.request_config().skip_auth);
+ 
+         let path_builder_input =
+@@ -2475,6 +2576,19 @@
              self.auth_ctx().set_access_token_expired(access_token);
          }
  
@@ -502,7 +609,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          result
      }
  
-@@ -4549,6 +4636,24 @@
+@@ -4549,6 +4663,24 @@
          // Disable send queues so no new sends hit the stores.
          self.send_queue().set_enabled(false).await;
  

@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-21: an access token that the app gave up goes out no more
+// (`Client::give_up_access_token`). See vendor/README.md and vendor/matrix-sdk.patch in the
+// smaltino repository.
 
 //! Types and functions related to authentication in Matrix.
 
@@ -60,6 +64,10 @@ pub(crate) struct SessionTokensState {
     /// access token to try to refresh it, or wait for it to be refreshed. If we
     /// make a request without the access token we will get the wrong error.
     access_token_expired: bool,
+
+    /// (smaltino) Whether the access token was given up: the server ended the session, and
+    /// nothing more is to be sent with it (`Client::give_up_access_token`).
+    access_token_given_up: bool,
 }
 
 pub(crate) type SessionCallbackError = Box<dyn std::error::Error + Send + Sync>;
@@ -152,6 +160,7 @@ impl AuthCtx {
             inner: session_tokens,
             // We just got the tokens, so we assume that they are not expired.
             access_token_expired: false,
+            access_token_given_up: false,
         };
 
         if let Some(tokens) = self.tokens.get() {
@@ -173,6 +182,21 @@ impl AuthCtx {
                 tokens.access_token_expired = true;
             }
         }
+    }
+
+    /// (smaltino) Gives up the access token held now, until new tokens are set: see
+    /// `Client::give_up_access_token`.
+    pub(crate) fn give_up_access_token(&self) {
+        if let Some(tokens) = self.tokens.get() {
+            let mut tokens = tokens.lock();
+            tokens.access_token_expired = true;
+            tokens.access_token_given_up = true;
+        }
+    }
+
+    /// (smaltino) Whether the access token held now was given up.
+    pub(crate) fn is_access_token_given_up(&self) -> bool {
+        self.tokens.get().is_some_and(|tokens| tokens.lock().access_token_given_up)
     }
 }
 

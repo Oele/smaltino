@@ -33,6 +33,9 @@
 // wrote until sync brings it back (`account_data_written_here`), and which the server
 // said is not there (`account_data_not_found`), so that the recovery's checks need not ask
 // the server again for what is not there. Same places.
+//
+// Changed for smaltino on 2026-12-21: an access token that the app gave up goes out no more
+// (`Client::give_up_access_token`). Same places.
 
 #[cfg(feature = "unstable-msc4536")]
 use std::sync::OnceLock as StdOnceLock;
@@ -106,7 +109,8 @@ use ruma::{
             uiaa,
             user_directory::search_users,
         },
-        error::{ErrorKind, FromHttpResponseError, UnknownTokenErrorData},
+        auth_scheme::{AuthScheme, SendAccessToken},
+        error::{ErrorKind, FromHttpResponseError, IntoHttpError, UnknownTokenErrorData},
         path_builder::PathBuilder,
     },
     assign,
@@ -1013,6 +1017,18 @@ impl Client {
     /// Will be `None` if the client has not been logged in.
     pub fn access_token(&self) -> Option<String> {
         self.auth_ctx().access_token()
+    }
+
+    /// (smaltino) Sends nothing more with the access token held now: for a session that
+    /// the server ended (`M_UNKNOWN_TOKEN` that no refresh mends) and that the app has
+    /// given up. From then on a request that needs the token fails at once, before anything
+    /// goes out, with the error of a request made without one
+    /// ([`IntoHttpError::Authentication`]); one that can do without goes out without it.
+    /// What the client does by itself meanwhile, such as setting up encryption after a
+    /// sign-in, so asks nothing more with the refused token. New tokens, from a sign-in or a
+    /// refresh, are used again.
+    pub fn give_up_access_token(&self) {
+        self.auth_ctx().give_up_access_token();
     }
 
     /// Set the presence state for the current user.
@@ -2522,7 +2538,18 @@ impl Client {
         HttpError: From<FromHttpResponseError<Request::EndpointError>>,
     {
         let homeserver = self.homeserver().to_string();
-        let access_token = self.access_token();
+        // (smaltino) A token given up goes out no more (`Client::give_up_access_token`): a
+        // request that needs one fails here, as it would without a token, and before the
+        // supported versions are asked for its path.
+        let given_up = self.auth_ctx().is_access_token_given_up();
+        let access_token = if given_up { None } else { self.access_token() };
+        if given_up {
+            let mut probe = http::Request::new(Vec::<u8>::new());
+            let none = Request::Authentication::authentication_input(SendAccessToken::None);
+            if let Err(e) = Request::Authentication::add_authentication(&mut probe, none) {
+                return Err(HttpError::IntoHttp(IntoHttpError::Authentication(e.into())));
+            }
+        }
         let skip_auth = config.map(|c| c.skip_auth).unwrap_or(self.request_config().skip_auth);
 
         let path_builder_input =
