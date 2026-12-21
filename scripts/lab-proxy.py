@@ -11,6 +11,13 @@ on every run. `Proxy` in crates/smaltino-core/tests/common/mod.rs wraps all of t
 With --follow-stdin the proxy exits when its standard input closes, so that a test that
 dies takes its proxy along.
 
+With LAB_PROXY_SLOW_MS=N in its environment (a test program's, which its proxies inherit),
+a connection that has carried an answer takes its next request only N milliseconds later.
+A request that goes on a connection used before reaches the homeserver late, one on a new
+connection does not: requests sent side by side can arrive in another order than they were
+sent, as over a slow network. For finding what in the apps or their tests counts on a quick
+answer or on that order; no test sets it.
+
 A rule says which requests it is about and what happens to them:
 
     POST /_proxy/rules  {"action": "hold", "method": "POST", "path": "/keys/query$",
@@ -111,6 +118,8 @@ CONTROL = "/_proxy/"
 UPSTREAM_TIMEOUT = 120
 # How often a request that waits for the homeserver looks whether it is to fail meanwhile.
 RECHECK = 0.05
+# How long a connection rests after an answer (LAB_PROXY_SLOW_MS), in seconds.
+SLOW = int(os.environ.get("LAB_PROXY_SLOW_MS") or 0) / 1000
 # Headers that are about one connection, not about the request or the answer. Host is set
 # anew for the homeserver. Accept-Encoding is left out so that answers arrive uncompressed
 # and a rule can read them.
@@ -334,6 +343,8 @@ class Handler(BaseHTTPRequestHandler):
             waited = round((time.monotonic() - arrived) * 1000)
             with lock:
                 entry.update(state=state, status=status, ms=waited)
+            if SLOW:
+                time.sleep(SLOW)
 
         try:
             rule = pick(entry, ("fail", "stall", "answer"))
