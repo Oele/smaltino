@@ -16,14 +16,19 @@ import XCTest
 /// took none there in December 2026 ("Daar zie ik geen app voor"), although the app may be
 /// used with Siri and has the phrases (AppIntentVocabulary.plist). In the car, where a touch on
 /// a conversation hands it to Siri, Siri does ask the app (PhoneCarPlayTests).
+///
+/// First, and whatever comes of it, Siri is asked to open the app by its name, the app out of
+/// sight (`siri-open`): whether Siri knows the app by that name at all, apart from its
+/// messages.
 final class PhoneSiriTests: AppTest {
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
     /// What Siri is asked, in the language it speaks, each in a few ways (the app's own example
-    /// first): read out what is new, send an answer, say yes to sending it, mark as read. What
-    /// Tom writes, in that language too (Siri leaves out the words of a message it takes for
-    /// another language), and a word of the answer as it arrives.
+    /// first): open the app, read out what is new, send an answer, say yes to sending it, mark
+    /// as read. What Tom writes, in that language too (Siri leaves out the words of a message it
+    /// takes for another language), and a word of the answer as it arrives.
     private struct Phrases {
+        let open: [String]
         let read: [String]
         let send: [String]
         let yes: [String]
@@ -34,13 +39,15 @@ final class PhoneSiriTests: AppTest {
         static func of(_ language: String) -> Phrases? {
             switch language.prefix(2) {
             case "en":
-                Phrases(read: ["Read my new messages in Smaltino", "Read my Smaltino messages"],
+                Phrases(open: ["Open Smaltino", "Start Smaltino"],
+                        read: ["Read my new messages in Smaltino", "Read my Smaltino messages"],
                         send: ["Tell Tom Baker on Smaltino that I am on my way",
                                "Send a message to Tom Baker with Smaltino saying I am on my way"],
                         yes: ["Send", "Yes"], mark: ["Mark my Smaltino messages as read"],
                         written: "I will be there in ten minutes.", answered: "on my way")
             case "nl":
-                Phrases(read: ["Lees mijn nieuwe berichten in Smaltino voor", "Lees mijn Smaltino-berichten voor"],
+                Phrases(open: ["Open Smaltino", "Start Smaltino"],
+                        read: ["Lees mijn nieuwe berichten in Smaltino voor", "Lees mijn Smaltino-berichten voor"],
                         send: ["Zeg tegen Tom Baker via Smaltino dat ik eraan kom",
                                "Stuur een bericht naar Tom Baker met Smaltino: ik kom eraan",
                                "Stuur een Smaltino-bericht naar Tom Baker: ik kom eraan"],
@@ -70,14 +77,18 @@ final class PhoneSiriTests: AppTest {
         signIn(lab, me, "ada-secret-1")
         XCTAssertTrue(app.buttons["room \(him)"].waitForExistence(timeout: 60), "the conversation with Tom, in the list")
 
-        // Siri may use the app (iOS asks once), and the language it speaks.
+        // Siri may use the app (iOS asks once), and the language it speaks (and the device's).
         let status = try await ask("siri allow")
         Phone.keep("siri-status", status)
         XCTAssertTrue(status.contains("user: authorized"), status)
-        let language = status.components(separatedBy: "language: ").last ?? ""
+        let language = status.components(separatedBy: " | ").first { $0.hasPrefix("language: ") }
+            .map { String($0.dropFirst("language: ".count)) } ?? ""
         guard let say = Phrases.of(language) else {
             return XCTFail("no words for Siri in its language: \(status)")
         }
+
+        // Whether Siri opens the app by its name: only kept (siri-open), not asserted.
+        Phone.keep("siri-open", opened(say.open))
         let sent = try await tom.send(say.written, to: direct)
         XCTAssertTrue(showing(say.written).waitForExistence(timeout: 60), "Tom's message, in the list")
 
@@ -184,6 +195,48 @@ final class PhoneSiriTests: AppTest {
             try? await Task.sleep(for: .milliseconds(500))
         }
         return Heard(steps: got, shown: shown, other: other)
+    }
+
+    /// Asks Siri to open the app, out of sight (the home screen in front), in each of
+    /// `phrases`: whether the app came to the front within 15 s, and what Siri's screen showed
+    /// about it. The app is in front again after it.
+    private func opened(_ phrases: [String]) -> String {
+        var tries: [String] = []
+        for phrase in phrases {
+            // (Where Siri is still up over the app, the first press only sends Siri away.)
+            for _ in 0..<3 where app.state == .runningForeground {
+                XCUIDevice.shared.press(.home)
+                let away = Date().addingTimeInterval(5)
+                while app.state == .runningForeground, Date() < away { Thread.sleep(forTimeInterval: 0.3) }
+            }
+            guard app.state != .runningForeground else {
+                tries.append("(asked: \(phrase))\nnot asked: the app stayed in front after the home button")
+                continue
+            }
+            Thread.sleep(forTimeInterval: 1)
+            let asked = Date()
+            XCUIDevice.shared.siriService.activate(voiceRecognitionText: phrase)
+            var shown: [String] = ["(asked: \(phrase))"]
+            var other = 0
+            var front: TimeInterval?
+            while Date().timeIntervalSince(asked) < 15 {
+                let seen = siriWords()
+                for text in seen.kept where !shown.contains(text) { shown.append(text) }
+                other = max(other, seen.other)
+                if app.state == .runningForeground {
+                    front = Date().timeIntervalSince(asked)
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            let came = front.map { "Smaltino came to the front: yes, after \(Int($0.rounded())) s" }
+                ?? "Smaltino came to the front: no (within 15 s)"
+            tries.append((shown.map { "siri showed: \($0)" } + [came]
+                + (other > 0 ? ["siri showed \(other) more line(s) not about Smaltino: not kept"] : []))
+                .joined(separator: "\n"))
+        }
+        done()
+        return tries.joined(separator: "\n--\n")
     }
 
     /// Siri sent away (the home button) and the app in front again.

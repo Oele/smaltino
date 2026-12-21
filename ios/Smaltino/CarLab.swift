@@ -18,9 +18,10 @@ import UserNotifications
 /// - `search`, `search in GROUP`, `search from NAME`, `search reply ROOMID`: what is unread;
 /// - `read`, `unread`: the messages the last search found, marked;
 /// - `siri status`, `siri allow`: whether the build has Apple's leave for Siri, whether the user
-///   let Siri use the app (`allow` asks iOS, which asks the user, where it is still to be), and
-///   Siri's language: for the tests on a real iPhone, where Siri itself is asked
-///   (PhoneSiriTests). Only on request: iOS ends an app without the leave that asks.
+///   let Siri use the app (`allow` asks iOS, which asks the user, where it is still to be),
+///   Siri's language, and the device's own (its first three, and its region: Siri may speak
+///   another language than the device): for the tests on a real iPhone, where Siri itself is
+///   asked (PhoneSiriTests). Only on request: iOS ends an app without the leave that asks.
 ///
 /// And what the handlers were asked and answered, as Siri or the field asked them (`siri-heard`,
 /// SiriHeard in Siri.swift).
@@ -181,7 +182,9 @@ private struct CarLab: View {
             case .notDetermined: "not asked"
             @unknown default: "?"
             }
+            let device = Locale.preferredLanguages.prefix(3).joined(separator: ", ")
             return "leave: yes | user: \(status) | language: \(INPreferences.siriLanguageCode())"
+                + " | device: \(device.isEmpty ? "-" : device) | region: \(Locale.current.region?.identifier ?? "-")"
         case "read", "unread":
             let intent = INSetMessageAttributeIntent(identifiers: found, attribute: verb == "read" ? .read : .unread)
             let code = await handler.handle(intent: intent).code

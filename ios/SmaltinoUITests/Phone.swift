@@ -32,8 +32,8 @@ enum Phone {
     /// `notifications(_:)` and only keep images through `AppTest.shot`. All other tests skip
     /// on a physical device. PhoneCarPlayTests holds the app open for the CarPlay Simulator
     /// and only does what its session asks; anything it says to Siri is about Smaltino's
-    /// messages. PhoneSiriTests asks Siri about Smaltino's messages alone; it reads Siri's
-    /// screen as words only, and keeps of them only what is about those messages.
+    /// messages. PhoneSiriTests asks Siri to open Smaltino and about Smaltino's messages
+    /// alone; it reads Siri's screen as words only, and keeps of them only what is about those.
     static let cleared: Set<String> = [
         "PhoneTests", "PhoneCallTests", "PhoneNotificationTests", "PhoneLinkTests", "PhoneCarPlayTests", "PhoneSiriTests",
         "ChatTests",
