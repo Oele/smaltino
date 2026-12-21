@@ -1,20 +1,37 @@
 package net.oele.smaltino
 
+import android.app.Activity
+import android.app.UiAutomation
+import android.os.ParcelFileDescriptor
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage as LifecycleStage
+import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.TimelineItem
@@ -182,6 +199,226 @@ class MentionTest : AppTest() {
         }
         dees.close()
     }
+
+    /**
+     * While the people that fit a name being written are offered, the box keeps what is being
+     * written in sight, also with an answer's card in it and the keyboard up: at least its line
+     * with the cursor, and all its lines where the offers keep one and a half of theirs. The
+     * offers give way first, scrolling; then the box's further lines; then the card, which goes
+     * whole or not at all; never the line being written. (Five offers once took all the room
+     * there was, and the box had none left for its words.) Upright, on a small screen (360 by
+     * 640, as short as a device's window with the keyboard up: the emulator has keys, and
+     * asked to show the keyboard on the screen all the same, Gboard shows only its bar),
+     * turned on its side, and with the text twice its usual size. Once the name is chosen,
+     * the offers go.
+     */
+    @Test
+    fun theWordsStayInSightWhileNamesAreOffered() {
+        val cas = register("cas$run", "cas-secret-1")
+        // Five who all fit "@potter", as many as are offered.
+        val potters = ('a'..'e').map { letter ->
+            register("potter$letter$run", "potter-secret-1")
+            peer("potter$letter$run", "potter-secret-1")
+        }
+        val (theirs, _) = joinedTogether(potters.first(), cas, *potters.drop(1).toTypedArray())
+        val said = "The kiln cooled overnight"
+        runBlocking { theirs.sendText(said) }
+        waitFor("their message", hasText(said))
+        // Three short lines and a fourth, longer one with the name being written, the cursor
+        // at its end: where the fourth line shows, it shows past where the others end.
+        val written = "So\nit\nis\n@potter"
+        // (Pictures of each server's run apart: by its port.)
+        val server = java.net.URL(lab).port
+        val offer = hasText("@potter", substring = true) and hasClickAction() and
+            hasAnyAncestor(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, t("People to name")))
+
+        /** Answers their message, with the box written in as above, the people offered. */
+        fun answering() {
+            app.onNode(hasText(said)).performTouchInput { longClick() }
+            waitFor("what can be done with it", hasText(t("Reply")))
+            app.onNodeWithText(t("Reply")).performClick()
+            waitUntil("the card of the answer") {
+                app.onAllNodes(hasTestTag("draft-card"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            app.onNodeWithTag("composer").performClick()
+            waitUntil("the keyboard up for the box") { keyboardUp() }
+            app.onNodeWithTag("composer").performTextReplacement(written)
+            waitUntil("the five offered") { app.onAllNodes(offer).fetchSemanticsNodes().size == 5 }
+        }
+
+        keysOnScreen(true)
+        try {
+            answering()
+            shotInEach("mention-offers-answer-$server")
+            inSight("upright", offer, roomForAll = true)
+            screen("945x1680")
+            inSight("on a small screen", offer, "mention-offers-small-$server")
+            screen(null)
+            turn(UiAutomation.ROTATION_FREEZE_90)
+            if (!keyboardUp()) app.onNodeWithTag("composer").performClick()
+            waitUntil("the keyboard up, turned") { keyboardUp() }
+            inSight("turned on its side", offer, "mention-offers-turned-$server")
+            turn(UiAutomation.ROTATION_FREEZE_0)
+
+            // A name chosen: the offers go, the box shows all it holds again.
+            app.onAllNodes(offer).onFirst().performClick()
+            waitUntil("the offers gone") { app.onAllNodes(offer).fetchSemanticsNodes().isEmpty() }
+            app.onNodeWithTag("composer").assert(hasText("@potter", substring = true))
+
+            // Twice the usual size of text: the app as it starts again.
+            fontScale(2f)
+            startAgain()
+            waitUntil("the conversation or the list") {
+                app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isNotEmpty() ||
+                    app.onAllNodes(hasText("Plans")).fetchSemanticsNodes().isNotEmpty()
+            }
+            if (app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isEmpty()) app.onNodeWithText("Plans").performClick()
+            waitFor("the conversation, at twice the size", hasTestTag("composer"))
+            app.onNodeWithTag("composer").performTextReplacement("")
+            answering()
+            inSight("at twice the size of text", offer, "mention-offers-large-$server")
+        } finally {
+            keysOnScreen(false)
+            fontScale(1f)
+            instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_0)
+            instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_UNFREEZE)
+            shell("wm size reset")
+        }
+    }
+
+    /**
+     * That the box shows what is written while people are offered ([offer]), as
+     * [theWordsStayInSightWhileNamesAreOffered] has it: once the keyboard and the layout are
+     * still, a picture of it taken first ([shot]) where [shown] names one. With [roomForAll],
+     * where the screen has room for all of it: all the box's lines, and the card whole.
+     */
+    private fun inSight(where: String, offer: SemanticsMatcher, shown: String? = null, roomForAll: Boolean = false) {
+        keyboardStill()
+        app.waitForIdle()
+        // (The offers' least is known from their rows once they are laid out: a frame later.)
+        Thread.sleep(300)
+        app.waitForIdle()
+        shown?.let { shot(it) }
+        val dp = instrumentation.targetContext.resources.displayMetrics.density
+        val field = app.onNodeWithTag("composer").fetchSemanticsNode()
+        val box = field.boundsInWindow
+        val laid = mutableListOf<TextLayoutResult>()
+        field.config[SemanticsActions.GetTextLayoutResult].action?.invoke(laid)
+        val layout = laid.single()
+        val last = layout.lineCount - 1
+        // One line of the box: its line of words, 12 over and under it; at least 48, as the
+        // buttons beside it. All of it: up to five lines, after which its words scroll.
+        val line = layout.getLineBottom(0) - layout.getLineTop(0)
+        val oneLine = maxOf(48 * dp, line + 24 * dp)
+        val whole = maxOf(oneLine, layout.getLineBottom(minOf(last, 4)) + 24 * dp)
+        val rows = app.onAllNodes(offer).fetchSemanticsNodes()
+        val row = rows.maxOf { it.size.height }.toFloat()
+        val offers = app.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, t("People to name"))).fetchSemanticsNode()
+        val offersShown = offers.boundsInWindow.height
+        val offersLeast = minOf(rows.size.toFloat(), 1.5f) * row
+        val cards = app.onAllNodes(hasTestTag("draft-card"), useUnmergedTree = true).fetchSemanticsNodes()
+        val card = cards.firstOrNull()?.boundsInWindow
+        val cardWhole = cards.isNotEmpty() && card!!.height >= cards.first().size.height - 1
+        val ime = ViewCompat.getRootWindowInsets(shownActivity().window.decorView)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+        val foot = shownActivity().window.decorView.height - ime
+        val state = "$where: the box's words $box (${box.height / dp} dp, ${oneLine / dp} a line, ${whole / dp} all), " +
+            "offers ${offersShown / dp} dp (rows of ${row / dp}, least ${offersLeast / dp}), card $card${if (cardWhole) " whole" else ""}, keyboard from $foot"
+
+        // The line being written, with the cursor, always: the box at least a line high, over
+        // the keyboard, and in it the fourth line, which reaches past the end of the others.
+        assertTrue("$state: the box less than a line high", box.height >= oneLine - 2)
+        assertTrue("$state: the box under the keyboard", box.bottom <= foot + 1)
+        assertTrue("$state: the line with the cursor out of sight", fourthLineShows(layout, dp))
+        // The offers keep their least (one and a half rows, or all where fewer) unless the box
+        // is down to its own: one line, no card.
+        if (offersShown < offersLeast - 2) {
+            assertTrue("$state: the offers under their least while the box has more than a line", box.height <= oneLine + 2)
+            assertTrue("$state: the offers under their least while the card shows", !cardWhole || card!!.height <= 0f)
+        }
+        // The box's lines give way only to the offers' least: the offers scroll first.
+        if (box.height < whole - 2) {
+            assertTrue("$state: lines of the box hidden while the offers have more than their least", offersShown <= offersLeast + 2)
+        }
+        // A card that shows, shows whole, over the words.
+        if (card != null && card.height > 0f) {
+            assertTrue("$state: the card cut off", cardWhole)
+            assertTrue("$state: the card over the words", card.bottom <= box.top + 1)
+        }
+        if (roomForAll) {
+            assertTrue("$state: not all of the box's lines", box.height >= whole - 2)
+            assertTrue("$state: not all of the card", cardWhole)
+            assertTrue("$state: fewer than one and a half of the offers", offersShown >= offersLeast - 2)
+        }
+    }
+
+    /**
+     * Whether the last of the box's lines shows: something drawn in it where only that line
+     * reaches, past the end of every other line (they are shorter: see the test), on the ground
+     * of the box, which is taken from the box's far end.
+     */
+    private fun fourthLineShows(layout: TextLayoutResult, dp: Float): Boolean {
+        val last = layout.lineCount - 1
+        val others = (0 until last).maxOf { layout.getLineRight(it) }
+        val from = (others + 3 * dp).toInt()
+        val to = (layout.getLineRight(last) - 2 * dp).toInt()
+        check(to > from) { "the last line is not the longest: $others, ${layout.getLineRight(last)}" }
+        val image = app.onNodeWithTag("composer").captureToImage().asAndroidBitmap()
+        val ground = image.getPixel(image.width - 2, image.height / 2)
+        fun far(pixel: Int) = abs(android.graphics.Color.red(pixel) - android.graphics.Color.red(ground)) +
+            abs(android.graphics.Color.green(pixel) - android.graphics.Color.green(ground)) +
+            abs(android.graphics.Color.blue(pixel) - android.graphics.Color.blue(ground)) > 120
+        return (0 until image.height).any { y -> (from until minOf(to, image.width)).any { x -> far(image.getPixel(x, y)) } }
+    }
+
+    /** As [keyboardSettled], in the app's window shown now: also after [startAgain]. */
+    private fun keyboardStill() {
+        var last = -1
+        var same = 0
+        repeat(50) {
+            val now = ViewCompat.getRootWindowInsets(shownActivity().window.decorView)
+                ?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+            same = if (now == last) same + 1 else 0
+            last = now
+            if (same >= 5) return
+            Thread.sleep(100)
+        }
+    }
+
+    private fun keyboardUp() =
+        ViewCompat.getRootWindowInsets(shownActivity().window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
+    /** The app's window on the screen now: also after [startAgain], which opens another. */
+    private fun shownActivity(): Activity {
+        var shown: Activity? = null
+        instrumentation.runOnMainSync {
+            shown = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(LifecycleStage.RESUMED).firstOrNull()
+        }
+        return shown ?: error("no window of the app on the screen")
+    }
+
+    /**
+     * Whether the keyboard comes on the screen for a field although the emulator has keys
+     * (`show_ime_with_hard_keyboard`): the tests keep it off (scripts/test-android.sh), which is
+     * put back after a step that needs it.
+     */
+    private fun keysOnScreen(shown: Boolean) {
+        shell("settings put secure show_ime_with_hard_keyboard ${if (shown) 1 else 0}")
+    }
+
+    /** The screen as `size` pixels (the emulator's 420 dpi: 945x1680 is 360 by 640dp), or as it is again with null. */
+    private fun screen(size: String?) {
+        shell(if (size == null) "wm size reset" else "wm size $size")
+        app.waitForIdle()
+    }
+
+    private fun turn(rotation: Int) {
+        instrumentation.uiAutomation.setRotation(rotation)
+        app.waitForIdle()
+    }
+
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .use { String(it.readBytes()).trim() }
 
     /**
      * `writer` makes a room "Plans" with the user and `others` in it; the user accepts in

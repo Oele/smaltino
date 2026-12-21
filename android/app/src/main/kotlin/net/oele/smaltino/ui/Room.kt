@@ -103,6 +103,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
+import kotlin.math.roundToInt
 import android.content.ActivityNotFoundException
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
@@ -3615,6 +3617,22 @@ internal fun DraftCard(heading: String, words: String?, spoken: String, onCancel
 /** What the filled button at the end of the box does: record, send, or save a correction. */
 private enum class MainButton { RECORD, SEND, SAVE }
 
+/**
+ * The box's row where room is short: no higher than leaves the people offered for a name
+ * over it their [least] (in pixels; 0 where none are offered), and no lower than [own], one
+ * line of the box with the row's room over and under it. The offers, laid out after it, get
+ * what is left, and scroll.
+ */
+private fun Modifier.leavingOffers(least: Int, own: Dp): Modifier = layout { measurable, constraints ->
+    val most = if (least == 0 || !constraints.hasBoundedHeight) {
+        constraints.maxHeight
+    } else {
+        (constraints.maxHeight - least).coerceAtLeast(own.roundToPx()).coerceAtMost(constraints.maxHeight)
+    }
+    val placeable = measurable.measure(constraints.copy(minHeight = minOf(constraints.minHeight, most), maxHeight = most))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun Composer(
@@ -3980,6 +3998,20 @@ private fun Composer(
                 listOfNotNull(member.displayName, localpart(member.userId)).any { it.contains(naming, ignoreCase = true) }
         }.take(MOST_NAMES)
     }
+    // What the box keeps for itself where room is short, and what it leaves the people offered.
+    // One line of it: its line of words with 12 over and under it, no less than the 48 of the
+    // buttons beside it; the card of an answer gives way before that (ComposerRow). And one and
+    // a half rows of the offers (all of them where there are fewer), from the height of a row
+    // as they were laid out last (two lines, 72 at the usual size of text, to begin with).
+    val density = LocalDensity.current
+    val wordsStyle = MaterialTheme.typography.bodyLarge.inChat()
+    val oneLine = with(density) {
+        val line = if (wordsStyle.lineHeight.isSp) wordsStyle.lineHeight else wordsStyle.fontSize * 1.5f
+        maxOf(48.dp, line.toDp() + Space.m * 2)
+    }
+    var offerRow by remember { mutableIntStateOf(0) }
+    val offerRowNow = offerRow.takeIf { it > 0 } ?: with(density) { RowDensity.TwoLine.height.roundToPx() }
+    val offersLeast = (minOf(fitting.size.toFloat(), 1.5f) * offerRowNow).roundToInt()
     val filesToSend = if (draft is Draft.Edit) emptyList() else picked
     val stickersToSend = if (draft is Draft.New) pickedStickers else emptyList()
     // The link a preview would be of, and whether its preview comes by itself: in a room the
@@ -4021,7 +4053,20 @@ private fun Composer(
         }
         problem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
         if (fitting.isNotEmpty()) {
-            Column(Modifier.semantics { paneTitle = t("People to name") }) {
+            // Over the box, as many as there is room for, the rest scrolled to. They are laid
+            // out after the box (the weight), which keeps the words being written in sight:
+            // with the keyboard up, an answer's card in the box and a few lines written, five
+            // of them took all the room there was, and the box had none left for its words.
+            // The box leaves them one and a half rows ([leavingOffers]).
+            val offered = remember(naming) { ScrollState(0) }
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .semantics { paneTitle = t("People to name") }
+                    .verticalScroll(offered)
+                    // (How high a row of them is, under the scroll: all of them as high as they are.)
+                    .onSizeChanged { offerRow = it.height / fitting.size },
+            ) {
                 for (member in fitting) {
                     PersonRow(client, Person(member.userId, member.displayName, member.avatarUrl)) {
                         val word = "@" + (member.displayName ?: localpart(member.userId))
@@ -4230,7 +4275,11 @@ private fun Composer(
         // The box a message is written in, the plus and the emoji inside it at its foot and
         // the button that sends beside it, as WhatsApp has it (ComposerRow.kt).
         ComposerRow(
-            Modifier.fillMaxWidth().padding(start = Space.m, end = Space.s, top = Space.s, bottom = Space.s),
+            Modifier
+                .leavingOffers(if (fitting.isEmpty()) 0 else offersLeast, oneLine + Space.s * 2)
+                .fillMaxWidth()
+                .padding(start = Space.m, end = Space.s, top = Space.s, bottom = Space.s),
+            oneLine = oneLine,
             // What is being answered or corrected: a card at the top of the box, its sender over
             // up to two lines of it, as Element X has it.
             card = draftCard(draft)?.let { (heading, words) ->
