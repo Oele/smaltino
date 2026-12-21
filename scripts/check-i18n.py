@@ -10,6 +10,8 @@ No text writes the app's name in small letters ("smaltino is locked"): where it 
 the sign-in page, the tab, a theme, a device's name), and small only where it is technical.
 The entries of what changed (docs/changes, scripts/changes.py), which the apps show as they
 are, are held to the same rules, and to their own: each in all three languages, and short.
+The iOS app's names for Siri (ios/SiriPhrases.json, "AppName") are there in each language, as
+scripts/ios-strings.py wants them.
 With --list, prints the texts that are used, as JSON, one object to fill in.
 """
 
@@ -226,6 +228,26 @@ def changes_faults() -> list[str]:
     return changes.faults(one_kind_of_device, NAME_IN_SMALL)
 
 
+def app_name_faults() -> list[str]:
+    """What is wrong with how Siri is to know the iOS app by name, in each language: what
+    scripts/ios-strings.py would refuse to write (its `name_faults`), and the rules of the
+    tables (no kind of device, the name not in small letters)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("ios_strings", ROOT / "scripts" / "ios-strings.py")
+    strings = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(strings)
+    faults = strings.name_faults()
+    for language, said in strings.names().items():
+        texts = [said.get("spoken", "")] + [other.get("name", "") for other in said.get("alternatives", [])]
+        for text in texts:
+            if word := one_kind_of_device(text):
+                faults.append(f"ios/SiriPhrases.json: AppName {language!r}: {text!r} names one kind of device ({word!r})")
+            if NAME_IN_SMALL.search(text):
+                faults.append(f"ios/SiriPhrases.json: AppName {language!r}: {text!r} writes the app's name in small letters")
+    return faults
+
+
 def main() -> int:
     texts = used()
     if "--list" in sys.argv:
@@ -240,6 +262,7 @@ def main() -> int:
             faults.append(f"{where}: {text!r} writes the app's name in small letters: write \"Smaltino\"")
     faults += name_in_small_letters(texts)
     faults += changes_faults()
+    faults += app_name_faults()
     for table in sorted(TABLES.glob("*.json")):
         words = json.loads(table.read_text())
         for text, where in texts.items():

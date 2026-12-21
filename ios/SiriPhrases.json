@@ -10,5 +10,32 @@
   ],
   "INSetMessageAttributeIntent": [
     "Mark my Smaltino messages as read"
-  ]
+  ],
+  "AppName": {
+    "_": "How Siri and VoiceOver say the app's name (CFBundleSpokenName), and the other names Siri may know it by (INAlternativeAppNames), each with how it sounds, as Apple's QA1950 has them, in each language the app has: en, and each table of web/src/i18n. Smaltino is said smal-TEE-no. scripts/ios-strings.py writes them into LANGUAGE.lproj/InfoPlist.strings, for the variables ios/Smaltino-Info.plist names: as many alternatives as it has (at most three), and never the name itself.",
+    "en": {
+      "spoken": "Smal teeno",
+      "alternatives": [
+        {"name": "Smal Tino", "sounds": "smal tee no"},
+        {"name": "Smaltino App", "sounds": "smal tee no app"},
+        {"name": "Smaltino Chat", "sounds": "smal tee no chat"}
+      ]
+    },
+    "nl": {
+      "spoken": "Smal tieno",
+      "alternatives": [
+        {"name": "Smal Tino", "sounds": "smal tie no"},
+        {"name": "Smaltino-app", "sounds": "smal tie no app"},
+        {"name": "Smaltino-chat", "sounds": "smal tie no chat"}
+      ]
+    },
+    "es": {
+      "spoken": "Smaltino",
+      "alternatives": [
+        {"name": "Smal Tino", "sounds": "esmal tino"},
+        {"name": "Smaltino App", "sounds": "esmaltino app"},
+        {"name": "Smaltino Chat", "sounds": "esmaltino chat"}
+      ]
+    }
+  }
 }

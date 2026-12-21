@@ -15,6 +15,11 @@
        read out what is new, mark it as read (Siri.swift). Siri comes to the app only once
        the build has Apple's leave for it (com.apple.developer.siri in Smaltino.entitlements,
        with SmaltinoSiri here, by which the app knows it has it);
+     - how Siri and VoiceOver say the app's name (CFBundleSpokenName), and the other names
+       Siri may know it by (INAlternativeAppNames: at most three, each with how it sounds), as
+       Apple's QA1950 asks: variables here, which each LANGUAGE.lproj/InfoPlist.strings gives in
+       its language (scripts/ios-strings.py, from ios/SiriPhrases.json), with the name itself
+       (CFBundleDisplayName, CFBundleName). Smaltino is said smal-TEE-no;
      - that iOS does not offer by itself to choose more photos where the user let the app see
        some of them only: the panel behind the plus has its own way to (AttachPanel.swift);
      - the app's scenes: the device's windows are SwiftUI's (SmaltinoApp.swift), which needs
@@ -27,6 +32,29 @@
        (INFOPLIST_KEY_UIApplicationSceneManifest_Generation is off: this is the whole manifest). -->
 <plist version="1.0">
 <dict>
+	<key>CFBundleSpokenName</key>
+	<string>Smaltino</string>
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>SMALTINO_NAME_1</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>SMALTINO_NAME_1_SOUNDS</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>SMALTINO_NAME_2</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>SMALTINO_NAME_2_SOUNDS</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>SMALTINO_NAME_3</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>SMALTINO_NAME_3_SOUNDS</string>
+		</dict>
+	</array>
 	<key>INIntentsSupported</key>
 	<array>
 		<string>INSendMessageIntent</string>

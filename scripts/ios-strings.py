@@ -14,10 +14,17 @@ LANGUAGE.lproj/InfoPlist.strings the other languages, by the name of the setting
 
 And the example phrases Siri shows for the app's intents for messages (ios/SiriPhrases.json):
 LANGUAGE.lproj/AppIntentVocabulary.plist, English (en.lproj) as written there and the other
-languages from the tables. App Store Connect asks for them in every language the app has.
+languages from the tables. App Store Connect asks for them in every language the app has, and
+Apple's QA1950 for the development language's in Base.lproj too: English there as well.
+
+And the app's name, in each language's InfoPlist.strings (English's in en.lproj and
+Base.lproj): the name itself (CFBundleDisplayName, CFBundleName), how Siri and VoiceOver say it
+(CFBundleSpokenName), and the other names Siri may know it by, with how each sounds: the
+variables ios/Smaltino-Info.plist gives in INAlternativeAppNames, as ios/SiriPhrases.json has
+them per language ("AppName"). QA1950 again: at most three, and never the name itself.
 
 Run by scripts/build-ios.sh, on the Mac; scripts/check-i18n.py checks that the tables have
-the texts.
+the texts, and (`name_faults`) that each language has the app's names.
 """
 
 import json
@@ -27,6 +34,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+NAME = "Smaltino"
 LOC_KEY = re.compile(r'"loc-key":\s*("(?:[^"\\]|\\.)*")')
 ASKED = re.compile(r'INFOPLIST_KEY_(NS\w+UsageDescription) = ("(?:[^"\\]|\\.)*");')
 
@@ -60,6 +68,73 @@ def vocabulary(folder: Path, translated) -> None:
         plistlib.dump({"IntentPhrases": intents}, out)
 
 
+def alternatives() -> list:
+    """The variables ios/Smaltino-Info.plist gives for the app's other names: each name's and
+    how it sounds."""
+    with open(ROOT / "ios" / "Smaltino-Info.plist", "rb") as source:
+        info = plistlib.load(source)
+    return [(one.get("INAlternativeAppName", ""), one.get("INAlternativeAppNamePronunciationHint", ""))
+            for one in info.get("INAlternativeAppNames", [])]
+
+
+def names() -> dict:
+    """How the app's name is said, and its other names, by language (ios/SiriPhrases.json)."""
+    written = json.loads((ROOT / "ios" / "SiriPhrases.json").read_text()).get("AppName", {})
+    return {language: said for language, said in written.items() if not language.startswith("_")}
+
+
+def languages() -> list:
+    """The languages the app has: English, and each table's."""
+    return ["en"] + [table.stem for table in sorted((ROOT / "web" / "src" / "i18n").glob("*.json"))]
+
+
+def name_faults() -> list:
+    """What is wrong with the app's names: a language without them, more or fewer other names
+    than Info.plist has variables for (at most three), or the name itself among them."""
+    faults = []
+    variables = alternatives()
+    if len(variables) > 3:
+        faults.append(f"ios/Smaltino-Info.plist: {len(variables)} INAlternativeAppNames; Siri takes at most three")
+    for name, sounds in variables:
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", name) or not re.fullmatch(r"[A-Z][A-Z0-9_]*", sounds):
+            faults.append(f"ios/Smaltino-Info.plist: INAlternativeAppNames wants variables, as {name!r}, {sounds!r}")
+    said = names()
+    for language in languages():
+        one = said.get(language)
+        if not one:
+            faults.append(f"ios/SiriPhrases.json: AppName has no {language!r}")
+            continue
+        if not one.get("spoken", "").strip():
+            faults.append(f"ios/SiriPhrases.json: AppName {language!r} says not how the name is said (spoken)")
+        others = one.get("alternatives", [])
+        if len(others) != len(variables):
+            faults.append(f"ios/SiriPhrases.json: AppName {language!r} has {len(others)} other names; "
+                          f"ios/Smaltino-Info.plist has variables for {len(variables)}")
+        seen = set()
+        for other in others:
+            name, sounds = other.get("name", "").strip(), other.get("sounds", "").strip()
+            if not name or not sounds:
+                faults.append(f"ios/SiriPhrases.json: AppName {language!r}: an other name without its name or its sound")
+            elif name.casefold() == NAME.casefold():
+                faults.append(f"ios/SiriPhrases.json: AppName {language!r}: {name!r} is the name itself, no other name")
+            elif name.casefold() in seen:
+                faults.append(f"ios/SiriPhrases.json: AppName {language!r}: {name!r} twice")
+            seen.add(name.casefold())
+    faults += [f"ios/SiriPhrases.json: AppName {language!r} is not a language the app has"
+               for language in said if language not in languages()]
+    return faults
+
+
+def name_lines(language: str) -> list:
+    """The app's names in `language`, as lines of its InfoPlist.strings."""
+    one = names()[language]
+    lines = [f"{quoted(key)} = {quoted(NAME)};" for key in ("CFBundleDisplayName", "CFBundleName")]
+    lines.append(f"{quoted('CFBundleSpokenName')} = {quoted(one['spoken'])};")
+    for (name, sounds), other in zip(alternatives(), one["alternatives"]):
+        lines += [f"{quoted(name)} = {quoted(other['name'])};", f"{quoted(sounds)} = {quoted(other['sounds'])};"]
+    return lines
+
+
 def quoted(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
 
@@ -72,6 +147,11 @@ def main() -> int:
     if not texts:
         print("ios-strings: the gateway names no text: its loc-key is not where it was", file=sys.stderr)
         return 1
+    faults = name_faults()
+    for fault in faults:
+        print(f"ios-strings: {fault}", file=sys.stderr)
+    if faults:
+        return 1
     for table in sorted((ROOT / "web" / "src" / "i18n").glob("*.json")):
         words = json.loads(table.read_text())
         lines = ["/* Written by scripts/ios-strings.py from web/src/i18n. */"]
@@ -83,7 +163,8 @@ def main() -> int:
         folder = Path(sys.argv[1]) / f"{table.stem}.lproj"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "Localizable.strings").write_text("\n".join(lines) + "\n")
-        lines = ["/* Written by scripts/ios-strings.py from web/src/i18n. */"]
+        lines = ["/* Written by scripts/ios-strings.py from web/src/i18n and ios/SiriPhrases.json. */"]
+        lines += name_lines(table.stem)
         for name, text in sorted(asked().items()):
             if text not in words:
                 print(f"ios-strings: {table.name} has no translation of {text!r}", file=sys.stderr)
@@ -95,7 +176,12 @@ def main() -> int:
             print(f"ios-strings: {table.name} has no translation of {missing[0]!r}", file=sys.stderr)
             return 1
         vocabulary(folder, lambda text: words[text])
-    vocabulary(Path(sys.argv[1]) / "en.lproj", lambda text: text)
+    # English: the phrases as written, and the names (what iOS asks for stays in the project).
+    for english in ("en", "Base"):
+        folder = Path(sys.argv[1]) / f"{english}.lproj"
+        vocabulary(folder, lambda text: text)
+        lines = ["/* Written by scripts/ios-strings.py from ios/SiriPhrases.json. */"] + name_lines("en")
+        (folder / "InfoPlist.strings").write_text("\n".join(lines) + "\n")
     return 0
 
 
