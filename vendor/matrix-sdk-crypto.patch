@@ -61,19 +61,20 @@ diff -ruN a/src/backups/mod.rs b/src/backups/mod.rs
 diff -ruN a/src/gossiping/machine.rs b/src/gossiping/machine.rs
 --- a/src/gossiping/machine.rs
 +++ b/src/gossiping/machine.rs
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-21: a secret request from one of our own devices
 +// that came before that device was verified is answered once it is
-+// (`waiting_for_verification`). See vendor/README.md and
++// (`waiting_for_verification`; a test can turn that off,
++// `keep_secret_requests_until_verified`). See vendor/README.md and
 +// vendor/matrix-sdk-crypto.patch in the smaltino repository.
  
  // TODO
  //
-@@ -29,6 +34,7 @@
+@@ -29,6 +35,7 @@
          Arc,
          atomic::{AtomicBool, Ordering},
      },
@@ -81,7 +82,7 @@ diff -ruN a/src/gossiping/machine.rs b/src/gossiping/machine.rs
  };
  
  use matrix_sdk_common::locks::RwLock as StdRwLock;
-@@ -39,6 +45,7 @@
+@@ -39,6 +46,7 @@
      events::secret::request::{
          RequestAction, SecretName, ToDeviceSecretRequestEvent as SecretRequestEvent,
      },
@@ -89,7 +90,7 @@ diff -ruN a/src/gossiping/machine.rs b/src/gossiping/machine.rs
  };
  use tracing::{Span, debug, field::debug, info, instrument, trace, warn};
  use vodozemac::Curve25519PublicKey;
-@@ -69,6 +76,14 @@
+@@ -69,6 +77,14 @@
      types::events::{olm_v1::DecryptedSecretPushEvent, secret_push::SecretPushContent},
  };
  
@@ -104,7 +105,7 @@ diff -ruN a/src/gossiping/machine.rs b/src/gossiping/machine.rs
  #[derive(Clone, Debug)]
  pub(crate) struct GossipMachine {
      inner: Arc<GossipMachineInner>,
-@@ -82,6 +97,12 @@
+@@ -82,6 +98,15 @@
      outgoing_requests: StdRwLock<BTreeMap<OwnedTransactionId, OutgoingRequest>>,
      incoming_key_requests: StdRwLock<BTreeMap<RequestInfo, RequestEvent>>,
      wait_queue: WaitQueue,
@@ -114,18 +115,40 @@ diff -ruN a/src/gossiping/machine.rs b/src/gossiping/machine.rs
 +    /// secrets the moment it is done, beside its `m.key.verification.done`, and the
 +    /// requests can arrive here before the done that makes it verified.
 +    waiting_for_verification: StdRwLock<BTreeMap<RequestInfo, (SecretRequestEvent, Instant)>>,
++    /// (smaltino) Whether such requests are kept at all (on unless a test turns it off,
++    /// [`GossipMachine::keep_secret_requests_until_verified`]).
++    keep_until_verified: AtomicBool,
      users_for_key_claim: Arc<StdRwLock<BTreeMap<OwnedUserId, BTreeSet<OwnedDeviceId>>>>,
  
      /// Whether we should respond to incoming `m.room_key_request` messages.
-@@ -114,6 +135,7 @@
+@@ -114,6 +139,8 @@
                  outgoing_requests: Default::default(),
                  incoming_key_requests: Default::default(),
                  wait_queue: WaitQueue::new(),
 +                waiting_for_verification: Default::default(),
++                keep_until_verified: AtomicBool::new(true),
                  users_for_key_claim,
                  room_key_forwarding_enabled,
                  room_key_requests_enabled,
-@@ -236,6 +258,8 @@
+@@ -126,6 +153,17 @@
+         &self.inner.identity_manager
+     }
+ 
++    /// (smaltino, for tests) Whether a secret request from one of our own devices that is
++    /// not verified yet is kept until it is (`waiting_for_verification`), as it is unless
++    /// this turns it off: then it is dropped, as matrix-sdk-crypto 0.21.0 does, and a test
++    /// can play an app on the SDK without our change.
++    pub fn keep_secret_requests_until_verified(&self, keep: bool) {
++        self.inner.keep_until_verified.store(keep, Ordering::SeqCst);
++        if !keep {
++            self.inner.waiting_for_verification.write().clear();
++        }
++    }
++
+     #[cfg(feature = "automatic-room-key-forwarding")]
+     pub fn set_room_key_forwarding_enabled(&self, enabled: bool) {
+         self.inner.room_key_forwarding_enabled.store(enabled, Ordering::SeqCst)
+@@ -236,6 +274,8 @@
          let mut changed_sessions = Vec::new();
  
          let incoming_key_requests = mem::take(&mut *self.inner.incoming_key_requests.write());
@@ -134,7 +157,7 @@ diff -ruN a/src/gossiping/machine.rs b/src/gossiping/machine.rs
  
          for event in incoming_key_requests.values() {
              if let Some(s) = match event {
-@@ -249,6 +273,24 @@
+@@ -249,6 +289,24 @@
              }
          }
  
@@ -159,13 +182,14 @@ diff -ruN a/src/gossiping/machine.rs b/src/gossiping/machine.rs
          Ok(changed_sessions)
      }
  
-@@ -453,10 +495,18 @@
+@@ -453,10 +511,19 @@
                          Err(e) => Err(e),
                      }
                  } else {
 +                    // (smaltino) Kept for a while: the device may be verified in a moment.
 +                    let mut waiting = self.inner.waiting_for_verification.write();
-+                    let kept = waiting.len() < UNVERIFIED_REQUESTS_KEPT_AT_MOST;
++                    let kept = self.inner.keep_until_verified.load(Ordering::SeqCst)
++                        && waiting.len() < UNVERIFIED_REQUESTS_KEPT_AT_MOST;
 +                    if kept {
 +                        let info = RequestEvent::from(event.clone()).to_request_info();
 +                        waiting.insert(info, (event.clone(), Instant::now()));
@@ -178,6 +202,37 @@ diff -ruN a/src/gossiping/machine.rs b/src/gossiping/machine.rs
                          "Received a secret request that we won't serve, the device isn't trusted",
                      );
  
+diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
+--- a/src/machine/mod.rs
++++ b/src/machine/mod.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-21: a switch for tests,
++// `keep_secret_requests_until_verified`. See vendor/README.md and
++// vendor/matrix-sdk-crypto.patch in the smaltino repository.
+ 
+ #[cfg(feature = "experimental-encrypted-state-events")]
+ use std::borrow::Borrow;
+@@ -617,6 +621,16 @@
+         self.inner.key_request_machine.set_room_key_requests_enabled(enable)
+     }
+ 
++    /// (smaltino, for tests) Whether a secret request from one of our own
++    /// devices that is not verified yet is kept, to be answered once it is
++    /// (on unless this turns it off). Off, the machine drops such a request,
++    /// as matrix-sdk-crypto 0.21.0 does, and a test can play an app on the
++    /// SDK without our change.
++    #[doc(hidden)]
++    pub fn keep_secret_requests_until_verified(&self, keep: bool) {
++        self.inner.key_request_machine.keep_secret_requests_until_verified(keep)
++    }
++
+     /// Query whether we should send outgoing `m.room_key_request`s on
+     /// decryption failure.
+     ///
 diff -ruN a/src/machine/tests/olm_encryption.rs b/src/machine/tests/olm_encryption.rs
 --- a/src/machine/tests/olm_encryption.rs
 +++ b/src/machine/tests/olm_encryption.rs

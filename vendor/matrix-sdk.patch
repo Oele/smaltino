@@ -634,6 +634,145 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          // Close all stores (waits for in-flight ops, closes connections).
          self.base_client().close_stores().await?;
  
+diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
+--- a/src/encryption/mod.rs
++++ b/src/encryption/mod.rs
+@@ -12,6 +12,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-21: our secret requests go out only behind our
++// `m.key.verification.done` (`secrets_behind_done`), and two switches for tests. See
++// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
+ 
+ #![doc = include_str!("../docs/encryption.md")]
+ #![cfg_attr(target_family = "wasm", allow(unused_imports))]
+@@ -118,6 +122,7 @@
+ pub mod identities;
+ pub mod recovery;
+ pub mod secret_storage;
++pub(crate) mod secrets_behind_done;
+ pub(crate) mod tasks;
+ pub mod verification;
+ 
+@@ -216,6 +221,9 @@
+     /// All state related to secret storage recovery.
+     pub recovery_state: SharedObservable<RecoveryState>,
+ 
++    /// (smaltino) What keeps our secret requests behind our done.
++    pub secrets_behind_done: secrets_behind_done::SecretsBehindDone,
++
+     /// State for the dehydrated-devices manager (event channel, scheduled
+     /// rotation task).
+     #[cfg(feature = "unstable-msc3814")]
+@@ -230,6 +238,7 @@
+             tasks: StdMutex::new(Default::default()),
+             backup_state: Default::default(),
+             recovery_state: Default::default(),
++            secrets_behind_done: Default::default(),
+             #[cfg(feature = "unstable-msc3814")]
+             dehydrated_devices_state: Default::default(),
+         }
+@@ -991,36 +1000,52 @@
+ 
+     #[instrument(skip_all)]
+     pub(crate) async fn send_outgoing_requests(&self) -> Result<()> {
+-        const MAX_CONCURRENT_REQUESTS: usize = 20;
+-
+         // This is needed because sometimes we need to automatically claim some
+         // one-time keys to unwedge an existing Olm session.
+         if let Err(e) = self.claim_one_time_keys(iter::empty()).await {
+             warn!("Error while claiming one-time keys {:?}", e);
+         }
+ 
+-        let outgoing_requests = stream::iter(
+-            self.olm_machine()
+-                .await
+-                .as_ref()
+-                .ok_or(Error::NoOlmMachine)?
+-                .outgoing_requests()
+-                .await?,
+-        )
+-        .map(|r| self.send_outgoing_request(r));
++        let outgoing_requests = self
++            .olm_machine()
++            .await
++            .as_ref()
++            .ok_or(Error::NoOlmMachine)?
++            .outgoing_requests()
++            .await?;
++        // (smaltino) Our secret requests go out behind our done (`secrets_behind_done`).
++        let (outgoing_requests, behind_done) =
++            self.inner.e2ee.secrets_behind_done.split(outgoing_requests);
++
++        if self.send_outgoing_request_batch(outgoing_requests).await && !behind_done.is_empty() {
++            self.send_outgoing_request_batch(behind_done).await;
++        } else if !behind_done.is_empty() {
++            debug!("Our verification done did not go out; secret requests wait for it");
++        }
+ 
+-        let requests = outgoing_requests.buffer_unordered(MAX_CONCURRENT_REQUESTS);
++        Ok(())
++    }
++
++    /// Sends `requests` side by side; returns whether every done among them is through.
++    async fn send_outgoing_request_batch(&self, requests: Vec<OutgoingRequest>) -> bool {
++        const MAX_CONCURRENT_REQUESTS: usize = 20;
+ 
+-        requests
+-            .for_each(|r| async move {
++        stream::iter(requests)
++            .map(|r| async move {
++                let done = secrets_behind_done::carries_done(&r);
++                (done, self.send_outgoing_request(r).await)
++            })
++            .buffer_unordered(MAX_CONCURRENT_REQUESTS)
++            .fold(true, |through, (done, r)| async move {
+                 match r {
+-                    Ok(_) => (),
+-                    Err(e) => warn!(error = ?e, "Error when sending out an outgoing E2EE request"),
++                    Ok(_) => through,
++                    Err(e) => {
++                        warn!(error = ?e, "Error when sending out an outgoing E2EE request");
++                        through && !done
++                    }
+                 }
+             })
+-            .await;
+-
+-        Ok(())
++            .await
+     }
+ }
+ 
+@@ -1186,6 +1211,26 @@
+         self.client.inner.e2ee.encryption_settings
+     }
+ 
++    /// (smaltino, for tests) Whether our secret requests go out only behind our
++    /// `m.key.verification.done` (on unless this turns it off). Off, they go
++    /// out beside it, as matrix-sdk 0.21.0 sends them, and a test can play an
++    /// app on the SDK without our change.
++    #[doc(hidden)]
++    pub fn send_secret_requests_behind_done(&self, behind: bool) {
++        self.client.inner.e2ee.secrets_behind_done.set_on(behind);
++    }
++
++    /// (smaltino, for tests) Whether a secret request from one of our own
++    /// devices that is not verified yet is kept, to be answered once it is (on
++    /// unless this turns it off). Off, it is dropped, as matrix-sdk-crypto
++    /// 0.21.0 does, and a test can play an app on the SDK without our change.
++    #[doc(hidden)]
++    pub async fn keep_secret_requests_until_verified(&self, keep: bool) {
++        if let Some(machine) = self.client.olm_machine().await.as_ref() {
++            machine.keep_secret_requests_until_verified(keep);
++        }
++    }
++
+     /// Get the public ed25519 key of our own device. This is usually what is
+     /// called the fingerprint of the device.
+     pub async fn ed25519_key(&self) -> Option<String> {
 diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
 --- a/src/encryption/recovery/mod.rs
 +++ b/src/encryption/recovery/mod.rs
@@ -803,6 +942,171 @@ diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
              error!("Couldn't update the recovery state: {e:?}");
          }
      }
+diff -ruN a/src/encryption/secrets_behind_done.rs b/src/encryption/secrets_behind_done.rs
+--- a/src/encryption/secrets_behind_done.rs
++++ b/src/encryption/secrets_behind_done.rs
+@@ -0,0 +1,161 @@
++// Copyright 2026 The smaltino authors
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++//
++// Added for smaltino on 2026-12-21: our secret requests go out only behind our
++// `m.key.verification.done`. See vendor/README.md and vendor/matrix-sdk.patch in the
++// smaltino repository.
++
++//! Our secret requests wait for our `m.key.verification.done`.
++//!
++//! A device that is done verifying another of its account's devices asks the account's
++//! devices for the secrets it lacks (the keys of cross-signing and of the backup) at once:
++//! the crypto machine stores the requests as it marks the verification done, and they go out
++//! with the next batch of outgoing requests. Our done goes out in that same batch, or, when
++//! [`SasVerification::confirm`] is still sending our MAC, by that call itself. The requests of
++//! a batch go out side by side, so a secret request can reach the other device before the
++//! done that makes us verified there, and matrix-sdk-crypto 0.21.0 (Element X among its users)
++//! drops a secret request from a device that is not verified yet. Our device was then
++//! verified but never got the secrets. So the secret requests now wait:
++//!
++//! - in a batch that also carries a done, they go out once every done in it is through (the
++//!   server has answered it); if one is not, they stay in the crypto store, unsent, and go
++//!   out behind the done when the next batch sends it again;
++//! - while a [`SasVerification::confirm`] is sending our MAC and done itself, they stay in
++//!   the crypto store, and go out when it has finished.
++//!
++//! [`SasVerification::confirm`]: super::verification::SasVerification::confirm
++
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++
++use matrix_sdk_base::crypto::types::requests::{AnyOutgoingRequest, OutgoingRequest};
++use ruma::events::{AnyMessageLikeEventContent, ToDeviceEventType};
++use tracing::{debug, warn};
++
++use crate::Client;
++
++/// What keeps our secret requests behind our done; one per client.
++#[derive(Debug)]
++pub(crate) struct SecretsBehindDone {
++    /// Whether the secret requests wait at all: on unless a test turns it off, to play an
++    /// app on the SDK without this change.
++    on: AtomicBool,
++    /// How many [`Confirming`]s there are.
++    confirming: AtomicUsize,
++    /// Whether a batch held secret requests back while there was a [`Confirming`].
++    held: AtomicBool,
++}
++
++impl Default for SecretsBehindDone {
++    fn default() -> Self {
++        Self {
++            on: AtomicBool::new(true),
++            confirming: AtomicUsize::new(0),
++            held: AtomicBool::new(false),
++        }
++    }
++}
++
++impl SecretsBehindDone {
++    pub(crate) fn set_on(&self, on: bool) {
++        self.on.store(on, Ordering::SeqCst);
++    }
++
++    /// Splits a batch of outgoing requests into what goes out now, and the secret requests
++    /// to send once every done in the batch is through. Secret requests that are in
++    /// neither stay in the crypto store, unsent, for a later batch.
++    pub(crate) fn split(
++        &self,
++        requests: Vec<OutgoingRequest>,
++    ) -> (Vec<OutgoingRequest>, Vec<OutgoingRequest>) {
++        if !self.on.load(Ordering::SeqCst) {
++            return (requests, Vec::new());
++        }
++        let confirming = self.confirming.load(Ordering::SeqCst) > 0;
++        if !confirming && !requests.iter().any(carries_done) {
++            return (requests, Vec::new());
++        }
++        let (secrets, now): (Vec<_>, Vec<_>) = requests.into_iter().partition(asks_for_secrets);
++        if secrets.is_empty() {
++            (now, secrets)
++        } else if confirming {
++            debug!(
++                requests = secrets.len(),
++                "Keeping secret requests until our verification messages have been sent"
++            );
++            self.held.store(true, Ordering::SeqCst);
++            (now, Vec::new())
++        } else {
++            debug!(requests = secrets.len(), "Sending secret requests behind our done");
++            (now, secrets)
++        }
++    }
++}
++
++/// Whether `request` carries an `m.key.verification.done`.
++pub(crate) fn carries_done(request: &OutgoingRequest) -> bool {
++    match request.request() {
++        AnyOutgoingRequest::ToDeviceRequest(r) => {
++            r.event_type == ToDeviceEventType::KeyVerificationDone
++        }
++        AnyOutgoingRequest::RoomMessage(r) => {
++            matches!(*r.content, AnyMessageLikeEventContent::KeyVerificationDone(_))
++        }
++        _ => false,
++    }
++}
++
++/// Whether `request` asks for secrets (or calls such a request off).
++fn asks_for_secrets(request: &OutgoingRequest) -> bool {
++    matches!(
++        request.request(),
++        AnyOutgoingRequest::ToDeviceRequest(r) if r.event_type == ToDeviceEventType::SecretRequest
++    )
++}
++
++/// While one lives, a [`SasVerification::confirm`] is sending our MAC, and perhaps our done,
++/// and our secret requests wait (see the module).
++///
++/// [`SasVerification::confirm`]: super::verification::SasVerification::confirm
++pub(crate) struct Confirming {
++    client: Client,
++    ended: bool,
++}
++
++impl Confirming {
++    pub(crate) fn new(client: &Client) -> Self {
++        client.inner.e2ee.secrets_behind_done.confirming.fetch_add(1, Ordering::SeqCst);
++        Self { client: client.clone(), ended: false }
++    }
++
++    /// Our MAC and done have been sent, or will not go: the secret requests that waited for
++    /// them go out now, unless another [`Confirming`] still keeps them.
++    pub(crate) async fn end(mut self) {
++        self.ended = true;
++        let secrets = &self.client.inner.e2ee.secrets_behind_done;
++        if secrets.confirming.fetch_sub(1, Ordering::SeqCst) == 1
++            && secrets.held.swap(false, Ordering::SeqCst)
++            && let Err(error) = self.client.send_outgoing_requests().await
++        {
++            warn!(?error, "Error while sending the secret requests behind our done");
++        }
++    }
++}
++
++impl Drop for Confirming {
++    fn drop(&mut self) {
++        if !self.ended {
++            self.client.inner.e2ee.secrets_behind_done.confirming.fetch_sub(1, Ordering::SeqCst);
++        }
++    }
++}
 diff -ruN a/src/encryption/tasks.rs b/src/encryption/tasks.rs
 --- a/src/encryption/tasks.rs
 +++ b/src/encryption/tasks.rs
@@ -1043,14 +1347,15 @@ diff -ruN a/src/encryption/tasks.rs b/src/encryption/tasks.rs
 diff -ruN a/src/encryption/verification/sas.rs b/src/encryption/verification/sas.rs
 --- a/src/encryption/verification/sas.rs
 +++ b/src/encryption/verification/sas.rs
-@@ -11,14 +11,22 @@
+@@ -11,14 +11,24 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-01: `confirm` sends what comes due while our MAC
-+// is on its way only once the MAC is sent. See vendor/README.md and
-+// vendor/matrix-sdk.patch in the smaltino repository.
++// is on its way only once the MAC is sent; since 2026-12-21 our secret requests wait
++// while it sends (`Confirming`). See vendor/README.md and vendor/matrix-sdk.patch in the
++// smaltino repository.
  
  use futures_core::Stream;
  use matrix_sdk_base::crypto::{
@@ -1062,12 +1367,13 @@ diff -ruN a/src/encryption/verification/sas.rs b/src/encryption/verification/sas
 -use crate::{Client, error::Result};
 +use crate::{
 +    Client,
++    encryption::secrets_behind_done::Confirming,
 +    error::{Error, Result},
 +};
  
  /// An object controlling the short auth string verification flow.
  #[derive(Debug, Clone)]
-@@ -79,11 +87,31 @@
+@@ -79,11 +89,40 @@
  
      /// Confirm that the short auth strings match on both sides.
      pub async fn confirm(&self) -> Result<()> {
@@ -1081,6 +1387,10 @@ diff -ruN a/src/encryption/verification/sas.rs b/src/encryption/verification/sas
 +        // that comes before the MAC. In a task of its own, so that a caller
 +        // who stops waiting does not keep the done back for good.
 +        self.inner.hold_until_mac_sent();
++        // Our secret requests, which our done may make due here, wait behind it
++        // as well: the other side may drop a secret request that comes before
++        // the done which makes us verified there.
++        let confirming = Confirming::new(&self.client);
 +        let client = self.client.clone();
 +        let sas = self.inner.clone();
 +        let sent = spawn(async move {
@@ -1093,12 +1403,17 @@ diff -ruN a/src/encryption/verification/sas.rs b/src/encryption/verification/sas
 +            }
 +            .await;
 +            let behind = sas.mac_sent();
-+            // Nothing goes out behind a MAC that did not.
-+            let signature = sent?;
-+            for request in behind {
-+                client.send_verification_request(request).await?;
++            let sent = async {
++                // Nothing goes out behind a MAC that did not.
++                let signature = sent?;
++                for request in behind {
++                    client.send_verification_request(request).await?;
++                }
++                Ok::<_, Error>(signature)
 +            }
-+            Ok::<_, Error>(signature)
++            .await;
++            confirming.end().await;
++            sent
 +        });
 +        let signature = sent.await.map_err(|e| Error::UnknownError(e.to_string().into()))??;
  

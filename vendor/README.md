@@ -1508,10 +1508,11 @@ or has a way to end a session locally that does the same (the tests pass without
 
 ## matrix-sdk-crypto 0.21.0 + a secret request from a device verified a moment later is answered
 
-Ours, added on 2026-12-21, in `src/gossiping/machine.rs` (which says so at its top); about fifty
-lines in `matrix-sdk-crypto.patch`. Not upstream: 0.21.0 answers a secret request only from
-one of the account's devices that is verified when the request is handled, and drops it
-otherwise (looked at on 2026-12-21; the file's own TODO at its top says as much); not reported.
+Ours, added on 2026-12-21, in `src/gossiping/machine.rs` (which says so at its top); about
+85 lines in `matrix-sdk-crypto.patch`, with the switch for tests below. Not upstream: 0.21.0
+answers a secret request only from one of the account's devices that is verified when the
+request is handled, and drops it otherwise (looked at on 2026-12-21; the file's own TODO at
+its top says as much); not reported.
 
 Why it is needed: a device that is done comparing emoji asks the account's other devices for
 its secrets (the keys of cross-signing and of the backup) at once, in the same batch of
@@ -1534,10 +1535,54 @@ other device has had the requests, and fails without the change ("the phone trus
 not backing up); `a_verification_done_that_arrives_before_its_mac_still_ends_it` failed so
 without it with the lab proxy slowed (`LAB_PROXY_SLOW_MS=300`).
 
-Apps on matrix-sdk-crypto without the change, Element X among them, still drop such requests
-from a new Smaltino device. Sending the secret requests only once the done is through would
-mend that side too; not done yet.
+Apps on matrix-sdk-crypto without the change, Element X among them, drop such requests from a
+new device; a new Smaltino device sends its requests only behind its done since (the next
+entry). Since that test's phone is a Smaltino device too, it plays an app without the next
+entry's change (`Encryption::send_secret_requests_behind_done(false)`).
+
+A switch for tests turns the keeping off, for a test to play an app without the change:
+`OlmMachine::keep_secret_requests_until_verified(false)` (in `src/machine/mod.rs`, which says
+so at its top), or `Encryption::keep_secret_requests_until_verified(false)` in matrix-sdk.
+Both are `#[doc(hidden)]`; nothing but the tests turns them.
 
 When it can go: when a release of matrix-sdk-crypto answers a secret request whose device is
-verified a moment after it came, or a device sends its secret requests only behind its done
-(the tests pass without the change).
+verified a moment after it came (the test passes without the change). The next entry is no
+reason to take it out: it mends what a Smaltino device sends, this what it receives from
+other apps.
+
+## matrix-sdk 0.21.0 + our secret requests go out behind our done
+
+Ours, added on 2026-12-21, in `src/encryption/secrets_behind_done.rs` (new),
+`src/encryption/mod.rs` and `src/encryption/verification/sas.rs` (each says so at its top);
+about 270 lines in `matrix-sdk.patch`, with a switch for tests. Not upstream: 0.21.0 sends a
+verification's secret requests in the same batch of outgoing requests as its done, or while
+`SasVerification::confirm` is still sending the done (looked at on 2026-12-21); not reported.
+
+Why it is needed: the other side of the entry above. A new device that is done verifying
+asks the account's other devices for the secrets it lacks at once; the crypto machine stores
+the requests as it marks the verification done, and they went out with the next batch of
+outgoing requests, side by side with our `m.key.verification.done`, or while
+`SasVerification::confirm` was still sending our MAC and done (when the other side's MAC came
+while ours was on its way). A request could reach the other device before the done, and an
+app on matrix-sdk-crypto without the entry above, Element X among them, drops a secret request
+from a device that it has not verified yet: the new Smaltino device was verified there, but
+without the backup's key (it did not back up, nor read older messages from the backup) and
+without the keys to verify others with. Now `Client::send_outgoing_requests` takes the secret
+requests out of a batch that carries a done and sends them once every done in it is through
+(the server answered it); if a done is not, they stay in the crypto store, unsent, and go out
+behind it when the next batch sends it again. While a `SasVerification::confirm` is sending
+our MAC and done itself (`Confirming`), they stay in the store, and `confirm` sends what
+waited once it has finished. The crypto crate is unchanged for this: the requests are still
+made and stored as before, only sent later, and a restart sends them as it did.
+
+`secret_requests_go_out_behind_their_done` in `crates/smaltino-core/tests/faults.rs` has
+the other device drop early requests as such an app does (the entry above's switch), keeps
+the new device's done at the lab proxy for three seconds, and then checks that no secret
+request left the new device meanwhile. Without the change it timed out at "the phone trusted",
+the new device verified but not backing up (2026-12-21, against asaroton and Synapse). A
+switch for tests turns the change off, for a test to play an app without it:
+`Encryption::send_secret_requests_behind_done(false)` (`#[doc(hidden)]`); the red run above
+had it off on the new device.
+
+When it can go: when a release of the SDK sends a verification's secret requests only once
+its done is through (the test passes without the change).

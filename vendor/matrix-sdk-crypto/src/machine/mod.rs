@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-21: a switch for tests,
+// `keep_secret_requests_until_verified`. See vendor/README.md and
+// vendor/matrix-sdk-crypto.patch in the smaltino repository.
 
 #[cfg(feature = "experimental-encrypted-state-events")]
 use std::borrow::Borrow;
@@ -615,6 +619,16 @@ impl OlmMachine {
     #[cfg(feature = "automatic-room-key-forwarding")]
     pub fn set_room_key_requests_enabled(&self, enable: bool) {
         self.inner.key_request_machine.set_room_key_requests_enabled(enable)
+    }
+
+    /// (smaltino, for tests) Whether a secret request from one of our own
+    /// devices that is not verified yet is kept, to be answered once it is
+    /// (on unless this turns it off). Off, the machine drops such a request,
+    /// as matrix-sdk-crypto 0.21.0 does, and a test can play an app on the
+    /// SDK without our change.
+    #[doc(hidden)]
+    pub fn keep_secret_requests_until_verified(&self, keep: bool) {
+        self.inner.key_request_machine.keep_secret_requests_until_verified(keep)
     }
 
     /// Query whether we should send outgoing `m.room_key_request`s on

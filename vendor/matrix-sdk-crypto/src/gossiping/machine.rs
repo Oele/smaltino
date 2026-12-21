@@ -14,7 +14,8 @@
 //
 // Changed for smaltino on 2026-12-21: a secret request from one of our own devices
 // that came before that device was verified is answered once it is
-// (`waiting_for_verification`). See vendor/README.md and
+// (`waiting_for_verification`; a test can turn that off,
+// `keep_secret_requests_until_verified`). See vendor/README.md and
 // vendor/matrix-sdk-crypto.patch in the smaltino repository.
 
 // TODO
@@ -103,6 +104,9 @@ pub(crate) struct GossipMachineInner {
     /// secrets the moment it is done, beside its `m.key.verification.done`, and the
     /// requests can arrive here before the done that makes it verified.
     waiting_for_verification: StdRwLock<BTreeMap<RequestInfo, (SecretRequestEvent, Instant)>>,
+    /// (smaltino) Whether such requests are kept at all (on unless a test turns it off,
+    /// [`GossipMachine::keep_secret_requests_until_verified`]).
+    keep_until_verified: AtomicBool,
     users_for_key_claim: Arc<StdRwLock<BTreeMap<OwnedUserId, BTreeSet<OwnedDeviceId>>>>,
 
     /// Whether we should respond to incoming `m.room_key_request` messages.
@@ -136,6 +140,7 @@ impl GossipMachine {
                 incoming_key_requests: Default::default(),
                 wait_queue: WaitQueue::new(),
                 waiting_for_verification: Default::default(),
+                keep_until_verified: AtomicBool::new(true),
                 users_for_key_claim,
                 room_key_forwarding_enabled,
                 room_key_requests_enabled,
@@ -146,6 +151,17 @@ impl GossipMachine {
 
     pub(crate) fn identity_manager(&self) -> &IdentityManager {
         &self.inner.identity_manager
+    }
+
+    /// (smaltino, for tests) Whether a secret request from one of our own devices that is
+    /// not verified yet is kept until it is (`waiting_for_verification`), as it is unless
+    /// this turns it off: then it is dropped, as matrix-sdk-crypto 0.21.0 does, and a test
+    /// can play an app on the SDK without our change.
+    pub fn keep_secret_requests_until_verified(&self, keep: bool) {
+        self.inner.keep_until_verified.store(keep, Ordering::SeqCst);
+        if !keep {
+            self.inner.waiting_for_verification.write().clear();
+        }
     }
 
     #[cfg(feature = "automatic-room-key-forwarding")]
@@ -497,7 +513,8 @@ impl GossipMachine {
                 } else {
                     // (smaltino) Kept for a while: the device may be verified in a moment.
                     let mut waiting = self.inner.waiting_for_verification.write();
-                    let kept = waiting.len() < UNVERIFIED_REQUESTS_KEPT_AT_MOST;
+                    let kept = self.inner.keep_until_verified.load(Ordering::SeqCst)
+                        && waiting.len() < UNVERIFIED_REQUESTS_KEPT_AT_MOST;
                     if kept {
                         let info = RequestEvent::from(event.clone()).to_request_info();
                         waiting.insert(info, (event.clone(), Instant::now()));

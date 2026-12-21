@@ -12,6 +12,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-21: our secret requests go out only behind our
+// `m.key.verification.done` (`secrets_behind_done`), and two switches for tests. See
+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 #![doc = include_str!("../docs/encryption.md")]
 #![cfg_attr(target_family = "wasm", allow(unused_imports))]
@@ -118,6 +122,7 @@ pub mod futures;
 pub mod identities;
 pub mod recovery;
 pub mod secret_storage;
+pub(crate) mod secrets_behind_done;
 pub(crate) mod tasks;
 pub mod verification;
 
@@ -216,6 +221,9 @@ pub(crate) struct EncryptionData {
     /// All state related to secret storage recovery.
     pub recovery_state: SharedObservable<RecoveryState>,
 
+    /// (smaltino) What keeps our secret requests behind our done.
+    pub secrets_behind_done: secrets_behind_done::SecretsBehindDone,
+
     /// State for the dehydrated-devices manager (event channel, scheduled
     /// rotation task).
     #[cfg(feature = "unstable-msc3814")]
@@ -230,6 +238,7 @@ impl EncryptionData {
             tasks: StdMutex::new(Default::default()),
             backup_state: Default::default(),
             recovery_state: Default::default(),
+            secrets_behind_done: Default::default(),
             #[cfg(feature = "unstable-msc3814")]
             dehydrated_devices_state: Default::default(),
         }
@@ -991,36 +1000,52 @@ impl Client {
 
     #[instrument(skip_all)]
     pub(crate) async fn send_outgoing_requests(&self) -> Result<()> {
-        const MAX_CONCURRENT_REQUESTS: usize = 20;
-
         // This is needed because sometimes we need to automatically claim some
         // one-time keys to unwedge an existing Olm session.
         if let Err(e) = self.claim_one_time_keys(iter::empty()).await {
             warn!("Error while claiming one-time keys {:?}", e);
         }
 
-        let outgoing_requests = stream::iter(
-            self.olm_machine()
-                .await
-                .as_ref()
-                .ok_or(Error::NoOlmMachine)?
-                .outgoing_requests()
-                .await?,
-        )
-        .map(|r| self.send_outgoing_request(r));
+        let outgoing_requests = self
+            .olm_machine()
+            .await
+            .as_ref()
+            .ok_or(Error::NoOlmMachine)?
+            .outgoing_requests()
+            .await?;
+        // (smaltino) Our secret requests go out behind our done (`secrets_behind_done`).
+        let (outgoing_requests, behind_done) =
+            self.inner.e2ee.secrets_behind_done.split(outgoing_requests);
 
-        let requests = outgoing_requests.buffer_unordered(MAX_CONCURRENT_REQUESTS);
-
-        requests
-            .for_each(|r| async move {
-                match r {
-                    Ok(_) => (),
-                    Err(e) => warn!(error = ?e, "Error when sending out an outgoing E2EE request"),
-                }
-            })
-            .await;
+        if self.send_outgoing_request_batch(outgoing_requests).await && !behind_done.is_empty() {
+            self.send_outgoing_request_batch(behind_done).await;
+        } else if !behind_done.is_empty() {
+            debug!("Our verification done did not go out; secret requests wait for it");
+        }
 
         Ok(())
+    }
+
+    /// Sends `requests` side by side; returns whether every done among them is through.
+    async fn send_outgoing_request_batch(&self, requests: Vec<OutgoingRequest>) -> bool {
+        const MAX_CONCURRENT_REQUESTS: usize = 20;
+
+        stream::iter(requests)
+            .map(|r| async move {
+                let done = secrets_behind_done::carries_done(&r);
+                (done, self.send_outgoing_request(r).await)
+            })
+            .buffer_unordered(MAX_CONCURRENT_REQUESTS)
+            .fold(true, |through, (done, r)| async move {
+                match r {
+                    Ok(_) => through,
+                    Err(e) => {
+                        warn!(error = ?e, "Error when sending out an outgoing E2EE request");
+                        through && !done
+                    }
+                }
+            })
+            .await
     }
 }
 
@@ -1184,6 +1209,26 @@ impl Encryption {
     /// Returns the current encryption settings for this client.
     pub(crate) fn settings(&self) -> EncryptionSettings {
         self.client.inner.e2ee.encryption_settings
+    }
+
+    /// (smaltino, for tests) Whether our secret requests go out only behind our
+    /// `m.key.verification.done` (on unless this turns it off). Off, they go
+    /// out beside it, as matrix-sdk 0.21.0 sends them, and a test can play an
+    /// app on the SDK without our change.
+    #[doc(hidden)]
+    pub fn send_secret_requests_behind_done(&self, behind: bool) {
+        self.client.inner.e2ee.secrets_behind_done.set_on(behind);
+    }
+
+    /// (smaltino, for tests) Whether a secret request from one of our own
+    /// devices that is not verified yet is kept, to be answered once it is (on
+    /// unless this turns it off). Off, it is dropped, as matrix-sdk-crypto
+    /// 0.21.0 does, and a test can play an app on the SDK without our change.
+    #[doc(hidden)]
+    pub async fn keep_secret_requests_until_verified(&self, keep: bool) {
+        if let Some(machine) = self.client.olm_machine().await.as_ref() {
+            machine.keep_secret_requests_until_verified(keep);
+        }
     }
 
     /// Get the public ed25519 key of our own device. This is usually what is

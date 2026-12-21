@@ -604,7 +604,10 @@ async fn a_verification_done_that_arrives_before_its_mac_still_ends_it() {
 /// Found with every answer of the lab proxy slowed (`LAB_PROXY_SLOW_MS=300`, the test above
 /// timed out with the phone verified and not backing up, 2026-12-21).
 ///
-/// Here the phone's done stays at the proxy until the laptop has had what the phone asks for.
+/// Smaltino itself sends its secret requests behind its done since (the test below); the
+/// phone here plays an app that sends them beside it, as Element X does
+/// (`send_secret_requests_behind_done(false)`). Its done stays at the proxy until the laptop
+/// has had what the phone asks for.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_secret_request_that_overtakes_its_done_is_answered_once_verified() {
     let Some(lab) = lab_url() else { return };
@@ -613,6 +616,11 @@ async fn a_secret_request_that_overtakes_its_done_is_answered_once_verified() {
     let store = store_in(&dir);
     let name = format!("tove{}", common::run());
     let mut comparing = comparing_through(&lab, &proxy, &store, &name).await;
+    comparing
+        .phone
+        .client()
+        .encryption()
+        .send_secret_requests_behind_done(false);
     // With the laptop's done in early, the phone is done the moment the laptop's MAC comes,
     // and sends its done and its secret requests in one batch.
     with_an_early_done(&proxy, &lab, &mut comparing).await;
@@ -655,6 +663,90 @@ async fn a_secret_request_that_overtakes_its_done_is_answered_once_verified() {
         .await;
     proxy.remove(done_kept).await;
     both_done(&mut phone_stage, &mut laptop_stage, &mut phone_security).await;
+}
+
+/// How long the phone's done stays at the proxy in
+/// `secret_requests_go_out_behind_their_done`: requests sent beside it are through by then.
+const DONE_KEPT: Duration = Duration::from_secs(3);
+
+/// A device that is done comparing emoji asks the account's other devices for its secrets
+/// only once its own "done" is through. It asked in the same batch of requests as the done,
+/// and the requests went out side by side (the test above): an app on matrix-sdk-crypto
+/// without our change for the receiving side, Element X among them, dropped a request that
+/// came before the done that makes the new device verified, and the new device was verified
+/// without the backup's key or the keys to verify others with. Now the SDK sends the secret
+/// requests behind the done (our change to matrix-sdk, vendor/README.md).
+///
+/// The laptop here drops early requests as such an app does
+/// (`keep_secret_requests_until_verified(false)`). The phone's done stays at the proxy for a
+/// while, and no secret request may leave the phone meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn secret_requests_go_out_behind_their_done() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("sela{}", common::run());
+    let mut comparing = comparing_through(&lab, &proxy, &store, &name).await;
+    comparing
+        .laptop
+        .client()
+        .encryption()
+        .keep_secret_requests_until_verified(false)
+        .await;
+    // As in the test above, the phone is done the moment the laptop's MAC comes.
+    with_an_early_done(&proxy, &lab, &mut comparing).await;
+    let Comparing {
+        laptop,
+        mut laptop_stage,
+        phone,
+        mut phone_stage,
+        mut phone_security,
+        ..
+    } = comparing;
+    let phone_done = json!({
+        "method": "PUT", "path": r"/sendToDevice/m\.key\.verification\.done/",
+        "token": token(&phone),
+    });
+    let phone_asks = json!({
+        "method": "PUT", "path": r"/sendToDevice/m\.secret\.request/",
+        "token": token(&phone),
+    });
+    let done_kept = proxy
+        .add(&with(&phone_done, json!({ "action": "stall" })))
+        .await;
+    laptop.confirm_verification().await.unwrap();
+    proxy
+        .wait_for("the phone's done kept", &phone_done, |sent| {
+            sent.iter().any(|s| s.state == "held").then_some(())
+        })
+        .await;
+    tokio::time::sleep(DONE_KEPT).await;
+    let early = proxy.log(&phone_asks).await;
+    proxy.remove(done_kept).await;
+    // The laptop answers what the phone asks once the phone is verified there.
+    both_done(&mut phone_stage, &mut laptop_stage, &mut phone_security).await;
+    assert!(
+        early.is_empty(),
+        "the phone asked for its secrets while its done was still on its way: {early:#?}"
+    );
+    let done = proxy
+        .wait_for("the phone's done through", &phone_done, |sent| {
+            sent.iter()
+                .find(|s| s.state == "done" && s.status == Some(200))
+                .cloned()
+        })
+        .await;
+    let asked = proxy
+        .wait_for("the phone's secret requests sent", &phone_asks, |sent| {
+            sent.first().cloned()
+        })
+        .await;
+    // `at` and `ms` are whole milliseconds, each rounded.
+    assert!(
+        asked.at + 2 >= done.at + done.ms.unwrap_or_default(),
+        "the phone asked for its secrets before its done was through: {done:#?} {asked:#?}"
+    );
 }
 
 /// How long a done sent beside its MAC takes at most to show at the proxy, counted from

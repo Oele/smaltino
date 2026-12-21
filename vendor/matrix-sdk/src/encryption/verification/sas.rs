@@ -13,8 +13,9 @@
 // limitations under the License.
 //
 // Changed for smaltino on 2026-12-01: `confirm` sends what comes due while our MAC
-// is on its way only once the MAC is sent. See vendor/README.md and
-// vendor/matrix-sdk.patch in the smaltino repository.
+// is on its way only once the MAC is sent; since 2026-12-21 our secret requests wait
+// while it sends (`Confirming`). See vendor/README.md and vendor/matrix-sdk.patch in the
+// smaltino repository.
 
 use futures_core::Stream;
 use matrix_sdk_base::crypto::{
@@ -25,6 +26,7 @@ use ruma::{RoomId, UserId, events::key::verification::cancel::CancelCode};
 
 use crate::{
     Client,
+    encryption::secrets_behind_done::Confirming,
     error::{Error, Result},
 };
 
@@ -92,6 +94,10 @@ impl SasVerification {
         // that comes before the MAC. In a task of its own, so that a caller
         // who stops waiting does not keep the done back for good.
         self.inner.hold_until_mac_sent();
+        // Our secret requests, which our done may make due here, wait behind it
+        // as well: the other side may drop a secret request that comes before
+        // the done which makes us verified there.
+        let confirming = Confirming::new(&self.client);
         let client = self.client.clone();
         let sas = self.inner.clone();
         let sent = spawn(async move {
@@ -104,12 +110,17 @@ impl SasVerification {
             }
             .await;
             let behind = sas.mac_sent();
-            // Nothing goes out behind a MAC that did not.
-            let signature = sent?;
-            for request in behind {
-                client.send_verification_request(request).await?;
+            let sent = async {
+                // Nothing goes out behind a MAC that did not.
+                let signature = sent?;
+                for request in behind {
+                    client.send_verification_request(request).await?;
+                }
+                Ok::<_, Error>(signature)
             }
-            Ok::<_, Error>(signature)
+            .await;
+            confirming.end().await;
+            sent
         });
         let signature = sent.await.map_err(|e| Error::UnknownError(e.to_string().into()))??;
 
