@@ -1565,5 +1565,11 @@
   "this sign-in is over": "deze aanmelding is voorbij",
   "this call is over": "deze oproep is voorbij",
   "this timeline is closed": "deze tijdlijn is gesloten",
-  "Sticker": "Sticker"
+  "Sticker": "Sticker",
+  "List view": "Lijstweergave",
+  "Full list": "Volledige lijst",
+  "Compact list": "Compacte lijst",
+  "Hide the list": "Lijst verbergen",
+  "Show the list": "Lijst tonen",
+  "Show the list full, compact or hidden": "De lijst volledig, compact of verborgen tonen"
 }

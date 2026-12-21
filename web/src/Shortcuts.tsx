@@ -14,6 +14,8 @@ export function shortcuts(): [string, string][] {
     [`${MOD}+K`, t("Find a conversation")],
     ["Alt+↑ / Alt+↓", t("The conversation above or below in the list")],
     ["Alt+Shift+↑ / Alt+Shift+↓", t("The unread conversation above or below")],
+    // (Where the list stands beside the conversation: full, compact, hidden, and full again.)
+    [`${MOD}+Shift+L`, t("Show the list full, compact or hidden")],
     ["↑", t("Change your latest message (in an empty box)")],
     [`${MOD}+B`, t("Bold")],
     [`${MOD}+I`, t("Italic")],
@@ -46,4 +48,10 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
 export function withMod(event: KeyboardEvent, key: string): boolean {
   const mod = MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   return mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === key;
+}
+
+/** Whether a key press is the platform's own modifier with Shift and `key` (Ctrl+Shift, or ⌘+Shift on a Mac), and nothing else. */
+export function withModShift(event: KeyboardEvent, key: string): boolean {
+  const mod = MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  return mod && !event.altKey && event.shiftKey && event.key.toLowerCase() === key;
 }

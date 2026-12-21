@@ -2094,9 +2094,54 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .list-edge:hover::after, .list-edge:active::after, .list-edge:focus-visible::after { background: var(--md-sys-color-primary); }
 .list-edge:focus-visible { outline: none; }
 @container window (max-width: 44rem) { .list-edge { display: none; } .sidebar { border-right: 0; } }
+/* How the list stands beside the conversation (Chat.tsx, `ListFold`), only where both are in
+   sight: whole, folded to a rail (Material's navigation rail, 80 wide), or hidden, the
+   conversation alone and the list's place closed. Its edge moves its width only while it is
+   whole. What it says over itself about the whole app stands over the conversation instead
+   while it is folded or hidden (`.room-notices`, below). */
+.chat { --rail-width: 5rem; }
+@container window (min-width: 44.0625rem) {
+  .chat[data-list="compact"] { grid-template-columns: var(--rail-width) minmax(0, 1fr); }
+  .chat[data-list="hidden"] { grid-template-columns: 0 minmax(0, 1fr); }
+  .chat[data-list="hidden"] > .sidebar { visibility: hidden; overflow: hidden; border-right: 0; }
+  .chat:not([data-list="full"]) .list-edge { display: none; }
+  /* The rail's top: the account's picture, "List view" and the search, one under the other,
+     in the middle of it; the "+" at its foot, in the middle too. */
+  .chat[data-list="compact"] .sidebar > header { flex-direction: column; gap: var(--space-xs); padding: var(--space-m) 0 var(--space-s); }
+  .chat[data-list="compact"] .sidebar > header .actions { flex-direction: column; gap: var(--space-xs); }
+  .chat[data-list="compact"] button.me { flex: none; padding: var(--space-s); }
+  .chat[data-list="compact"] .me-name { display: none; }
+  .chat[data-list="compact"] .fab { right: calc((var(--rail-width) - 3.5rem) / 2); }
+  /* The rail has no room for what the list holds over its rooms (the banners, the spaces, the
+     filter): what they say about the whole app stands over the conversation instead, and the
+     space and the filter chosen hold all the same. */
+  .chat[data-list="compact"] > .sidebar > :not(header, nav, .fab) { display: none; }
+  /* Where the list is hidden, the way to bring it back: first in the conversation's bar, or in
+     the corner of what stands in the conversation's place. */
+  .room.empty > .show-list, .room.search-alone > .show-list { position: absolute; top: var(--space-m); left: var(--space-s); z-index: 1; }
+  .room.search-alone:has(> .show-list) { position: relative; padding-inline-start: calc(var(--space-xxl) + var(--space-l)); }
+}
+/* A room in the rail (RoomRow.tsx, RailRoom): its picture of 40 in a place of 56 by 48, lit as a
+   chosen row is while it is open; what waits in it on the picture's top end, a call at its foot. */
+.rail { display: grid; justify-items: center; gap: var(--space-xs); padding-block: var(--space-xs); }
+button.rail-room {
+  position: relative; display: grid; place-items: center; width: 3.5rem; height: 3rem; padding: 0;
+  border-radius: var(--radius-l); background: none; color: var(--fg);
+}
+button.rail-room:hover { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }
+button.rail-room.current { background: var(--md-sys-color-secondary-container); }
+button.rail-room.current:hover { background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) var(--md-sys-state-hover), var(--md-sys-color-secondary-container)); }
+.rail-room > .avatar { width: 2.5rem; height: 2.5rem; font-size: 1rem; }
+.rail-room > .badge { position: absolute; top: 0; right: 0; height: auto; padding: 0 var(--space-xs); font-weight: 600; }
+.rail-room > .badge.dot { min-width: 0; width: 0.625rem; height: 0.625rem; padding: 0; top: var(--space-xs); right: var(--space-s); }
+.rail-room > .in-call {
+  position: absolute; bottom: 0; right: 0; padding: var(--space-xxs); border-radius: var(--radius-full);
+  background: var(--md-sys-color-surface-container-low);
+}
 /* The app's notices over the conversation, only where the list beside it is out of sight. */
 .room-notices:empty { display: none; }
 @container window (min-width: 44.0625rem) { .room-notices { display: none; } }
+@container window (min-width: 44.0625rem) { .chat:not([data-list="full"]) .room-notices:not(:empty) { display: block; } }
 /* The account's button in the list's bar: its picture (32) and its name in a medium title, cut
    short. (The account's button, and nothing else called "me": a mention of the reader in a
    message is called that too, and cut off like this it stood above the line of its words.) */

@@ -4,7 +4,7 @@ import { RoomMenu } from "./RoomMenu";
 import { RoomPreviewCard } from "./RoomPreview";
 import { Ringing } from "./Ringing";
 import { ContextMenu, type MenuPoint, menuPoint } from "./ContextMenu";
-import { useEffect, useMemo, useRef, useState, useCallback, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type CSSProperties } from "react";
 import { Call, type CallState } from "./call";
 import { CallBar, type Calls, CallScreen, CallsContext } from "./CallBar";
 import { rememberName } from "./core";
@@ -14,12 +14,12 @@ import { Avatar } from "./Avatar";
 import { MatrixLinks } from "./MessageText";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
-import { ShortcutsDialog, withMod } from "./Shortcuts";
+import { ShortcutsDialog, withMod, withModShift } from "./Shortcuts";
 import { MediaAskedList, NOT_KNOWN_YET, PictureRulesContext, PictureSettingOpener } from "./pictures";
 import { showTheme } from "./appearance";
 import { localpart } from "./format";
 import { ListRow } from "./ListRow";
-import { RoomRow } from "./RoomRow";
+import { RailRoom, RoomRow } from "./RoomRow";
 import { InvitationAnswers } from "./Invitation";
 import { SectionHeader } from "./SectionHeader";
 import { NewChat, STARTING, type Starting } from "./NewChat";
@@ -37,11 +37,11 @@ import { Banner } from "./Banner";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
 import { LoadingBar, LoadingRows, LoadingView } from "./Loading";
-import { useListMotion } from "./motion";
+import { duration, easing, lessMotion, useListMotion } from "./motion";
 import { TextInput } from "./TextInput";
 import { ConversationFilters } from "./ConversationFilters";
 import { Chip, ChipSet } from "./Choices";
-import { ONE_PANE } from "./pickerSize";
+import { ONE_PANE, useNarrow } from "./pickerSize";
 import { windowAtMost } from "./textSize";
 
 /** Where the panes slide: at a phone's width, for those who have not asked for less motion. */
@@ -62,6 +62,29 @@ function keptListWidth(): number | undefined {
     return kept >= LIST_NARROWEST ? Math.min(kept, listWidest()) : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * How the list stands beside the conversation, where both are in sight: whole, folded to a rail
+ * of the rooms' pictures, or hidden, the conversation alone. Chosen from "List view" at the
+ * list's top, or with Ctrl+Shift+L, which goes from one to the next; "Show the list" brings back
+ * the last of the first two. Both kept in this browser. One pane at a time (a device's width) is
+ * as it always was, whatever was chosen. As Android's and iOS's.
+ */
+type ListFold = "full" | "compact" | "hidden";
+type ShownFold = Exclude<ListFold, "hidden">;
+const FOLDS: ListFold[] = ["full", "compact", "hidden"];
+const SHOWN_FOLDS: ShownFold[] = ["full", "compact"];
+const LIST_FOLD_KEY = "smaltino.list-fold";
+const LIST_SHOWN_KEY = "smaltino.list-shown";
+/** One of `among` as kept under `key` in this browser, or `otherwise`. */
+function keptChoice<T extends string>(key: string, among: readonly T[], otherwise: T): T {
+  try {
+    const kept = localStorage.getItem(key);
+    return among.find((one) => one === kept) ?? otherwise;
+  } catch {
+    return otherwise;
   }
 }
 
@@ -294,6 +317,8 @@ export function Chat({
   const [showingKeys, setShowingKeys] = useState(false);
   const keyState = useRef({ selected, inList, sections });
   keyState.current = { selected, inList, sections };
+  // The next way for the list to stand (Ctrl+Shift+L): set once the list's fold is known, below.
+  const nextFold = useRef<() => void>(undefined);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -305,6 +330,12 @@ export function Chat({
       if (withMod(event, "/")) {
         event.preventDefault();
         setShowingKeys(true);
+        return;
+      }
+      // (Not under a dialog, which may stand in the list: it would be hidden with it.)
+      if (withModShift(event, "l") && nextFold.current && !document.querySelector("dialog[open]")) {
+        event.preventDefault();
+        nextFold.current();
         return;
       }
       if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
@@ -597,6 +628,59 @@ export function Chat({
     }
   };
   const sidebar = useRef<HTMLElement>(null);
+  // How the list stands beside the conversation (`ListFold`); as it always was in one pane.
+  const narrow = useNarrow();
+  const [listFold, setListFold] = useState<ListFold>(() => keptChoice(LIST_FOLD_KEY, FOLDS, "full"));
+  const [lastShown, setLastShown] = useState<ShownFold>(() => keptChoice(LIST_SHOWN_KEY, SHOWN_FOLDS, "full"));
+  const folding: ListFold = narrow ? "full" : listFold;
+  const railed = folding === "compact";
+  const chat = useRef<HTMLDivElement>(null);
+  // How wide the list was as another way was chosen, for its move to the new width; and where
+  // the focus goes once that is drawn, where what had it has gone ("show": the way to bring the
+  // list back, as it was hidden from itself; "list": "List view", as it comes back).
+  const foldFrom = useRef<number>(undefined);
+  const focusAfterFold = useRef<"show" | "list">(undefined);
+  const chooseFold = (to: ListFold) => {
+    if (to === listFold) return;
+    if (!lessMotion()) foldFrom.current = sidebar.current?.getBoundingClientRect().width;
+    focusAfterFold.current = to === "hidden" && document.activeElement?.closest(".sidebar, [role='menu']") ? "show" : undefined;
+    setListFold(to);
+    if (to !== "hidden") setLastShown(to);
+    try {
+      localStorage.setItem(LIST_FOLD_KEY, to);
+      if (to !== "hidden") localStorage.setItem(LIST_SHOWN_KEY, to);
+    } catch {
+      // Not kept, then: it holds for this page.
+    }
+  };
+  const showList = () => {
+    chooseFold(lastShown);
+    focusAfterFold.current = "list";
+  };
+  nextFold.current = narrow ? undefined : () => chooseFold(FOLDS[(FOLDS.indexOf(listFold) + 1) % FOLDS.length] ?? "full");
+  // The list's place opens or closes to its new width in the design system's time for what
+  // comes and goes in a screen (tokens.css, motion.ts), the conversation beside it following;
+  // the list fades out as it goes and in as it comes. At once where less motion is asked for.
+  // (The conversation's reader at its end stays there as its width changes: RoomView.tsx.)
+  useLayoutEffect(() => {
+    const from = foldFrom.current;
+    const wants = focusAfterFold.current;
+    foldFrom.current = undefined;
+    focusAfterFold.current = undefined;
+    if (wants === "show") chat.current?.querySelector<HTMLElement>(".show-list")?.focus();
+    else if (wants === "list") sidebar.current?.querySelector<HTMLElement>(".list-view")?.focus();
+    const grid = chat.current;
+    const side = sidebar.current;
+    if (from === undefined || !grid || !side) return;
+    const to = side.getBoundingClientRect().width;
+    if (Math.abs(from - to) < 1) return;
+    const timing = { duration: duration("medium"), easing: easing("standard") };
+    grid.animate([{ gridTemplateColumns: `${from}px minmax(0, 1fr)` }, { gridTemplateColumns: `${to}px minmax(0, 1fr)` }], timing);
+    side.animate(to < 1 ? [{ visibility: "visible", opacity: 1 }, { visibility: "visible", opacity: 0 }] : [{ opacity: 0 }, { opacity: 1 }], timing);
+  }, [folding]);
+  // Where the list is hidden: the way to bring it back, first in the conversation's bar, or in
+  // the corner of what stands in its place.
+  const showButton = folding === "hidden" ? <IconButton icon="panel" label={t("Show the list")} className="show-list" onClick={showList} /> : undefined;
   // Locked by the server's admin: nothing else works, and nothing else is shown.
   if (account.state === "locked") {
     return (
@@ -617,8 +701,10 @@ export function Chat({
     <PictureSettingOpener.Provider value={openPictureSetting}>
     <CallsContext.Provider value={calls}>
     <div
+      ref={chat}
       className="chat"
       data-pane={selected || search?.everywhere ? "room" : "list"}
+      data-list={folding}
       style={listWidth === undefined ? undefined : ({ "--list-width": `${listWidth}px` } as CSSProperties)}
     >
       <CallScreen client={client} ownId={client.userId} room={callRoom} />
@@ -682,6 +768,8 @@ export function Chat({
             <span className="me-name">{me?.display_name ?? localpart(client.userId)}</span>
           </button>
           <span className="actions">
+            {/* How the list stands beside the conversation, where it stands beside it. */}
+            {!narrow && <ListView fold={folding} onChoose={chooseFold} />}
             {/* The way into the search, for conversations by name and for messages in all of
                 them. (Signing out is the account's, at the foot of it, as on Android.) */}
             <IconButton icon="search" label={t("Search")} onClick={searchAll} />
@@ -722,11 +810,22 @@ export function Chat({
         {/* While the hierarchy is pending, show its loading bar. */}
         {askingSpace && <LoadingBar words={t("Loading your conversations…")} after={askingAgain ? 0 : undefined} />}
         <nav aria-label={t("Rooms")} ref={roomsNav}>
+          {/* Folded to a rail: the same rooms, in the same order, as pictures (RailRoom); and
+              nothing else of what the list holds below. */}
+          {railed && inList && (
+            <ul className="rail" aria-label={t("Conversations")}>
+              {sections.flatMap(({ holds }) => inList.filter(holds)).map((r) => (
+                <li key={r.id} data-flip={`rail ${r.id}`}>
+                  <RailRoom client={client} room={r} current={r.id === selected} onSelect={() => setSelected(r.id)} />
+                </li>
+              ))}
+            </ul>
+          )}
           {/* While the list has not come, rows in its rows' shape (as many as fill it, at
               most eight); with nothing in it, a page of its own, or a line where a name is
               sought or a space is chosen (not before the space's rooms are known: what went
               wrong in their place where they could not be had). */}
-          {inList === undefined ? (
+          {railed ? null : inList === undefined ? (
             <LoadingRows count={ROOMS_WAITING} words={t("Loading your conversations…")} />
           ) : inList.length === 0 && !(space && (more.length > 0 || askingSpace || spaceFailed)) ? (
             !narrowed && viewFilter !== "all" ? (
@@ -792,7 +891,7 @@ export function Chat({
           )}
           {/* (The space's rooms that could not be had are asked for again; a room of it that
               could not be joined is joined again by its own button.) */}
-          {spaceProblem && (
+          {!railed && spaceProblem && (
             <ErrorText
               text={spaceProblem}
               assertive
@@ -807,7 +906,7 @@ export function Chat({
               }
             />
           )}
-          {more.length > 0 && !narrowed && (
+          {!railed && more.length > 0 && !narrowed && (
             <section aria-labelledby="rooms-more">
               {/* (Not folded away: it is there only while a space is chosen, and short.) */}
               <SectionHeader level={2} id="rooms-more" data-flip="section more" title={t("More in this space")} />
@@ -844,19 +943,18 @@ export function Chat({
               </ul>
             </section>
           )}
-          {(visible?.has_more || moreBase) && (
+          {!railed && (visible?.has_more || moreBase) && (
             <button type="button" className="link more" data-flip="show more" onClick={showMore}>
               {t("Show more rooms")}
             </button>
           )}
           {/* The rooms left, apart from the list, as Element keeps them: to join again or forget. */}
-          {left.length > 0 && !narrowed && !space && filter === "all" && (
+          {!railed && left.length > 0 && !narrowed && !space && filter === "all" && (
             <button type="button" className="link more" data-flip="left" onClick={() => setShowingLeft(true)}>
               {t("Rooms you left ({n})", { n: left.length })}
             </button>
           )}
         </nav>
-        {showingKeys && <ShortcutsDialog onClose={() => setShowingKeys(false)} />}
         {showingLeft && (
           <LeftRooms
             client={client}
@@ -900,6 +998,9 @@ export function Chat({
           />
         )}
       </aside>
+      {/* (Not in the list's pane, which is out of sight while the list is hidden, and what is in
+          it with it: a dialog too.) */}
+      {showingKeys && <ShortcutsDialog onClose={() => setShowingKeys(false)} />}
       {joining && (
         <Dialog title={t("Join this room?")} onClose={() => setJoining(undefined)}>
           {/* What the room is, before it is joined, as far as the server can tell. */}
@@ -971,8 +1072,20 @@ export function Chat({
               {callState && callState.roomId !== room.id && !calls.screen && (
                 <CallBar ownId={client.userId} room={callRoom} elsewhere onOpen={() => setSelected(callState.roomId)} />
               )}
+              {/* (And beside a list that is folded or hidden, what else it says over itself.) */}
+              {folding !== "full" && (
+                <>
+                  <VerificationBanner
+                    verification={verification}
+                    verified={security?.device === "verified"}
+                    onOpen={() => (person ? setVerifyingPerson(true) : setShowingSecurity(true))}
+                  />
+                  {security && <SecurityBanner security={security} onOpen={() => setShowingSecurity(true)} />}
+                </>
+              )}
             </>
           }
+          listButton={showButton}
           onCommand={() => setRenamed((n) => n + 1)}
           search={search}
           onSearch={setSearch}
@@ -997,6 +1110,7 @@ export function Chat({
       ) : search?.everywhere && !selected ? (
         // The search by itself, where no conversation is open beside it.
         <section className="room search-alone" aria-label={t("Search messages")}>
+          {showButton}
           <SearchPanel
             client={client}
             ownProfile={me}
@@ -1016,6 +1130,7 @@ export function Chat({
           {/* A room that was just created is selected before the server lists it. */}
           {/* On a phone this pane is all there is: it must have a way back to the list. */}
           {selected && <IconButton icon="back" label={t("Back to rooms")} className="back" onClick={() => setSelected(undefined)} />}
+          {showButton}
           {selected ? <LoadingView words={t("Opening…")} /> : <EmptyState size="page" icon="room" text={t("Pick a conversation, or start a new one.")} />}
         </section>
       )}
@@ -1068,6 +1183,47 @@ export function Chat({
     </MediaAskedList>
     </PictureRulesContext.Provider>
     </AccountStateContext.Provider>
+  );
+}
+
+/**
+ * "List view", at the top of the list where it stands beside the conversation: a menu of how it
+ * stands there, the way it stands now ticked (`ListFold`). Opened beside the button, under it.
+ */
+function ListView({ fold, onChoose }: { fold: ListFold; onChoose: (fold: ListFold) => void }) {
+  const [menu, setMenu] = useState<MenuPoint>();
+  const choices: [ListFold, string][] = [
+    ["full", t("Full list")],
+    ["compact", t("Compact list")],
+    ["hidden", t("Hide the list")],
+  ];
+  return (
+    <>
+      <IconButton
+        icon="panel"
+        label={t("List view")}
+        className="list-view"
+        aria-haspopup="menu"
+        aria-expanded={menu !== undefined}
+        onClick={(event) => {
+          const box = event.currentTarget.getBoundingClientRect();
+          const keys = event.detail === 0;
+          // (From the rail, at the window's start, it opens to the right of the button.)
+          setMenu(fold === "compact" ? { x: box.left, y: box.bottom, keys, from: event.currentTarget } : { x: box.right, y: box.bottom, end: true, keys, from: event.currentTarget });
+        }}
+      />
+      {menu && (
+        <ContextMenu
+          at={menu}
+          label={t("List view")}
+          items={choices.map(([to, label]) => ({ label, chosen: to === fold, onSelect: () => onChoose(to) }))}
+          onClose={() => {
+            menu.from?.focus({ preventScroll: true });
+            setMenu(undefined);
+          }}
+        />
+      )}
+    </>
   );
 }
 

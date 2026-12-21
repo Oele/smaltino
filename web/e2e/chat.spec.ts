@@ -12446,6 +12446,128 @@ test("all six room filters are reachable by pointer and keyboard in a narrow sid
   await expect(row(page, "Design studio")).toBeVisible();
 });
 
+// Beside the conversation the list is full, compact (a rail of pictures) or hidden, as chosen
+// from "List view" at its top or with Ctrl+Shift+L; the choice is kept in this browser. A
+// window as narrow as one pane is as it was. With SMALTINO_LISTFOLD_SHOTS, a picture of each.
+test("the list beside the conversation: full, compact or hidden", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`ada${run}`);
+  const bea = await register(`bea${run}`);
+  const adaToken = await apiToken(ada);
+  const beaToken = await apiToken(bea);
+  const kiln = await createPlainRoom(beaToken, "Kiln rota", [ada]);
+  const glaze = await createPlainRoom(beaToken, "Glaze notes", [ada]);
+  await joinRoom(adaToken, glaze);
+  await joinRoom(adaToken, kiln);
+  // Enough in the kiln's room that it scrolls: the reader at its end stays there.
+  for (let n = 1; n <= 40; n++) await sendRaw(beaToken, kiln, { msgtype: "m.text", body: `Firing note ${n}` });
+  const shots = process.env.SMALTINO_LISTFOLD_SHOTS;
+  const page = await openPage(browser);
+  await signIn(page, ada);
+  await openRow(page, "Kiln rota");
+  const sidebar = page.locator(".sidebar");
+  const nav = page.getByRole("navigation", { name: "Rooms" });
+  const viewButton = sidebar.getByRole("button", { name: "List view" });
+  const menu = page.getByRole("menu", { name: "List view" });
+  const show = page.locator(".room > header").getByRole("button", { name: "Show the list" });
+  const railItem = (name: string) => nav.getByRole("button", { name: new RegExp(`^${name}`) });
+  const last = messages(page).getByText("Firing note 40", { exact: true });
+  const atEnd = () =>
+    page.locator(".messages").evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight < 4);
+  const sidebarWidth = async () => ((await sidebar.boundingBox())?.width ?? 0);
+  await expect(last).toBeInViewport();
+  await expect.poll(atEnd).toBe(true);
+
+  // Full, as it came: the rows with their words, and the way to choose how the list shows.
+  await expect(row(page, "Glaze notes")).toBeVisible();
+  await expect(viewButton).toBeVisible();
+  await expect(show).toHaveCount(0);
+  if (shots) await page.screenshot({ path: `${shots}/web-full.png` });
+  await viewButton.click();
+  await expect(menu.getByRole("menuitemradio")).toHaveText(["Full list", "Compact list", "Hide the list"]);
+  await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveText("Full list");
+  await menu.getByRole("menuitemradio", { name: "Compact list" }).click();
+
+  // Compact: a rail of the rooms' pictures, each named (and its name shown on hover), the
+  // open one marked; the conversation wider, its reader still at its end.
+  await expect(row(page, "Glaze notes")).toHaveCount(0);
+  await expect(railItem("Kiln rota")).toBeVisible();
+  await expect(railItem("Kiln rota")).toHaveAttribute("aria-current", "page");
+  await expect(railItem("Glaze notes")).toHaveAttribute("title", "Glaze notes");
+  await expect.poll(sidebarWidth).toBeLessThan(100);
+  await expect(last).toBeInViewport();
+  await expect.poll(atEnd).toBe(true);
+  // What comes in another room shows on its picture, and is said with its name.
+  await sendRaw(beaToken, glaze, { msgtype: "m.text", body: "The celadon ran again" });
+  await expect(railItem("Glaze notes").locator(".badge")).toHaveText("1");
+  await expect(railItem("Glaze notes")).toHaveAccessibleName("Glaze notes, 1 unread");
+  // Search, the account and what can be started are in reach from the rail.
+  await expect(sidebar.getByRole("button", { name: "Search", exact: true })).toBeVisible();
+  await expect(sidebar.getByRole("button", { name: "Account" })).toBeVisible();
+  await expect(sidebar.getByRole("button", { name: "New chat, room or space" })).toBeVisible();
+  if (shots) await page.screenshot({ path: `${shots}/web-compact.png` });
+  // A picture in the rail opens its room.
+  await railItem("Glaze notes").click();
+  await expect(page.locator(".room > header").getByRole("heading", { name: "Glaze notes" })).toBeVisible();
+  await expect(messages(page).getByText("The celadon ran again")).toBeVisible();
+  await expect(railItem("Glaze notes")).toHaveAttribute("aria-current", "page");
+  await expect(railItem("Kiln rota")).not.toHaveAttribute("aria-current", "page");
+  await railItem("Kiln rota").click();
+  await expect(last).toBeInViewport();
+
+  // Hidden: the conversation alone, with the way to bring the list back in its bar.
+  await viewButton.click();
+  await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveText("Compact list");
+  await menu.getByRole("menuitemradio", { name: "Hide the list" }).click();
+  await expect(sidebar).toBeHidden();
+  await expect(show).toBeVisible();
+  await expect.poll(async () => (await page.locator(".room").boundingBox())?.x ?? -1).toBeLessThan(2);
+  await expect(last).toBeInViewport();
+  await expect.poll(atEnd).toBe(true);
+  if (shots) await page.screenshot({ path: `${shots}/web-hidden.png` });
+
+  // Kept: hidden after a reload too; brought back as it was before, compact.
+  await page.reload();
+  await expect(page.locator(".room > header").getByRole("heading", { name: "Kiln rota" })).toBeVisible();
+  await expect(sidebar).toBeHidden();
+  await show.click();
+  await expect(railItem("Kiln rota")).toBeVisible();
+  await expect(show).toHaveCount(0);
+  // (The focus goes to the list's own button, where the one pressed was.)
+  await expect(viewButton).toBeFocused();
+
+  // Ctrl+Shift+L goes from one to the next: hidden, full, compact; and is in the list of keys,
+  // which shows with the list hidden too (and leaves the list as it is while it shows).
+  await page.keyboard.press("Control+Shift+L");
+  await expect(sidebar).toBeHidden();
+  await page.keyboard.press("Control+/");
+  const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await expect(keys.getByText("Ctrl+Shift+L", { exact: true })).toBeVisible();
+  await expect(keys.getByText("Show the list full, compact or hidden")).toBeVisible();
+  await page.keyboard.press("Control+Shift+L");
+  await page.keyboard.press("Escape");
+  await expect(keys).toHaveCount(0);
+  await expect(sidebar).toBeHidden();
+  await page.keyboard.press("Control+Shift+L");
+  await expect(row(page, "Glaze notes")).toBeVisible();
+  await page.keyboard.press("Control+Shift+L");
+  await expect(railItem("Glaze notes")).toBeVisible();
+  await expect(row(page, "Glaze notes")).toHaveCount(0);
+
+  // As narrow as one pane: as it always was, whatever was chosen; wide again, as chosen.
+  await page.keyboard.press("Control+Shift+L");
+  await expect(sidebar).toBeHidden();
+  await page.setViewportSize({ width: 600, height: 800 });
+  await expect(page.locator(".room > header").getByRole("button", { name: "Back to rooms" })).toBeVisible();
+  await expect(show).toBeHidden();
+  await page.locator(".room > header").getByRole("button", { name: "Back to rooms" }).click();
+  await expect(row(page, "Glaze notes")).toBeVisible();
+  await expect(viewButton).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(sidebar).toBeHidden();
+  await expect(page.locator(".room.empty").getByRole("button", { name: "Show the list" })).toBeVisible();
+});
+
 test("finding a room by its name", async ({ browser }) => {
   const run = runId();
   const ada = await register(`ada${run}`);

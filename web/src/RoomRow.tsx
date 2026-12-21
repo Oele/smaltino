@@ -2,6 +2,7 @@ import { t } from "./i18n";
 import { useContext } from "react";
 import type { Client, RoomSummary } from "./core";
 import { inCallLine, localpart, oneLine, recency } from "./format";
+import { Avatar } from "./Avatar";
 import { Icon } from "./Icon";
 import { ListRow } from "./ListRow";
 import { PictureRulesContext } from "./pictures";
@@ -85,5 +86,47 @@ export function RoomRow({ client, room, current, onSelect }: { client: Client; r
       trailing={time || marks ? { meta: time, badge: marks } : undefined}
       onClick={onSelect}
     />
+  );
+}
+
+/**
+ * A room in the list folded to a rail (Chat.tsx, "Compact list"): its picture alone, with what
+ * waits in it on the picture's top end as on its row (how many, "@" before a count that names
+ * the user, a dot where it is only marked as unread or is an invitation) and a call going on at
+ * its foot. The open one is lit as a chosen row is. Its name shows while the pointer rests on
+ * it; a screen reader hears the name and what the row's marks say, in the row's words.
+ */
+export function RailRoom({ client, room, current, onSelect }: { client: Client; room: RoomSummary; current?: boolean; onSelect: () => void }) {
+  const pictureRules = useContext(PictureRulesContext);
+  const unread = room.unread_notifications || room.unread_messages;
+  const invited = room.membership === "invited";
+  const name = room.name || t("Unnamed room");
+  const named = room.unread_mentions > 0;
+  const dotted = unread === 0 && (room.marked_unread || invited);
+  const calling = room.in_call.length > 0;
+  const said = [
+    name,
+    unread > 0 && (named ? t("{unread} unread, with a mention of you", { unread }) : t("{unread} unread", { unread })),
+    unread === 0 && room.marked_unread && t("Marked as unread"),
+    calling && t("A call is going on"),
+    room.is_muted && t("Muted"),
+    invited && t("Invitation"),
+  ].filter(Boolean).join(", ");
+  return (
+    <button type="button" className={current ? "rail-room current" : "rail-room"} aria-current={current ? "page" : undefined} aria-label={said} title={name} onClick={onSelect}>
+      <Avatar client={client} id={room.id} url={invited && !pictureRules.invite_pictures ? null : room.avatar_url} name={name} />
+      {unread > 0 && (
+        <span className={named ? "badge mention" : "badge"} aria-hidden="true">
+          {named && "@"}
+          {unread > 99 ? "99+" : unread}
+        </span>
+      )}
+      {dotted && <span className="badge dot" aria-hidden="true" />}
+      {calling && (
+        <span className="in-call" aria-hidden="true">
+          <Icon name="call" />
+        </span>
+      )}
+    </button>
   );
 }

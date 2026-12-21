@@ -173,10 +173,13 @@ export function RoomView({
   onOpenRoom,
   onCommand,
   notices,
+  listButton,
 }: {
   client: Client;
   ownProfile?: Person;
   room: RoomSummary;
+  /** Where the list beside the conversation is hidden: the way to bring it back, first in the bar. */
+  listButton?: ReactNode;
   /**
    * What the list says over itself about the whole app (no connection, a call elsewhere):
    * shown over the conversation as well where the list is out of sight, as on Android.
@@ -354,6 +357,7 @@ export function RoomView({
             else onBack(backToSearch);
           }}
         />
+        {listButton}
         {/* The picture, the name and the line under them lead to the room's info, for those in
             it, as in Element X, WhatsApp and Signal; its people are a
             row there. To the keyboard and to screen readers that is the name, a button; the

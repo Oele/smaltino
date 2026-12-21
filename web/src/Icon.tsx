@@ -158,6 +158,13 @@ const DRAWINGS = {
   muted: <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10 21a2 2 0 0 0 4 0M3 3l18 18" />,
   // A filter that leaves nothing (the room list's empty page): lines shorter one under another.
   filter: <path d="M4 7h16M7 12h10M10 17h4" />,
+  // A window with a pane at its side: how the list beside the conversation shows.
+  panel: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M9 4v16" />
+    </>
+  ),
   "speaker-off": <path d="M11 5 6 9H2v6h4l5 4ZM22 9l-6 6M16 9l6 6" />,
   // A shield: the account vouches for it, or does not.
   verified: (

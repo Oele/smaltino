@@ -1565,5 +1565,11 @@
   "this sign-in is over": "este inicio de sesión ha terminado",
   "this call is over": "esta llamada ha terminado",
   "this timeline is closed": "esta cronología está cerrada",
-  "Sticker": "Sticker"
+  "Sticker": "Sticker",
+  "List view": "Vista de la lista",
+  "Full list": "Lista completa",
+  "Compact list": "Lista compacta",
+  "Hide the list": "Ocultar la lista",
+  "Show the list": "Mostrar la lista",
+  "Show the list full, compact or hidden": "Mostrar la lista completa, compacta u oculta"
 }
