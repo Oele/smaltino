@@ -1227,61 +1227,75 @@ struct RoomView: View {
     }
 
     private var composer: some View {
-        VStack(spacing: 0) {
+        // The people offered for a name over the box, as many as there is room for, the rest
+        // scrolled to: laid out after the box, which keeps the words being written in sight
+        // and leaves them one and a half rows (`OffersOverBox`, ComposerRow.swift). With the
+        // keyboard up, an answer's card in the box and a few lines written, five of them took
+        // all the room there was: the box was pressed to a few points and pushed under the
+        // keyboard. As on Android.
+        OffersOverBox(rows: fitting.count) {
             if !fitting.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    // Each with their address, as someone is everywhere: a row of two lines.
-                    ForEach(fitting, id: \.userId) { member in
-                        let shown = member.displayName ?? localpart(member.userId)
-                        ListRow(shown, supporting: member.userId,
-                                leading: .picture(session, id: member.userId, name: shown, mxc: member.avatarUrl)) { name(member) }
-                            .accessibilityIdentifier("person \(shown)")
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        // Each with their address, as someone is everywhere: a row of two lines.
+                        ForEach(fitting, id: \.userId) { member in
+                            let shown = member.displayName ?? localpart(member.userId)
+                            ListRow(shown, supporting: member.userId,
+                                    leading: .picture(session, id: member.userId, name: shown, mxc: member.avatarUrl)) { name(member) }
+                                .accessibilityIdentifier("person \(shown)")
+                        }
                     }
+                    .padding(.top, Space.xs)
                 }
-                .padding(.top, Space.xs)
+                .scrollBounceBehavior(.basedOnSize)
+                // (At the top again for other letters of a name.)
+                .id(naming ?? "")
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(t("People to name"))
+                .layoutValue(key: Offers.self, value: true)
             }
-            if preparing > 0 {
-                LoadingInline(words: t("Getting the file ready…"), inset: false)
-                    .padding(.top, Space.xs)
-                    .accessibilityIdentifier("preparing")
-            }
-            if !sendableFiles.isEmpty || !sendableStickers.isEmpty {
-                PickedRow(picked: sendableFiles, stickers: sendableStickers, session: session,
-                          remove: { gone in picked.removeAll { $0.id == gone.id } },
-                          removeSticker: { gone in
-                              if let at = pickedStickers.firstIndex(of: gone) { pickedStickers.remove(at: at) }
-                          })
-            } else if recording == nil {
-                // The preview of the link written, to go along with the words (BoxPreview.swift).
-                BoxPreviewCard(session: session, box: boxPreview, automatic: previewsByThemselves) {
-                    boxPreview.ask(session: session, roomId: roomId)
+            VStack(spacing: 0) {
+                if preparing > 0 {
+                    LoadingInline(words: t("Getting the file ready…"), inset: false)
+                        .padding(.top, Space.xs)
+                        .accessibilityIdentifier("preparing")
                 }
-            }
-            if let recording {
-                recorder(recording)
-            } else {
-                entry
-                // The formatting bar: between the box and the keyboard, where iOS's own apps
-                // have theirs. (Above the box, iOS's menu for what is selected would cover it.)
-                if formatting { FormattingBar(hand: hand) { formatting = false } }
-                // Under the box, in the keyboard's place: an emoji goes where the cursor
-                // stands, and the picker stays for more; a sticker or a GIF lies ready above
-                // the box like a file, to be sent with "Send", with words or without.
-                if picking {
-                    ComposerPicker(
-                        session: session, roomId: roomId, onlyEmoji: !draft.isNew,
-                        emoji: { hand.insert($0) },
-                        sticker: {
-                            pickedStickers.append($0)
-                            picking = false
-                        },
-                        gif: {
-                            picked.append($0)
-                            picking = false
-                        },
-                        room: pickerRoom, messagePadding: messagePadding)
+                if !sendableFiles.isEmpty || !sendableStickers.isEmpty {
+                    PickedRow(picked: sendableFiles, stickers: sendableStickers, session: session,
+                              remove: { gone in picked.removeAll { $0.id == gone.id } },
+                              removeSticker: { gone in
+                                  if let at = pickedStickers.firstIndex(of: gone) { pickedStickers.remove(at: at) }
+                              })
+                } else if recording == nil {
+                    // The preview of the link written, to go along with the words (BoxPreview.swift).
+                    BoxPreviewCard(session: session, box: boxPreview, automatic: previewsByThemselves) {
+                        boxPreview.ask(session: session, roomId: roomId)
+                    }
+                }
+                if let recording {
+                    recorder(recording)
+                } else {
+                    entry
+                    // The formatting bar: between the box and the keyboard, where iOS's own apps
+                    // have theirs. (Above the box, iOS's menu for what is selected would cover it.)
+                    if formatting { FormattingBar(hand: hand) { formatting = false } }
+                    // Under the box, in the keyboard's place: an emoji goes where the cursor
+                    // stands, and the picker stays for more; a sticker or a GIF lies ready above
+                    // the box like a file, to be sent with "Send", with words or without.
+                    if picking {
+                        ComposerPicker(
+                            session: session, roomId: roomId, onlyEmoji: !draft.isNew,
+                            emoji: { hand.insert($0) },
+                            sticker: {
+                                pickedStickers.append($0)
+                                picking = false
+                            },
+                            gif: {
+                                picked.append($0)
+                                picking = false
+                            },
+                            room: pickerRoom, messagePadding: messagePadding)
+                    }
                 }
             }
         }

@@ -807,6 +807,78 @@ final class ComposerTests: RoomTest {
         }
     }
 
+    /// While the people that fit a name being written are offered, the box keeps what is
+    /// being written in sight, also with an answer's card in it and the keyboard up: over the
+    /// keyboard, at least a line high with the cursor in it, and all its lines where the offers
+    /// keep one and a half of theirs, which give way first and scroll; the offers under the bar
+    /// over the conversation. (Five of them took all the room there was, the box was pressed
+    /// to a few points and pushed under the keyboard, and the first offer under the bar.) As on
+    /// Android.
+    func testTheWordsStayInSightWhileNamesAreOffered() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "cas\(run)"
+        let mine = try await lab.register(me, "cas-secret-1", signedIn: true)
+        // Five who all fit "@potter", as many as are offered.
+        var potters: [Someone] = []
+        for letter in ["a", "b", "c", "d", "e"] {
+            potters.append(try await lab.register("potter\(letter)\(run)", "potter-secret-1", signedIn: true))
+        }
+        let room = "Plans \(run)"
+        let roomId = try await potters[0].createRoom(named: room, invite: [mine.userId] + potters.dropFirst().map(\.userId))
+        for other in potters.dropFirst() { try await other.join(roomId) }
+        let said = "The kiln cooled overnight"
+        try await potters[0].send(said, to: roomId)
+        signIn(lab, me, "cas-secret-1")
+        accept(room, saying: said)
+        let composer = element("composer")
+        let box = element("composer-box")
+        let drafting = element("drafting")
+        press(message(said), until: element("action-reply"), "what can be done with the message")
+        element("action-reply").tap()
+        XCTAssertTrue(drafting.waitForExistence(timeout: 10), "the card of what is answered")
+        // Three short lines and a fourth with the name being written, the cursor at its end.
+        composer.typeText("So\nit\nis\n@potter")
+        composerHolds("So\nit\nis\n@potter", "four lines, a name being written")
+        let offers = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'person potter'"))
+        try await eventually("the five offered") { offers.count == 5 }
+        settle()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.exists, "the keyboard up")
+        let words = composer.frame
+        let foot = keyboard.frame.minY
+        let top = app.buttons["room-title"].frame.maxY
+        let rows = (0..<offers.count).map { offers.element(boundBy: $0).frame }
+        let state = "box \(box.frame), words \(words), card \(drafting.frame), keyboard from \(foot), bar to \(top), offers \(rows)"
+        shot("mention-offers-answer")
+
+        // The line being written: the box over the keyboard, at least a line high, the cursor in it.
+        XCTAssertLessThanOrEqual(box.frame.maxY, foot + 1, "\(state): the box over the keyboard")
+        XCTAssertGreaterThanOrEqual(words.height, 48 - 0.5, "\(state): the box at least a line high")
+        var caret: CGRect?
+        let until = Date().addingTimeInterval(4)
+        while caret == nil, Date() < until {
+            caret = cursor(in: words.insetBy(dx: 0, dy: 2))
+            if caret == nil { Thread.sleep(forTimeInterval: 0.15) }
+        }
+        XCTAssertNotNil(caret, "\(state): the cursor in sight in the box")
+        // The card over the words; the offers between the bar and the box, the first of them
+        // whole, and at least one and a half rows of them in sight.
+        XCTAssertLessThanOrEqual(drafting.frame.maxY, words.minY + 1, "\(state): the card over the words")
+        XCTAssertGreaterThanOrEqual(rows[0].minY, top - 1, "\(state): the first offer under the bar")
+        XCTAssertLessThanOrEqual(rows[0].maxY, box.frame.minY + 1, "\(state): the first offer over the box")
+        let inSight = rows.map { max(0, min($0.maxY, box.frame.minY) - max($0.minY, top)) }.reduce(0, +)
+        XCTAssertGreaterThanOrEqual(inSight, 1.5 * rows[0].height - 1, "\(state): one and a half offers in sight")
+
+        // A name chosen: the offers go, and the box is as high as it was while they were
+        // there: all its lines were in sight.
+        app.buttons["person pottera\(run)"].tap()
+        try await eventually("the offers gone") { offers.count == 0 }
+        composerHolds("So\nit\nis\n@potter" + "a\(run) ", "the name chosen")
+        settle()
+        XCTAssertEqual(composer.frame.height, words.height, accuracy: 1, "\(state): all the box's lines in sight with the offers, as without: \(composer.frame)")
+    }
+
     /// The line being written stays in view once the box stops growing and its words scroll
     /// (from the seventh line on): after each return, as a long line wraps on, and after a
     /// paste, at the usual size of text and at a large one, with the keyboard up. In view is

@@ -15,6 +15,10 @@ import SwiftUI
 // one line, and as round as that in the corners as it grows (`Radius.xl`). A thin light edge
 // on black made it look narrow and heavy; a filled field reads as room to write.
 //
+// Short of room, as under the people offered for a name with the keyboard up
+// (`OffersOverBox`), the box keeps its line with the cursor: its further lines scroll, and
+// the card goes, whole, where the line and the card do not both fit.
+//
 // The same on Android (ui/ComposerRow.kt) and the web (RoomView.tsx, `.composer .entry`).
 
 /// The row: `card` (if any) over `attach`, `field` and `emoji` in the box, and `main` beside
@@ -28,8 +32,11 @@ struct ComposerRow<Card: View, Attach: View, Field: View, Emoji: View, Main: Vie
 
     var body: some View {
         HStack(alignment: .bottom, spacing: Space.xs) {
-            VStack(alignment: .leading, spacing: 0) {
-                card
+            CardOverWords {
+                // (Without room for it: none of it, clipped to nothing. Where there is no card,
+                // there is nothing here either: only the words are laid out.)
+                card.frame(minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
+                    .layoutValue(key: IsCard.self, value: true)
                 // (Each button 48 points square, its drawing in the middle of it: level with
                 // the words of one line, and beside the last line of more.)
                 HStack(alignment: .bottom, spacing: 0) {
@@ -44,5 +51,94 @@ struct ComposerRow<Card: View, Attach: View, Field: View, Emoji: View, Main: Vie
             .accessibilityIdentifier("composer-box")
             main
         }
+    }
+}
+
+/// The card of what is answered or corrected over the row of the box's words (`ComposerRow`):
+/// the card whole and the words below it as high as they are given room for, down to their
+/// line with the cursor; with less room than the card and that line take, only the words.
+private struct CardOverWords: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let (card, words) = heights(proposal, subviews)
+        let width = proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        return CGSize(width: width, height: card + words)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (card, words) = heights(ProposedViewSize(width: bounds.width, height: bounds.height), subviews)
+        var top = bounds.minY
+        for view in subviews {
+            let high = view[IsCard.self] ? card : words
+            view.place(at: CGPoint(x: bounds.minX, y: top), anchor: .topLeading,
+                       proposal: ProposedViewSize(width: bounds.width, height: high))
+            top += high
+        }
+    }
+
+    /// How high the card and the words are with `proposal`.
+    private func heights(_ proposal: ProposedViewSize, _ subviews: Subviews) -> (card: CGFloat, words: CGFloat) {
+        let width = proposal.width
+        let card = subviews.first { $0[IsCard.self] }?.sizeThatFits(ProposedViewSize(width: width, height: nil)).height ?? 0
+        guard let row = subviews.first(where: { !$0[IsCard.self] }) else { return (card, 0) }
+        let words = row.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        guard let room = proposal.height, room.isFinite, room < card + words else { return (card, words) }
+        let least = row.sizeThatFits(ProposedViewSize(width: width, height: 0)).height
+        if room < card + least { return (0, max(least, min(words, room))) }
+        return (card, room - card)
+    }
+}
+
+/// Whether a view in `CardOverWords` is the card.
+private struct IsCard: LayoutValueKey {
+    static let defaultValue = false
+}
+
+/// Whether a view in `OffersOverBox` is the people offered for a name.
+struct Offers: LayoutValueKey {
+    static let defaultValue = false
+}
+
+/// The people offered for a name being written (marked `Offers`, scrolling, `rows` of them)
+/// over the rest of what stands at the foot of a conversation: the box, with an answer's
+/// card in it, and what lies ready (RoomView.swift, `composer`). Short of room, as with the
+/// keyboard up, the offers give way first, down to one and a half rows (all of them, where
+/// fewer); then the box, down to its line with the cursor and without the card
+/// (`CardOverWords`); then the offers again. As on Android (Room.kt, `leavingOffers`).
+struct OffersOverBox: Layout {
+    let rows: Int
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let (offers, rest) = heights(proposal, subviews)
+        let width = proposal.width ?? subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        return CGSize(width: width, height: offers + rest)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (offers, rest) = heights(ProposedViewSize(width: bounds.width, height: bounds.height), subviews)
+        var top = bounds.minY
+        for view in subviews {
+            let high = view[Offers.self] ? offers : rest
+            view.place(at: CGPoint(x: bounds.minX, y: top), anchor: .topLeading,
+                       proposal: ProposedViewSize(width: bounds.width, height: high))
+            top += high
+        }
+    }
+
+    /// How high the offers and the rest are with `proposal`.
+    private func heights(_ proposal: ProposedViewSize, _ subviews: Subviews) -> (offers: CGFloat, rest: CGFloat) {
+        let width = proposal.width
+        let rest = subviews.first { !$0[Offers.self] }
+        guard let offered = subviews.first(where: { $0[Offers.self] }), rows > 0 else {
+            return (0, rest?.sizeThatFits(proposal).height ?? 0)
+        }
+        let offersAll = offered.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        let restAll = rest?.sizeThatFits(ProposedViewSize(width: width, height: nil)).height ?? 0
+        guard let room = proposal.height, room.isFinite, offersAll + restAll > room else { return (offersAll, restAll) }
+        let restLeast = rest?.sizeThatFits(ProposedViewSize(width: width, height: 0)).height ?? 0
+        // (One and a half rows: the room over the first is part of it.)
+        let row = (offersAll - Space.xs) / CGFloat(rows)
+        let offersLeast = min(offersAll, Space.xs + row * 1.5)
+        let restHigh = max(restLeast, min(restAll, room - offersLeast))
+        return (max(0, min(offersAll, room - restHigh)), restHigh)
     }
 }

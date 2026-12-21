@@ -1,0 +1,4 @@
+platforms = ["android", "ios"]
+en = "While names to mention are suggested, the text you are writing stays in sight, also when answering a message."
+nl = "Terwijl er namen worden voorgesteld om te noemen, blijft de tekst die je schrijft in beeld, ook bij een antwoord op een bericht."
+es = "Mientras se sugieren nombres para mencionar, el texto que escribes sigue a la vista, también al responder a un mensaje."

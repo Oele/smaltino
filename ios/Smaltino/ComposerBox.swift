@@ -184,6 +184,11 @@ struct ComposerBox: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: ComposerTextView, context: Context) -> CGSize? {
         let coordinator = context.coordinator
         let line = (view.font ?? .preferredFont(forTextStyle: .body)).lineHeight
+        // Short of room, as under the people offered for a name with the keyboard up
+        // (`OffersOverBox`, ComposerRow.swift), it is lower: fewer lines, scrolled to the
+        // cursor, never fewer than one. (Asked how little it can do with: a line.)
+        let oneLine = ComposerTextView.height(of: ceil(line))
+        let room = proposal.height.flatMap { $0.isFinite ? max($0, oneLine) : nil } ?? .infinity
         // Not measured while what it holds is being changed: then the size it had stands, and
         // SwiftUI is asked to ask again once the change is through. SwiftUI may draw an
         // animation on a thread of its own (the send button cross-fading in as the first
@@ -198,23 +203,21 @@ struct ComposerBox: UIViewRepresentable {
             coordinator.measureAgain(view)
             let had = coordinator.measured
             let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? had?.width ?? view.bounds.width
-            return CGSize(width: width, height: had?.height ?? view.hold(ceil(line)))
+            return CGSize(width: width, height: min(had?.height ?? oneLine, room))
         }
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
         let most = ceil(line * mostLines)
         // (What the words need, without the room the view keeps about them.)
-        let room = view.textContainerInset
-        let wanted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height - room.top - room.bottom
-        // Higher than that, it scrolls.
-        let scrolls = wanted > most
-        if view.isScrollEnabled != scrolls {
-            view.isScrollEnabled = scrolls
-            // (The line that made it scroll, in view: it was typed before the view scrolled.)
-            if scrolls { view.follow() }
-        }
-        let size = CGSize(width: width, height: view.hold(max(ceil(line), min(ceil(wanted), most))))
-        coordinator.measured = size
-        return size
+        let inset = view.textContainerInset
+        let wanted = view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height - inset.top - inset.bottom
+        // Higher than that, it scrolls. (Where it scrolls, and the room about its words, are
+        // the view's to keep at the height it is given (`layoutSubviews`): SwiftUI asks here
+        // what it would be at other heights too, as a stack does to share out its room.)
+        let words = max(ceil(line), min(ceil(wanted), most))
+        view.words = (wanted, words)
+        let whole = CGSize(width: width, height: ComposerTextView.height(of: words))
+        coordinator.measured = whole
+        return CGSize(width: width, height: min(whole.height, room))
     }
 
     @MainActor
@@ -468,7 +471,7 @@ final class ComposerTextView: UITextView {
     /// in the middle; on the screen's pixels, where SwiftUI put a view only as high as the
     /// words. Says how high the view is then.
     func hold(_ words: CGFloat) -> CGFloat {
-        let height = max(composerButtonSide, words + 2 * Space.m)
+        let height = Self.height(of: words)
         let scale = traitCollection.displayScale
         let top = scale > 0 ? ((height - words) / 2 * scale).rounded() / scale : (height - words) / 2
         let room = UIEdgeInsets(top: top, left: 0, bottom: height - words - top, right: 0)
@@ -480,8 +483,23 @@ final class ComposerTextView: UITextView {
         return height
     }
 
+    /// How high the view is about words `words` high (`hold`).
+    static func height(of words: CGFloat) -> CGFloat {
+        max(composerButtonSide, words + 2 * Space.m)
+    }
+
+    /// How high its words are at its width (`wanted`), and how high it lets them be before
+    /// they scroll (`shown`: up to the box's most lines), without the room about them. Told
+    /// by ComposerBox's `sizeThatFits`.
+    var words: (wanted: CGFloat, shown: CGFloat) = (0, 0) {
+        didSet { if words != oldValue { setNeedsLayout() } }
+    }
+
     /// Whether the cursor is to be brought into view at the next layout (`showCursor`).
     private var following = false
+
+    /// How high it was laid out last.
+    private var laidHigh: CGFloat = 0
 
     /// Has the cursor brought into view once the box is laid out again: what is written
     /// changed, the cursor moved, or the box began to scroll.
@@ -508,6 +526,25 @@ final class ComposerTextView: UITextView {
     }
 
     override func layoutSubviews() {
+        // The room about its words, kept at the height it was given: lower than its words,
+        // under the people offered for a name, fewer of them show. Words past what shows
+        // scroll, the line being written kept in view as they begin to and as the room changes.
+        // (Not while its words are being changed, as below: once that is through.)
+        if bounds.height > 0, words.shown > 0, !textStorage.editedMask.isEmpty {
+            DispatchQueue.main.async { [weak self] in self?.setNeedsLayout() }
+        } else if bounds.height > 0, words.shown > 0 {
+            let shown = min(words.shown, bounds.height - 2 * Space.m)
+            _ = hold(shown)
+            let scrolls = words.wanted > shown + 0.5
+            if isScrollEnabled != scrolls {
+                isScrollEnabled = scrolls
+                // (The line that made it scroll, in view: it was typed before the view scrolled.)
+                if scrolls { following = true }
+            } else if scrolls, abs(bounds.height - laidHigh) > 0.5 {
+                following = true
+            }
+            laidHigh = bounds.height
+        }
         super.layoutSubviews()
         if following {
             // (Not while its words are being changed: they are laid out once that is through.)
