@@ -1550,12 +1550,30 @@ function shortOfEnd(el: HTMLElement) {
 }
 
 /**
+ * How far up, in pixels of the page, the browser can move the view of the conversation by
+ * itself without the heights that it reads in whole pixels changing: what is in it and the
+ * view itself can each change by less than a pixel unseen, and the browser keeps the view
+ * within what there is by whole pixels of the screen. At a display scale that is not a whole
+ * number, as a laptop's 125 or 150 per cent, a pixel of the screen is a fraction of the page's
+ * (and more than one where the page is zoomed out).
+ */
+function browserMoves() {
+  return 2 + 1 / (window.devicePixelRatio || 1);
+}
+
+/**
  * For how long, in milliseconds, after the reader last did something that moves the
  * conversation by hand (the wheel, a key, the pointer on its scrollbar or a finger moving on
  * it, a page up or down from the box) a move of it is taken for theirs. The browser moves it
  * too, by itself.
  */
 const BY_HAND = 600;
+
+/**
+ * For how long, in milliseconds, after the reader last moved the conversation up a move of it
+ * near the end is taken for the start of going up, not for staying at the end.
+ */
+const LEAVING_END = 300;
 
 const OpenRoomMessage = createContext<(eventId: string) => void>(() => {});
 
@@ -1915,6 +1933,8 @@ function Messages({
   const lastHeight = useRef(0); // and how high the messages were then
   const lastRoom = useRef(0); // and how much room the view had for them
   const movedUp = useRef(0); // when the reader last moved towards older messages
+  const backAtEnd = useRef<ReturnType<typeof setTimeout>>(undefined); // see `onScroll`
+  useEffect(() => () => clearTimeout(backAtEnd.current), []);
   // When the reader last did what moves the view itself (BY_HAND), and whether that was a
   // moment ago: the wheel, a finger that moves, a key, the scrollbar (a press on the scroller's
   // own), the wheel's button; a scroll in that moment counts as well, as a drag or a fling goes
@@ -2610,7 +2630,14 @@ function Messages({
         // before, the view was only pushed up by there being less below it.)
         // (Nor did the reader move when the view itself became taller, as when the line
         // that says who is typing empties: then it only shows more of what is above.)
-        if (!pulled && el.scrollTop < lastTop.current && same) movedUp.current = performance.now();
+        // (Nor by less than the browser moves it by itself, unless the reader is moving it:
+        // see `browserMoves`. At a display scale of 125 per cent a message that had just come
+        // rose into its place, and the browser kept the view within the conversation as it
+        // settled, by steps of 0.8 pixels that the heights in whole pixels did not always
+        // show; taken for the reader going up, the end was let go of, and what others sent
+        // after it was not followed, 21 December 2026.)
+        const up = lastTop.current - el.scrollTop;
+        if (!pulled && same && up > (scrolling() ? 0 : browserMoves())) movedUp.current = performance.now();
         lastTop.current = el.scrollTop;
         lastHeight.current = el.scrollHeight;
         lastRoom.current = el.clientHeight;
@@ -2624,7 +2651,21 @@ function Messages({
         } else {
           // At the end, and not on the way up from it: a scroll upwards begins near the end
           // too, and must not be taken for staying there.
-          follow(end < 60 && performance.now() - movedUp.current > 300);
+          const sinceUp = performance.now() - movedUp.current;
+          follow(end < 60 && sinceUp > LEAVING_END);
+          // Back at the very end within that moment, as a finger that went up a little and
+          // straight back down: no scroll comes after it, the view standing at the end, and the
+          // end was not followed until the reader moved again, nor offered by the button (from
+          // further up only). Once the moment is over the end is followed, where the view still
+          // stands there and the reader has not gone up since.
+          clearTimeout(backAtEnd.current);
+          if (!pinned.current && end < browserMoves()) {
+            const went = movedUp.current;
+            backAtEnd.current = setTimeout(() => {
+              const view = scroller.current;
+              if (view && movedUp.current === went && view.scrollHeight - view.scrollTop - view.clientHeight < browserMoves()) follow(true);
+            }, LEAVING_END - sinceUp + 1);
+          }
         }
         // (Whoever moves while older messages are on their way is kept where they are now.)
         if (anchor.current) anchor.current = placeHeld(el);

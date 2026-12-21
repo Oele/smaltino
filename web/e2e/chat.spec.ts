@@ -14188,6 +14188,139 @@ test("a bar over the conversation opens out and closes, and the reader stays at 
   await expect.poll(() => fromEnd(a)).toBeLessThan(1);
 });
 
+/**
+ * Moves the conversation as a finger on a touch screen does, by about `by` pixels towards older
+ * messages (less than 0: towards newer ones), in strokes of at most a third of the view. In
+ * Chromium the finger's own touches, which the browser scrolls by (its page needs `hasTouch`);
+ * Firefox takes none from Playwright, and is shown what a stroke does there: the finger's touch
+ * events on what is under it, and the view moving with them, a pixel of the screen at a time.
+ */
+async function touchScroll(page: Page, by: number) {
+  const view = (await page.locator(".messages").first().boundingBox())!;
+  const x = view.x + view.width / 2;
+  const y = view.y + view.height / 2;
+  const stroke = view.height / 3;
+  if (page.context().browser()?.browserType().name() === "chromium") {
+    const cdp = await page.context().newCDPSession(page);
+    for (let left = by; Math.abs(left) >= 1; left -= Math.sign(left) * Math.min(Math.abs(left), stroke)) {
+      const length = Math.sign(left) * Math.min(Math.abs(left), stroke);
+      // A finger moving down the screen takes the view up, towards older messages.
+      const from = y - length / 2;
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: from }] });
+      for (let step = 1; step <= 12; step++) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: from + (length * step) / 12 }] });
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    }
+    await cdp.detach();
+    return;
+  }
+  await page.evaluate(
+    async ({ by, x, y }) => {
+      const el = document.querySelector<HTMLElement>(".messages")!;
+      const under = document.elementFromPoint(x, y) ?? el;
+      const touch = (type: string) => under.dispatchEvent(new Event(type, { bubbles: true }));
+      touch("touchstart");
+      const step = Math.sign(by) * Math.max(Math.abs(by) / 30, 1 / devicePixelRatio);
+      for (let moved = 0; Math.abs(moved) < Math.abs(by) && Math.abs(moved) < el.scrollHeight; moved += step) {
+        touch("touchmove");
+        el.scrollTop -= step;
+        await new Promise(requestAnimationFrame);
+      }
+      touch("touchend");
+    },
+    { by, x, y },
+  );
+}
+
+// At a display scale that is not a whole number, as a laptop's 125 or 150 per cent, a pixel of
+// the screen is a fraction of the page's. What others sent was not followed there once a
+// message had come, though one's own was (a click on "Send" brings the view down): a message
+// that comes rises into its place (motion.ts), the conversation is a little taller below the
+// view while it does, and the browser keeps the view within it as it settles, a pixel of the
+// screen at a time. The conversation's height, read in whole pixels of the page, did not change
+// with every such step, and a step up without it was taken for the reader going up: the end was
+// let go of, and the next message stayed below the edge. Here the screen's own scale, not
+// Playwright's stand-in for it, which lays the page out in whole pixels still. Such a laptop
+// can have a touch screen too, so the reader also goes up and straight back down to the end
+// with a finger: back there within the moment in which a move up still counts (LEAVING_END in
+// RoomView.tsx), no scroll came after, and the end was not followed either. Typing a letter,
+// as the reader did before what came was not followed, leaves the view at the end.
+for (const scale of [1.25, 1.5]) {
+  test(`at a display scale of ${scale * 100} per cent what others send is followed, also after a finger brought the view back`, async ({
+    playwright,
+    browserName,
+    channel,
+    launchOptions,
+  }) => {
+    test.skip(browserName === "webkit", "Playwright's WebKit takes no scale of the screen's own");
+    const run = runId();
+    const ann = await register(`ann${run}`);
+    const bo = await register(`bo${run}`);
+    const annToken = await apiToken(ann);
+    const boToken = await apiToken(bo);
+    const name = `Glaze log ${run}`;
+    const roomId = await createPlainRoom(annToken, name, [bo]);
+    await joinRoom(boToken, roomId);
+    for (let n = 1; n <= 30; n++) await sendRaw(boToken, roomId, { msgtype: "m.text", body: `Firing ${n} went to cone 6.` });
+    const firefoxScaled = browserName === "firefox";
+    const scaled = await playwright[browserName].launch(
+      firefoxScaled
+        ? { ...launchOptions, firefoxUserPrefs: { ...launchOptions.firefoxUserPrefs, "layout.css.devPixelsPerPx": String(scale) } }
+        : { ...launchOptions, channel, args: [...(launchOptions.args ?? []), `--force-device-scale-factor=${scale}`, "--window-size=1280,760"] },
+    );
+    try {
+      // With motion, as most systems have it. (Chromium's window sets the size: a size of the
+      // page's own would come with Playwright's stand-in scale.)
+      const a = await openPage(scaled, undefined, {
+        reducedMotion: "no-preference",
+        hasTouch: !firefoxScaled,
+        isMobile: undefined,
+        deviceScaleFactor: undefined,
+        viewport: firefoxScaled ? { width: 1280, height: 680 } : null,
+      });
+      await signIn(a, ann);
+      await openRow(a, name);
+      await expect(messages(a).getByText("Firing 30 went to cone 6.")).toBeVisible();
+      expect(await a.evaluate(() => devicePixelRatio)).toBe(scale);
+      // (Within a pixel or so: whole pixels of the page, read off a view that stands at fractions.)
+      await expect.poll(() => fromEnd(a)).toBeLessThan(2);
+
+      // The reader writes a letter at the end: the view stays there.
+      await composer(a).click();
+      await a.keyboard.type("x");
+      await a.waitForTimeout(500);
+      expect(await fromEnd(a)).toBeLessThan(2);
+
+      // Bo writes, again and again: each message is followed, all of it in sight once it stands.
+      const followed = async (words: string) => {
+        await sendRaw(boToken, roomId, { msgtype: "m.text", body: words });
+        const message = messages(a).getByRole("listitem").filter({ hasText: words });
+        await expect(message).toBeInViewport({ ratio: 1 });
+        await expect.poll(() => settled(message)).toBe(true);
+        await expect(message).toBeInViewport({ ratio: 1 });
+        await expect.poll(() => fromEnd(a)).toBeLessThan(2);
+      };
+      await followed("The kiln is cooling now.");
+      await followed("Opening it at six tonight.");
+      await followed("The blue glaze came out well.");
+
+      // The reader goes up a little with a finger, and straight back down to the end the same
+      // way: what Bo writes then is followed again.
+      await touchScroll(a, 300);
+      await expect.poll(() => fromEnd(a)).toBeGreaterThan(200);
+      await touchScroll(a, -2000);
+      await expect.poll(() => fromEnd(a)).toBeLessThan(2);
+      // (The finger lifted a moment ago: a move of the view just after it is still the reader's.)
+      await a.waitForTimeout(1000);
+      await followed("Two bowls cracked, the rest are fine.");
+      await followed("Photos tomorrow.");
+    } finally {
+      await scaled.close();
+    }
+  });
+}
+
 // A video played at the end of a conversation leaves the view at the end, with all of the
 // player in sight, and what comes next is followed. As it starts, its row gives way to a line
 // "Loading…" and then to the player: the row shrinks and grows again, and the browser, keeping

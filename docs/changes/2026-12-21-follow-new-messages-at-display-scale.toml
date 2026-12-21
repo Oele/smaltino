@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "At the end of a conversation, new messages from others now scroll into view also on a screen scaled to 125 or 150 per cent."
+nl = "Aan het eind van een gesprek schuiven nieuwe berichten van anderen nu ook in beeld op een scherm dat op 125 of 150 procent is geschaald."
+es = "Al final de una conversación, los mensajes nuevos de otros ya se desplazan a la vista también en una pantalla escalada al 125 o 150 por ciento."
