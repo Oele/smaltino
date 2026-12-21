@@ -1,0 +1,295 @@
+import XCTest
+
+/// Siri itself on the test iPhone (scripts/ios-device.sh; skipped in a simulator), asked about
+/// Smaltino's messages and nothing else: what CarTests tries through the app's handlers of
+/// Siri's intents alone, here asked by Siri. Siri hears what it is asked as words
+/// (`XCUISiriService.activate(voiceRecognitionText:)`), in the language it speaks, which the app
+/// asks iOS for (CarLab.swift, `siri status`), each request in a few ways.
+///
+/// What Siri does is told by the lab (the answer sent, the room read) and by what the app's
+/// handlers were asked and answered (`siri-heard`, SiriHeard in Siri.swift): the messages a
+/// search gave Siri, who wrote each, where, and its words. Siri's voice is heard by no test.
+/// What Siri's own screen shows is read as words, and kept only where they are about
+/// Smaltino's messages; no picture is taken while Siri is up (docs/IOS-DEVICE.md, "Privacy").
+///
+/// Where Siri takes none of the requests to the app, the test skips and says so: Siri in Dutch
+/// took none there in December 2026 ("Daar zie ik geen app voor"), although the app may be
+/// used with Siri and has the phrases (AppIntentVocabulary.plist). In the car, where a touch on
+/// a conversation hands it to Siri, Siri does ask the app (PhoneCarPlayTests).
+final class PhoneSiriTests: AppTest {
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+    /// What Siri is asked, in the language it speaks, each in a few ways (the app's own example
+    /// first): read out what is new, send an answer, say yes to sending it, mark as read. What
+    /// Tom writes, in that language too (Siri leaves out the words of a message it takes for
+    /// another language), and a word of the answer as it arrives.
+    private struct Phrases {
+        let read: [String]
+        let send: [String]
+        let yes: [String]
+        let mark: [String]
+        let written: String
+        let answered: String
+
+        static func of(_ language: String) -> Phrases? {
+            switch language.prefix(2) {
+            case "en":
+                Phrases(read: ["Read my new messages in Smaltino", "Read my Smaltino messages"],
+                        send: ["Tell Tom Baker on Smaltino that I am on my way",
+                               "Send a message to Tom Baker with Smaltino saying I am on my way"],
+                        yes: ["Send", "Yes"], mark: ["Mark my Smaltino messages as read"],
+                        written: "I will be there in ten minutes.", answered: "on my way")
+            case "nl":
+                Phrases(read: ["Lees mijn nieuwe berichten in Smaltino voor", "Lees mijn Smaltino-berichten voor"],
+                        send: ["Zeg tegen Tom Baker via Smaltino dat ik eraan kom",
+                               "Stuur een bericht naar Tom Baker met Smaltino: ik kom eraan",
+                               "Stuur een Smaltino-bericht naar Tom Baker: ik kom eraan"],
+                        yes: ["Versturen", "Ja"], mark: ["Markeer mijn Smaltino-berichten als gelezen"],
+                        written: "Ik ben er over tien minuten.", answered: "eraan")
+            default: nil
+            }
+        }
+    }
+
+    func testSiriReadsOutTheWordsSendsAnAnswerAndMarksAsRead() async throws {
+        try Phone.needed()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ada\(run)"
+        let ada = try await lab.register(me, "ada-secret-1", signedIn: true)
+        let tom = try await lab.register("tom\(run)", "tom-secret-1", signedIn: true)
+        let him = "Tom Baker"
+        _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(escaped(tom.userId))/displayname",
+                               ["displayname": him], token: tom.token)
+        let direct = try await tom.createConversationForCalls(with: ada.userId, encrypted: false)
+        try await ada.join(direct)
+        _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(escaped(ada.userId))/account_data/m.direct",
+                               [tom.userId: [direct]], token: ada.token)
+
+        app.launchArguments += ["--car-lab"]
+        signIn(lab, me, "ada-secret-1")
+        XCTAssertTrue(app.buttons["room \(him)"].waitForExistence(timeout: 60), "the conversation with Tom, in the list")
+
+        // Siri may use the app (iOS asks once), and the language it speaks.
+        let status = try await ask("siri allow")
+        Phone.keep("siri-status", status)
+        XCTAssertTrue(status.contains("user: authorized"), status)
+        let language = status.components(separatedBy: "language: ").last ?? ""
+        guard let say = Phrases.of(language) else {
+            return XCTFail("no words for Siri in its language: \(status)")
+        }
+        let sent = try await tom.send(say.written, to: direct)
+        XCTAssertTrue(showing(say.written).waitForExistence(timeout: 60), "Tom's message, in the list")
+
+        // (a, c) Read out, then marked as read: the steps of the app's handlers.
+        let (reading, readAs) = await siri(say.read, note: "siri-read") { steps in steps.contains { $0.hasPrefix("mark ") } }
+        // (b) An answer, said to Siri; where Siri asks whether to send it: yes.
+        let (sending, sentAs) = await siri(say.send, note: "siri-send", away: .betweenTries) { steps in
+            steps.contains { $0.hasPrefix("send ") || $0.hasPrefix("confirm ") }
+        }
+        if sentAs != nil, !sending.steps.contains(where: { $0.hasPrefix("send ") }) {
+            _ = await siri(say.yes, note: "siri-yes", away: .never) { steps in steps.contains { $0.hasPrefix("send ") } }
+        }
+        done()
+        Phone.keep("siri-heard", steps().joined(separator: "\n"))
+        guard readAs != nil || sentAs != nil else {
+            throw XCTSkip("Siri (\(language)) took none of the requests to Smaltino (siri-read, siri-send)")
+        }
+
+        // What Siri was given to read out: who wrote, in a conversation of two (no group), and
+        // the words. And the conversation read at the lab: Siri marks what it read, or is asked.
+        let search = reading.steps.first { $0.hasPrefix("search ") }
+        XCTAssertTrue(search?.contains("\(him) in - (type ") == true && search?.contains(say.written) == true,
+                      "the message Siri was given, with who wrote it and its words: \(search ?? "Siri asked nothing (siri-read)")")
+        var read = try await isRead(sent, by: ada, in: direct, within: 20)
+        if !read, readAs != nil {
+            _ = await siri(say.mark, note: "siri-mark") { steps in steps.contains { $0.hasPrefix("mark ") } }
+            read = try await isRead(sent, by: ada, in: direct, within: 20)
+        }
+        XCTAssertTrue(read, "the conversation, read at the lab")
+
+        XCTAssertNotNil(sentAs, "Siri took no request to send an answer to Smaltino (siri-send)")
+        try await eventually("the answer said to Siri, at the lab") {
+            try await tom.events(in: direct).contains { event in
+                let body = (event["content"] as? [String: Any])?["body"] as? String ?? ""
+                return event["sender"] as? String == ada.userId
+                    && body.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).contains(say.answered)
+            }
+        }
+    }
+
+    // MARK: Siri
+
+    /// What came of a request to Siri: the handlers' steps it led to, and the words Siri's
+    /// screen showed about it (and how many other lines it showed).
+    private struct Heard {
+        let steps: [String]
+        let shown: [String]
+        let other: Int
+
+        var said: String {
+            (steps.map { "step: \($0)" } + shown.map { "siri showed: \($0)" }
+                + (other > 0 ? ["siri showed \(other) more line(s) not about Smaltino: not kept"] : []))
+                .joined(separator: "\n")
+        }
+    }
+
+    /// When Siri is sent away: after each try (`always`); after a try it did not take to the app
+    /// only, as it may ask something that is answered next (`betweenTries`); not at all, while
+    /// it waits for that answer (`never`).
+    private enum Away { case always, betweenTries, never }
+
+    /// Asks Siri in each of `phrases` in turn until it takes one to the app (a step of the
+    /// app's handlers comes within 20 s), and follows that one until `enough` holds of the
+    /// steps; Siri is sent away as `away` says. Each try is kept as `note`; the phrase Siri took
+    /// to the app is given.
+    private func siri(_ phrases: [String], note: String, away: Away = .always,
+                      until enough: ([String]) -> Bool) async -> (Heard, String?) {
+        var tries: [String] = []
+        var last = Heard(steps: [], shown: [], other: 0)
+        var taken: String?
+        for phrase in phrases {
+            last = await siri(phrase, until: enough)
+            tries.append(last.said)
+            if !last.steps.isEmpty {
+                taken = phrase
+                break
+            }
+            if away != .never { done() }
+        }
+        if taken != nil, away == .always { done() }
+        Phone.keep(note, tries.joined(separator: "\n--\n"))
+        return (last, taken)
+    }
+
+    /// Has Siri hear `words`, as if they were said, and follows what comes of it: the steps of
+    /// the app's handlers (none within 20 s: Siri did not take it to the app), until `enough`
+    /// holds of them, and 5 s more (or 75 s in all); and what Siri's screen showed in words.
+    private func siri(_ words: String, until enough: ([String]) -> Bool) async -> Heard {
+        let before = steps().count
+        let asked = Date()
+        XCUIDevice.shared.siriService.activate(voiceRecognitionText: words)
+        var shown: [String] = ["(asked: \(words))"]
+        var other = 0
+        var got: [String] = []
+        var enoughAt: Date?
+        while Date().timeIntervalSince(asked) < 75 {
+            got = Array(steps().dropFirst(before))
+            let seen = siriWords()
+            for text in seen.kept where !shown.contains(text) { shown.append(text) }
+            other = max(other, seen.other)
+            if got.isEmpty, Date().timeIntervalSince(asked) > 20 { break }
+            if enoughAt == nil, enough(got) { enoughAt = Date() }
+            if let at = enoughAt, Date().timeIntervalSince(at) > 5 { break }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        return Heard(steps: got, shown: shown, other: other)
+    }
+
+    /// Siri sent away (the home button) and the app in front again.
+    private func done() {
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 1)
+        app.activate()
+        _ = element("siri-heard").waitForExistence(timeout: 10)
+    }
+
+    /// The steps of the app's handlers so far (`siri-heard`).
+    private func steps() -> [String] {
+        let label = element("siri-heard").label
+        return label.isEmpty || label == "none" ? [] : label.components(separatedBy: " ¶¶ ")
+    }
+
+    /// Words of Siri's that are about Smaltino's messages: they name the app, Tom or what he
+    /// or Ada wrote, say that Siri found no app or person for the request, or are one of
+    /// Siri's buttons. Nothing else Siri shows is kept, only counted: were Siri to show another
+    /// app's messages, none of them would be kept.
+    private static let about = ["smaltino", "tom baker", "tien minuten", "ten minutes", "eraan", "on my way",
+                                "geen app voor", "an app for that", "in je contacten", "in your contacts"]
+    private static let buttons: Set<String> = ["Open Messages", "Berichten openen", "Open", "Send", "Cancel", "Versturen",
+                                               "Verstuur", "Annuleer", "Annuleren", "Stuur", "Ja", "Nee", "Yes", "No"]
+
+    /// What Siri's own screen (com.apple.siri, where it is up) says in words: those about
+    /// Smaltino's messages, and how many others there are. From one snapshot of its elements
+    /// (their labels, never an image), which may fail as Siri goes: then nothing.
+    private func siriWords() -> (kept: [String], other: Int) {
+        let siri = XCUIApplication(bundleIdentifier: "com.apple.siri")
+        guard [.runningForeground, .runningBackground].contains(siri.state), let tree = try? siri.snapshot() else {
+            return ([], 0)
+        }
+        var kept: [String] = []
+        var other = 0
+        let wordy: Set<XCUIElement.ElementType> = [.staticText, .button, .textView, .textField]
+        func walk(_ node: XCUIElementSnapshot, depth: Int) {
+            guard depth < 40 else { return }
+            var words = node.label
+            if words.isEmpty { words = node.value as? String ?? "" }
+            words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !words.isEmpty, wordy.contains(node.elementType) {
+                let folded = words.lowercased()
+                if Self.about.contains(where: folded.contains) || Self.buttons.contains(words) {
+                    kept.append(words)
+                } else {
+                    other += 1
+                }
+            }
+            for child in node.children { walk(child, depth: depth + 1) }
+        }
+        walk(tree, depth: 0)
+        return (kept, other)
+    }
+
+    /// Whether `someone` has read `roomId` up to `eventId` (or later) at the lab, within `seconds`.
+    private func isRead(_ eventId: String, by someone: Someone, in roomId: String, within seconds: Double) async throws -> Bool {
+        let until = Date().addingTimeInterval(seconds)
+        repeat {
+            let marks = try await someone.receipts(in: roomId).filter { $0.user == someone.userId && $0.type == "m.read" }
+            if !marks.isEmpty {
+                let events = try await someone.events(in: roomId).compactMap { $0["event_id"] as? String }
+                let at = events.firstIndex(of: eventId)
+                // (Newest first: a mark on a later event stands before it.)
+                if marks.contains(where: { mark in
+                    mark.event == eventId || (at.map { (events.firstIndex(of: mark.event) ?? .max) < $0 } ?? false)
+                }) {
+                    return true
+                }
+            }
+            try await Task.sleep(for: .seconds(1))
+        } while Date() < until
+        return false
+    }
+
+    /// Writes what the car's lab is to do (CarLab.swift) in its field, answers iOS's question
+    /// whether Siri may use the app ("OK") should it come meanwhile, and gives what the app answered.
+    private func ask(_ request: String, timeout: TimeInterval = 60) async throws -> String {
+        let field = element("siri-asked")
+        XCTAssertTrue(field.waitForExistence(timeout: 30), "the car lab's field")
+        for _ in 0..<3 {
+            notNowToSavingThePassword(seconds: 0)
+            field.tap()
+            if field.value(forKey: "hasKeyboardFocus") as? Bool == true { break }
+        }
+        field.typeText(request + "\n")
+        let said = element("siri-said")
+        let start = "\(request) => "
+        let until = Date().addingTimeInterval(timeout)
+        while Date() < until {
+            let alert = springboard.alerts.firstMatch
+            if alert.exists, alert.label.localizedCaseInsensitiveContains("Siri") {
+                for answer in ["OK", "Allow", "Toestaan"] where alert.buttons[answer].exists {
+                    alert.buttons[answer].tap()
+                    break
+                }
+            }
+            let label = said.label
+            if label.hasPrefix(start), !label.hasSuffix("=> …") { return String(label.dropFirst(start.count)) }
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        XCTFail("no answer within \(Int(timeout)) s to: \(request) (\(said.label))")
+        return ""
+    }
+
+    private func escaped(_ part: String) -> String {
+        part.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))!
+    }
+}

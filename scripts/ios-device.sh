@@ -156,7 +156,7 @@ MAC
 
 # The build itself, into $kept/build.log (see `build`). Each step's failure is the end of it.
 build_steps() {
-    local id=$1 config team key_id issuer home packages attempt status build_number domains signed
+    local id=$1 config team key_id issuer home packages attempt status build_number domains signed siri
     local links=${SMALTINO_IOS_APP_LINKS:-1}
     local filtering=${SMALTINO_IOS_NSE_FILTERING:-1}
     build_number=$(scripts/mobile-build-number.sh) || return
@@ -215,6 +215,11 @@ build_steps() {
     echo "ios-device: the extension is signed with notification filtering: $([ "$signed" = 1 ] && echo yes || echo no)"
     [ "$signed" = "$filtering" ] \
         || { echo "ios-device: the extension's filtering ($signed) is not what was asked ($filtering)"; return 1; }
+    # And whether the app may be asked by Siri (PhoneSiriTests): said, not required.
+    siri=$(on_mac codesign -d --entitlements - --xml ios/build/device/Build/Products/Debug-iphoneos/Smaltino.app \
+        | python3 -c 'import plistlib, sys; print(int(plistlib.loads(sys.stdin.buffer.read()).get("com.apple.developer.siri", False)))') \
+        || siri=unreadable
+    echo "ios-device: the app is signed with Siri: $([ "$siri" = 1 ] && echo yes || echo "no ($siri)")"
 }
 
 # Builds the app and its tests for the phone (whose identifier is $1), signed for it.
@@ -355,7 +360,7 @@ case "$command" in
             && scp -q -o BatchMode=yes "$mac:$copy/ios/build/device-shots/manifest.json" "$shots/all.json"; then
             mapfile -t ours < <(python3 - "$shots/all.json" "$shots/manifest.json" "$shots/dropped" <<'PY'
 import collections, json, re, sys
-ours = re.compile(r"^(app-.+|seen|local-network|phone-settings|banner-check|notification-words|notification-filter|link-route)_[0-9]+_[0-9A-Fa-f-]+(\.[a-z]+)?$")
+ours = re.compile(r"^(app-.+|seen|local-network|phone-settings|banner-check|notification-words|notification-filter|link-route|siri-[a-z0-9-]+)_[0-9]+_[0-9A-Fa-f-]+(\.[a-z]+)?$")
 tests, dropped = json.load(open(sys.argv[1])), collections.Counter()
 for test in tests:
     kept = [a for a in test.get("attachments", []) if ours.match(a.get("suggestedHumanReadableName", ""))]
