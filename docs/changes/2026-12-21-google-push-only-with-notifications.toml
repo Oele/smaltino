@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "Smaltino contacts Google's push service only once you turn notifications on, and has it forget this device when you turn them off."
+nl = "Smaltino neemt pas contact op met de pushdienst van Google als je meldingen aanzet, en laat die dit apparaat vergeten als je ze uitzet."
+es = "Smaltino solo contacta con el servicio push de Google cuando activas las notificaciones, y hace que olvide este dispositivo cuando las desactivas."

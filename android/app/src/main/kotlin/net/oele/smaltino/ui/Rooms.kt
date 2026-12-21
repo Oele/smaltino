@@ -335,8 +335,8 @@ fun RoomsScreen(
                 val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                     // Hearing of messages later takes being woken for them, or else staying
                     // connected (where the build can): that only where the device is not woken through push.
-                    if (granted && !Push.works) Built.staying?.want(asking, true)
                     notifier.want(granted)
+                    if (granted && Push.needsConnection()) Built.staying?.want(asking, true)
                 }
                 val undecided = remember(decisions) { !notifier.decided() && !notifier.allowed() }
                 Band(undecided && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

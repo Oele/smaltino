@@ -1222,11 +1222,13 @@ private fun Notifications() {
     // Asking for notifications is asking to hear of messages later. Where the device is
     // woken through push that is all it takes; elsewhere it takes staying connected, which
     // is then switched on along with them (in the build that has it). It can be switched off
-    // by itself.
+    // by itself. (Off, the device is registered for push no longer: turned on, it is again,
+    // unless Google gave it no token before.)
     val woken by Push.registered.collectAsStateWithLifecycle()
+    val tokenless by Push.tokenless.collectAsStateWithLifecycle()
     fun turnOn() {
-        if (!Push.works) Built.staying?.want(context, true)
         notifier.want(true)
+        if (Push.needsConnection()) Built.staying?.want(context, true)
     }
     fun openAndroidSettings() {
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1238,8 +1240,7 @@ private fun Notifications() {
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         // Kept as wanted either way: the switch shows what Android allows, and the way there.
-        notifier.want(true)
-        if (granted) turnOn()
+        if (granted) turnOn() else notifier.want(true)
         // Allowed, and still not shown: switched off for this app in Android's settings,
         // which no question of the app's can change.
         if (granted && !notifier.allowed()) openAndroidSettings()
@@ -1249,7 +1250,7 @@ private fun Notifications() {
         if (on) {
             t("New messages and invitations are announced while Smaltino is not on screen.")
         } else {
-            if (Push.built && woken || Built.staying == null) {
+            if (Push.built && (woken || !tokenless) || Built.staying == null) {
                 t("Off: nothing is announced.")
             } else {
                 t("Off: nothing is announced. Turning this on also turns on Stay connected, which it needs.")
@@ -1264,7 +1265,6 @@ private fun Notifications() {
             turnOn()
         } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             // Before Android 13 there is nothing to ask: switched off in Android's settings.
-            notifier.want(true)
             turnOn()
             openAndroidSettings()
         } else {
@@ -1356,8 +1356,11 @@ private fun PushStatus(client: Client) {
     }
     val scope = rememberCoroutineScope()
     val woken by Push.registered.collectAsStateWithLifecycle()
-    var check by remember(client) { mutableStateOf<Push.Check?>(null) }
-    LaunchedEffect(client, woken) { check = Push.check(context, client) }
+    val notifier = (context.applicationContext as SmaltinoApplication).notifier
+    val decisions by notifier.changes.collectAsStateWithLifecycle()
+    val enabled = remember(decisions) { notifier.enabled() }
+    var check by remember(client, enabled) { mutableStateOf<Push.Check?>(null) }
+    LaunchedEffect(client, woken, enabled) { check = Push.check(context, client) }
     // Where push fails, what else brings notifications: staying connected, in the build that has it.
     val staying = Built.staying != null
     var test by remember(client) { mutableStateOf<Push.Test?>(null) }
@@ -1368,6 +1371,7 @@ private fun PushStatus(client: Client) {
             Modifier.outset(),
             supporting = when (check) {
                 null -> t("Looking whether push works…")
+                Push.Check.OFF -> t("Off: nothing is announced.")
                 Push.Check.NOT_BUILT -> if (staying) {
                     t("This version of Smaltino has no push: staying connected is what brings notifications.")
                 } else {

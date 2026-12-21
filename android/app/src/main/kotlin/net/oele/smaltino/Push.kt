@@ -11,15 +11,24 @@ import com.google.firebase.messaging.RemoteMessage
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -27,6 +36,103 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
+
+/** What [Push] asks of Google's Firebase. The tests put a stand-in in its place ([Push.forTests]). */
+internal interface FirebaseCalls {
+    /** Starts Firebase for this app, unless it runs already. */
+    fun start(context: Context)
+
+    /** The token that stands for this device: made first, where there is none. */
+    fun token(): Task<String>
+
+    /** Has Google forget the token. With automatic tokens off, no new one comes until one is asked for. */
+    fun deleteToken(): Task<Void>
+}
+
+/** Google's own Firebase, for the project this build was told of. */
+private object GoogleFirebase : FirebaseCalls {
+    override fun start(context: Context) {
+        if (FirebaseApp.getApps(context).isNotEmpty()) return
+        FirebaseApp.initializeApp(
+            context,
+            FirebaseOptions.Builder()
+                .setApplicationId(BuildConfig.FIREBASE_APP_ID)
+                .setApiKey(BuildConfig.FIREBASE_API_KEY)
+                .setProjectId(BuildConfig.FIREBASE_PROJECT)
+                .setGcmSenderId(BuildConfig.FIREBASE_SENDER)
+                .build(),
+        )
+    }
+
+    override fun token(): Task<String> = FirebaseMessaging.getInstance().token
+
+    override fun deleteToken(): Task<Void> = FirebaseMessaging.getInstance().deleteToken()
+}
+
+/**
+ * Firebase, only while it is [allowed]: started and asked for a token only then. Asked again
+ * after each wait for Google, as notifications can be turned off, or a distributor chosen,
+ * meanwhile.
+ */
+internal class FirebaseAccess(
+    val allowed: () -> Boolean,
+    private val calls: () -> FirebaseCalls,
+    private val context: Context,
+) {
+    /** Whether a token was asked for since the app started, and not forgotten since: Google may hold one. */
+    @Volatile var asked = false
+        private set
+
+    /** Whether it is allowed now, each time that may have changed, and once to begin with; no repeats. */
+    fun changes(decisions: StateFlow<Int>) = decisions.map { allowed() }.distinctUntilChanged()
+
+    @Synchronized
+    fun start(): Boolean {
+        if (!allowed()) return false
+        try {
+            calls().start(context)
+        } catch (e: RuntimeException) {
+            Log.w("smaltino-push", "could not start Firebase: ${e.message}")
+            return false
+        }
+        return allowed()
+    }
+
+    suspend fun token(): String? {
+        if (!start()) return null
+        asked = true
+        return Push.awaitToken { calls().token() }.takeIf { allowed() }
+    }
+
+    /**
+     * Has Google forget this device's token, starting Firebase for that alone where it does
+     * not run: for a token from before notifications were off. Whether Google was told.
+     */
+    suspend fun forget(): Boolean {
+        val calls = calls()
+        val done = withTimeoutOrNull(FORGET_WAIT) {
+            suspendCancellableCoroutine { waiting ->
+                try {
+                    calls.start(context)
+                    calls.deleteToken().addOnCompleteListener { deleted ->
+                        if (!deleted.isSuccessful) Log.w("smaltino-push", "Google did not forget the token: ${deleted.exception?.message}")
+                        waiting.resume(deleted.isSuccessful)
+                    }
+                } catch (e: Exception) {
+                    Log.w("smaltino-push", "could not have Google forget the token: ${e.message}")
+                    waiting.resume(false)
+                }
+            }
+        } == true
+        if (done) asked = false
+        return done
+    }
+
+    private companion object {
+        /** How long Google is given to forget a token; else it is tried again at the next start. */
+        const val FORGET_WAIT = 30_000L
+    }
+}
 
 /**
  * Being woken when something arrives while the app sleeps.
@@ -39,6 +145,13 @@ import java.util.UUID
  * and Firebase wakes the app. Only which event in which room goes that way. The app then
  * fetches the message itself, as it always does, and announces it.
  *
+ * Only while notifications are on, and no UnifiedPush distributor wakes the device instead.
+ * Until then the app neither starts Firebase nor asks it for a token, so nothing of this
+ * device reaches Google: Firebase does not start with the app (the manifest takes its
+ * FirebaseInitProvider out) and makes no token by itself (automatic tokens are off there
+ * too). Turned on, every account is registered; turned off, every homeserver forgets the
+ * token, and Google does too.
+ *
  * A build that was not told of a Firebase project and a gateway has none of this, and a
  * phone without Google's services gets no token: there "Stay connected" is what remains.
  */
@@ -48,6 +161,12 @@ object Push {
 
     /** The token the homeserver was last told of, to take it back at sign-out. */
     private const val KEY = "push-key"
+
+    /**
+     * A token the homeservers were told to forget when notifications went off, and Google
+     * not yet (it could not be reached): told again at the next start.
+     */
+    private const val LEFT = "push-key-left"
 
     /** Whether the homeserver has been told how to wake this phone. */
     val registered = MutableStateFlow(false)
@@ -61,30 +180,78 @@ object Push {
 
     /** Whether this build can be woken at all. */
     val built: Boolean
-        get() = BuildConfig.FIREBASE_APP_ID.isNotEmpty() && BuildConfig.PUSH_GATEWAY.isNotEmpty()
+        get() = forTests != null || BuildConfig.FIREBASE_APP_ID.isNotEmpty() && BuildConfig.PUSH_GATEWAY.isNotEmpty()
+
+    /**
+     * For the tests: a stand-in for Google's Firebase, and the gateway the homeserver is told
+     * of, as in a build that has push. (Test builds have no Firebase project.)
+     */
+    @Volatile internal var forTests: Pair<FirebaseCalls, String>? = null
+
+    private val gateway: String
+        get() = forTests?.second ?: BuildConfig.PUSH_GATEWAY
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private fun settings(context: Context) = context.getSharedPreferences("smaltino", Context.MODE_PRIVATE)
 
-    /** Tells Firebase which project this app belongs to. Once, when the app starts. */
-    fun start(context: Context) {
-        if (!built || FirebaseApp.getApps(context).isNotEmpty()) return
-        FirebaseApp.initializeApp(
-            context,
-            FirebaseOptions.Builder()
-                .setApplicationId(BuildConfig.FIREBASE_APP_ID)
-                .setApiKey(BuildConfig.FIREBASE_API_KEY)
-                .setProjectId(BuildConfig.FIREBASE_PROJECT)
-                .setGcmSenderId(BuildConfig.FIREBASE_SENDER)
-                .build(),
+    private lateinit var firebase: FirebaseAccess
+
+    /** One change of the pushers at a time: a registration and the withdrawal of the token do not cross. */
+    private val turns = Mutex()
+
+    /**
+     * Starts Firebase where notifications are on (a process started for a knock needs it
+     * too), and from then on follows the user's choice ([follow]).
+     */
+    fun start(app: SmaltinoApplication) {
+        firebase = FirebaseAccess(
+            allowed = { built && app.notifier.enabled() && UnifiedPushing.chosen(app) == null },
+            calls = { forTests?.first ?: GoogleFirebase },
+            context = app,
         )
-        registered.value = settings(context).contains(KEY)
+        if (built) registered.value = settings(app).contains(KEY)
+        firebase.start()
+        // (Once the app has started: its accounts come after this. As it was at the start is
+        // left out: each account registers, or takes back, as it comes back: Account.enter.)
+        scope.launch(Dispatchers.Main) {
+            firebase.changes(app.notifier.changes).drop(1).collectLatest { allowed -> follow(app, allowed) }
+        }
     }
 
-    /** The token that stands for this phone, or null where Firebase gives none. */
-    private suspend fun token(): String? = awaitToken { FirebaseMessaging.getInstance().token }
-        .also { tokenless.value = it == null }
+    /**
+     * Notifications turned on, or allowed in Android's settings: every account that is signed
+     * in is registered (Account.enter registers each one at sign-in). Turned off: every
+     * homeserver forgets the token, and Google does too ([withdraw]).
+     */
+    private suspend fun follow(app: SmaltinoApplication, allowed: Boolean) {
+        if (!allowed) {
+            // (Not where a distributor was chosen: the homeservers forget Google's way for that
+            // as they are told of the distributor's, and Google's comes back where it is let go of.)
+            if (built && !app.notifier.enabled()) withdraw(app)
+            return
+        }
+        if (app.account.everyone().isEmpty()) return
+        val token = token()
+        if (token != null) for (client in app.account.everyone()) tell(app, client, token, app.account.deviceName())
+        // Only choose the fallback once the first registration has had a chance.
+        val staying = Built.staying ?: return
+        if (firebase.allowed() && !works && app.account.everyone().isNotEmpty() && !staying.wanted(app)) {
+            staying.want(app, true)
+            app.notifier.changes.value += 1
+        }
+    }
+
+    /** Where there is no Google registration to wait for, fall back straight away. */
+    fun needsConnection(): Boolean = !works && (!built || !firebase.allowed())
+
+    /** The token that stands for this phone, or null where Firebase gives none, or may not be asked. */
+    private suspend fun token(): String? {
+        val token = firebase.token()
+        // (Said of an answer from Firebase alone, not of a question that was not allowed.)
+        if (firebase.allowed()) tokenless.value = token == null
+        return token
+    }
 
     internal suspend fun awaitToken(request: () -> Task<String>): String? = suspendCancellableCoroutine { waiting ->
         try {
@@ -104,15 +271,23 @@ object Push {
 
     /**
      * Tells the homeserver how to wake this phone: through the UnifiedPush distributor the
-     * user chose, if they chose one, else through Google. Called at every start: it changes
-     * nothing if it was known.
+     * user chose, if they chose one, else through Google, where notifications are on. Called
+     * at every start: it changes nothing if it was known. With notifications off, a token
+     * that is still registered is taken back: one that a version from before this registered
+     * whatever the notifications, or one left when they were refused in Android's settings,
+     * which stops the app.
      */
     fun register(context: Context, client: Client, deviceName: String) {
         if (UnifiedPushing.chosen(context) != null) {
             scope.launch { UnifiedPushing.tell(context, client, deviceName) }
             return
         }
-        if (!built) return
+        if (!firebase.allowed()) {
+            val app = context.applicationContext as SmaltinoApplication
+            val kept = settings(context).run { contains(KEY) || contains(LEFT) }
+            if (built && kept && !app.notifier.enabled()) withdrawLater(app)
+            return
+        }
         scope.launch {
             val token = token() ?: return@launch
             tell(context, client, token, deviceName)
@@ -123,17 +298,57 @@ object Push {
     private var replaced: String? = null
 
     private suspend fun tell(context: Context, client: Client, token: String, deviceName: String) {
-        try {
-            val before = replaced ?: settings(context).getString(KEY, null)
-            if (before != null && before != token) runCatching { client.removePusher(APP_ID, before) }
-            // "Append": the phone's one token wakes it for every account that is signed in.
-            client.setPusher(BuildConfig.PUSH_GATEWAY, APP_ID, token, deviceName, Language.current)
-            if (before != null && before != token) replaced = before
-            settings(context).edit().putString(KEY, token).apply()
-            registered.value = true
-        } catch (e: ClientException) {
-            // Tried again at the next start.
-            Log.w(TAG, "the homeserver did not take the pusher: ${e.message}")
+        turns.withLock {
+            if (!firebase.allowed()) return
+            try {
+                val before = replaced ?: settings(context).run { getString(KEY, null) ?: getString(LEFT, null) }
+                if (before != null && before != token) runCatching { client.removePusher(APP_ID, before) }
+                if (!firebase.allowed()) return
+                // "Append": the phone's one token wakes it for every account that is signed in.
+                client.setPusher(gateway, APP_ID, token, deviceName, Language.current)
+                if (before != null && before != token) replaced = before
+                settings(context).edit().putString(KEY, token).remove(LEFT).apply()
+                registered.value = true
+            } catch (e: ClientException) {
+                // Tried again at the next start.
+                Log.w(TAG, "the homeserver did not take the pusher: ${e.message}")
+            }
+        }
+    }
+
+    private var withdrawing: Job? = null
+
+    /** [withdraw], once every account that was kept is back: each homeserver is to forget the token. */
+    @Synchronized
+    private fun withdrawLater(app: SmaltinoApplication) {
+        if (withdrawing?.isActive == true) return
+        withdrawing = scope.launch {
+            app.account.stage.first { it !is Stage.Starting }
+            withdraw(app)
+        }
+    }
+
+    /**
+     * Notifications are off: every homeserver that is signed in to forgets this device's
+     * token, and then Google does, so that nothing for this device goes through Google until
+     * they are on again. Not cut short when they are turned on meanwhile: that registers
+     * once this is done ([follow] waits for it).
+     */
+    private suspend fun withdraw(app: SmaltinoApplication): Unit = withContext(NonCancellable) {
+        turns.withLock {
+            // On again meanwhile: what is registered stays.
+            if (firebase.allowed()) return@withContext
+            val settings = settings(app)
+            val token = settings.getString(KEY, null) ?: settings.getString(LEFT, null)
+            if (token == null && !firebase.asked) return@withContext
+            if (token != null) {
+                for (client in backOnMain { app.account.everyone() }) runCatching { client.removePusher(APP_ID, token) }
+                settings.edit().remove(KEY).putString(LEFT, token).apply()
+            }
+            replaced = null
+            registered.value = false
+            // Where Google could not be told, it is told at the next start.
+            if (firebase.forget()) settings.edit().remove(LEFT).apply()
         }
     }
 
@@ -159,6 +374,9 @@ object Push {
         /** This build has no push: no Firebase project, no gateway. */
         NOT_BUILT,
 
+        /** Notifications are off on this device. */
+        OFF,
+
         /** Firebase gave this phone no token: without Google Play services it cannot. */
         NO_TOKEN,
 
@@ -175,7 +393,7 @@ object Push {
     /** Whether `client`'s homeserver would wake this phone; asks for a token first if there is none. */
     suspend fun check(context: Context, client: Client): Check {
         if (!built) return Check.NOT_BUILT
-        val token = token() ?: return Check.NO_TOKEN
+        val token = token() ?: return if (firebase.allowed()) Check.NO_TOKEN else Check.OFF
         val stored = settings(context).getString(KEY, null)
         // A token the homeserver was never told of (or an older one): tell it now.
         if (stored != token) tell(context, client, token, (context.applicationContext as SmaltinoApplication).account.deviceName())
@@ -265,24 +483,20 @@ object Push {
 
     /** Drops the token the gateway refused; Firebase makes a new one, and [Service.onNewToken] passes it on. */
     private suspend fun renew() {
-        try {
-            suspendCancellableCoroutine { done ->
-                FirebaseMessaging.getInstance().deleteToken().addOnCompleteListener { done.resume(Unit) }
-            }
-            token()
-        } catch (e: Exception) {
-            Log.w(TAG, "could not renew the token: ${e.message}")
-        }
+        if (!firebase.allowed()) return
+        firebase.forget()
+        token()
     }
 
     /** What Firebase calls: with a new token for this phone, and with every knock. */
     class Service : FirebaseMessagingService() {
         override fun onNewToken(token: String) {
             val app = application as SmaltinoApplication
-            // (Not while a UnifiedPush distributor wakes the phone instead.)
-            if (UnifiedPushing.chosen(app) != null) return
+            if (!firebase.allowed()) return
             // Every account that is signed in is woken through the phone's one token.
-            scope.launch { for (client in app.account.everyone()) tell(app, client, token, app.account.deviceName()) }
+            scope.launch {
+                for (client in backOnMain { app.account.everyone() }) tell(app, client, token, app.account.deviceName())
+            }
         }
 
         /**
@@ -293,6 +507,7 @@ object Push {
          * until the event has been announced.
          */
         override fun onMessageReceived(message: RemoteMessage) {
+            if (!firebase.allowed()) return
             val app = application as SmaltinoApplication
             val event = message.data["event_id"]
             if (event != null && event.startsWith(TEST)) {

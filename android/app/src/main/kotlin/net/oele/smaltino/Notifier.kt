@@ -105,13 +105,20 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
         }
     }
 
+    /**
+     * For the tests: whether Android is said to let the app show notifications, whatever it
+     * says itself. (A permission taken back stops the app, and the test with it.)
+     */
+    @Volatile var allowedForTests: Boolean? = null
+
     /** Whether Android lets the app show notifications at all. From Android 13 on it has to be asked. */
-    fun allowed(): Boolean =
+    fun allowed(): Boolean = allowedForTests ?: (
         (
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
                 PackageManager.PERMISSION_GRANTED
             ) && manager.areNotificationsEnabled()
+        )
 
     /** Whether notifications are shown: Android allows them and the user has not turned them off here. */
     fun enabled(): Boolean = allowed() && wanted()

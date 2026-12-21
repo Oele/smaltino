@@ -111,6 +111,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Firebase is started by Push.kt, and only while notifications are on: not with the
+             app, through a provider of its own; and it makes no token by itself, nor collects
+             anything for analytics. Push.kt asks for a token when it may, and has Google forget
+             it when notifications are turned off. -->
+        <provider
+            android:name="com.google.firebase.provider.FirebaseInitProvider"
+            tools:node="remove" />
+        <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
+        <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
         <!-- Firebase's knocks and new tokens (Push.kt). -->
         <service
             android:name=".Push$Service"
