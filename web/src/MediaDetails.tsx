@@ -4,6 +4,7 @@ import type { Client, EventBody } from "./core";
 import { Dialog } from "./Dialog";
 import { LoadingInline } from "./Loading";
 import { fileSize, mediaBlob, playTime } from "./media";
+import { isSvg, svgSize } from "./svg";
 import type { Coded, VideoFile } from "./video/tracks";
 import type { From } from "./Viewer";
 
@@ -99,6 +100,8 @@ export function useFound(client: Client, media: Detailed): { found?: Partial<Vid
         const { readVideo } = await import("./video/tracks");
         return readVideo(blob);
       }
+      // (A drawing says its size itself, as it is sent: svg.ts.)
+      if (isSvg(media.mime)) return svgSize(new Uint8Array(await blob.arrayBuffer()));
       const picture = await createImageBitmap(blob);
       const size = { width: picture.width, height: picture.height };
       picture.close();

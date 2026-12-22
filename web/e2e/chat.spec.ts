@@ -3094,6 +3094,155 @@ test("a file from someone else is shown only as a picture, a video or a sound", 
   expect(await typeOf("picture.png")).toBe("image/png");
 });
 
+/** An SVG drawing 120 by 60: red on its left half, blue on its right. */
+const DRAWING =
+  '<?xml version="1.0" encoding="UTF-8"?>\n<!-- a drawing -->\n<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60">' +
+  '<rect width="60" height="60" fill="#f00"/><rect x="60" width="60" height="60" fill="#00f"/></svg>';
+/**
+ * The same drawing without a size of its own (only its viewBox's shape, 2:1), with what must
+ * never run or be fetched: scripts, and pictures from elsewhere over the whole of it.
+ */
+const HOSTILE =
+  '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 40 20" onload="window.harmed = \'onload\'">' +
+  '<script>window.harmed = "script"; parent.harmed = "script";</script>' +
+  '<rect width="20" height="20" fill="#f00"/><rect x="20" width="20" height="20" fill="#00f"/>' +
+  '<image href="https://svg-probe.example.net/leak.png" width="40" height="20"/>' +
+  '<image xlink:href="https://svg-probe.example.net/old.png" width="40" height="20"/></svg>';
+
+/** The colour of a picture the page shows, a share of the way across its middle, as [r, g, b]. */
+function colourAt(img: Locator, across: number): Promise<number[]> {
+  return img.evaluate((one: HTMLImageElement, x) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = one.naturalWidth;
+    canvas.height = one.naturalHeight;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(one, 0, 0);
+    return [...ctx.getImageData(Math.floor(one.naturalWidth * x), Math.floor(one.naturalHeight / 2), 1, 1).data.slice(0, 3)];
+  }, across);
+}
+
+// An SVG drawing goes with a PNG of it as its small version, which servers do not make of SVG,
+// with the size it says it has. One that came without a small version (another app's, or one
+// that could not be drawn when it went) is drawn here as it is shown. Either way what is shown
+// is a picture made of dots: nothing in the drawing runs or is fetched, and no address of the
+// drawing is left that a tab could open as a page of the app.
+test("an SVG drawing is shown as a picture, sent from here or come without a small version", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`ann${run}`);
+  const bob = await register(`bob${run}`);
+  const annToken = await apiToken(ann);
+  const bobToken = await apiToken(bob);
+  const secret = `Drawings ${run}`;
+  const plain = `Sketches ${run}`;
+  const secretId = await createEncryptedRoom(bobToken, secret, [ann]);
+  const plainId = await createPlainRoom(bobToken, plain, [ann]);
+  await joinRoom(annToken, secretId);
+  await joinRoom(annToken, plainId);
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  const fetched: string[] = [];
+  for (const page of [a, b]) {
+    await page.context().route(/svg-probe\.example\.net/, (route) => {
+      fetched.push(route.request().url());
+      return route.abort();
+    });
+  }
+  let uploads = 0;
+  await b.context().route(/\/media\/v3\/upload(?:\?|$)/, (route) => {
+    if (route.request().method() === "POST") uploads += 1;
+    return route.continue();
+  });
+  // Each blob: address Ann's page makes of an SVG drawing, for as long as it is there.
+  await a.addInitScript(() => {
+    const live = new Set<string>();
+    Object.assign(window, { liveDrawings: live });
+    const create = URL.createObjectURL.bind(URL);
+    const revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = (thing: Blob | MediaSource) => {
+      const url = create(thing);
+      if (thing instanceof Blob && thing.type === "image/svg+xml") live.add(url);
+      return url;
+    };
+    URL.revokeObjectURL = (url: string) => {
+      live.delete(url);
+      revoke(url);
+    };
+  });
+  await signIn(a, ann);
+  await signIn(b, bob);
+  const send = async (room: string, name: string, svg: string) => {
+    await openRow(b, room);
+    await expect(composer(b)).toBeEnabled();
+    await b.locator('.composer input[type="file"][multiple]').setInputFiles({ name, mimeType: "image/svg+xml", buffer: Buffer.from(svg) });
+    await b.getByRole("button", { name: "Send", exact: true }).click();
+  };
+  /** Ann's picture of the drawing `name` in `room`, once it is shown: 800 wide, red then blue. */
+  const shown = async (room: string, name: string) => {
+    await openRow(a, room);
+    const img = messages(a).getByRole("button", { name: `Show picture: ${name}`, exact: true }).locator("img");
+    await expect(img).toBeVisible();
+    await expect.poll(() => img.evaluate((one: HTMLImageElement) => one.complete && one.naturalWidth)).toBe(800);
+    expect(await colourAt(img, 0.25)).toEqual([255, 0, 0]);
+    expect(await colourAt(img, 0.75)).toEqual([0, 0, 255]);
+    return img;
+  };
+
+  // Sent from here, in an encrypted room and in one without encryption: two files each, the
+  // drawing and its small version.
+  for (const room of [secret, plain]) {
+    const before = uploads;
+    await send(room, "drawing.svg", DRAWING);
+    await shown(room, "drawing.svg");
+    expect(uploads - before).toBe(2);
+  }
+  // Where the server can read it: the drawing as it was, the size it says, and a PNG of 800 by 400.
+  const event = (await rawEvents(bobToken, plainId)).find((e) => e.content.msgtype === "m.image")!.content as {
+    url: string;
+    info: { thumbnail_url: string };
+  };
+  expect(event.info).toMatchObject({ mimetype: "image/svg+xml", w: 120, h: 60, size: DRAWING.length, thumbnail_info: { mimetype: "image/png", w: 800, h: 400 } });
+  expect((await downloadMedia(bobToken, event.url)).toString()).toBe(DRAWING);
+  const small = await downloadMedia(bobToken, event.info.thumbnail_url);
+  expect([small.toString("latin1", 1, 4), small.readUInt32BE(16), small.readUInt32BE(20)]).toEqual(["PNG", 800, 400]);
+
+  // Without a small version: from another app, without encryption, as a raw event...
+  const answer = await fetch(`${LAB}/_matrix/media/v3/upload`, {
+    method: "POST",
+    headers: { "Content-Type": "image/svg+xml", Authorization: `Bearer ${bobToken}` },
+    body: new Uint8Array(Buffer.from(HOSTILE)),
+  });
+  const url = ((await answer.json()) as { content_uri: string }).content_uri;
+  await sendRaw(bobToken, plainId, { msgtype: "m.image", body: "elsewhere.svg", url, info: { mimetype: "image/svg+xml", size: HOSTILE.length } });
+  await shown(plain, "elsewhere.svg");
+  // ...as it is among the room's files too...
+  const files = await roomInfo(a, "Files");
+  const listed = files.getByRole("list", { name: "Files" }).getByRole("listitem").filter({ hasText: "elsewhere.svg" }).locator("img");
+  await expect.poll(() => listed.evaluate((one: HTMLImageElement) => one.complete && one.naturalWidth)).toBe(800);
+  await files.getByRole("button", { name: "Close" }).click();
+  await expect(files).toBeHidden();
+  // ...and from here, encrypted, where its PNG could not be made: it still goes, by itself.
+  await b.evaluate(() => {
+    HTMLCanvasElement.prototype.toBlob = function (done: BlobCallback) {
+      done(null);
+    };
+  });
+  const before = uploads;
+  await send(secret, "unsmall.svg", HOSTILE);
+  await shown(secret, "unsmall.svg");
+  expect(uploads - before).toBe(1);
+  // By itself it is drawn as large as a picture is sent.
+  await messages(a).getByRole("button", { name: "Show picture: unsmall.svg", exact: true }).click();
+  const viewer = a.getByRole("dialog", { name: "unsmall.svg" });
+  const whole = viewer.getByRole("img", { name: "unsmall.svg" });
+  await expect.poll(() => whole.evaluate((one: HTMLImageElement) => one.complete && one.naturalWidth)).toBe(2048);
+  expect(await colourAt(whole, 0.25)).toEqual([255, 0, 0]);
+  await viewer.getByRole("button", { name: `Back to ${secret}` }).click();
+
+  expect(await a.evaluate(() => (window as unknown as { harmed?: unknown }).harmed)).toBeUndefined();
+  expect(fetched).toEqual([]);
+  expect(await a.evaluate(() => (window as unknown as { liveDrawings: Set<string> }).liveDrawings.size)).toBe(0);
+});
+
 // An address that a server gives the app to open (its account page, where it asks to allow a
 // reset of the identity, its sign-in page) is opened only as a page on the web: never as a
 // `javascript:` address, which would run in the app's own page, nor as another scheme.

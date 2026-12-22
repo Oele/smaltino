@@ -2,6 +2,7 @@ import { t } from "./i18n";
 import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Client, EventBody } from "./core";
 import { download, mediaBlob, useMedia, usePictureMedia } from "./media";
+import { isSvg } from "./svg";
 import { duration, lessMotion } from "./motion";
 import { LoadingView } from "./Loading";
 import { PictureRetry } from "./PictureRetry";
@@ -118,7 +119,8 @@ export function Viewer({
 
   // The small version is at hand from the conversation, and stands in until the picture is.
   const { picture: small } = usePictureMedia(client, picture.thumbnail ?? undefined);
-  const { picture: full, retry } = usePictureMedia(client, picture.video ? undefined : picture.source, picture.mime);
+  // (An SVG drawing as large as a picture is sent: media.ts.)
+  const { picture: full, retry } = usePictureMedia(client, picture.video ? undefined : picture.source, picture.mime, true);
   const video = useMedia(client, picture.video ? picture.source : undefined, picture.mime);
   const [unplayable, setUnplayable] = useState(false);
   const fullUrl = video && video !== "failed" ? video : full.state === "ready" ? full.url : undefined;
@@ -466,7 +468,8 @@ export function Viewer({
             src={shown}
             alt={label}
             draggable={false}
-            onLoad={(event) => setNatural({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
+            // (Not a drawing's: what is shown of it is drawn larger or smaller than it is, svg.ts.)
+            onLoad={isSvg(picture.mime) ? undefined : (event) => setNatural({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })}
             style={movement}
           />
         ) : delayed ? null : (

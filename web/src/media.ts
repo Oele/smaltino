@@ -11,6 +11,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Client, Thumbnail } from "./core";
 import { orientationOf, withoutMetadata } from "./metadata";
+import { isSvg, svgPng, svgSize } from "./svg";
 import { smallerVideo } from "./video";
 
 /** The bytes and the object URL made of them. The bytes are kept for handing them on: the
@@ -162,28 +163,50 @@ export function useAvatar(client: Client, mxcUri: string | null | undefined, siz
   return useMediaUrl(client, mxcUri ? `avatar ${size} ${mxcUri}` : undefined, () => client.avatar(mxcUri!, size));
 }
 
-/** The URL of an attachment, once it has loaded; `failed` if it could not be. */
+/** The URL of an attachment, once it has loaded; `failed` if it could not be. An SVG drawing's is a PNG of it (`shownMedia`). */
 export function useMedia(client: Client, source: string | undefined, mime?: string | null): string | "failed" | undefined {
-  return useMediaUrl(client, source, () => client.media(source!), mime ?? undefined);
+  const shown = source ? shownMedia(client, source, mime, false, false) : undefined;
+  return useMediaUrl(client, shown?.key, shown?.load ?? (() => client.media(source!)), shown?.mime);
+}
+
+/**
+ * An attachment as it is shown: its key among all media, how its bytes are had, and the type
+ * they are given. An SVG drawing's are a PNG drawn of it here (svg.ts), never its own: as
+ * large as a small version is, or `whole`, as large as a picture is sent; known by a key of
+ * their own, apart from the drawing's bytes as they are saved or shared.
+ */
+function shownMedia(client: Client, source: string, mime: string | null | undefined, whole: boolean, fresh: boolean) {
+  if (!isSvg(mime)) return { key: source, load: () => client.media(source, fresh), mime: mime ?? undefined };
+  const side = whole ? SENT_SIDE : THUMBNAIL_SIDE;
+  const load = async () => {
+    const drawn = await svgPng(await client.media(source, fresh), side);
+    if (!drawn) throw new Error("this drawing cannot be drawn here");
+    return drawn.bytes;
+  };
+  return { key: `svg ${side} ${source}`, load, mime: "image/png" };
 }
 
 type PictureResult =
   | { state: "loading" | "slow" | "failed" }
   | { state: "ready"; url: string; ratio: number };
 
-/** A picture is ready once the browser can draw it. A slow attempt may still succeed until retried. */
-export function usePictureMedia(client: Client, source: string | undefined, mime?: string | null) {
+/**
+ * A picture is ready once the browser can draw it. A slow attempt may still succeed until
+ * retried. An SVG drawing is a PNG drawn of it (`shownMedia`), as large as a small version, or
+ * `whole`, for the viewer.
+ */
+export function usePictureMedia(client: Client, source: string | undefined, mime?: string | null, whole = false) {
   const [again, setAgain] = useState<{ source: string; client: Client }>();
   const fresh = again && again.source === source && again.client === client ? again : undefined;
-  const request = useMemo(() => ({ source, client, mime, fresh }), [source, client, mime, fresh]);
+  const request = useMemo(() => ({ source, client, mime, whole, fresh }), [source, client, mime, whole, fresh]);
   const [result, setResult] = useState<{ request: typeof request; picture: PictureResult }>();
   const held = useRef<Held>(undefined);
   useEffect(() => {
     if (!request.source) return;
     let active = true;
     let image: HTMLImageElement | undefined;
-    const source = request.source;
-    const attachment = holdMedia(client, source, () => client.media(source, !!request.fresh), request.mime ?? undefined);
+    const shown = shownMedia(client, request.source, request.mime, request.whole, !!request.fresh);
+    const attachment = holdMedia(client, shown.key, shown.load, shown.mime);
     held.current = attachment;
     const finish = (picture: PictureResult) => { if (active) setResult({ request, picture }); };
     const timer = window.setTimeout(() => finish({ state: "slow" }), 10_000);
@@ -454,7 +477,12 @@ export async function readFile(file: File): Promise<{
   }
   let bytes: Uint8Array = new Uint8Array(await file.arrayBuffer());
   let known: { width?: number; height?: number; duration?: number; thumbnail?: Thumbnail } = {};
-  if (mime.startsWith("image/")) {
+  if (isSvg(mime)) {
+    // An SVG drawing goes as it is, with the size it says it has, and a PNG of it as its
+    // small version: servers make none of SVG, and other apps show that (svg.ts). Where it
+    // cannot be drawn, it goes without, as it went before.
+    known = { ...svgSize(bytes), thumbnail: await svgPng(bytes, THUMBNAIL_SIDE) };
+  } else if (mime.startsWith("image/")) {
     try {
       // (Turned as its orientation note says, as the browser shows it.)
       const bitmap = await createImageBitmap(file);
