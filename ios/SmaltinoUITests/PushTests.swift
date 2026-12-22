@@ -286,10 +286,10 @@ final class PushTests: AppTest {
         _ = announced("Bisque at nine tomorrow", by: who, in: room, "notification-encrypted-again")
 
         // Back on screen, in the conversation that was open: the app reads both, with the
-        // keys the extension fetched. Its sync for keys starts over (the extension's took its
-        // place at the server) and with it the SDK starts the room list over, which leaves
-        // the open conversation with the newest messages only: what came before is loaded
-        // again, back to where the room begins.
+        // keys the extension fetched. Its sync for keys goes on from where the extension's
+        // left the connection (vendor/README.md); before, it was refused there and started
+        // over, the room list with it, which left the open conversation with the newest
+        // messages only. Either way the conversation is whole, back to where the room begins.
         app.activate()
         XCTAssertTrue(message("Bisque at nine tomorrow").waitForExistence(timeout: 60), "the second message, read by the app")
         shot("back-at-once")
