@@ -101,7 +101,7 @@ pub use details::{Banned, Member, Role, RoomDetails, Standing};
 pub use devices::Device;
 pub use directory::{Access, PublicRoom, RoomPreview};
 pub use emails::EmailAddresses;
-pub use error::{Error, Result};
+pub use error::{Error, Failure, Result};
 pub use export::{ExportPeriod, ExportProgress, ExportedEvent};
 pub use files::{RoomFile, RoomFiles};
 pub use forwards::ForwardedFrom;

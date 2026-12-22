@@ -1581,5 +1581,8 @@
   "Compact list": "Lista compacta",
   "Hide the list": "Ocultar la lista",
   "Show the list": "Mostrar la lista",
-  "Show the list full, compact or hidden": "Mostrar la lista completa, compacta u oculta"
+  "Show the list full, compact or hidden": "Mostrar la lista completa, compacta u oculta",
+  "Smaltino could not reach your server. Try again.": "Smaltino no pudo conectar con tu servidor. Inténtalo de nuevo.",
+  "Your server refused this.": "Tu servidor lo rechazó.",
+  "Your server refused this. It said: {words}": "Tu servidor lo rechazó. Dijo: {words}"
 }

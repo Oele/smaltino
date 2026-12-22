@@ -1068,6 +1068,67 @@ test("a password is changed, and the account deleted", async ({ browser }) => {
   await expect(page.getByLabel("Server")).toBeVisible({ timeout: 30_000 });
 });
 
+// The password's change and the account's deletion, where the connection breaks off under
+// the request (a lab server restarted under it, in the iOS nightly of 22 December 2026) or the
+// server refuses it: said in plain words, never as the core says it ("error sending request
+// for url (…/account/deactivate): … os error 54"), with the server's own words of a refusal;
+// asked again, it goes through. As Android's and iOS's AccountTests.
+test("a password change or account deletion cut off or refused is said plainly, and goes through again", async ({ browser }) => {
+  const run = runId();
+  const rhoda = await register(`rhoda${run}`);
+  const page = await openPage(browser);
+  await signIn(page, rhoda);
+  // Cut off once, where it goes with the password (after the server asked for that): it
+  // never reaches the server, as the lab proxy's "fail" has it on Android and iOS.
+  const cuts: string[] = [];
+  const cutOnce = (path: RegExp) =>
+    page.context().route(path, async (route) => {
+      const request = route.request();
+      if (request.method() === "POST" && (request.postData() ?? "").includes('"auth"') && !cuts.includes(path.source)) {
+        cuts.push(path.source);
+        await route.abort("connectionreset");
+      } else await route.continue();
+    });
+  const notRaw = async (where: Locator) => {
+    for (const raw of ["error sending request", "os error", "/_matrix/", "http", "M_WEAK_PASSWORD", "[400"]) await expect(where).not.toContainText(raw);
+  };
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Profile" }).click();
+
+  await cutOnce(/\/account\/password$/);
+  await page.getByRole("button", { name: "Change password" }).click();
+  const changing = page.getByRole("dialog", { name: "Change password" });
+  await changing.getByLabel("Current password").fill(rhoda.password);
+  await changing.getByLabel("New password", { exact: true }).fill("a new secret");
+  await changing.getByLabel("New password again").fill("a new secret");
+  await changing.getByRole("button", { name: "Change password" }).click();
+  await expect(changing.getByRole("alert")).toHaveText("Smaltino could not reach your server. Try again.");
+  expect(cuts).toEqual(["\\/account\\/password$"]);
+  await notRaw(changing);
+  // Refused, for a reason the app has no words of its own for: the server's words with it.
+  await page.context().route(/\/account\/password$/, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ errcode: "M_WEAK_PASSWORD", error: "Password is too short." }) });
+  }, { times: 1 });
+  await changing.getByRole("button", { name: "Change password" }).click();
+  await expect(changing.getByRole("alert")).toHaveText("Your server refused this. It said: Password is too short.");
+  await notRaw(changing);
+  await changing.getByRole("button", { name: "Change password" }).click();
+  await expect(changing).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Account" }).getByRole("status")).toHaveText("Password changed.");
+
+  await cutOnce(/\/account\/deactivate$/);
+  await page.getByRole("button", { name: "Delete account" }).click();
+  const deleting = page.getByRole("alertdialog", { name: "Delete your account?" });
+  await deleting.getByLabel("Password").fill("a new secret");
+  await deleting.getByRole("button", { name: "Delete account" }).click();
+  await expect(deleting.getByRole("alert")).toHaveText("Smaltino could not reach your server. Try again.");
+  expect(cuts).toHaveLength(2);
+  await notRaw(deleting);
+  await deleting.getByRole("button", { name: "Delete account" }).click();
+  await expect(page.getByLabel("Server")).toBeVisible({ timeout: 30_000 });
+});
+
 // An email address on the account: added with the code from its mail, after the password
 // (a wrong one refused, and the code not asked again), and taken off again.
 test("an email address is added with the code from its mail, and taken off", async ({ browser }) => {

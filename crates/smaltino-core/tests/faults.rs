@@ -24,9 +24,9 @@ use matrix_sdk_crypto::{
 use serde_json::json;
 use smaltino_core::{
     Announcement, App, Attachment, BundledPreview, CallHandle, CallStatus, CallUpdate, Device,
-    DeviceTrust, EventBody, Hearing, Membership, Notifying, OutgoingPreview, RecoveryStatus, Ring,
-    RoomListHandle, RoomSummary, SearchFilter, Security, SendState, Status, StoreConfig, SyncState,
-    TimelineHandle, TimelineItem, Verification,
+    DeviceTrust, EventBody, Failure, Hearing, Membership, Notifying, OutgoingPreview,
+    RecoveryStatus, Ring, RoomListHandle, RoomSummary, SearchFilter, Security, SendState, Status,
+    StoreConfig, SyncState, TimelineHandle, TimelineItem, Verification,
 };
 use tokio::sync::watch;
 
@@ -9839,4 +9839,111 @@ async fn a_call_finds_its_sfu_in_the_well_known_of_a_homeserver_without_a_route(
         &guest,
     ))
     .await;
+}
+
+/// Whether the server takes `password` for `name` now.
+async fn takes(lab: &str, name: &str, password: &str) -> bool {
+    let body = json!({
+        "type": "m.login.password", "password": password,
+        "identifier": { "type": "m.id.user", "user": name },
+    });
+    reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/login"))
+        .json(&body)
+        .send()
+        .await
+        .expect("lab server reachable")
+        .status()
+        .is_success()
+}
+
+/// The account's password changed and the account deleted, where the connection breaks off
+/// under the request (a lab server restarted under it, in the iOS nightly of 22 December 2026)
+/// or the server refuses it: the failure is told apart (`Failure`), for the apps to say it in
+/// plain words rather than the core's ("error sending request for url (…/account/deactivate):
+/// … os error 54"), with the server's own words of a refusal. The server had nothing of it, and
+/// asked again it goes through.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_change_cut_off_or_refused_is_told_apart_and_goes_through_again() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("rhoda{}", common::run());
+    register(&lab, &name, "rhoda-secret-1").await;
+    let (rhoda, _rhoda_sub, _rhoda_rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "rhoda-secret-1").await;
+    // Each cut once, where it goes with the password, after the server has asked for that:
+    // it never reaches the server.
+    let cut = |path: &str| json!({ "action": "fail", "method": "POST", "path": path, "body": "\"auth\"", "times": 1 });
+
+    proxy.add(&cut("/account/password$")).await;
+    let cut_off = rhoda
+        .change_password("rhoda-secret-1", "rhoda-secret-2")
+        .await;
+    let Err(failed) = cut_off else {
+        panic!("the password changed through a broken connection")
+    };
+    assert_eq!(failed.failure(), Failure::NoConnection, "{failed:?}");
+    assert!(
+        takes(&lab, &name, "rhoda-secret-1").await,
+        "the old password still"
+    );
+    // A refusal the core has no words for: the server's own words with it.
+    let weak = json!({
+        "action": "answer", "method": "POST", "path": "/account/password$", "times": 1,
+        "status": 400, "json": { "errcode": "M_WEAK_PASSWORD", "error": "Password is too short." },
+    });
+    proxy.add(&weak).await;
+    let refused = rhoda.change_password("rhoda-secret-1", "r").await;
+    let Err(refused) = refused else {
+        panic!("the password changed though refused")
+    };
+    assert_eq!(
+        refused.failure(),
+        Failure::Refused(Some("Password is too short.".to_owned())),
+        "{refused:?}"
+    );
+    // The wrong password is the core's own words, as before.
+    let wrong = rhoda
+        .change_password("not the password", "rhoda-secret-2")
+        .await;
+    assert!(
+        matches!(&wrong, Err(e) if matches!(e, smaltino_core::Error::WrongPassword) && e.failure() == Failure::Other),
+        "{wrong:?}"
+    );
+    rhoda
+        .change_password("rhoda-secret-1", "rhoda-secret-2")
+        .await
+        .unwrap();
+    assert!(
+        takes(&lab, &name, "rhoda-secret-2").await,
+        "the new password"
+    );
+
+    proxy.add(&cut("/account/deactivate$")).await;
+    let cut_off = rhoda.delete_account("rhoda-secret-2", false).await;
+    let Err(failed) = cut_off else {
+        panic!("the account deleted through a broken connection")
+    };
+    assert_eq!(failed.failure(), Failure::NoConnection, "{failed:?}");
+    assert!(
+        failed.message().contains("error sending request"),
+        "what the core says of it, for the log: {failed:?}"
+    );
+    assert!(
+        takes(&lab, &name, "rhoda-secret-2").await,
+        "the account still there"
+    );
+    let cut = proxy
+        .log_settled(&json!({ "method": "POST", "path": "/account/deactivate$" }))
+        .await;
+    assert!(
+        cut.iter().any(|p| p.fault.as_deref() == Some("fail")),
+        "the request cut off at the proxy: {cut:#?}"
+    );
+    rhoda.delete_account("rhoda-secret-2", false).await.unwrap();
+    assert!(
+        !takes(&lab, &name, "rhoda-secret-2").await,
+        "nobody signs in to it again"
+    );
 }

@@ -164,7 +164,8 @@ impl App {
                 )
                 .send()
                 .await
-                .map_err(|e| Error::Email(e.without_url().to_string()))?;
+                // (Not reached: the apps say so in their own words, `Error::failure`.)
+                .map_err(|e| Error::Http(e.into()))?;
             if !answer.status().is_success() {
                 return Err(if answer.status().is_client_error() {
                     Error::WrongEmailCode

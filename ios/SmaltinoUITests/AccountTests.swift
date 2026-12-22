@@ -200,6 +200,75 @@ final class AccountTests: AppTest {
         XCTAssertFalse(gone, "nobody signs in to it again")
     }
 
+    /// The password's change and the account's deletion, where the connection breaks off under
+    /// the request (a lab server restarted under it, in the iOS nightly of 22 December 2026) or
+    /// the server refuses it: said in plain words, never as the core says it ("error sending
+    /// request for url (…/account/deactivate): … os error 54"), with the server's own words of
+    /// a refusal; asked again, it goes through. The lab proxy (scripts/ios.sh starts it) cuts
+    /// the request off before the server has it, or answers for the server. As Android's
+    /// AccountsTest and the web's test of the same.
+    func testAPasswordChangeOrDeletionCutOffOrRefusedIsSaidPlainlyAndGoesThroughAgain() async throws {
+        guard let proxy = labProxy() else { throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test") }
+        let lab = try Lab()
+        let me = "rhoda\(Lab.run)"
+        try await lab.register(me, "rhoda-secret-1")
+        func rule(_ spec: [String: Any]) async throws {
+            let made = try await askProxy(proxy, "POST", "/_proxy/rules", spec) as? [String: Any]
+            let id = try XCTUnwrap(made?["id"] as? Int, "the proxy rule's ID: \(String(describing: made))")
+            addTeardownBlock { _ = try? await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
+        }
+        // Once, where it goes with the password (after the server asked for that).
+        func cutOnce(_ path: String) async throws {
+            try await rule(["action": "fail", "method": "POST", "path": path, "body": "\"auth\"", "times": 1])
+        }
+        let unreached = "Smaltino could not reach your server. Try again."
+        func nothingRaw(_ what: String) {
+            for raw in ["error sending request", "os error", "/_matrix/", "M_WEAK_PASSWORD", "[400"] {
+                XCTAssertFalse(showing(raw).exists, "\(what): \"\(raw)\" shown")
+            }
+        }
+
+        signIn(Lab(through: proxy), me, "rhoda-secret-1")
+        openAccount()
+        try await cutOnce("/account/password$")
+        reach(element("change-password"), "the way to another password")
+        element("change-password").tap()
+        write("rhoda-secret-1", in: "password-old")
+        write("rhoda-secret-2", in: "password-new")
+        write("rhoda-secret-2", in: "password-again")
+        app.buttons["password-change"].tap()
+        XCTAssertTrue(showing(unreached).waitForExistence(timeout: 30), "the password's change cut off, said plainly")
+        nothingRaw("the password's change cut off")
+        shot("change-password-unreached")
+        // Refused, for a reason the app has no words of its own for: the server's with it.
+        try await rule([
+            "action": "answer", "method": "POST", "path": "/account/password$", "times": 1,
+            "status": 400, "json": ["errcode": "M_WEAK_PASSWORD", "error": "Password is too short."],
+        ])
+        app.buttons["password-change"].tap()
+        XCTAssertTrue(showing("Your server refused this. It said: Password is too short.").waitForExistence(timeout: 30),
+                      "the refusal, said plainly")
+        nothingRaw("the refusal")
+        app.buttons["password-change"].tap()
+        XCTAssertTrue(app.buttons["password-change"].waitForNonExistence(timeout: 30), "the question, answered")
+        XCTAssertTrue(showing("Password changed.").waitForExistence(timeout: 30), "said so")
+        notNowToSavingThePassword(seconds: 3)
+
+        try await cutOnce("/account/deactivate$")
+        reach(element("delete-account"), "the way to deleting the account")
+        tap(element("delete-account"), until: showing("This cannot be undone"), "the question")
+        write("rhoda-secret-2", in: "delete-password")
+        app.buttons["delete-confirm"].tap()
+        XCTAssertTrue(showing(unreached).waitForExistence(timeout: 30), "the deletion cut off, said plainly")
+        nothingRaw("the deletion cut off")
+        let still = await lab.takes(me, "rhoda-secret-2")
+        XCTAssertTrue(still, "the account still there")
+        app.buttons["delete-confirm"].tap()
+        XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 60), "the sign-in form again")
+        let gone = await lab.takes(me, "rhoda-secret-2")
+        XCTAssertFalse(gone, "nobody signs in to it again")
+    }
+
     /// An email address on the account, as on Android and the web: added with the code from
     /// its mail and the password (a wrong one refused), listed, and taken off again. The lab
     /// asaroton writes its mail to files, which the lab proxy reads out; the lab Synapse

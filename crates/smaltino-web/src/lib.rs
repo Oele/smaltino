@@ -73,6 +73,34 @@ fn named_js_error(e: smaltino_core::Error) -> JsValue {
     error
 }
 
+/// As `js_error`, for one of the account's own actions (its password, deleting it, signing its
+/// devices out, its email addresses, its recovery), with a server not reached and a refusal
+/// told apart (`smaltino_core::Failure`) by the error's `name`, for the page to say them in
+/// plain words of its own (as `ClientError::NoConnection` and `Refused` in the app's
+/// bindings): `NoConnection`, its message what the core said, for the console, never for the
+/// page, as it names the request's address; `Refused`, its message what the server said in its
+/// own words, empty where it said nothing.
+// By value, to be handed to `map_err` as it is.
+#[allow(clippy::needless_pass_by_value)]
+fn account_js_error(e: smaltino_core::Error) -> JsValue {
+    let (name, message) = match e.failure() {
+        smaltino_core::Failure::NoConnection => {
+            let said = e.message();
+            tracing::warn!("the server was not reached: {said}");
+            ("NoConnection", said)
+        }
+        smaltino_core::Failure::Refused(words) => {
+            tracing::warn!("the server refused: {}", e.message());
+            ("Refused", words.unwrap_or_default())
+        }
+        smaltino_core::Failure::Other => return JsValue::from(js_error(e)),
+    };
+    let error = JsValue::from(JsError::new(&message));
+    // (An Error's name can be set: this cannot fail.)
+    let _ = js_sys::Reflect::set(&error, &"name".into(), &name.into());
+    error
+}
+
 /// For a value from the page that is not of the shape a call takes.
 #[allow(clippy::needless_pass_by_value)]
 fn shape_error(e: serde_wasm_bindgen::Error) -> JsError {
@@ -1501,15 +1529,20 @@ impl Client {
     /// Resolves to the account's email addresses, and whether the server lets them be
     /// changed here (`EmailAddresses`).
     #[wasm_bindgen(js_name = emailAddresses)]
-    pub async fn email_addresses(&self) -> Result<JsValue, JsError> {
-        to_js(&self.app.email_addresses().await.map_err(js_error)?)
+    pub async fn email_addresses(&self) -> Result<JsValue, JsValue> {
+        Ok(to_js(
+            &self.app.email_addresses().await.map_err(account_js_error)?,
+        )?)
     }
 
     /// Has the server mail a code to `address`, to add it to the account; again for the same
     /// address, it mails again.
     #[wasm_bindgen(js_name = sendEmailCode)]
-    pub async fn send_email_code(&self, address: String) -> Result<(), JsError> {
-        self.app.send_email_code(&address).await.map_err(js_error)
+    pub async fn send_email_code(&self, address: String) -> Result<(), JsValue> {
+        self.app
+            .send_email_code(&address)
+            .await
+            .map_err(account_js_error)
     }
 
     /// Puts `address` on the account, after its mail: with the `code` from it, or, without
@@ -1520,33 +1553,39 @@ impl Client {
         address: String,
         code: Option<String>,
         password: String,
-    ) -> Result<(), JsError> {
+    ) -> Result<(), JsValue> {
         self.app
             .add_email(&address, code, &password)
             .await
-            .map_err(js_error)
+            .map_err(account_js_error)
     }
 
     /// Takes `address` off the account.
     #[wasm_bindgen(js_name = removeEmail)]
-    pub async fn remove_email(&self, address: String) -> Result<(), JsError> {
-        self.app.remove_email(&address).await.map_err(js_error)
+    pub async fn remove_email(&self, address: String) -> Result<(), JsValue> {
+        self.app
+            .remove_email(&address)
+            .await
+            .map_err(account_js_error)
     }
 
     /// Gives the account a new password, after the one it has now.
     #[wasm_bindgen(js_name = changePassword)]
-    pub async fn change_password(&self, old: String, new: String) -> Result<(), JsError> {
-        self.app.change_password(&old, &new).await.map_err(js_error)
+    pub async fn change_password(&self, old: String, new: String) -> Result<(), JsValue> {
+        self.app
+            .change_password(&old, &new)
+            .await
+            .map_err(account_js_error)
     }
 
     /// Deletes the account for good, after its password; `erase` asks the server to forget
     /// what it sent too.
     #[wasm_bindgen(js_name = deleteAccount)]
-    pub async fn delete_account(&self, password: String, erase: bool) -> Result<(), JsError> {
+    pub async fn delete_account(&self, password: String, erase: bool) -> Result<(), JsValue> {
         self.app
             .delete_account(&password, erase)
             .await
-            .map_err(js_error)
+            .map_err(account_js_error)
     }
 
     /// Reports someone to those who run the homeserver, with why. Resolves to false where the
@@ -2103,13 +2142,16 @@ impl Client {
 
     /// Creates a recovery key and resolves to it, to be shown once for the user to keep.
     #[wasm_bindgen(js_name = newRecoveryKey)]
-    pub async fn new_recovery_key(&self) -> Result<String, JsError> {
-        self.app.new_recovery_key().await.map_err(js_error)
+    pub async fn new_recovery_key(&self) -> Result<String, JsValue> {
+        self.app.new_recovery_key().await.map_err(account_js_error)
     }
 
     /// Verifies this device with the recovery key and unlocks the message history.
-    pub async fn recover(&self, recovery_key: String) -> Result<(), JsError> {
-        self.app.recover(&recovery_key).await.map_err(js_error)
+    pub async fn recover(&self, recovery_key: String) -> Result<(), JsValue> {
+        self.app
+            .recover(&recovery_key)
+            .await
+            .map_err(account_js_error)
     }
 
     /// Resolves to what signing this device out would cost (a `SignOutRisk`), for the
@@ -2121,27 +2163,29 @@ impl Client {
 
     /// Resolves to whether this is the account's recovery key, without using it.
     #[wasm_bindgen(js_name = checkRecoveryKey)]
-    pub async fn check_recovery_key(&self, recovery_key: String) -> Result<bool, JsError> {
+    pub async fn check_recovery_key(&self, recovery_key: String) -> Result<bool, JsValue> {
         self.app
             .check_recovery_key(&recovery_key)
             .await
-            .map_err(js_error)
+            .map_err(account_js_error)
     }
 
     /// Begins giving the account a new identity, when nothing is left to prove the old one
     /// with; resolves to what it waits for (an `IdentityReset`).
     #[wasm_bindgen(js_name = resetIdentity)]
-    pub async fn reset_identity(&self) -> Result<JsValue, JsError> {
-        to_js(&self.app.reset_identity().await.map_err(js_error)?)
+    pub async fn reset_identity(&self) -> Result<JsValue, JsValue> {
+        Ok(to_js(
+            &self.app.reset_identity().await.map_err(account_js_error)?,
+        )?)
     }
 
     /// Finishes a reset of the identity: with the password, or once approved at the server.
     #[wasm_bindgen(js_name = confirmIdentityReset)]
-    pub async fn confirm_identity_reset(&self, password: Option<String>) -> Result<(), JsError> {
+    pub async fn confirm_identity_reset(&self, password: Option<String>) -> Result<(), JsValue> {
         self.app
             .confirm_identity_reset(password)
             .await
-            .map_err(js_error)
+            .map_err(account_js_error)
     }
 
     /// Gives up a reset of the identity that waited.
@@ -2172,11 +2216,11 @@ impl Client {
         &self,
         device_ids: Vec<String>,
         password: String,
-    ) -> Result<(), JsError> {
+    ) -> Result<(), JsValue> {
         self.app
             .sign_out_devices(&device_ids, &password)
             .await
-            .map_err(js_error)
+            .map_err(account_js_error)
     }
 
     /// `on_change` receives a `Verification`.

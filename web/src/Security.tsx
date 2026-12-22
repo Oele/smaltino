@@ -53,7 +53,7 @@ import {
   webPushBuilt,
 } from "./webPush";
 import { Unfold } from "./Unfold";
-import { ErrorText } from "./ErrorText";
+import { ErrorText, errorWords } from "./ErrorText";
 import { EmptyState } from "./EmptyState";
 import { LoadingInline, LoadingRows } from "./Loading";
 import { TextInput } from "./TextInput";
@@ -111,7 +111,7 @@ function Profile({ client }: { client: Client }) {
       const changed = await action();
       setPerson((old) => old && { ...old, ...changed });
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(errorWords(e));
     } finally {
       setBusy(false);
     }
@@ -225,7 +225,7 @@ function OwnStatus({ client }: { client: Client }) {
         setMine(now);
         setEditing(false);
       },
-      (e) => setProblem(e instanceof Error ? e.message : String(e)),
+      (e) => setProblem(errorWords(e)),
     );
   };
   return (
@@ -403,7 +403,7 @@ function EmailAddressList({ client }: { client: Client }) {
   const [said, setSaid] = useState<string>();
   const [problem, setProblem] = useState<string>();
   const load = () =>
-    client.emailAddresses().then(setEmails, (e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+    client.emailAddresses().then(setEmails, (e: unknown) => setProblem(errorWords(e)));
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -511,7 +511,7 @@ function AddEmail({ client, onDone }: { client: Client; onDone: (added?: string)
         then();
       },
       (e: unknown) => {
-        setProblem(e instanceof Error ? e.message : String(e));
+        setProblem(errorWords(e));
         setBusy(false);
       },
     );
@@ -598,7 +598,7 @@ function ChangePassword({ client, onDone }: { client: Client; onDone: (changed: 
           client.changePassword(old, password).then(
             () => onDone(true),
             (e) => {
-              setProblem(e instanceof Error ? e.message : String(e));
+              setProblem(errorWords(e));
               setBusy(false);
             },
           );
@@ -765,7 +765,7 @@ export function SecurityDialog({
       if (risk === "nothing_encrypted") onSignOut();
       else setQuestion(risk);
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(errorWords(e));
     } finally {
       setWeighing(false);
     }
@@ -785,7 +785,7 @@ export function SecurityDialog({
     try {
       setNewKey(await client.newRecoveryKey());
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(errorWords(e));
     } finally {
       setBusy(false);
     }
@@ -1214,7 +1214,7 @@ function DeviceRow({
                     aria-label={t("Verify: {name}", { name })}
                     onClick={() => {
                       setProblem(undefined);
-                      client.requestVerificationOf(device.id).catch((e: unknown) => setProblem(e instanceof Error ? e.message : String(e)));
+                      client.requestVerificationOf(device.id).catch((e: unknown) => setProblem(errorWords(e)));
                     }}
                   >
                     {t("Verify")}
@@ -1240,7 +1240,7 @@ function PrivacySwitches({ client }: { client: Client }) {
     let current = true;
     client.privacy().then(
       (known) => current && setPrivacy(known),
-      (e) => current && setProblem(e instanceof Error ? e.message : String(e)),
+      (e) => current && setProblem(errorWords(e)),
     );
     return () => {
       current = false;
@@ -1253,7 +1253,7 @@ function PrivacySwitches({ client }: { client: Client }) {
     setProblem(undefined);
     client.setPrivacy(now).catch((e) => {
       setPrivacy(before);
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(errorWords(e));
     });
   };
   return (
@@ -1315,7 +1315,7 @@ function PictureChoices({ client, sought }: { client: Client; sought: boolean })
   }, [sought]);
   const act = (what: Promise<unknown>) => {
     setProblem(undefined);
-    what.catch((e) => setProblem(e instanceof Error ? e.message : String(e)));
+    what.catch((e) => setProblem(errorWords(e)));
   };
   const choices: [ShowMedia, string][] = [
     ["always", t("Always")],
@@ -1387,7 +1387,7 @@ function AdultRoomsSwitch({ client }: { client: Client }) {
           setProblem(undefined);
           client.setAdultRoomsShown(on).catch((e) => {
             setShown(!on);
-            setProblem(e instanceof Error ? e.message : String(e));
+            setProblem(errorWords(e));
           });
         }}
       />
@@ -1731,7 +1731,7 @@ function HearingSettings({ client }: { client: Client }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
   const [word, setWord] = useState("");
-  const say = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
+  const say = (e: unknown) => setProblem(errorWords(e));
   // As it changes too: from another device, and when this one's first sync brings what the
   // account holds (opened before that, it showed what a device comes with).
   useEffect(() => client.onHearing(setHearing), [client]);
@@ -1872,7 +1872,7 @@ function Recover({ client }: { client: Client }) {
       // On success the security state changes and the dialog shows the verified view.
       await client.recover(key);
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(errorWords(e));
     } finally {
       setBusy(false);
     }
@@ -1913,7 +1913,7 @@ function Recover({ client }: { client: Client }) {
         className="outset"
         leading={{ icon: "device" }}
         headline={t("Verify with another device")}
-        onClick={() => client.requestVerification().catch((e) => setProblem(e instanceof Error ? e.message : String(e)))}
+        onClick={() => client.requestVerification().catch((e) => setProblem(errorWords(e)))}
       />
       <p className="muted small">{t("Neither of those?")}</p>
       <ListRow className="outset" leading={{ icon: "again" }} headline={t("Start over with a new identity")} danger onClick={() => setResetting(true)} />
@@ -1934,7 +1934,7 @@ function ResetIdentity({ client, onDone }: { client: Client; onDone: () => void 
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
-  const say = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
+  const say = (e: unknown) => setProblem(errorWords(e));
   // Given up, at any step: what waits is let go of, and sync goes on.
   const cancel = () => {
     if (step !== "asking") void client.cancelIdentityReset();
@@ -2018,7 +2018,7 @@ function Comparison({
   const [problem, setProblem] = useState<string>();
   const run = (action: () => Promise<void>) => () => {
     setProblem(undefined);
-    action().catch((e) => setProblem(e instanceof Error ? e.message : String(e)));
+    action().catch((e) => setProblem(errorWords(e)));
   };
   const cancel = (
     <button className="link start" onClick={run(() => client.endVerification())}>
@@ -2241,7 +2241,7 @@ function SignOutQuestion({
     try {
       setRight(await client.checkRecoveryKey(key));
     } catch (e) {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(errorWords(e));
     } finally {
       setBusy(false);
     }
@@ -2398,7 +2398,7 @@ function AppearanceChoice({ client }: { client: Client }) {
     showTheme(now);
     client.setThemeChoice(now).catch((e) => {
       showTheme(before);
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(errorWords(e));
     });
   };
   const named = THEMES.find((offered) => offered.id === theme.theme && offered.id !== "smaltino");

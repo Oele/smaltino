@@ -2,6 +2,32 @@ import { Button } from "./Button";
 import { t } from "./i18n";
 import { Icon } from "./Icon";
 
+/** The names of the core's errors for one of the account's own actions (`account_js_error`). */
+export const NO_CONNECTION = "NoConnection";
+export const REFUSED = "Refused";
+
+/**
+ * What went wrong, in words for the user, as it is to be shown in an ErrorText: the core's own,
+ * except where one of the account's own actions (its password, deleting it, signing devices
+ * out, its email addresses, its recovery) did not reach the server, or the server refused it,
+ * which the core tells apart by the error's name (`NoConnection`, `Refused`). Those are said in
+ * the page's own plain words: never the core's, which name the request's address and the
+ * system's words for a broken connection ("error sending request for url (…/account/deactivate):
+ * … os error 54"), and which the core puts in the console. A refusal says what the server said
+ * in its own words, where it said something. As Android's `errorWords` and iOS's `said`.
+ */
+export function errorWords(e: unknown): string {
+  if (!(e instanceof Error)) return String(e);
+  switch (e.name) {
+    case NO_CONNECTION:
+      return t("Smaltino could not reach your server. Try again.");
+    case REFUSED:
+      return e.message ? t("Your server refused this. It said: {words}", { words: e.message }) : t("Your server refused this.");
+    default:
+      return e.message;
+  }
+}
+
 /*
  * What went wrong (design step 7), in Material's error role, heard by a screen reader as it
  * appears: assertively where the user just pressed what failed, politely otherwise. The same

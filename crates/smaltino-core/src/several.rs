@@ -121,18 +121,27 @@ impl NotSentSaid {
 /// once that is only text (what the send queue keeps across a new start of the app). None
 /// for a failure the server did not answer with words of its own.
 fn server_words(error: &matrix_sdk::Error) -> Option<String> {
+    match error.as_client_api_error() {
+        Some(refused) => said_in(refused),
+        None => refusal_words(&error.to_string())
+            .filter(|words| !words.starts_with('{'))
+            .map(|words| words.trim().to_owned())
+            .filter(|words| !words.is_empty()),
+    }
+}
+
+/// What the server said in its own words in a refusal (`refused`), where it said something:
+/// the words of its Matrix error, or the "error" of a body of its own shape.
+pub(crate) fn said_in(refused: &matrix_sdk::ruma::api::error::Error) -> Option<String> {
     use matrix_sdk::ruma::api::error::ErrorBody;
-    let words = match error.as_client_api_error() {
-        Some(refused) => match &refused.body {
-            ErrorBody::Standard(body) => Some(body.message.clone()),
-            // (A body of the server's own shape: its "error", where it has one.)
-            ErrorBody::Json(body) => body
-                .get("error")
-                .and_then(|words| words.as_str())
-                .map(ToOwned::to_owned),
-            ErrorBody::NotJson { .. } => None,
-        },
-        None => refusal_words(&error.to_string()).filter(|words| !words.starts_with('{')),
+    let words = match &refused.body {
+        ErrorBody::Standard(body) => Some(body.message.clone()),
+        // (A body of the server's own shape: its "error", where it has one.)
+        ErrorBody::Json(body) => body
+            .get("error")
+            .and_then(|words| words.as_str())
+            .map(ToOwned::to_owned),
+        ErrorBody::NotJson { .. } => None,
     };
     words
         .map(|words| words.trim().to_owned())

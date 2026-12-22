@@ -13,6 +13,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -49,6 +50,70 @@ class AccountsTest : AppTest() {
         app.onNodeWithTag("delete-password").performTextReplacement("olav-secret-2")
         app.onNodeWithTag("delete-confirm").performClick()
         waitFor("the sign-in form again", hasTestTag("server"))
+    }
+
+    /**
+     * The password's change and the account's deletion, where the connection breaks off under
+     * the request (a lab server restarted under it, in the iOS nightly of 22 December 2026) or
+     * the server refuses it: said in plain words, never as the core says it ("error sending
+     * request for url (…/account/deactivate): … os error 54"), with the server's own words of
+     * a refusal; asked again, it goes through. The lab proxy cuts the request off before the
+     * server has it, or answers for the server; without one (`smaltinoProxy`) the test is
+     * skipped. As the web's test of the same and iOS's AccountTests.
+     */
+    @Test
+    fun aPasswordChangeOrDeletionCutOffOrRefusedIsSaidPlainlyAndGoesThroughAgain() {
+        val proxy = InstrumentationRegistry.getArguments().getString("smaltinoProxy")
+        assumeTrue("with a lab proxy to cut the connection at", proxy != null)
+        val rules = mutableListOf<Int>()
+        fun rule(rule: JSONObject) {
+            rules += JSONObject(send("POST", "/_proxy/rules", rule, null, proxy!!)).getInt("id")
+        }
+        // Once, where it goes with the password (after the server asked for that).
+        fun cutOnce(path: String) =
+            rule(JSONObject().put("action", "fail").put("method", "POST").put("path", path).put("body", "\"auth\"").put("times", 1))
+        val unreached = t("Smaltino could not reach your server. Try again.")
+        fun nothingRaw(what: String) {
+            for (raw in listOf("error sending request", "os error", "/_matrix/", "M_WEAK_PASSWORD", "[400")) {
+                assertTrue("$what: \"$raw\" shown", app.onAllNodes(hasText(raw, substring = true, ignoreCase = true)).fetchSemanticsNodes().isEmpty())
+            }
+        }
+        try {
+            register("rhoda$run", "rhoda-secret-1")
+            signIn("rhoda$run", "rhoda-secret-1", server = proxy!!)
+            waitFor("an empty list", hasText(t("No conversations yet.")))
+            app.onNodeWithTag("me").performClick()
+            accountTab("profile")
+
+            cutOnce("/account/password$")
+            app.onNodeWithTag("change-password").performScrollTo().performClick()
+            typeAtOnce("password-old", "rhoda-secret-1")
+            app.onNodeWithTag("password-new").performTextReplacement("rhoda-secret-2")
+            app.onNodeWithTag("password-again").performTextReplacement("rhoda-secret-2")
+            app.onNodeWithTag("password-change").performClick()
+            waitFor("the password's change cut off, said plainly", hasText(unreached))
+            nothingRaw("the password's change cut off")
+            // Refused, for a reason the app has no words of its own for: the server's with it.
+            val weak = JSONObject().put("errcode", "M_WEAK_PASSWORD").put("error", "Password is too short.")
+            rule(JSONObject().put("action", "answer").put("method", "POST").put("path", "/account/password$").put("times", 1).put("status", 400).put("json", weak))
+            app.onNodeWithTag("password-change").performClick()
+            waitFor("the refusal, said plainly", hasText(t("Your server refused this. It said: {words}", "words" to "Password is too short.")))
+            nothingRaw("the refusal")
+            app.onNodeWithTag("password-change").performClick()
+            waitFor("said so", hasText(t("Password changed.")))
+
+            cutOnce("/account/deactivate$")
+            app.onNodeWithTag("delete-account").performScrollTo().performClick()
+            waitFor("the question", hasText(t("Delete your account?")))
+            app.onNodeWithTag("delete-password").performTextReplacement("rhoda-secret-2")
+            app.onNodeWithTag("delete-confirm").performClick()
+            waitFor("the deletion cut off, said plainly", hasText(unreached))
+            nothingRaw("the deletion cut off")
+            app.onNodeWithTag("delete-confirm").performClick()
+            waitFor("the sign-in form again", hasTestTag("server"))
+        } finally {
+            for (id in rules) runCatching { send("DELETE", "/_proxy/rules/$id", "", null, proxy!!) }
+        }
     }
 
     /**

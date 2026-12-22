@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import net.oele.smaltino.ClientException
 import net.oele.smaltino.t
 
 /*
@@ -268,6 +269,25 @@ enum class ErrorKind {
 
     /** What the user just did, or a part that could not be had: in a dialog, a sheet, a form, a page or a banner. */
     Block,
+}
+
+/**
+ * What went wrong, in words for the user, as it is to be shown in an [ErrorText]: the core's own,
+ * except where one of the account's own actions (its password, deleting it, signing devices
+ * out, its email addresses, its recovery) did not reach the server, or the server refused it,
+ * which the core tells apart ([ClientException.NoConnection], [ClientException.Refused]).
+ * Those are said in the app's own plain words: never the core's, which name the request's
+ * address and the system's words for a broken connection ("error sending request for url
+ * (…/account/deactivate): … os error 54"), and which the core puts in Android's log. A refusal
+ * says what the server said in its own words, where it said something. As the web's
+ * `errorWords` and iOS's `said`.
+ */
+fun errorWords(e: ClientException): String = when (e) {
+    is ClientException.NoConnection -> t("Smaltino could not reach your server. Try again.")
+    is ClientException.Refused -> e.message.orEmpty().let { words ->
+        if (words.isEmpty()) t("Your server refused this.") else t("Your server refused this. It said: {words}", "words" to words)
+    }
+    else -> e.message.orEmpty()
 }
 
 /**

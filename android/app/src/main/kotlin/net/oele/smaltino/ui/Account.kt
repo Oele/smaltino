@@ -463,7 +463,7 @@ private fun EmailAddressList(client: Client) {
         try {
             emails = client.emailAddresses()
         } catch (e: ClientException) {
-            problem = e.message
+            problem = errorWords(e)
         }
     }
     val known = emails
@@ -539,7 +539,7 @@ private fun EmailAddressList(client: Client) {
                                 said = t("{address} was removed.", "address" to address)
                                 loaded++
                             } catch (e: ClientException) {
-                                failed = e.message
+                                failed = errorWords(e)
                                 busy = false
                             }
                         }
@@ -575,7 +575,7 @@ private fun AddEmail(client: Client, onDone: (String?) -> Unit) {
                 busy = false
                 then()
             } catch (e: ClientException) {
-                problem = e.message
+                problem = errorWords(e)
                 busy = false
             }
         }
@@ -674,7 +674,7 @@ private fun ChangePassword(client: Client, onDone: (Boolean) -> Unit) {
                             client.changePassword(old, password)
                             onDone(true)
                         } catch (e: ClientException) {
-                            problem = e.message
+                            problem = errorWords(e)
                             busy = false
                         }
                     }
@@ -724,7 +724,7 @@ private fun DeleteAccount(client: Client, onCancel: () -> Unit) {
                         try {
                             client.deleteAccount(password, erase)
                         } catch (e: ClientException) {
-                            problem = e.message
+                            problem = errorWords(e)
                             busy = false
                         }
                     }
@@ -845,7 +845,7 @@ private class Attempt(private val scope: CoroutineScope) {
             try {
                 action()
             } catch (e: ClientException) {
-                problem = e.message
+                problem = errorWords(e)
             } finally {
                 busy = false
             }
@@ -1000,7 +1000,7 @@ private fun OwnStatus(client: Client) {
                 editing = false
                 again += 1
             } catch (e: ClientException) {
-                problem = e.message
+                problem = errorWords(e)
             }
         }
     }
@@ -1125,7 +1125,7 @@ private fun HearingSettings(client: Client) {
             try {
                 hearing = action()
             } catch (e: ClientException) {
-                problem = e.message
+                problem = errorWords(e)
             } finally {
                 busy = false
             }
@@ -1678,7 +1678,7 @@ private fun AppearanceChoice(client: Client) {
                 client.setThemeChoice(ThemeChoice(theme, accent))
             } catch (e: ClientException) {
                 Appearance.show(context, before.first, before.second)
-                problem = e.message
+                problem = errorWords(e)
             }
         }
     }
@@ -1877,7 +1877,7 @@ private fun PrivacySettings(client: Client) {
                 client.setPrivacy(to)
             } catch (e: ClientException) {
                 privacy = now
-                problem = e.message
+                problem = errorWords(e)
             }
         }
     }
@@ -1969,7 +1969,7 @@ private fun PictureChoices(client: Client, sought: Boolean = false) {
             try {
                 what()
             } catch (e: ClientException) {
-                problem = e.message
+                problem = errorWords(e)
             }
         }
     }
@@ -2036,7 +2036,7 @@ private fun AdultRoomsSetting(client: Client) {
                 client.setAdultRoomsShown(on)
             } catch (e: ClientException) {
                 shown = now
-                problem = e.message
+                problem = errorWords(e)
             }
         }
     }
@@ -2117,7 +2117,7 @@ private fun ResetIdentity(client: Client, onDone: () -> Unit) {
             try {
                 action()
             } catch (e: ClientException) {
-                problem = e.message
+                problem = errorWords(e)
             } finally {
                 busy = false
             }
@@ -2244,7 +2244,7 @@ private fun SignOutQuestion(
             try {
                 right = client.checkRecoveryKey(key)
             } catch (e: ClientException) {
-                problem = e.message
+                problem = errorWords(e)
             } finally {
                 busy = false
             }
@@ -2679,7 +2679,7 @@ fun ParentalCodeDialog(client: Client, onOpened: (Parental) -> Unit, onDismiss: 
                     try {
                         onOpened(client.unlockParental(code))
                     } catch (e: ClientException) {
-                        problem = e.message
+                        problem = errorWords(e)
                         code = ""
                     }
                 },
@@ -2838,7 +2838,7 @@ private fun CodeWizard(client: Client, onSet: (Parental) -> Unit, onClose: () ->
                                     onSet(client.setParentalCode(code))
                                     step = 3
                                 } catch (e: ClientException) {
-                                    problem = e.message
+                                    problem = errorWords(e)
                                 } finally {
                                     busy = false
                                 }

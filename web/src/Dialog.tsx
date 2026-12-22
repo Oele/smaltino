@@ -2,7 +2,7 @@ import { t } from "./i18n";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "./Button";
 import { IconButton } from "./Icon";
-import { ErrorText } from "./ErrorText";
+import { ErrorText, errorWords } from "./ErrorText";
 
 /**
  * A modal dialog on the browser's own <dialog>, so focus and Escape behave as expected. A
@@ -113,7 +113,7 @@ export function ConfirmDialog({
     setBusy(true);
     setProblem(undefined);
     onConfirm().catch((e) => {
-      setProblem(e instanceof Error ? e.message : String(e));
+      setProblem(errorWords(e));
       setBusy(false);
     });
   };

@@ -228,6 +228,16 @@ pub enum ClientError {
     /// The address cannot be one.
     #[error("{0}")]
     AddressInvalid(String),
+    /// One of the account's own actions did not reach the server, or its connection broke
+    /// off (`account_error`): the app says so in its own words. This is what the core said,
+    /// for the log, never for the screen: it names the request's address.
+    #[error("{0}")]
+    NoConnection(String),
+    /// The server refused one of the account's own actions (`account_error`), for a reason
+    /// the core has no words of its own for: the app says so in its own words. This is what
+    /// the server said in its own words, empty where it said nothing.
+    #[error("{0}")]
+    Refused(String),
 }
 
 impl From<smaltino_core::Error> for ClientError {
@@ -246,6 +256,27 @@ impl From<smaltino_core::Error> for ClientError {
             _ => message,
         };
         Self::Failed(message)
+    }
+}
+
+/// What one of the account's own actions failed with (its password, deleting it, signing its
+/// devices out, its email addresses, its recovery), as `ClientError::from` makes it, with a
+/// server not reached and a refusal told apart (`smaltino_core::Failure`): the app says those
+/// in plain words of its own. What the core said of them goes to the log.
+// By value, to be handed to `map_err` as it is.
+#[allow(clippy::needless_pass_by_value)]
+fn account_error(error: smaltino_core::Error) -> ClientError {
+    match error.failure() {
+        smaltino_core::Failure::NoConnection => {
+            let said = error.message();
+            tracing::warn!("the server was not reached: {said}");
+            ClientError::NoConnection(said)
+        }
+        smaltino_core::Failure::Refused(words) => {
+            tracing::warn!("the server refused: {}", error.message());
+            ClientError::Refused(words.unwrap_or_default())
+        }
+        smaltino_core::Failure::Other => error.into(),
     }
 }
 
@@ -2215,13 +2246,19 @@ impl Client {
     pub async fn email_addresses(
         self: Arc<Self>,
     ) -> Result<smaltino_core::EmailAddresses, ClientError> {
-        in_runtime(async move { Ok(self.app.email_addresses().await?) }).await
+        in_runtime(async move { self.app.email_addresses().await.map_err(account_error) }).await
     }
 
     /// Has the server mail a code to `address`, to add it to the account; again for the same
     /// address, it mails again.
     pub async fn send_email_code(self: Arc<Self>, address: String) -> Result<(), ClientError> {
-        in_runtime(async move { Ok(self.app.send_email_code(&address).await?) }).await
+        in_runtime(async move {
+            self.app
+                .send_email_code(&address)
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     /// Puts `address` on the account, after its mail: with the `code` from it, or, without
@@ -2232,12 +2269,19 @@ impl Client {
         code: Option<String>,
         password: String,
     ) -> Result<(), ClientError> {
-        in_runtime(async move { Ok(self.app.add_email(&address, code, &password).await?) }).await
+        in_runtime(async move {
+            self.app
+                .add_email(&address, code, &password)
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     /// Takes `address` off the account.
     pub async fn remove_email(self: Arc<Self>, address: String) -> Result<(), ClientError> {
-        in_runtime(async move { Ok(self.app.remove_email(&address).await?) }).await
+        in_runtime(async move { self.app.remove_email(&address).await.map_err(account_error) })
+            .await
     }
 
     /// Gives the account a new password, after the one it has now.
@@ -2246,7 +2290,13 @@ impl Client {
         old: String,
         new: String,
     ) -> Result<(), ClientError> {
-        in_runtime(async move { Ok(self.app.change_password(&old, &new).await?) }).await
+        in_runtime(async move {
+            self.app
+                .change_password(&old, &new)
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     /// Deletes the account for good, after its password; `erase` asks the server to forget
@@ -2256,7 +2306,13 @@ impl Client {
         password: String,
         erase: bool,
     ) -> Result<(), ClientError> {
-        in_runtime(async move { Ok(self.app.delete_account(&password, erase).await?) }).await
+        in_runtime(async move {
+            self.app
+                .delete_account(&password, erase)
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     /// Reports someone to those who run the homeserver, with why. False where the server does
@@ -2610,12 +2666,13 @@ impl Client {
 
     /// Creates a recovery key and returns it, to be shown once for the user to keep.
     pub async fn new_recovery_key(self: Arc<Self>) -> Result<String, ClientError> {
-        in_runtime(async move { Ok(self.app.new_recovery_key().await?) }).await
+        in_runtime(async move { self.app.new_recovery_key().await.map_err(account_error) }).await
     }
 
     /// Verifies this device with the recovery key and unlocks the message history.
     pub async fn recover(self: Arc<Self>, recovery_key: String) -> Result<(), ClientError> {
-        in_runtime(async move { Ok(self.app.recover(&recovery_key).await?) }).await
+        in_runtime(async move { self.app.recover(&recovery_key).await.map_err(account_error) })
+            .await
     }
 
     /// Says what signing this device out would cost, for the question asked before it.
@@ -2628,13 +2685,19 @@ impl Client {
         self: Arc<Self>,
         recovery_key: String,
     ) -> Result<bool, ClientError> {
-        in_runtime(async move { Ok(self.app.check_recovery_key(&recovery_key).await?) }).await
+        in_runtime(async move {
+            self.app
+                .check_recovery_key(&recovery_key)
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     /// Begins giving the account a new identity, when nothing is left to prove the old one
     /// with; says what it waits for, if anything.
     pub async fn reset_identity(self: Arc<Self>) -> Result<IdentityReset, ClientError> {
-        in_runtime(async move { Ok(self.app.reset_identity().await?) }).await
+        in_runtime(async move { self.app.reset_identity().await.map_err(account_error) }).await
     }
 
     /// Finishes a reset of the identity: with the password, or once approved at the server.
@@ -2642,7 +2705,13 @@ impl Client {
         self: Arc<Self>,
         password: Option<String>,
     ) -> Result<(), ClientError> {
-        in_runtime(async move { Ok(self.app.confirm_identity_reset(password).await?) }).await
+        in_runtime(async move {
+            self.app
+                .confirm_identity_reset(password)
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     /// Gives up a reset of the identity that waited.
@@ -2673,8 +2742,13 @@ impl Client {
         device_ids: Vec<String>,
         password: String,
     ) -> Result<(), ClientError> {
-        in_runtime(async move { Ok(self.app.sign_out_devices(&device_ids, &password).await?) })
-            .await
+        in_runtime(async move {
+            self.app
+                .sign_out_devices(&device_ids, &password)
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     pub fn subscribe_verification(

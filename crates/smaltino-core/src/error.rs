@@ -1,4 +1,7 @@
-use matrix_sdk::ruma::{IdParseError, api::error::ErrorKind};
+use matrix_sdk::{
+    encryption::recovery::RecoveryError,
+    ruma::{IdParseError, api::error::ErrorKind},
+};
 
 use crate::words::{t, t_with};
 
@@ -339,4 +342,148 @@ impl Error {
     }
 }
 
+/// How an action of the account's own failed, where the apps say it in plain words of their
+/// own (`ClientError::NoConnection` and `ClientError::Refused` in the bindings, the error's
+/// `name` on the web): its password changed, the account deleted, its other devices signed
+/// out, its email addresses, its recovery. What [`Error::message`] says of these names the
+/// request's address and the operating system's words for a broken connection ("error
+/// sending request for url (…/account/deactivate): … Connection reset by peer (os error
+/// 54)"), or the server's status and code ("[403 / `M_FORBIDDEN`] …"): that is for the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The server could not be reached, or the connection broke off before it answered.
+    NoConnection,
+    /// The server refused it, for a reason the core has no words of its own for: with what it
+    /// said, in its own words, where it said something.
+    Refused(Option<String>),
+    /// Anything else, among it what the core says plainly itself: a wrong password, an email
+    /// address the server does not take.
+    Other,
+}
+
+impl Error {
+    /// What kind of failure this is, as the apps tell them apart ([`Failure`]).
+    #[must_use]
+    pub fn failure(&self) -> Failure {
+        match self {
+            Self::Sdk(e) | Self::Recovery(RecoveryError::Sdk(e)) => sdk_failure(e),
+            Self::Http(e) => http_failure(e),
+            _ => Failure::Other,
+        }
+    }
+}
+
+fn sdk_failure(error: &matrix_sdk::Error) -> Failure {
+    match error {
+        matrix_sdk::Error::Http(e) => http_failure(e),
+        e => e.as_client_api_error().map_or(Failure::Other, refused),
+    }
+}
+
+fn http_failure(error: &matrix_sdk::HttpError) -> Failure {
+    use matrix_sdk::HttpError;
+    match error {
+        // No answer: the connection could not be made, broke off, or timed out.
+        HttpError::Reqwest(_) => Failure::NoConnection,
+        HttpError::Cached(e) => http_failure(e),
+        e => e.as_client_api_error().map_or(Failure::Other, refused),
+    }
+}
+
+fn refused(refusal: &matrix_sdk::ruma::api::error::Error) -> Failure {
+    Failure::Refused(crate::several::said_in(refusal))
+}
+
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::{
+        HttpError, RumaApiError,
+        encryption::recovery::RecoveryError,
+        ruma::{
+            api::error::{
+                Error as Refusal, ErrorBody, ErrorKind, FromHttpResponseError, StandardErrorBody,
+            },
+            exports::http::StatusCode,
+        },
+    };
+
+    use super::{Error, Failure};
+
+    /// The server's refusal with `status` and `body`.
+    fn refused(status: u16, body: ErrorBody) -> HttpError {
+        let refusal = Refusal::new(StatusCode::from_u16(status).unwrap(), body);
+        HttpError::Api(Box::new(FromHttpResponseError::Server(
+            RumaApiError::MatrixError(refusal),
+        )))
+    }
+
+    /// A request that got no answer: here, one to a port nothing listens on.
+    async fn unanswered() -> HttpError {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let request = reqwest::Client::new()
+            .post(format!(
+                "http://127.0.0.1:{port}/_matrix/client/v3/account/deactivate"
+            ))
+            .send()
+            .await;
+        HttpError::Reqwest(request.unwrap_err())
+    }
+
+    /// A server not reached is told apart from what the core says of it, which names the
+    /// request's address and the system's words: however the core passes it on.
+    #[tokio::test]
+    async fn a_server_not_reached_is_told_apart() {
+        let errors = [
+            Error::Http(unanswered().await),
+            Error::Sdk(unanswered().await.into()),
+            Error::Recovery(RecoveryError::Sdk(unanswered().await.into())),
+        ];
+        for error in errors {
+            assert_eq!(error.failure(), Failure::NoConnection, "{error:?}");
+            assert!(
+                error.message().contains("error sending request"),
+                "{error:?}"
+            );
+        }
+    }
+
+    /// A refusal the core has no words for is told apart, with the server's own words where
+    /// it gave some; what the core says plainly itself is not.
+    #[test]
+    fn a_refusal_is_told_apart_with_the_servers_words() {
+        let weak = ErrorBody::Standard(StandardErrorBody::new(
+            ErrorKind::WeakPassword,
+            " Password is too short. ".to_owned(),
+        ));
+        assert_eq!(
+            Error::Sdk(refused(400, weak).into()).failure(),
+            Failure::Refused(Some("Password is too short.".to_owned()))
+        );
+        let own_shape = ErrorBody::Json(serde_json::json!({ "error": "Not now" }));
+        assert_eq!(
+            Error::Http(refused(403, own_shape)).failure(),
+            Failure::Refused(Some("Not now".to_owned()))
+        );
+        let page = ErrorBody::NotJson {
+            bytes: "<html>Bad gateway</html>".into(),
+            deserialization_error: std::sync::Arc::new(
+                serde_json::from_str::<serde_json::Value>("<").unwrap_err(),
+            ),
+        };
+        assert_eq!(
+            Error::Http(refused(502, page)).failure(),
+            Failure::Refused(None)
+        );
+        for plain in [
+            Error::WrongPassword,
+            Error::EmailInUse,
+            Error::ParentalControl,
+        ] {
+            assert_eq!(plain.failure(), Failure::Other, "{plain:?}");
+        }
+    }
+}
