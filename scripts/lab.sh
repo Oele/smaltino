@@ -383,8 +383,36 @@ rc_invites:
   per_room: { per_second: 10000, burst_count: 10000 }
   per_user: { per_second: 10000, burst_count: 10000 }
   per_issuer: { per_second: 10000, burst_count: 10000 }
+rc_room_creation: { per_second: 10000, burst_count: 10000 }
+rc_joins_per_room: { per_second: 10000, burst_count: 10000 }
+rc_media_create: { per_second: 10000, burst_count: 10000 }
+rc_delayed_event_mgmt: { per_second: 10000, burst_count: 10000 }
+rc_reports: { per_second: 10000, burst_count: 10000 }
+rc_presence:
+  per_user: { per_second: 10000, burst_count: 10000 }
 YAML
     fi
+    # A lab made before a limit was added here keeps its homeserver.yaml: give it the limits it
+    # lacks (2026-12-22: room creation answered 429 after ten rooms).
+    python3 - "$dir/homeserver.yaml" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path).read()
+wide = "{ per_second: 10000, burst_count: 10000 }"
+wanted = {
+    "rc_room_creation": f" {wide}",
+    "rc_joins_per_room": f" {wide}",
+    "rc_media_create": f" {wide}",
+    "rc_delayed_event_mgmt": f" {wide}",
+    "rc_reports": f" {wide}",
+    "rc_presence": f"\n  per_user: {wide}",
+}
+missing = [key for key in wanted if not re.search(rf"(?m)^{key}:", text)]
+if missing:
+    text = text.rstrip("\n") + "\n" + "".join(f"{key}:{wanted[key]}\n" for key in missing)
+    open(path, "w").write(text)
+    print("lab synapse: added " + ", ".join(missing), file=sys.stderr)
+PY
     synapse_db_start
     docker run -d --name "$CONTAINER" --network "$INSIDE" -v "$dir:/data" "${ids[@]}" "$SYNAPSE_IMAGE" >/dev/null
     synapse_door_start
