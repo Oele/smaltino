@@ -404,8 +404,7 @@ final class AttachPanelTests: RoomTest {
         // PhotoKit always lets an app read photos it created itself, including with limited access.
         openPanel(answering: "limited", picture: "limited-asked")
         let ours = NSPredicate(format: "label CONTAINS '2025' AND label BEGINSWITH 'Photo,'")
-        let mine = [app!, springboard].map { $0.images.matching(ours).firstMatch }
-        guard let chosen = firstThere(mine) else {
+        guard let chosen = inSight(ours) else {
             keepTree("limited-chooser-app", of: app)
             keepTree("limited-chooser-springboard", of: springboard)
             shot("limited-chooser-missing")
@@ -420,9 +419,8 @@ final class AttachPanelTests: RoomTest {
         // opens it and the row shows what is allowed after, is the app's. So each sheet is
         // left with what the test means chosen: Meadow alone here, both of them further on.
         let pond = NSPredicate(format: "label CONTAINS '2025' AND label BEGINSWITH 'Live Photo,'")
-        let choices = [app!, springboard].map { $0.images.matching(pond).firstMatch }
         have(chosen, chosen: true, "Meadow selected in the system photo picker")
-        if let other = firstThere(choices, seconds: 5) { have(other, chosen: false, "Pond not selected in the system photo picker") }
+        if let other = inSight(pond, seconds: 5) { have(other, chosen: false, "Pond not selected in the system photo picker") }
         let done = [app!, springboard].map {
             $0.buttons.matching(NSPredicate(format: "label IN {'Done', 'Continue', 'Allow', 'Add'}")).firstMatch
         }
@@ -449,9 +447,9 @@ final class AttachPanelTests: RoomTest {
 
         // Add Pond using the same open sheet; both newly permitted photos should appear.
         more.tap()
-        guard let second = firstThere(choices) else { return XCTFail("Pond in the system photo picker") }
+        guard let second = inSight(pond) else { return XCTFail("Pond in the system photo picker") }
         shot("limited-choose-more")
-        if let meadow = firstThere(mine, seconds: 5) { have(meadow, chosen: true, "Meadow still selected in the system photo picker") }
+        if let meadow = inSight(ours, seconds: 5) { have(meadow, chosen: true, "Meadow still selected in the system photo picker") }
         have(second, chosen: true, "Pond selected")
         guard let update = firstThere(done, seconds: 10) else { return XCTFail("the chooser's button to confirm both photos") }
         update.tap()
@@ -515,10 +513,7 @@ final class AttachPanelTests: RoomTest {
         let (_, room, _) = try await conversation("eli", with: "fay", "only some", arguments: ["--test-just-taken"])
         addTeardownBlock { MainActor.assumeIsolated { self.takeOutJustTaken() } }
         openPanel(answering: "limited", picture: "just-taken-limited-asked")
-        let meadow = [app!, springboard].map {
-            $0.images.matching(NSPredicate(format: "label CONTAINS '2025' AND label BEGINSWITH 'Photo,'")).firstMatch
-        }
-        guard let chosen = firstThere(meadow) else {
+        guard let chosen = inSight(NSPredicate(format: "label CONTAINS '2025' AND label BEGINSWITH 'Photo,'")) else {
             keepTree("just-taken-chooser-app", of: app)
             keepTree("just-taken-chooser-springboard", of: springboard)
             return XCTFail("ours, in iOS's sheet to choose from")
@@ -789,6 +784,43 @@ final class AttachPanelTests: RoomTest {
             Thread.sleep(forTimeInterval: 0.3)
         }
         return true
+    }
+
+    /// The first photo that `predicate` finds in iOS's sheet to choose photos from (the app's
+    /// or SpringBoard's) that is in sight there, within `seconds`: whole on the screen, above
+    /// the sheet's buttons at its foot; where it is there only further down, the sheet's photos
+    /// are drawn up a little, three times at most, until it is. A photo touched where those
+    /// buttons stand, or further down, is not chosen: in the nightly run of 22 December 2026
+    /// the photo just taken, first, and ours four times over (scripts/ios.sh had put them in
+    /// the simulators again each time its marks were cleared away) had pushed every Meadow
+    /// down to the sheet's foot, and two touches on the first chose nothing, on both servers.
+    private func inSight(_ predicate: NSPredicate, seconds: TimeInterval = 30) -> XCUIElement? {
+        let screen = springboard.frame
+        let foot = screen.maxY - 110
+        let until = Date().addingTimeInterval(seconds)
+        var drawn = 0
+        repeat {
+            for one in [app!, springboard] {
+                let found = one.images.matching(predicate).allElementsBoundByIndex
+                if let seen = found.first(where: { !$0.frame.isEmpty && $0.frame.minY >= screen.minY && $0.frame.maxY <= foot }) {
+                    if found.count > 1 || drawn > 0 {
+                        note("\(found.count) found, drawn up \(drawn) times, the first at \(found[0].frame), the one taken at \(seen.frame)")
+                    }
+                    return seen
+                }
+                if drawn < 3, found.contains(where: { !$0.frame.isEmpty && $0.frame.maxY > foot }) {
+                    // Slowly, and held at its end, so that the photos stop where they are let go.
+                    let from = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+                    from.withOffset(CGVector(dx: 0, dy: foot - 60))
+                        .press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: 0, dy: foot - 300)),
+                               withVelocity: .slow, thenHoldForDuration: 0.3)
+                    drawn += 1
+                    break
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        } while Date() < until
+        return nil
     }
 
     /// The first of `elements` that is there, within `seconds`.
