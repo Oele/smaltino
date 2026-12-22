@@ -1,6 +1,8 @@
 package net.oele.smaltino
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
@@ -181,7 +183,9 @@ internal class FirebaseAccess(
  * token, and Google forgets the token and the app's Firebase installation (its installation
  * ID), so that nothing of the device is left with it; on again, Firebase makes a new
  * installation. (With a distributor, UnifiedPushing follows notifications, and has a token
- * left from before it withdrawn here too.)
+ * left from before it withdrawn here too.) Once after an update with notifications off,
+ * Firebase is started for one thing: to have Google delete an installation an earlier
+ * version may have left ([forgetLeftover]).
  *
  * A build that was not told of a Firebase project and a gateway has none of this, and a
  * phone without Google's services gets no token: there "Stay connected" is what remains.
@@ -199,6 +203,13 @@ object Push {
      * start.
      */
     private const val LEFT = "push-key-left"
+
+    /**
+     * Noted once Google has deleted the Firebase installation an earlier version may have
+     * left ([forgetLeftover]), or once there can be none: on a fresh install, or where Google
+     * forgot the token and the installation as notifications went off ([withdraw]).
+     */
+    private const val LEFTOVER_GONE = "fid-cleanup-1"
 
     /** Whether the homeserver has been told how to wake this phone. */
     val registered = MutableStateFlow(false)
@@ -244,6 +255,8 @@ object Push {
         )
         if (built) registered.value = settings(app).contains(KEY)
         firebase.start()
+        // Once: an installation an earlier version may have left with Google.
+        if (built) scope.launch { forgetLeftover(app) }
         // (Once the app has started: its accounts come after this. As it was at the start is
         // left out: each account registers, or takes back, as it comes back: Account.enter.)
         scope.launch(Dispatchers.Main) {
@@ -385,9 +398,72 @@ object Push {
             replaced = null
             registered.value = false
             // Where Google could not be told (the token, or the installation), it is told at the
-            // next start.
-            if (firebase.forget()) settings.edit().remove(LEFT).apply()
+            // next start. Told, the device has no installation left: none from before either.
+            if (firebase.forget()) settings.edit().remove(LEFT).putBoolean(LEFTOVER_GONE, true).apply()
         }
+    }
+
+    /**
+     * Once, at a start with notifications off: has Google delete the app's Firebase
+     * installation, and a token of it, that an earlier version may have left with nothing kept
+     * here to say so (no token kept, none left over). Versions 2057 to 2079 had Google forget
+     * only the token as notifications went off, and kept the installation; versions before
+     * those started Firebase with the app, which made a token, and so an installation, on
+     * every device, also on one never signed in, which kept no token. Noted as done
+     * ([LEFTOVER_GONE]) once Google did it; until then tried again at every start, as [LEFT]
+     * is.
+     *
+     * Not while notifications are on, also where a distributor wakes the device instead: the
+     * installation is in use, or kept for when Google's way comes back ([follow]), and it goes
+     * as they are turned off ([withdraw]). Where a token is kept, or left over, [withdraw] has
+     * Google forget it and the installation as an account comes back, and notes this done.
+     * Not on a fresh install either: no earlier version ran there, and Firebase stays
+     * unstarted.
+     *
+     * What Google's Firebase does where the device has no installation, read in the bytecode
+     * of the versions this build has (firebase-messaging 26.0.2, firebase-installations
+     * 20.0.0): FirebaseMessaging.deleteToken returns at once where Firebase keeps no token,
+     * without asking Google Play services or Google; FirebaseInstallations.delete has
+     * Google's server delete the installation only where one was registered there, and
+     * otherwise only notes on the device that there is none. Neither makes an installation.
+     * Starting Firebase to ask them does reach Google Play services on the device, though:
+     * FirebaseMessaging starts along with Firebase (its component is "always eager"), and
+     * from Android 10 on tells Play services, once, whether to keep the notifications it
+     * shows for the app (setRetainProxiedNotifications). Hence not on a fresh install, which
+     * can have nothing left.
+     */
+    internal suspend fun forgetLeftover(
+        app: SmaltinoApplication,
+        afresh: () -> Boolean = { installedAfresh(app) },
+    ): Unit = withContext(NonCancellable) {
+        turns.withLock {
+            val settings = settings(app)
+            if (!built || settings.getBoolean(LEFTOVER_GONE, false)) return@withContext
+            if (afresh()) {
+                settings.edit().putBoolean(LEFTOVER_GONE, true).apply()
+                return@withContext
+            }
+            if (app.notifier.enabled()) return@withContext
+            if (settings.contains(KEY) || settings.contains(LEFT)) return@withContext
+            if (firebase.forget()) settings.edit().putBoolean(LEFTOVER_GONE, true).apply()
+        }
+    }
+
+    /**
+     * Whether this version was installed afresh, not over an earlier one: Android notes when
+     * the app was first installed and when it was last updated, the same moment until it is
+     * updated.
+     */
+    private fun installedAfresh(context: Context): Boolean = try {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }
+        info.firstInstallTime == info.lastUpdateTime
+    } catch (e: PackageManager.NameNotFoundException) {
+        false
     }
 
     /** Has the homeserver forget how to wake this phone through Google, where a distributor does it now. */

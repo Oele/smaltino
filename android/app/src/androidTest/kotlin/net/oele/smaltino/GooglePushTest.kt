@@ -14,12 +14,14 @@ import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.FirebaseApp
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -38,7 +40,8 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class GooglePushTest : AppTest() {
     private val context get() = instrumentation.targetContext
-    private val notifier get() = (context.applicationContext as SmaltinoApplication).notifier
+    private val smaltino get() = context.applicationContext as SmaltinoApplication
+    private val notifier get() = smaltino.notifier
     private val settings get() = context.getSharedPreferences("smaltino", Context.MODE_PRIVATE)
     private val firebase = StandIn()
 
@@ -57,6 +60,9 @@ class GooglePushTest : AppTest() {
 
         @Volatile var token: String? = null
         @Volatile var installation: String? = null
+
+        /** How many of the next deletions of the installation fail, as when Google is out of reach. */
+        @Volatile var unreachable = 0
 
         override fun start(context: Context) {
             started.incrementAndGet()
@@ -77,6 +83,10 @@ class GooglePushTest : AppTest() {
 
         override fun deleteInstallation(): Task<Void> {
             deleted.incrementAndGet()
+            if (unreachable > 0) {
+                unreachable--
+                return Tasks.forException(IOException("SERVICE_NOT_AVAILABLE"))
+            }
             installation = null
             if (token != null) installation()
             return Tasks.forResult<Void>(null)
@@ -91,7 +101,7 @@ class GooglePushTest : AppTest() {
         }
         // Not allowed by Android, and nothing chosen in the app; then a build with push.
         notifier.allowedForTests = false
-        settings.edit().remove("notify").remove(KEY).remove(LEFT).commit()
+        settings.edit().remove("notify").remove(KEY).remove(LEFT).remove(LEFTOVER_GONE).commit()
         Push.forTests = firebase to GATEWAY
     }
 
@@ -99,7 +109,7 @@ class GooglePushTest : AppTest() {
     fun asItComes() {
         Push.forTests = null
         notifier.allowedForTests = null
-        settings.edit().remove("notify").remove(KEY).remove(LEFT).commit()
+        settings.edit().remove("notify").remove(KEY).remove(LEFT).remove(LEFTOVER_GONE).commit()
         Push.registered.value = false
         Built.staying?.want(context, false)
         notifier.changes.value += 1
@@ -142,7 +152,9 @@ class GooglePushTest : AppTest() {
         assertFalse("registered", Push.registered.value)
         // Nor Google's own Firebase: no app of it, and no installation kept on the device.
         assertTrue("Firebase apps", FirebaseApp.getApps(context).isEmpty())
-        val kept = context.filesDir.list().orEmpty().filter { it.startsWith("PersistedInstallation") } +
+        // (firebase-installations 20 keeps it among the files kept out of backups; earlier
+        // versions among the others.)
+        val kept = listOf(context.noBackupFilesDir, context.filesDir).flatMap { it.list().orEmpty().filter { name -> name.startsWith("PersistedInstallation") } } +
             File(context.applicationInfo.dataDir, "shared_prefs").list().orEmpty().filter { it.startsWith("com.google.android.gms.appid") }
         assertEquals("a Firebase installation kept", emptyList<String>(), kept)
 
@@ -261,7 +273,133 @@ class GooglePushTest : AppTest() {
         waitUntil("no token kept") { !settings.contains(KEY) && !settings.contains(LEFT) }
         assertEquals("tokens asked for", 0, firebase.asked.get())
         assertFalse("registered", Push.registered.value)
+        // Google forgot the device's one installation: what the start would clean up is gone
+        // with it, and the next start asks nothing more of Google.
+        assertTrue("the installation from before noted as gone", settings.getBoolean(LEFTOVER_GONE, false))
+        startedAfterAnUpdate()
+        assertEquals("tokens forgotten", 1, firebase.forgotten.get())
+        assertEquals("installations deleted", 1, firebase.deleted.get())
     }
+
+    /**
+     * Where a token is kept, the start leaves it to the account's start, which has the
+     * homeserver forget the token first ([Push.withdraw]): Google is not asked twice.
+     */
+    @Test
+    fun aKeptTokenIsLeftToTheAccountsStart() {
+        firebase.token = "fcm-$run-before"
+        firebase.installation = "fid-$run-before"
+        settings.edit().putString(KEY, "fcm-$run-before").commit()
+        startedAfterAnUpdate()
+        assertEquals("tokens forgotten", 0, firebase.forgotten.get())
+        assertEquals("installations deleted", 0, firebase.deleted.get())
+        assertFalse("noted as done", settings.getBoolean(LEFTOVER_GONE, false))
+    }
+
+    /**
+     * Versions 2057 to 2079 had Google forget only the token as notifications went off, and
+     * kept the app's Firebase installation, with nothing kept here to say so. At the first
+     * start with them off after the update, Google deletes it, once: the next start neither
+     * starts Firebase nor asks anything of it.
+     */
+    @Test
+    fun anInstallationAnEarlierVersionLeftGoesOnceAtAStart() {
+        firebase.installation = "fid-$run-before"
+        startedAfterAnUpdate()
+        assertEquals("installations deleted", 1, firebase.deleted.get())
+        assertNull("an installation left with Google", firebase.installation)
+        assertEquals("tokens asked for", 0, firebase.asked.get())
+        assertTrue("noted as done", settings.getBoolean(LEFTOVER_GONE, false))
+
+        val started = firebase.started.get()
+        val forgotten = firebase.forgotten.get()
+        startedAfterAnUpdate()
+        assertEquals("Firebase started at the next start", started, firebase.started.get())
+        assertEquals("tokens forgotten at the next start", forgotten, firebase.forgotten.get())
+        assertEquals("installations deleted at the next start", 1, firebase.deleted.get())
+    }
+
+    /**
+     * Before version 2057 Firebase started with the app and made a token, and so an
+     * installation, on every device: also on one never signed in, which kept no token here.
+     * At the first start with notifications off, Google forgets the token and then the
+     * installation, and none is made anew for the token.
+     */
+    @Test
+    fun aTokenFromBeforeAnySignInGoesWithItsInstallationAtAStart() {
+        firebase.token = "fcm-$run-before"
+        firebase.installation = "fid-$run-before"
+        startedAfterAnUpdate()
+        assertEquals("tokens forgotten", 1, firebase.forgotten.get())
+        assertNull("a token left", firebase.token)
+        assertEquals("installations deleted", 1, firebase.deleted.get())
+        assertNull("an installation left with Google", firebase.installation)
+        assertEquals("installations made", 0, firebase.installations.get())
+        assertTrue("noted as done", settings.getBoolean(LEFTOVER_GONE, false))
+    }
+
+    /**
+     * With notifications on, the installation is in use, and goes when they are turned off
+     * ([Push.withdraw]): nothing is deleted at a start, nor noted as done. Off by a later
+     * start, it goes then.
+     */
+    @Test
+    fun withNotificationsOnNothingIsDeletedAtAStart() {
+        firebase.installation = "fid-$run-before"
+        notifier.allowedForTests = true
+        startedAfterAnUpdate()
+        assertEquals("tokens forgotten", 0, firebase.forgotten.get())
+        assertEquals("installations deleted", 0, firebase.deleted.get())
+        assertEquals("the installation", "fid-$run-before", firebase.installation)
+        assertFalse("noted as done", settings.getBoolean(LEFTOVER_GONE, false))
+
+        notifier.allowedForTests = false
+        startedAfterAnUpdate()
+        assertEquals("installations deleted", 1, firebase.deleted.get())
+        assertNull("an installation left with Google", firebase.installation)
+    }
+
+    /**
+     * Where Google could not delete it, as when it is out of reach, the installation stays
+     * and nothing is noted: the next start tries again.
+     */
+    @Test
+    fun anInstallationGoogleCouldNotDeleteIsTriedAgainAtTheNextStart() {
+        firebase.installation = "fid-$run-before"
+        firebase.unreachable = 1
+        startedAfterAnUpdate()
+        assertEquals("deletions asked for", 1, firebase.deleted.get())
+        assertEquals("the installation", "fid-$run-before", firebase.installation)
+        assertFalse("noted as done", settings.getBoolean(LEFTOVER_GONE, false))
+
+        startedAfterAnUpdate()
+        assertEquals("deletions asked for", 2, firebase.deleted.get())
+        assertNull("an installation left with Google", firebase.installation)
+        assertTrue("noted as done", settings.getBoolean(LEFTOVER_GONE, false))
+    }
+
+    /**
+     * Installed afresh, the app ran no earlier version, which could have left an
+     * installation: at its first start with notifications off Firebase is neither started
+     * (which reaches Google Play services) nor asked anything, and that is noted, so that a
+     * later update does not ask either.
+     */
+    @Test
+    fun aFreshInstallNeitherStartsNorAsksFirebaseAtAStart() {
+        runBlocking { Push.forgetLeftover(smaltino, afresh = { true }) }
+        assertTrue("noted as done", settings.getBoolean(LEFTOVER_GONE, false))
+        startedAfterAnUpdate()
+        assertEquals("Firebase started", 0, firebase.started.get())
+        assertEquals("tokens forgotten", 0, firebase.forgotten.get())
+        assertEquals("installations deleted", 0, firebase.deleted.get())
+        assertTrue("Firebase apps", FirebaseApp.getApps(context).isEmpty())
+    }
+
+    /**
+     * What the app's start has done once ([Push.forgetLeftover]), where the app was put on
+     * the device over an earlier version.
+     */
+    private fun startedAfterAnUpdate() = runBlocking { Push.forgetLeftover(smaltino, afresh = { false }) }
 
     private companion object {
         /** Where the homeserver is told the gateway is: nothing listens there, and nothing is pushed. */
@@ -270,5 +408,8 @@ class GooglePushTest : AppTest() {
         /** What Push.kt keeps the token under, and one the homeservers forgot and Google not yet. */
         const val KEY = "push-key"
         const val LEFT = "push-key-left"
+
+        /** Noted once Google has deleted an installation an earlier version may have left, or there can be none. */
+        const val LEFTOVER_GONE = "fid-cleanup-1"
     }
 }
