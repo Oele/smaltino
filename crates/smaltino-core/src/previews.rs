@@ -4,12 +4,20 @@
 //! user. The homeserver, however, learns the link. In a room it can read anyway that tells
 //! it nothing new; in an encrypted room it would, so there the server is asked only when
 //! the user has said so.
+//!
+//! A homeserver may make no previews at all, and since Matrix 1.20 it can say so among its
+//! capabilities (`m.preview_url`, MSC4452). One that does is asked about no link; the apps
+//! then offer none either ([`App::previews_available`]). A preview another app sent along
+//! with its message (`bundled.rs`) is shown all the same: no server is asked for that.
 
 use std::{collections::HashMap, time::Duration};
 
 use matrix_sdk::{
     config::RequestConfig,
-    ruma::{api::client::authenticated_media::get_media_preview, time::Instant},
+    ruma::{
+        api::client::{authenticated_media::get_media_preview, discovery::get_capabilities},
+        time::Instant,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -239,12 +247,44 @@ pub(crate) fn read_with(url: &str, preview: &Value, image: Option<String>) -> Op
 }
 
 impl App {
+    /// Whether the homeserver makes previews of links, as it says among its capabilities
+    /// (`m.preview_url`, Matrix 1.20): true where it says nothing of them, as servers from
+    /// before then do, and they are asked as always. Read once for the session, when first
+    /// wanted; where no answer came, it is asked again next time, and meanwhile taken as
+    /// true. Where it is false, [`App::link_preview`] asks the server nothing, and the apps
+    /// offer no preview of a link being written.
+    pub async fn previews_available(&self) -> bool {
+        let read = self
+            .previews_made
+            .get_or_try_init(|| async {
+                let asked = self
+                    .client
+                    .send(get_capabilities::v3::Request::new())
+                    .with_request_config(RequestConfig::short_retry());
+                match asked.await {
+                    // Left out, the capability is true (ruma's default), as the spec has it.
+                    Ok(answer) => Ok(answer.capabilities.preview_url.enabled),
+                    // A server that answers, but not with its capabilities, says nothing.
+                    Err(e) if e.as_client_api_error().is_some() => Ok(true),
+                    Err(e) => Err(e),
+                }
+            })
+            .await;
+        match read {
+            Ok(made) => *made,
+            Err(e) => {
+                tracing::debug!("the server's capabilities, for previews: {e}");
+                true
+            }
+        }
+    }
+
     /// The preview of the first link in `text`, a message of the room `room_id`; `None`
-    /// when there is no link, when the page says nothing of itself, or when the server
-    /// may not be asked. Where the message is formatted, `html` is its formatting (as the
-    /// core gave it), and the preview is of the first link shown in that
-    /// ([`first_shown_link`]): the words of a message and what it shows can differ, and the
-    /// card belongs with what is shown.
+    /// when there is no link, when the page says nothing of itself, when the server makes
+    /// no previews ([`App::previews_available`]), or when it may not be asked. Where the
+    /// message is formatted, `html` is its formatting (as the core gave it), and the preview
+    /// is of the first link shown in that ([`first_shown_link`]): the words of a message and
+    /// what it shows can differ, and the card belongs with what is shown.
     ///
     /// The homeserver is asked about a link from a room it can read. About a link from an
     /// encrypted room, or from one not known for certain to be unencrypted, it is asked
@@ -263,6 +303,9 @@ impl App {
         };
         let room = self.room(room_id)?;
         if !sealed_too && !crate::search::server_can_read(&room).await {
+            return Ok(None);
+        }
+        if !self.previews_available().await {
             return Ok(None);
         }
         let known = self

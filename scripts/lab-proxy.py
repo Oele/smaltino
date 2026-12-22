@@ -51,10 +51,14 @@ A hold or a stall with "seconds" ends by itself after that long, unless it is re
     strip  the client gets the answer without one member of its JSON, named by the keys
            that lead to it, as in "member": ["extensions", "e2ee", "device_lists"]: the
            server knew, the client was not told
+    set    the client gets the answer with one member of its JSON, named as for strip, set
+           to the rule's "json" (added where it is not there): what a homeserver would say
+           that the lab's does not, such as "member": ["capabilities", "m.preview_url"],
+           "json": {"enabled": false}
 
 With a "status" in the rule, drop and fail answer with that HTTP status instead of closing
-the connection. hold, delay, drop and strip are decided when the homeserver has answered, so
-they also catch a long poll that was under way when the rule was added.
+the connection. hold, delay, drop, strip and set are decided when the homeserver has
+answered, so they also catch a long poll that was under way when the rule was added.
 
 With "wait": true, an answer or a fail keeps the request at the proxy until the rule is
 released (or its "seconds" are up), as a stall does, and only then answers or cuts it off:
@@ -128,7 +132,7 @@ PER_CONNECTION = {
     "trailer", "content-length", "host", "accept-encoding",
 }
 MATCHERS = ("method", "path", "token", "body", "response")
-ACTIONS = ("hold", "delay", "stall", "drop", "fail", "strip", "answer")
+ACTIONS = ("hold", "delay", "stall", "drop", "fail", "strip", "set", "answer")
 # The two answers in which a homeserver says where it lives; see `own_address`.
 NAMES_HOMESERVER = re.compile(r"^/\.well-known/matrix/client|^/_matrix/client/[^/]+/login$")
 
@@ -204,6 +208,20 @@ def without(data, member):
         for key in member[:-1]:
             inside = inside[key]
         del inside[member[-1]]
+        return json.dumps(answer).encode()
+    except (ValueError, KeyError, TypeError, IndexError):
+        return data
+
+
+def with_member(data, member, value):
+    """A JSON answer with one member set to `value`, added where it is not there; untouched
+    if what leads to it is not there."""
+    try:
+        answer = json.loads(data)
+        inside = answer
+        for key in member[:-1]:
+            inside = inside[key]
+        inside[member[-1]] = value
         return json.dumps(answer).encode()
     except (ValueError, KeyError, TypeError, IndexError):
         return data
@@ -369,11 +387,13 @@ class Handler(BaseHTTPRequestHandler):
                         data = self.own_address(data)
                     with lock:
                         entry.update(upstream=status, answer=data)
-                    rule = pick(entry, ("hold", "delay", "drop", "fail", "strip"), data)
+                    rule = pick(entry, ("hold", "delay", "drop", "fail", "strip", "set"), data)
             if rule and rule["action"] in ("hold", "delay"):
                 self.keep_waiting(entry, rule)
             elif rule and rule["action"] == "strip":
                 data = without(data, rule["member"])
+            elif rule and rule["action"] == "set":
+                data = with_member(data, rule["member"], rule["json"])
             elif rule and rule["status"]:
                 self.answer_json(rule["status"], {"errcode": "M_UNKNOWN", "error": "lab proxy"})
                 finish("done", rule["status"])

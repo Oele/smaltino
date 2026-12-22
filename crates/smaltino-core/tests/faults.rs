@@ -4289,6 +4289,8 @@ async fn a_link_in_an_encrypted_room_is_not_shown_to_the_server_unasked() {
             },
         }))
         .await;
+    // Whatever the server says of previews: the lab Synapse says it makes none.
+    proxy.add(&previews_said(None, None)).await;
     let asked = || async { proxy.log(&json!({ "path": "/media/preview_url" })).await };
     let said = "have a look at https://glass.example.org/smaltino, it is all there";
 
@@ -4481,6 +4483,7 @@ async fn a_preview_sent_along_is_shown_without_asking_the_server() {
             },
         }))
         .await;
+    proxy.add(&previews_said(None, None)).await;
 
     let open = ada
         .create_room(Some("Sent along"), &[bo.user_id().to_owned()], false, None)
@@ -4740,6 +4743,177 @@ async fn a_preview_sent_along_is_shown_without_asking_the_server() {
         .await
         .unwrap();
     assert_eq!(previews_asked(&proxy, &ada).await, 3);
+}
+
+/// The rule that has the proxy say what the homeserver says of previews (`m.preview_url` in
+/// its capabilities, Matrix 1.20) for one device, or for every one: `Some(enabled)`, or
+/// `None` for nothing at all, as a server from before 1.20 does. The lab Synapse says it
+/// makes none; the lab asaroton, that it does.
+fn previews_said(token: Option<String>, enabled: Option<bool>) -> serde_json::Value {
+    let mut rule = match enabled {
+        Some(enabled) => json!({ "action": "set", "json": { "enabled": enabled } }),
+        None => json!({ "action": "strip" }),
+    };
+    rule["path"] = json!("/capabilities");
+    rule["member"] = json!(["capabilities", "m.preview_url"]);
+    if let Some(token) = token {
+        rule["token"] = json!(token);
+    }
+    rule
+}
+
+/// A homeserver that says it makes no previews of links (`m.preview_url`, Matrix 1.20) is
+/// asked for none: not for a link in a message received, nor in one sent, nor in one being
+/// written, and the apps are told so, to offer none. What it says is read once. A preview
+/// that came along with someone else's message is still shown. Where the server says
+/// nothing of previews, it is asked as before.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_server_that_makes_no_previews_is_asked_for_none() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let (rune_name, sami_name) = (format!("rune{run}"), format!("sami{run}"));
+    register(&lab, &rune_name, "rune-secret-1").await;
+    register(&lab, &sami_name, "sami-secret-1").await;
+    let (rune, _rune_sub, mut rune_rooms) =
+        syncing(&store, proxy.url(), &rune_name, "rune-secret-1").await;
+    let (sami, _sami_sub, mut sami_rooms) =
+        syncing(&store, proxy.url(), &sami_name, "sami-secret-1").await;
+    // Rune's server makes no previews; Sami's says nothing of them. (One lab server, told
+    // apart by the device that asks: the first rule that fits is applied.)
+    proxy
+        .add(&previews_said(Some(token(&rune)), Some(false)))
+        .await;
+    proxy.add(&previews_said(None, None)).await;
+    proxy
+        .add(&json!({
+            "action": "answer", "path": format!("/media/preview_url.*unmade{run}"),
+            "json": { "og:title": "Smaltino, unmade", "og:site_name": "Glass Notes" },
+        }))
+        .await;
+    let capabilities_asked = || async {
+        proxy
+            .log(&json!({ "path": "/capabilities", "token": token(&rune) }))
+            .await
+            .len()
+    };
+
+    let open = sami
+        .create_room(Some("Unmade"), &[rune.user_id().to_owned()], false, None)
+        .await
+        .unwrap();
+    wait_for(
+        &mut rune_rooms,
+        "the invitation to the open room",
+        |rooms| {
+            find(rooms, &open)
+                .filter(|r| r.membership == Membership::Invited)
+                .map(|_| ())
+        },
+    )
+    .await;
+    rune.join_room(&open).await.unwrap();
+    let secret = shared_room(&lab, (&sami, &mut sami_rooms), (&rune, &mut rune_rooms)).await;
+    let (on_items, mut rune_items) = channel::<Vec<TimelineItem>>();
+    let rune_open = rune.open_timeline(&open, on_items).await.unwrap();
+    let (on_items, _sami_items) = channel::<Vec<TimelineItem>>();
+    let sami_open = sami.open_timeline(&open, on_items).await.unwrap();
+
+    // A link in a message received, in a room the server can read: not asked about, not
+    // even again, nor with the user's word for encrypted rooms; nor one in an encrypted room.
+    let page = format!("https://glass.example.org/unmade{run}");
+    let received = format!("received: {page}");
+    sami_open.send_message(&received, &[]).await.unwrap();
+    wait_for(
+        &mut rune_items,
+        "the message with a link at rune",
+        |items| has_text(items, &received),
+    )
+    .await;
+    assert_eq!(
+        rune.link_preview(&open, &received, None, false)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        rune.link_preview_again(&open, &received, None, true)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        rune.link_preview(&secret, &format!("sealed: {page}/sealed"), None, true)
+            .await
+            .unwrap(),
+        None
+    );
+    // Nor in one being written or sent, formatted or not.
+    let sent = format!("sent: {page}/sent");
+    assert_eq!(
+        rune.link_preview(&open, &sent, None, false).await.unwrap(),
+        None
+    );
+    rune_open.send_message(&sent, &[]).await.unwrap();
+    assert_eq!(
+        rune.link_preview(
+            &open,
+            &sent,
+            Some(&format!("sent: <a href=\"{page}/sent\">{page}/sent</a>")),
+            false
+        )
+        .await
+        .unwrap(),
+        None
+    );
+    assert_eq!(previews_asked(&proxy, &rune).await, 0);
+    // The apps offer none.
+    assert!(!rune.previews_available().await);
+    // What the server says is read once, not again for each link.
+    let read = capabilities_asked().await;
+    for n in 0..3 {
+        rune.link_preview(&open, &format!("{page}/{n}"), None, true)
+            .await
+            .unwrap();
+        assert!(!rune.previews_available().await);
+    }
+    assert_eq!(capabilities_asked().await, read);
+    assert_eq!(previews_asked(&proxy, &rune).await, 0);
+
+    // Sami's server says nothing of previews: asked as before, and the apps offer them.
+    assert!(sami.previews_available().await);
+    let bundled = format!("along: {page}/along");
+    let preview = sami
+        .link_preview(&open, &bundled, None, false)
+        .await
+        .unwrap()
+        .expect("a preview from sami's server");
+    assert_eq!(previews_asked(&proxy, &sami).await, 1);
+    // What came along with Sami's message is shown to Rune all the same.
+    sami_open
+        .send_message_with_preview(
+            &bundled,
+            &[],
+            Some(&OutgoingPreview::Bundle {
+                preview: preview.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+    let given = wait_for(
+        &mut rune_items,
+        "the message with its preview at rune",
+        |items| preview_of(items, &bundled),
+    )
+    .await;
+    assert!(
+        matches!(&given, BundledPreview::Given { preview: shown } if shown.title.as_deref() == Some("Smaltino, unmade")),
+        "{given:?}"
+    );
+    assert_eq!(previews_asked(&proxy, &rune).await, 0);
 }
 
 /// The message with this text among these items, and how its sending stands.

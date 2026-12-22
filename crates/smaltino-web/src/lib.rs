@@ -1085,6 +1085,14 @@ impl Client {
         )
     }
 
+    /// Resolves to whether the homeserver makes previews of links, as it says (`m.preview_url`,
+    /// Matrix 1.20); true where it says nothing of them. Where it makes none, the box
+    /// neither fetches nor offers one.
+    #[wasm_bindgen(js_name = previewsAvailable)]
+    pub async fn previews_available(&self) -> bool {
+        self.app.previews_available().await
+    }
+
     /// Resolves to `LinkPreview | null`: as `linkPreview`, but the homeserver is asked
     /// anew, whatever it answered before: for the user who tries again where it gave none.
     #[wasm_bindgen(js_name = linkPreviewAgain)]

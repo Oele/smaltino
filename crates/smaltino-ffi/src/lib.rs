@@ -1692,6 +1692,13 @@ impl Client {
         .await
     }
 
+    /// Whether the homeserver makes previews of links, as it says (`m.preview_url`, Matrix
+    /// 1.20); true where it says nothing of them. Where it makes none, the box neither
+    /// fetches nor offers one.
+    pub async fn previews_available(self: Arc<Self>) -> bool {
+        in_runtime(async move { self.app.previews_available().await }).await
+    }
+
     /// As `link_preview`, but the homeserver is asked anew, whatever it answered before:
     /// for the user who tries again where it gave none.
     pub async fn link_preview_again(

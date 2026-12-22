@@ -119,6 +119,8 @@ pub struct App {
     pub(crate) devices_changed: DevicesChanged,
     /// What is known of links: see `previews.rs`.
     pub(crate) previews: std::sync::Mutex<crate::previews::Known>,
+    /// Whether the homeserver makes previews of links, once it said (`previews.rs`).
+    pub(crate) previews_made: tokio::sync::OnceCell<bool>,
     /// The servers through which rooms that were found can be joined: see `directory.rs`.
     pub(crate) ways_in: std::sync::Mutex<
         std::collections::HashMap<
@@ -627,6 +629,7 @@ impl App {
             parental,
             devices_changed: DevicesChanged::default(),
             previews: std::sync::Mutex::default(),
+            previews_made: tokio::sync::OnceCell::new(),
             ways_in: std::sync::Mutex::default(),
             identity_reset: std::sync::Mutex::default(),
             identity_reset_finishing: tokio::sync::Mutex::new(()),
