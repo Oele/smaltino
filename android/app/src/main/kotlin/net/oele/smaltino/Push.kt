@@ -150,7 +150,8 @@ internal class FirebaseAccess(
  * device reaches Google: Firebase does not start with the app (the manifest takes its
  * FirebaseInitProvider out) and makes no token by itself (automatic tokens are off there
  * too). Turned on, every account is registered; turned off, every homeserver forgets the
- * token, and Google does too.
+ * token, and Google does too. (With a distributor, UnifiedPushing follows notifications,
+ * and has a token left from before it withdrawn here too.)
  *
  * A build that was not told of a Firebase project and a gateway has none of this, and a
  * phone without Google's services gets no token: there "Stay connected" is what remains.
@@ -270,22 +271,25 @@ object Push {
     }
 
     /**
-     * Tells the homeserver how to wake this phone: through the UnifiedPush distributor the
-     * user chose, if they chose one, else through Google, where notifications are on. Called
-     * at every start: it changes nothing if it was known. With notifications off, a token
-     * that is still registered is taken back: one that a version from before this registered
-     * whatever the notifications, or one left when they were refused in Android's settings,
-     * which stops the app.
+     * Tells the homeserver how to wake this phone, where notifications are on: through the
+     * UnifiedPush distributor the user chose, if they chose one, else through Google. Called
+     * at every start: it changes nothing if it was known. With notifications off, what is
+     * still registered is taken back, the distributor's endpoint and Google's token: one
+     * that a version from before this registered whatever the notifications, or one left
+     * when they were refused in Android's settings, which stops the app.
      */
     fun register(context: Context, client: Client, deviceName: String) {
-        if (UnifiedPushing.chosen(context) != null) {
+        val app = context.applicationContext as SmaltinoApplication
+        if (UnifiedPushing.chosen(context) != null && app.notifier.enabled()) {
             scope.launch { UnifiedPushing.tell(context, client, deviceName) }
             return
         }
         if (!firebase.allowed()) {
-            val app = context.applicationContext as SmaltinoApplication
+            if (app.notifier.enabled()) return
+            // Off, with a distributor chosen or not: what it was told is taken back as well.
+            UnifiedPushing.withdrawLater(app)
             val kept = settings(context).run { contains(KEY) || contains(LEFT) }
-            if (built && kept && !app.notifier.enabled()) withdrawLater(app)
+            if (built && kept) withdrawLater(app)
             return
         }
         scope.launch {
@@ -332,9 +336,10 @@ object Push {
      * Notifications are off: every homeserver that is signed in to forgets this device's
      * token, and then Google does, so that nothing for this device goes through Google until
      * they are on again. Not cut short when they are turned on meanwhile: that registers
-     * once this is done ([follow] waits for it).
+     * once this is done ([follow] waits for it). Also where a distributor wakes the device
+     * now, for a token from before it (UnifiedPushing).
      */
-    private suspend fun withdraw(app: SmaltinoApplication): Unit = withContext(NonCancellable) {
+    internal suspend fun withdraw(app: SmaltinoApplication): Unit = withContext(NonCancellable) {
         turns.withLock {
             // On again meanwhile: what is registered stays.
             if (firebase.allowed()) return@withContext

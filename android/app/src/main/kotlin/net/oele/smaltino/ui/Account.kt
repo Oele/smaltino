@@ -1470,12 +1470,16 @@ private fun WokenThrough(onChange: () -> Unit) {
     }
 }
 
-/** Whether the distributor the user chose wakes this phone: whether the homeserver knows it. */
+/** Whether the distributor the user chose wakes this phone: whether the homeserver knows it, while notifications are on. */
 @Composable
 private fun DistributorStatus(client: Client, distributor: String) {
     val context = LocalContext.current
     val name = remember(distributor) { UnifiedPushing.name(context, distributor) }
     val ready by UnifiedPushing.registered.collectAsStateWithLifecycle()
+    // Off, the distributor has let go of Smaltino, and is asked again once they are on.
+    val notifier = (context.applicationContext as SmaltinoApplication).notifier
+    val decisions by notifier.changes.collectAsStateWithLifecycle()
+    val enabled = remember(decisions) { notifier.enabled() }
     var known by remember(client, ready) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(client, ready) { known = UnifiedPushing.known(context, client) }
     Column(Modifier.testTag("push")) {
@@ -1483,6 +1487,7 @@ private fun DistributorStatus(client: Client, distributor: String) {
             t("Push"),
             Modifier.outset(),
             supporting = when {
+                !enabled -> t("Off: nothing is announced.")
                 !ready -> t("Waiting for {name} to give Smaltino an address to be woken at…", "name" to name)
                 known == true && Built.staying == null -> t("Push works: the homeserver wakes Smaltino through {name} when something arrives.", "name" to name)
                 known == true -> t("Push works: the homeserver wakes Smaltino through {name} when something arrives. Staying connected is not needed.", "name" to name)

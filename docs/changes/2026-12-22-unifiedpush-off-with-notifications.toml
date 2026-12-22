@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "With notifications off, in Smaltino or in Android's settings, a UnifiedPush distributor no longer wakes the device until they are on again."
+nl = "Met meldingen uit, in Smaltino of in de instellingen van Android, wekt een UnifiedPush-distributor het apparaat niet meer tot ze weer aan staan."
+es = "Con las notificaciones desactivadas, en Smaltino o en los ajustes de Android, un distribuidor UnifiedPush ya no despierta el dispositivo hasta reactivarlas."
