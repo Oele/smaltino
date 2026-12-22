@@ -23,6 +23,11 @@ Base.lproj): the name itself (CFBundleDisplayName, CFBundleName), how Siri and V
 variables ios/Smaltino-Info.plist gives in INAlternativeAppNames, as ios/SiriPhrases.json has
 them per language ("AppName"). QA1950 again: at most three, and never the name itself.
 
+And the phrases of the app's App Shortcuts (ios/Smaltino/Shortcuts.swift), by which Siri opens
+the app: LANGUAGE.lproj/AppShortcuts.strings, for each table, keyed by the English phrase with
+the app's name as `${applicationName}` (as Apple has it); and their titles, in the same
+Localizable.strings as the notifications' words. English needs neither: it is in the code.
+
 Run by scripts/build-ios.sh, on the Mac; scripts/check-i18n.py checks that the tables have
 the texts, and (`name_faults`) that each language has the app's names.
 """
@@ -49,6 +54,38 @@ def asked() -> dict:
     """What iOS asks the user for the app, in English, by the name of its setting."""
     project = (ROOT / "ios" / "Smaltino.xcodeproj" / "project.pbxproj").read_text()
     return {name: json.loads(text) for name, text in ASKED.findall(project)}
+
+
+SHORTCUTS = ROOT / "ios" / "Smaltino" / "Shortcuts.swift"
+# A literal on one line, in Swift; the name of an App Shortcut's app in one, and a parameter.
+SWIFT_STRING = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+APP_NAME = "\\(.applicationName)"
+PARAMETER = re.compile(r"\\\(\\\.\$(\w+)\)")
+# An App Intent's title (`LocalizedStringResource = "…"`) and an App Shortcut's (`shortTitle:`).
+TITLED = re.compile(r'(?:LocalizedStringResource\s*=\s*|shortTitle:\s*)"((?:[^"\\\n]|\\.)*)"')
+
+
+def shortcut_source() -> str:
+    """ios/Smaltino/Shortcuts.swift without its comments (which name phrases as well)."""
+    return re.sub(r"^\s*//.*$", "", SHORTCUTS.read_text(), flags=re.MULTILINE)
+
+
+def shortcut_phrases() -> list:
+    """The phrases of the app's App Shortcuts, in English, as AppShortcuts.strings keys them:
+    the app's name as `${applicationName}`, a parameter as `${name}`."""
+    found = []
+    for text in SWIFT_STRING.findall(shortcut_source()):
+        if APP_NAME in text:
+            text = PARAMETER.sub(r"${\1}", text.replace(APP_NAME, "${applicationName}"))
+            if text not in found:
+                found.append(text)
+    return found
+
+
+def shortcut_titles() -> list:
+    """The titles of the app's App Intents and App Shortcuts, in English: iOS looks them up in
+    Localizable.strings."""
+    return sorted(set(TITLED.findall(shortcut_source())))
 
 
 def phrases() -> dict:
@@ -147,6 +184,11 @@ def main() -> int:
     if not texts:
         print("ios-strings: the gateway names no text: its loc-key is not where it was", file=sys.stderr)
         return 1
+    shortcuts = shortcut_phrases()
+    if not shortcuts or not shortcut_titles():
+        print(f"ios-strings: no App Shortcut's phrases or titles in {SHORTCUTS.relative_to(ROOT)}", file=sys.stderr)
+        return 1
+    texts = texts + [title for title in shortcut_titles() if title not in texts]
     faults = name_faults()
     for fault in faults:
         print(f"ios-strings: {fault}", file=sys.stderr)
@@ -176,6 +218,15 @@ def main() -> int:
             print(f"ios-strings: {table.name} has no translation of {missing[0]!r}", file=sys.stderr)
             return 1
         vocabulary(folder, lambda text: words[text])
+        lines = ["/* Written by scripts/ios-strings.py from web/src/i18n. */"]
+        for phrase in shortcuts:
+            said = words.get(phrase, "")
+            if "${applicationName}" not in said:
+                print(f"ios-strings: {table.name} has no translation of {phrase!r} with ${{applicationName}} in it",
+                      file=sys.stderr)
+                return 1
+            lines.append(f"{quoted(phrase)} = {quoted(said)};")
+        (folder / "AppShortcuts.strings").write_text("\n".join(lines) + "\n")
     # English: the phrases as written, and the names (what iOS asks for stays in the project).
     for english in ("en", "Base"):
         folder = Path(sys.argv[1]) / f"{english}.lproj"

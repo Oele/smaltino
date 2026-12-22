@@ -182,4 +182,13 @@ xcodebuild -project ios/Smaltino.xcodeproj -scheme Smaltino -configuration "$con
     -destination "generic/platform=iOS Simulator" -derivedDataPath ios/build \
     -clonedSourcePackagesDirPath "$packages" -disableAutomaticPackageResolution \
     -quiet build "CURRENT_PROJECT_VERSION=${SMALTINO_BUILD_NUMBER:-1}" "${team[@]}"
-ls -d "ios/build/Build/Products/$configuration-iphonesimulator/Smaltino.app"
+app="ios/build/Build/Products/$configuration-iphonesimulator/Smaltino.app"
+# The phrases of the app's App Shortcuts (ios/Smaltino/Shortcuts.swift), by which Siri opens
+# the app, in each language: Xcode makes them into LANGUAGE.lproj/nlu.appintents, English's
+# from the code and the others' from AppShortcuts.strings (scripts/ios-strings.py, above).
+# Where one is missing, Siri in that language does not know them.
+for language in en $(ls web/src/i18n | sed -n 's/\.json$//p'); do
+    [ -s "$app/$language.lproj/nlu.appintents/nlu.lzfse" ] \
+        || { echo "build-ios: the App Shortcuts' phrases are not in the app in $language ($language.lproj/nlu.appintents)" >&2; exit 1; }
+done
+ls -d "$app"

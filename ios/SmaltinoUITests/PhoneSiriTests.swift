@@ -137,9 +137,10 @@ final class PhoneSiriTests: AppTest {
     /// name of a newly installed app, which the test above, minutes after the install, cannot
     /// tell. The phone is left alone meanwhile, the app in front. Then each phrase once, a
     /// minute apart (`siri-open-1`…); where none brought the app to the front, "Open Smaltino"
-    /// once more later (`siri-open-again`). Kept, not asserted. It takes half an hour or more,
-    /// so it runs only where asked: SMALTINO_SIRI_OPEN_WAIT=MINUTES[,MINUTES AGAIN] for
-    /// scripts/ios-device.sh.
+    /// once more later (`siri-open-again`). Kept, not asserted. "Open Smaltino" and "Start
+    /// Smaltino" are also the phrases of the app's App Shortcut (Shortcuts.swift, in English and
+    /// Dutch alike): each note says whether that ran. It takes half an hour or more, so it runs
+    /// only where asked: SMALTINO_SIRI_OPEN_WAIT=MINUTES[,MINUTES AGAIN] for scripts/ios-device.sh.
     func testSiriOpensTheAppByNameAWhileAfterItsInstall() async throws {
         try Phone.needed()
         let wait = (ProcessInfo.processInfo.environment["SMALTINO_SIRI_OPEN_WAIT"] ?? "")
@@ -256,11 +257,15 @@ final class PhoneSiriTests: AppTest {
     }
 
     /// Asks Siri to open the app, out of sight (the home screen in front), in each of
-    /// `phrases`: whether the app came to the front within 15 s, and what Siri's screen showed
-    /// about it. The app is in front again after it.
+    /// `phrases`: whether the app came to the front within 15 s, whether the app's App Shortcut
+    /// for it ran (Shortcuts.swift, its step in `siri-heard`) or iOS opened it in a way of its
+    /// own, and what Siri's screen showed about it. The app is in front again after each.
     private func opened(_ phrases: [String]) -> String {
         var tries: [String] = []
         for phrase in phrases {
+            // (The steps are read with the app in front: after the try before, it is again.)
+            if app.state != .runningForeground { done() }
+            let before = steps().count
             // (Where Siri is still up over the app, the first press only sends Siri away.)
             for _ in 0..<3 where app.state == .runningForeground {
                 XCUIDevice.shared.press(.home)
@@ -291,10 +296,19 @@ final class PhoneSiriTests: AppTest {
             }
             let came = front.map { "Smaltino came to the front: yes, after \(Int($0.rounded())) s" }
                 ?? "Smaltino came to the front: no (within 15 s)"
-            tries.append((shown.map { "siri showed: \($0)" } + [came] + Heard.untold(other, web))
+            done()
+            // (The car's lab shows the steps anew each second.)
+            var shortcut: [String] = []
+            let until = Date().addingTimeInterval(3)
+            repeat {
+                shortcut = steps().dropFirst(before).filter { $0.hasPrefix("shortcut ") }
+                if shortcut.isEmpty { Thread.sleep(forTimeInterval: 0.5) }
+            } while shortcut.isEmpty && Date() < until
+            let ran = shortcut.isEmpty ? "the App Shortcut ran: no"
+                : "the App Shortcut ran: yes (\(shortcut.joined(separator: "; ")))"
+            tries.append((shown.map { "siri showed: \($0)" } + [came, ran] + Heard.untold(other, web))
                 .joined(separator: "\n"))
         }
-        done()
         return tries.joined(separator: "\n--\n")
     }
 

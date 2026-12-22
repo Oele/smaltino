@@ -11,7 +11,7 @@ the sign-in page, the tab, a theme, a device's name), and small only where it is
 The entries of what changed (docs/changes, scripts/changes.py), which the apps show as they
 are, are held to the same rules, and to their own: each in all three languages, and short.
 The iOS app's names for Siri (ios/SiriPhrases.json, "AppName") are there in each language, as
-scripts/ios-strings.py wants them.
+scripts/ios-strings.py wants them, and so are its App Shortcuts' phrases (ios/Smaltino/Shortcuts.swift).
 With --list, prints the texts that are used, as JSON, one object to fill in.
 """
 
@@ -96,7 +96,23 @@ def used() -> dict[str, str]:
         if intent.startswith("IN"):
             for example in examples:
                 found.setdefault(example, "ios/SiriPhrases.json")
+    # The phrases of the iOS app's App Shortcuts and their titles (scripts/ios-strings.py
+    # writes them into AppShortcuts.strings and Localizable.strings): `${applicationName}` in
+    # a phrase is the app's name, which each translation keeps.
+    strings = ios_strings()
+    for text in strings.shortcut_phrases() + strings.shortcut_titles():
+        found.setdefault(text, str(strings.SHORTCUTS.relative_to(ROOT)))
     return found
+
+
+def ios_strings():
+    """scripts/ios-strings.py, which writes the words iOS itself says for the app."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("ios_strings", ROOT / "scripts" / "ios-strings.py")
+    strings = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(strings)
+    return strings
 
 
 # A text that is shown is not what a thing is known by: in another language it reads
@@ -232,11 +248,7 @@ def app_name_faults() -> list[str]:
     """What is wrong with how Siri is to know the iOS app by name, in each language: what
     scripts/ios-strings.py would refuse to write (its `name_faults`), and the rules of the
     tables (no kind of device, the name not in small letters)."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("ios_strings", ROOT / "scripts" / "ios-strings.py")
-    strings = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(strings)
+    strings = ios_strings()
     faults = strings.name_faults()
     for language, said in strings.names().items():
         texts = [said.get("spoken", "")] + [other.get("name", "") for other in said.get("alternatives", [])]
