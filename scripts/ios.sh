@@ -145,14 +145,22 @@ simulator() {
     on_mac sh -c "xcrun simctl list devices available | grep -q '^ *$name (' \
         || { xcrun simctl create $name '$model' > /dev/null && xcrun simctl bootstatus $name -b > /dev/null \
              && sleep 90 && xcrun simctl shutdown $name; }; xcrun simctl bootstatus $name -b > /dev/null"
-    # A photo of ours in its library, once (for MediaTests): large, to be sent smaller.
+    # A photo of ours in its library, once (for MediaTests): large, to be sent smaller. And,
+    # for ShareTests, a HEIC photo and a Live Photo (a HEIC and a video), once: taken on days
+    # in 2025, so that the newest photo is still the one above. Once in the simulator's life:
+    # the marks that say they are there are kept in its own data, which goes with them when
+    # it is erased or deleted. (In ios/build they went whenever that was cleared away, and
+    # each run after put the photos in again: by 22 December 2026 the nightly's simulators
+    # held each four times, and the first Meadow that XCUITest found in iOS's sheet to choose
+    # photos from was out of sight, AttachPanelTests. A mark still in ios/build is taken over.)
     on_mac sh -c "udid=\$(xcrun simctl list devices available | sed -n 's/^ *$name (\([0-9A-F-]*\)).*/\1/p' | head -1); \
-        [ -e ios/build/photo-\$udid ] || { xcrun simctl addmedia $name ios/TestMedia/Kiln.jpg && mkdir -p ios/build && touch ios/build/photo-\$udid; }"
-    # And, for ShareTests, a HEIC photo and a Live Photo (a HEIC and a video), once: taken on
-    # days in 2025, so that the newest photo is still the one above.
-    on_mac sh -c "udid=\$(xcrun simctl list devices available | sed -n 's/^ *$name (\([0-9A-F-]*\)).*/\1/p' | head -1); \
-        [ -e ios/build/photos-shared-\$udid ] || { xcrun simctl addmedia $name ios/TestMedia/Meadow.heic \
-        && xcrun simctl addmedia $name ios/TestMedia/Pond.heic ios/TestMedia/Pond.mov && touch ios/build/photos-shared-\$udid; }"
+        data=\$HOME/Library/Developer/CoreSimulator/Devices/\$udid/data; \
+        { [ -e \$data/smaltino-photo ] || [ -e ios/build/photo-\$udid ] \
+          || xcrun simctl addmedia $name ios/TestMedia/Kiln.jpg; } && touch \$data/smaltino-photo; \
+        { [ -e \$data/smaltino-photos-shared ] || [ -e ios/build/photos-shared-\$udid ] \
+          || { xcrun simctl addmedia $name ios/TestMedia/Meadow.heic \
+               && xcrun simctl addmedia $name ios/TestMedia/Pond.heic ios/TestMedia/Pond.mov; }; } \
+        && touch \$data/smaltino-photos-shared"
 }
 
 # The way from the Mac to a port here: localhost:PORT there leads to localhost:PORT here (or
