@@ -1764,6 +1764,19 @@ left: an answer whose handling goes on after its loop was stopped (it is not cut
 stores its position after the lock was let go, over a newer one; that is refused once and
 begun anew, as before.
 
+What it costs: nothing that was not there. The lock is taken as upstream takes it: the app's
+loop holds it for a whole request, a long poll included (in the lab, an idle app's sync for
+keys waited at the server about half a minute at a time), and a woken process that finds it taken tries
+once more half a second later and then leaves the keys to the app, without waiting for the
+poll; a process woken beside the idle app read its message in 125 to 142 ms, beside a busy one
+in 79 to 91 (71 to 90 without the change). Within one process the lock is taken again at once
+(it counts its holders). The position read before each request comes with the state that the
+sync for keys already read from the store at every request (its to-device token), and the
+first request's `expire_session` is one write. In a browser the change does nothing: the
+service worker reads only while no page has the stores open (`web/public/sw.js`), and a page
+begins its connections anew. It is for iOS's extension, and for Android none: it has no second
+process.
+
 `a_devices_life_never_loses_its_sync_positions` in `crates/smaltino-core/tests/lab.rs` lets a
 device sync, rest, pause and resume, and be woken for pushes beside its app and while the app
 is paused, and counts through the lab proxy what the server refused. Without the change it
