@@ -1777,6 +1777,14 @@ export class Client {
     return (await this.call<LinkPreview | null>("linkPreview", [roomId, text, html, sealedToo])) ?? undefined;
   }
 
+  /**
+   * Whether the homeserver makes previews of links, as it says (`m.preview_url`, Matrix 1.20);
+   * true where it says nothing of them. Where it makes none, the box neither fetches nor offers one.
+   */
+  previewsAvailable(): Promise<boolean> {
+    return this.call("previewsAvailable");
+  }
+
   /** As `linkPreview`, but the homeserver is asked anew, whatever it answered before: for the user who tries again. */
   async linkPreviewAgain(roomId: string, text: string, html: string | null, sealedToo: boolean): Promise<LinkPreview | undefined> {
     return (await this.call<LinkPreview | null>("linkPreviewAgain", [roomId, text, html, sealedToo])) ?? undefined;

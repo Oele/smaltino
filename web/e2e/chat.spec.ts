@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { basename, resolve } from "node:path";
 import { promisify } from "node:util";
 import { inflateSync } from "node:zlib";
-import { type Browser, type BrowserContextOptions, chromium, type ConsoleMessage, expect, type Locator, type Page, type Route, test } from "@playwright/test";
+import { type Browser, type BrowserContext, type BrowserContextOptions, chromium, type ConsoleMessage, expect, type Locator, type Page, type Route, test } from "@playwright/test";
 import { withoutMetadata } from "../src/metadata";
 import { ACCENTS, THEMES } from "../src/themes";
 import {
@@ -2975,6 +2975,7 @@ test("a link's preview names its host, and is of the link the message shows", as
   await joinRoom(annToken, roomId);
   const a = await openPage(browser);
   const asked: string[] = [];
+  await previewsSaid(a.context());
   await a.context().route(/\/media\/preview_url/, (route) => {
     asked.push(route.request().url());
     return route.fulfill({ json: { "og:title": "Your bank", "og:site_name": "Glass Bank" } });
@@ -13770,12 +13771,97 @@ test("what lies ready to be sent is there again after a reload, until it is sent
   await expect.poll(() => localDatabases(a)).not.toContain("smaltino-drafts");
 });
 
+/**
+ * What the homeserver says of link previews (`m.preview_url` in its capabilities, Matrix
+ * 1.20), as the pages of `context` are told: that it makes them or not (`enabled`), or
+ * nothing at all (left out), as a server from before 1.20 says. The lab Synapse says it makes
+ * none, the lab asaroton that it does: a test that has previews answered for its pages says
+ * nothing, as the core then asks for them as it always did.
+ */
+async function previewsSaid(context: BrowserContext, enabled?: boolean) {
+  await context.route(/\/_matrix\/client\/[^/]+\/capabilities(\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const json = (await response.json()) as { capabilities?: Record<string, unknown> };
+    if (json.capabilities) {
+      if (enabled === undefined) delete json.capabilities["m.preview_url"];
+      else json.capabilities["m.preview_url"] = { enabled };
+    }
+    await route.fulfill({ response, json });
+  });
+}
+
+// A homeserver that says it makes no previews of links (`m.preview_url`, Matrix 1.20) is
+// asked for none, and the box offers none: in a room the server can read no card comes and
+// none is said to have failed, and in an encrypted room there is no offer. A preview that
+// came along with someone else's message still shows. Where the server says nothing of
+// previews, the box offers one as before.
+test("where the server makes no link previews none is asked for or offered", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`ann${run}`);
+  const bo = await register(`bo${run}`);
+  const annToken = await apiToken(ann);
+  const boToken = await apiToken(bo);
+  const open = await createPlainRoom(boToken, `Unmade ${run}`, [ann]);
+  await joinRoom(annToken, open);
+  const sealed = await createEncryptedRoom(boToken, `Unmade sealed ${run}`, [ann]);
+  await joinRoom(annToken, sealed);
+  const along = `https://glass.example.org/along${run}`;
+  await sendRaw(boToken, open, { msgtype: "m.text", body: `along: ${along}`, "m.url_previews": [{ "matrix:matched_url": along, "og:title": "Came along" }] });
+  await sendRaw(boToken, open, { msgtype: "m.text", body: `bare: https://glass.example.org/bare${run}` });
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  await previewsSaid(a.context(), false);
+  await previewsSaid(b.context());
+  const asked = { ann: [] as string[], bo: [] as string[] };
+  await a.context().route(/\/media\/preview_url/, (route) => {
+    asked.ann.push(route.request().url());
+    return route.fulfill({ json: { "og:title": "Asked of Ann's server" } });
+  });
+  await b.context().route(/\/media\/preview_url/, (route) => {
+    asked.bo.push(route.request().url());
+    return route.fulfill({ json: { "og:title": "Asked of Bo's server" } });
+  });
+  await signIn(a, ann);
+  await signIn(b, bo);
+
+  // What came along with Bo's message shows; the bare link gets nothing.
+  await openRow(a, `Unmade ${run}`);
+  await expect(messages(a).getByRole("link", { name: "Preview: Came along" })).toBeVisible();
+  await expect(messages(a).getByText(`bare: https://glass.example.org/bare${run}`)).toBeVisible();
+  // Written in a room the server can read: no card comes, and none is said to have failed.
+  const written = `see https://glass.example.org/open${run}`;
+  await composer(a).fill(written);
+  await a.waitForTimeout(2000);
+  await expect(a.getByTestId("outgoing-preview")).toHaveCount(0);
+  await expect(a.getByTestId("preview-failed")).toHaveCount(0);
+  await composer(a).press("Enter");
+  await expect(messages(a).getByText(written)).toBeVisible();
+  // Written in an encrypted room: no offer.
+  await openRow(a, `Unmade sealed ${run}`);
+  await expect(composer(a)).toBeEnabled();
+  await composer(a).fill(`see https://glass.example.org/sealed${run}`);
+  await a.waitForTimeout(2000);
+  await expect(a.getByTestId("add-preview")).toHaveCount(0);
+  await expect(a.getByTestId("preview-failed")).toHaveCount(0);
+  await openRow(a, `Unmade ${run}`);
+  await expect(messages(a).getByRole("link", { name: /^Preview:/ })).toHaveCount(1);
+  expect(asked.ann).toHaveLength(0);
+
+  // Bo's server says nothing of previews: the box offers one, as it did.
+  await openRow(b, `Unmade sealed ${run}`);
+  await expect(composer(b)).toBeEnabled();
+  await composer(b).fill(`see https://glass.example.org/sealed${run}`);
+  await expect(b.getByTestId("add-preview")).toBeVisible();
+  expect(asked.bo).toHaveLength(0);
+});
+
 test("a link gets a preview, in an encrypted room only once that is switched on", async ({ browser }) => {
   const run = runId();
   const ann = await register(`ann${run}`);
   const a = await openPage(browser);
   // The lab's servers fetch pages from the public internet only; the test answers for them.
   const asked: string[] = [];
+  await previewsSaid(a.context());
   await a.context().route(/\/media\/preview_url/, (route) => {
     asked.push(route.request().url());
     return route.fulfill({
@@ -13831,12 +13917,14 @@ test("a link's preview is shown in the box, goes along, and needs no reader's se
   const a = await openPage(browser);
   const b = await openPage(browser);
   const asked = { ann: [] as string[], bo: [] as string[] };
+  await previewsSaid(a.context());
   await a.context().route(/\/media\/preview_url/, (route) => {
     asked.ann.push(route.request().url());
     return route.fulfill({
       json: { "og:title": "Smaltino, sent along", "og:description": "Potash glass coloured with cobalt oxide.", "og:site_name": "Glass Notes", "og:image": kept },
     });
   });
+  await previewsSaid(b.context());
   await b.context().route(/\/media\/preview_url/, (route) => {
     asked.bo.push(route.request().url());
     return route.fulfill({ json: { "og:title": "Asked of Bo's server" } });
@@ -13920,6 +14008,7 @@ test("a preview sent along names the link's host, is only of a link in the messa
   });
   const a = await openPage(browser);
   const asked: string[] = [];
+  await previewsSaid(a.context());
   await a.context().route(/\/media\/preview_url/, (route) => {
     asked.push(route.request().url());
     return route.fulfill({ json: { "og:title": "Asked of the server" } });
@@ -13971,6 +14060,7 @@ test("in an encrypted room a link's preview is offered, and fetched only when as
   const ann = await register(`ann${run}`);
   const a = await openPage(browser);
   const asked: string[] = [];
+  await previewsSaid(a.context());
   await a.context().route(/\/media\/preview_url/, (route) => {
     asked.push(route.request().url());
     return route.fulfill({ json: { "og:title": "Sealed glass", "og:site_name": "Glass Notes" } });
@@ -14023,6 +14113,7 @@ test("an edit keeps a link's preview or gets the new link's, a failed one is tri
   const asked = { ann: [] as string[], bo: [] as string[] };
   let broken = true;
   let refusing = false;
+  await previewsSaid(a.context());
   await a.context().route(/\/media\/preview_url/, (route) => {
     const url = decodeURIComponent(route.request().url());
     asked.ann.push(url);
@@ -14035,6 +14126,7 @@ test("an edit keeps a link's preview or gets the new link's, a failed one is tri
       ? route.fulfill({ status: 500, json: { errcode: "M_UNKNOWN", error: "Internal server error" } })
       : route.continue(),
   );
+  await previewsSaid(b.context());
   await b.context().route(/\/media\/preview_url/, (route) => {
     asked.bo.push(route.request().url());
     return route.fulfill({ json: { "og:title": "Asked of Bo's server" } });
@@ -14130,6 +14222,7 @@ test("the conversation stands still as typing, a word said for a moment and a li
   const pictureGiven = new Promise<void>((resolve) => (givePicture = resolve));
   const a = await openPage(browser);
   await allowClipboard(a);
+  await previewsSaid(a.context());
   await a.context().route(/\/media\/preview_url/, async (route) => {
     await previewGiven;
     await route.fulfill({ json: { "og:title": "Cobalt", "og:site_name": "Glass Notes", "og:image": "mxc://pictures.example.org/kiln" } });

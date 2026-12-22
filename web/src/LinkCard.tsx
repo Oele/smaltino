@@ -49,6 +49,27 @@ function useSealedPreviews(): boolean {
   return sealedToo;
 }
 
+/**
+ * Whether the account's homeserver makes previews of links, as it says (`m.preview_url`,
+ * Matrix 1.20; the core reads it once): undefined until known. Where it makes none, the box
+ * neither fetches one nor offers to; a preview that came along with a message still shows.
+ */
+function usePreviewsAvailable(client: Client): boolean | undefined {
+  const [available, setAvailable] = useState<boolean>();
+  useEffect(() => {
+    let current = true;
+    setAvailable(undefined);
+    client.previewsAvailable().then(
+      (known) => current && setAvailable(known),
+      () => current && setAvailable(true),
+    );
+    return () => {
+      current = false;
+    };
+  }, [client]);
+  return available;
+}
+
 /** The room whose messages are being shown, for what is drawn deep inside one. */
 export const RoomContext = createContext("");
 
@@ -206,7 +227,8 @@ export function outgoingChoice(outgoing: Outgoing): OutgoingPreview | undefined 
  * Keeps `outgoing` up to date with what is written (`text`): the first link in it, and its
  * preview, fetched from the homeserver once the link has stood still for a moment, by itself
  * where the server may learn it (a room it can read, or the user's word for encrypted ones),
- * else once asked for. Not for a link a message being changed had already.
+ * else once asked for. Not for a link a message being changed had already, nor where the
+ * server makes no previews.
  */
 export function useOutgoing(
   client: Client,
@@ -217,6 +239,7 @@ export function useOutgoing(
   setOutgoing: (change: (was: Outgoing) => Outgoing) => void,
 ) {
   const sealedToo = useSealedPreviews();
+  const available = usePreviewsAvailable(client);
   const { link, preview, removed, asked, original, failed, again } = outgoing;
   // Found anew also when the box was emptied of it while the words stayed the same (after an
   // edit is sent, what was written before it is back, and may be the very same words).
@@ -237,6 +260,7 @@ export function useOutgoing(
     };
   }, [client, text, unknown, setOutgoing]);
   const wanted =
+    available === true &&
     link !== undefined &&
     removed !== link &&
     failed !== link &&
@@ -260,7 +284,8 @@ export function useOutgoing(
 
 /**
  * Above the box: the preview that goes with what is written, or in an encrypted room the
- * offer of one; where none could be had, that, with the way to try again.
+ * offer of one; where none could be had, that, with the way to try again. Where the server
+ * makes no previews, only the one a message being changed came with.
  */
 export function OutgoingCard({
   client,
@@ -274,11 +299,13 @@ export function OutgoingCard({
   setOutgoing: (change: (was: Outgoing) => Outgoing) => void;
 }) {
   const sealedToo = useSealedPreviews();
+  const available = usePreviewsAvailable(client);
   const { link, preview, removed, asked, original, failed } = outgoing;
   if (!link || removed === link) return null;
   if (preview?.link === link) {
     return <PreviewCard client={client} preview={preview.preview} onRemove={() => setOutgoing((was) => ({ ...was, removed: link }))} />;
   }
+  if (available !== true) return null;
   if (failed === link) {
     return (
       <div className="preview-offer" data-testid="preview-failed">
