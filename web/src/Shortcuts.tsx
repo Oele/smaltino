@@ -14,8 +14,9 @@ export function shortcuts(): [string, string][] {
     [`${MOD}+K`, t("Find a conversation")],
     ["Alt+↑ / Alt+↓", t("The conversation above or below in the list")],
     ["Alt+Shift+↑ / Alt+Shift+↓", t("The unread conversation above or below")],
-    // (Where the list stands beside the conversation: full, compact, hidden, and full again.)
-    [`${MOD}+Shift+L`, t("Show the list full, compact or hidden")],
+    // (Where the list stands beside the conversation: full, compact, hidden, and full again.
+    // As Notion folds its sidebar; `foldKeys`.)
+    [`${MOD}+\\`, t("Show the list full, compact or hidden")],
     ["↑", t("Change your latest message (in an empty box)")],
     [`${MOD}+B`, t("Bold")],
     [`${MOD}+I`, t("Italic")],
@@ -54,4 +55,17 @@ export function withMod(event: KeyboardEvent, key: string): boolean {
 export function withModShift(event: KeyboardEvent, key: string): boolean {
   const mod = MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   return mod && !event.altKey && event.shiftKey && event.key.toLowerCase() === key;
+}
+
+/**
+ * Whether a key press goes from one way of the list beside the conversation to the next:
+ * Ctrl+\ (⌘+\ on a Mac), which no browser takes for itself on a page (Safari, Chrome, Firefox
+ * and Edge, on macOS, Windows and Linux; Edge only in a PDF). By the key's place as well as by
+ * what it types, for the layouts where "\" takes another key held with it (the key beside
+ * Enter, or left of it). Ctrl+Shift+L, which it was first, still does where it comes to the
+ * page: Safari shows its sidebar with ⌘+Shift+L, Edge on Windows pastes and goes with it.
+ */
+export function foldKeys(event: KeyboardEvent): boolean {
+  const mod = MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  return (mod && !event.altKey && !event.shiftKey && (event.key === "\\" || event.code === "Backslash")) || withModShift(event, "l");
 }

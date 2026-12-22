@@ -13022,7 +13022,7 @@ test("all six room filters are reachable by pointer and keyboard in a narrow sid
 });
 
 // Beside the conversation the list is full, compact (a rail of pictures) or hidden, as chosen
-// from "List view" at its top or with Ctrl+Shift+L; the choice is kept in this browser. A
+// from "List view" at its top or with Ctrl+\; the choice is kept in this browser. A
 // window as narrow as one pane is as it was. With SMALTINO_LISTFOLD_SHOTS, a picture of each.
 test("the list beside the conversation: full, compact or hidden", async ({ browser }) => {
   const run = runId();
@@ -13111,27 +13111,37 @@ test("the list beside the conversation: full, compact or hidden", async ({ brows
   // (The focus goes to the list's own button, where the one pressed was.)
   await expect(viewButton).toBeFocused();
 
-  // Ctrl+Shift+L goes from one to the next: hidden, full, compact; and is in the list of keys,
-  // which shows with the list hidden too (and leaves the list as it is while it shows).
-  await page.keyboard.press("Control+Shift+L");
+  // Ctrl+\ goes from one to the next: hidden, full, compact; and is in the list of keys,
+  // which shows with the list hidden too (and leaves the list as it is while it shows). (Not
+  // Ctrl+Shift+L, as it was first, in the list: Safari takes ⌘+Shift+L for its sidebar, and
+  // Edge on Windows Ctrl+Shift+L for pasting and going.)
+  await page.keyboard.press("Control+Backslash");
   await expect(sidebar).toBeHidden();
   await page.keyboard.press("Control+/");
   const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
-  await expect(keys.getByText("Ctrl+Shift+L", { exact: true })).toBeVisible();
+  await expect(keys.getByText("Ctrl+\\", { exact: true })).toBeVisible();
   await expect(keys.getByText("Show the list full, compact or hidden")).toBeVisible();
-  await page.keyboard.press("Control+Shift+L");
+  await expect(keys.getByText("Ctrl+Shift+L")).toHaveCount(0);
+  await page.keyboard.press("Control+Backslash");
   await page.keyboard.press("Escape");
   await expect(keys).toHaveCount(0);
   await expect(sidebar).toBeHidden();
-  await page.keyboard.press("Control+Shift+L");
+  await page.keyboard.press("Control+Backslash");
   await expect(row(page, "Glaze notes")).toBeVisible();
-  await page.keyboard.press("Control+Shift+L");
+  // By the key's place too, where the keyboard's layout types something else there (a German
+  // one types "#" with the key beside Enter).
+  await page.evaluate(() =>
+    (document.activeElement ?? document.body).dispatchEvent(
+      new KeyboardEvent("keydown", { key: "#", code: "Backslash", ctrlKey: true, bubbles: true, cancelable: true }),
+    ),
+  );
   await expect(railItem("Glaze notes")).toBeVisible();
   await expect(row(page, "Glaze notes")).toHaveCount(0);
-
-  // As narrow as one pane: as it always was, whatever was chosen; wide again, as chosen.
+  // And Ctrl+Shift+L still, where the browser lets it come to the page.
   await page.keyboard.press("Control+Shift+L");
   await expect(sidebar).toBeHidden();
+
+  // As narrow as one pane: as it always was, whatever was chosen; wide again, as chosen.
   await page.setViewportSize({ width: 600, height: 800 });
   await expect(page.locator(".room > header").getByRole("button", { name: "Back to rooms" })).toBeVisible();
   await expect(show).toBeHidden();

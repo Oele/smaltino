@@ -14,7 +14,7 @@ import { Avatar } from "./Avatar";
 import { MatrixLinks } from "./MessageText";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
-import { ShortcutsDialog, withMod, withModShift } from "./Shortcuts";
+import { foldKeys, ShortcutsDialog, withMod } from "./Shortcuts";
 import { MediaAskedList, NOT_KNOWN_YET, PictureRulesContext, PictureSettingOpener } from "./pictures";
 import { showTheme } from "./appearance";
 import { localpart } from "./format";
@@ -68,7 +68,7 @@ function keptListWidth(): number | undefined {
 /**
  * How the list stands beside the conversation, where both are in sight: whole, folded to a rail
  * of the rooms' pictures, or hidden, the conversation alone. Chosen from "List view" at the
- * list's top, or with Ctrl+Shift+L, which goes from one to the next; "Show the list" brings back
+ * list's top, or with Ctrl+\ (`foldKeys`), which goes from one to the next; "Show the list" brings back
  * the last of the first two. Both kept in this browser. One pane at a time (a device's width) is
  * as it always was, whatever was chosen. As Android's and iOS's.
  */
@@ -317,7 +317,7 @@ export function Chat({
   const [showingKeys, setShowingKeys] = useState(false);
   const keyState = useRef({ selected, inList, sections });
   keyState.current = { selected, inList, sections };
-  // The next way for the list to stand (Ctrl+Shift+L): set once the list's fold is known, below.
+  // The next way for the list to stand (Ctrl+\, `foldKeys`): set once the list's fold is known, below.
   const nextFold = useRef<() => void>(undefined);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -333,7 +333,7 @@ export function Chat({
         return;
       }
       // (Not under a dialog, which may stand in the list: it would be hidden with it.)
-      if (withModShift(event, "l") && nextFold.current && !document.querySelector("dialog[open]")) {
+      if (foldKeys(event) && nextFold.current && !document.querySelector("dialog[open]")) {
         event.preventDefault();
         nextFold.current();
         return;

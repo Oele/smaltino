@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "Ctrl+\\ (⌘+\\ on a Mac) now shows the list full, compact or hidden, in Safari and Edge too, which kept Ctrl+Shift+L for themselves."
+nl = "Ctrl+\\ (⌘+\\ op een Mac) toont de lijst nu volledig, compact of verborgen, ook in Safari en Edge, die Ctrl+Shift+L zelf hielden."
+es = "Ctrl+\\ (⌘+\\ en un Mac) muestra ahora la lista completa, compacta u oculta, también en Safari y Edge, que se quedaban Ctrl+Mayús+L."
