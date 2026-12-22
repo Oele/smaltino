@@ -597,7 +597,7 @@ struct RoomInfoView: View {
                 .accessibilityIdentifier("people-row")
             // Who asks to join, where anyone may ask, for those who may let them in: how many at
             // the row's end, as Element X has it.
-            if info.details?.joining == .asking && info.details?.canInvite == true && !ParentalControl.shared.locked && !suspended {
+            if (info.details?.joining == .asking || info.details?.joining == .askingOrSpaceMembers) && info.details?.canInvite == true && !ParentalControl.shared.locked && !suspended {
                 let count = asking.requests.count
                 row(t("Requests to join"), "person.badge.plus", trailing: .chevron(aside: count > 0 ? "\(count)" : nil)) { requestsOpen = true }
                     .accessibilityHint(t("Show who asks to join"))

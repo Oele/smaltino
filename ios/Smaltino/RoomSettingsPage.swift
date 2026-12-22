@@ -3,12 +3,19 @@ import SwiftUI
 // The choices of a room's settings, in the order they are offered, each with the name the
 // tests know it by. As on Android (ui/RoomSettings.kt).
 
-private func joiningChoices() -> [(Joining, String, String)] {
-    [
+/// Who may join: those the room is offered (the core says which: those for the members of a
+/// space where there is a space to name and the room's version knows the rule), and the one
+/// it has among them, each with the space it names.
+private func joiningChoices(_ now: RoomSettings) -> [(Joining, String, String)] {
+    let space = now.joiningSpace ?? ""
+    let all: [(Joining, String, String)] = [
         (.invited, "invited", t("Only people who are invited")),
         (.anyone, "anyone", t("Anyone who has the address or finds the room")),
         (.asking, "asking", t("Anyone may ask; someone in the room lets them in")),
+        (.spaceMembers, "space-members", t("Members of {space}", ["space": space])),
+        (.askingOrSpaceMembers, "asking-space-members", t("Members of {space}; anyone else may ask", ["space": space])),
     ]
+    return all.filter { now.joiningChoices.contains($0.0) || now.joining == $0.0 }
 }
 
 private func historyChoices() -> [(History, String, String)] {
@@ -84,7 +91,7 @@ struct RoomSettingsPage: View {
                 levels(now)
             } else if let now = settings {
                 Section {
-                    ForEach(joiningChoices(), id: \.1) { joining, name, words in
+                    ForEach(joiningChoices(now), id: \.1) { joining, name, words in
                         ChoiceRow(label: words, chosen: now.joining == joining, id: "joining-\(name)") {
                             if now.joining != joining { change { try await client.setJoining(roomId: roomId, joining: joining) } }
                         }

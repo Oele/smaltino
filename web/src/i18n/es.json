@@ -186,6 +186,8 @@
   "Only people who are invited": "Solo quienes reciban una invitación",
   "Anyone who has the address or finds the room": "Cualquiera que tenga la dirección o encuentre la sala",
   "Anyone may ask; someone in the room lets them in": "Cualquiera puede pedirlo; alguien de la sala le da paso",
+  "Members of {space}": "Miembros de {space}",
+  "Members of {space}; anyone else may ask": "Miembros de {space}; cualquier otra persona puede pedirlo",
   "Members, from when they joined": "Miembros, desde que se unieron",
   "Members, from when they were invited": "Miembros, desde que recibieron la invitación",
   "Members, all of it": "Miembros, todo",

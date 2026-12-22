@@ -200,7 +200,7 @@ export function RoomInfoPanel({
     setRequestsOpen(false);
     return client.onJoinRequests(room.id, setRequests);
   }, [client, room.id]);
-  const mayLetIn = details?.joining === "asking" && details.can_invite && !suspended;
+  const mayLetIn = (details?.joining === "asking" || details?.joining === "asking_or_space_members") && details.can_invite && !suspended;
   // Marked as unread, to come back to; or read, where something waits in it: as the room's
   // menu in the list has it, in the same words.
   const unread = room.marked_unread || room.unread_messages > 0 || room.unread_notifications > 0;

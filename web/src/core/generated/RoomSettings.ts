@@ -6,7 +6,21 @@ import type { Levels } from "./Levels";
 /**
  * How a room is run, and what of that the user may change.
  */
-export type RoomSettings = { joining: Joining, history: History, 
+export type RoomSettings = { joining: Joining, 
+/**
+ * The space whose members may join without being invited, by its name: the one the
+ * room's rule names, where it lets the members of a space in (several, their names
+ * with commas between), else the one such a rule would name (the space the room is
+ * in). None where there is none: then neither choice is offered.
+ */
+joining_space: string | null, 
+/**
+ * The rules of who may join that this room can be given, in the order they are
+ * offered: asking from room version 7, the members of a space from 8, and the members
+ * of a space or anyone who asks from 10; those for a space only where there is a space
+ * to name.
+ */
+joining_choices: Array<Joining>, history: History, 
 /**
  * The address the room goes by, such as `#pottery:example.org`, if it has one.
  */

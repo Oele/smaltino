@@ -548,7 +548,7 @@ fun RoomDetailsScreen(
                 ) { page = "people" }
                 // Who asks to join, where anyone may ask, for those who may let them in: how
                 // many at the row's end, as Element X has it.
-                if (details?.joining == Joining.ASKING && details?.canInvite == true && !locked && !LocalSuspended.current) {
+                if ((details?.joining == Joining.ASKING || details?.joining == Joining.ASKING_OR_SPACE_MEMBERS) && details?.canInvite == true && !locked && !LocalSuspended.current) {
                     PageRow(
                         Drawing.Invite,
                         t("Requests to join"),

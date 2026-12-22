@@ -186,6 +186,8 @@
   "Only people who are invited": "Alleen wie is uitgenodigd",
   "Anyone who has the address or finds the room": "Iedereen die het adres heeft of de kamer vindt",
   "Anyone may ask; someone in the room lets them in": "Iedereen mag het vragen; iemand in de kamer laat ze binnen",
+  "Members of {space}": "Leden van {space}",
+  "Members of {space}; anyone else may ask": "Leden van {space}; ieder ander mag het vragen",
   "Members, from when they joined": "Leden, vanaf het moment dat ze deelnamen",
   "Members, from when they were invited": "Leden, vanaf het moment dat ze zijn uitgenodigd",
   "Members, all of it": "Leden, alles",

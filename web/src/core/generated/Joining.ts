@@ -3,4 +3,4 @@
 /**
  * Who may come into a room.
  */
-export type Joining = "invited" | "anyone" | "asking" | "other";
+export type Joining = "invited" | "anyone" | "asking" | "space_members" | "asking_or_space_members" | "other";

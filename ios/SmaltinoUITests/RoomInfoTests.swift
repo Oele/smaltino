@@ -565,4 +565,43 @@ final class RoomInfoTests: RoomTest {
         chosen(element("joining-anyone"), "anyone may join, still")
         chosen(element("history-joined"), "read from joining on, still")
     }
+
+    /// A room made in a space lets the space's members in, as its settings say, naming the
+    /// space; set to let them in and have anyone else ask, it is so at the server, and still
+    /// so on a second look.
+    func testARoomInASpaceLetsItsMembersInOrHasOthersAsk() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "yrs\(run)"
+        let mine = try await lab.register(me, "yrs-secret-1", signedIn: true)
+        let (room, studio) = ("Kiln \(run)", "Studio \(run)")
+        // Made as Smaltino makes a room in a space: its members may join it.
+        let roomId = try await mine.createRoom(named: room, invite: [])
+        let spaceId = try await mine.createSpace(named: studio, children: [roomId])
+        try await mine.setState("m.space.parent", key: spaceId, ["via": [mine.server], "canonical": true], in: roomId)
+        let allow: [[String: Any]] = [["type": "m.room_membership", "room_id": spaceId]]
+        try await mine.setState("m.room.join_rules", ["join_rule": "restricted", "allow": allow], in: roomId)
+
+        signIn(lab, me, "yrs-secret-1")
+        let entry = app.buttons["room \(room)"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 60), "the room")
+        touch(entry, until: app.buttons["room-title"], "the conversation")
+        touch(app.buttons["room-title"], until: element("room-settings"), "the room's info")
+        touch(element("room-settings"), until: element("joining-space-members"), "the room's settings")
+        chosen(element("joining-space-members"), "the space's members, as the room was made")
+        XCTAssertTrue(element("joining-space-members").label.contains("Members of \(studio)"), "the space, named")
+        shot("room-settings-space")
+        element("joining-asking-space-members").tap()
+        chosen(element("joining-asking-space-members"), "its members or anyone who asks, chosen")
+        try await eventually("its members or anyone who asks, at the server") {
+            try await mine.state("m.room.join_rules", in: roomId)?["join_rule"] as? String == "knock_restricted"
+        }
+
+        // Back to the info, and in again: as it was left.
+        back()
+        reach(element("room-settings"), "the way to the room's settings again")
+        touch(element("room-settings"), until: element("joining-asking-space-members"), "the room's settings again")
+        chosen(element("joining-asking-space-members"), "its members or anyone who asks, still")
+        XCTAssertTrue(element("joining-asking-space-members").label.contains("anyone else may ask"), "the choice, in its words")
+    }
 }

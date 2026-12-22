@@ -16,6 +16,21 @@ const JOINING: [Joining, string][] = [
   ["asking", t("Anyone may ask; someone in the room lets them in")],
 ];
 
+/**
+ * The choices of who may join that the room is offered (the core says which: those for the
+ * members of a space where there is a space to name and the room's version knows the rule),
+ * the one it has among them, each with the space it names.
+ */
+function joiningChoices(settings: RoomSettings): [Joining, string][] {
+  const space = settings.joining_space ?? "";
+  const all: [Joining, string][] = [
+    ...JOINING,
+    ["space_members", t("Members of {space}", { space })],
+    ["asking_or_space_members", t("Members of {space}; anyone else may ask", { space })],
+  ];
+  return all.filter(([value]) => settings.joining_choices.includes(value) || settings.joining === value);
+}
+
 const HISTORY: [History, string][] = [
   ["since_joined", t("Members, from when they joined")],
   ["since_invited", t("Members, from when they were invited")],
@@ -146,7 +161,7 @@ export function RoomSettingsSection({
           three); a menu would hide them. The arrows go through them, choosing, as radios do. */}
       <fieldset className="choices" disabled={busy || !settings.may_set_joining} aria-labelledby={joiningHead}>
         <SectionHeader className="outset" id={joiningHead} title={t("Who may join")} tone="primary" atTop />
-        {JOINING.map(([value, label]) => (
+        {joiningChoices(settings).map(([value, label]) => (
           <Choice
             key={value}
             name={joiningHead}

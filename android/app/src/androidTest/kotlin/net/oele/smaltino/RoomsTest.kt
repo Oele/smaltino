@@ -197,6 +197,8 @@ class RoomsTest : AppTest() {
         waitFor("the room's settings", hasText(t("Security & privacy")))
         // (Rows with a radio each, all of them seen: as the room was made, invited only.)
         waitFor("who may join, as the room was made", hasTestTag("joining-invited") and isSelected())
+        // (A room in no space: nothing for the members of one.)
+        assertTrue("nothing for a space", app.onAllNodes(hasTestTag("joining-space-members")).fetchSemanticsNodes().isEmpty())
         app.onNodeWithTag("joining-anyone").performScrollTo().performClick()
         waitFor("the new choice, shown", hasTestTag("joining-anyone") and isSelected())
         // Held once the server has it: the others not chosen, and the rows to be touched again.
@@ -564,7 +566,8 @@ class RoomsTest : AppTest() {
 
     /**
      * A space, from the "+": once it is made it is chosen above the list, and a room made
-     * then goes into it.
+     * then goes into it. The room's settings say that the space's members may join it, naming
+     * the space; set to let them in and have anyone else ask, it is so on a second look.
      */
     @Test
     fun aSpaceIsMadeAndARoomInIt() {
@@ -591,6 +594,26 @@ class RoomsTest : AppTest() {
         keyboardSettled()
         app.onNodeWithTag("create-room").performScrollTo().performClick()
         waitFor("the new room", hasTestTag("composer"))
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the room's info", hasTestTag("room-settings"))
+        app.onNodeWithTag("room-settings").performClick()
+        waitFor("the space's members may join", hasTestTag("joining-space-members") and isSelected())
+        waitFor("the space, named", hasText(t("Members of {space}", "space" to "Pottery club")))
+        shot("room-settings-space")
+        app.onNodeWithTag("joining-asking-space-members").performScrollTo().performClick()
+        waitUntil("the choice held") {
+            app.onAllNodes(hasTestTag("joining-space-members") and isSelected()).fetchSemanticsNodes().isEmpty() &&
+                app.onAllNodes(hasTestTag("joining-asking-space-members") and isSelected() and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        app.onNodeWithContentDescription(t("Back")).performClick()
+        waitFor("the info again", hasTestTag("room-settings"))
+        app.onNodeWithTag("room-settings").performClick()
+        waitFor("the choice, kept", hasTestTag("joining-asking-space-members") and isSelected())
+        waitFor("the space, named", hasText(t("Members of {space}; anyone else may ask", "space" to "Pottery club")))
+        app.onNodeWithContentDescription(t("Back")).performClick()
+        waitFor("the info again", hasTestTag("room-settings"))
+        app.onNodeWithContentDescription(t("Back")).performClick()
+        waitFor("the conversation again", hasTestTag("composer"))
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()
         waitFor("the room, among the space's", hasText("Wheel"))
         assertTrue(

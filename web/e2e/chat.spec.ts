@@ -11784,6 +11784,50 @@ test("a room's settings and a member's role are changed by who may", async ({ br
   await levelsAtZoe.getByRole("button", { name: "Close" }).click();
 });
 
+// A room made in a space lets the space's members in, as its settings say, naming the
+// space; set to let them in and have anyone else ask, it says so when opened again, and so
+// does the server. A room in no space is offered neither.
+test("a room in a space lets its members in, or has anyone else ask", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`ajr${run}`);
+  const token = await apiToken(ada);
+  const server = ada.userId.split(":").slice(1).join(":");
+  const [kiln, wheel, studio] = [`Kiln ${run}`, `Wheel ${run}`, `Studio ${run}`];
+  // Made as Smaltino makes a room in a space: its members may join it.
+  const room = await createPlainRoom(token, kiln);
+  const space = await createSpace(token, studio, `studio-jr-${run}`, [room], server);
+  await sendState(token, room, "m.space.parent", space, { via: [server], canonical: true });
+  const allow = [{ type: "m.room_membership", room_id: space }];
+  await sendState(token, room, "m.room.join_rules", "", { join_rule: "restricted", allow });
+  await createPlainRoom(token, wheel);
+  const a = await openPage(browser);
+  await signIn(a, ada);
+  const joining = (settings: Locator) => settings.getByRole("group", { name: "Who may join" });
+  const members = (settings: Locator) => joining(settings).getByRole("radio", { name: `Members of ${studio}`, exact: true });
+  const orAsking = (settings: Locator) => joining(settings).getByRole("radio", { name: `Members of ${studio}; anyone else may ask`, exact: true });
+
+  await row(a, kiln).click();
+  let settings = await roomInfo(a, "Settings");
+  await expect(members(settings)).toBeChecked();
+  await expect(orAsking(settings)).not.toBeChecked();
+  await orAsking(settings).check();
+  await expect(orAsking(settings)).toBeEnabled();
+  await expect(orAsking(settings)).toBeChecked();
+  await settings.getByRole("button", { name: "Close" }).click();
+  settings = await roomInfo(a, "Settings");
+  await expect(orAsking(settings)).toBeChecked();
+  await expect(members(settings)).not.toBeChecked();
+  await settings.getByRole("button", { name: "Close" }).click();
+  expect(await roomState(token, room, "m.room.join_rules")).toEqual({ join_rule: "knock_restricted", allow });
+
+  // A room in no space: by invitation, anyone or asking, and nothing for a space.
+  await row(a, wheel).click();
+  settings = await roomInfo(a, "Settings");
+  await expect(joining(settings).getByRole("radio", { name: "Only people who are invited" })).toBeChecked();
+  await expect(joining(settings).getByRole("radio")).toHaveCount(3);
+  await expect(joining(settings).getByRole("radio", { name: /^Members of / })).toHaveCount(0);
+});
+
 // A poll: asked with a command, voted in with a click, and ended by the one who asked.
 test("a poll is asked, voted in and ended", async ({ browser }) => {
   const run = runId();

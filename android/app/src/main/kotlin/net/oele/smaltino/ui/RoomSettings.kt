@@ -44,6 +44,20 @@ private val JOINING = listOf(
     Triple(Joining.ASKING, "asking", t("Anyone may ask; someone in the room lets them in")),
 )
 
+/**
+ * The choices of who may join that the room is offered (the core says which: those for the
+ * members of a space where there is a space to name and the room's version knows the rule),
+ * the one it has among them, each with the space it names.
+ */
+private fun joiningChoices(now: RoomSettings): List<Triple<Joining, String, String>> {
+    val space = now.joiningSpace.orEmpty()
+    val all = JOINING + listOf(
+        Triple(Joining.SPACE_MEMBERS, "space-members", t("Members of {space}", "space" to space)),
+        Triple(Joining.ASKING_OR_SPACE_MEMBERS, "asking-space-members", t("Members of {space}; anyone else may ask", "space" to space)),
+    )
+    return all.filter { it.first in now.joiningChoices || it.first == now.joining }
+}
+
 private val HISTORY = listOf(
     Triple(History.SINCE_JOINED, "joined", t("Members, from when they joined")),
     Triple(History.SINCE_INVITED, "invited", t("Members, from when they were invited")),
@@ -171,7 +185,7 @@ fun RoomSettingsPage(
         // under their headers, all of them seen at once, as on iOS and the web.
         Column {
             SectionHeader(t("Who may join"), Modifier.outset(), tone = HeaderTone.Primary, atTop = true)
-            Rows(JOINING, now.joining, !busy && now.maySetJoining, "joining") { change(now.copy(joining = it)) { client.setJoining(roomId, it) } }
+            Rows(joiningChoices(now), now.joining, !busy && now.maySetJoining, "joining") { change(now.copy(joining = it)) { client.setJoining(roomId, it) } }
             // (A rule set elsewhere is said, and cannot be chosen here.)
             if (now.joining == Joining.OTHER) {
                 ListRow(t("A rule of another kind, set elsewhere"), Modifier.outset(), leading = Leading.Radio(true) {}, enabled = false, wrap = true)

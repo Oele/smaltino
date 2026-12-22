@@ -6610,6 +6610,228 @@ async fn a_space_made_here_holds_a_room_its_members_may_join() {
     assert!(cy.join(&wheel).await.is_err());
 }
 
+/// The settings of a room once they satisfy `check`, as this device has them after sync
+/// (a room made elsewhere is not known here at once).
+async fn settings_once(
+    app: &App,
+    room: &str,
+    what: &str,
+    check: impl Fn(&smaltino_core::RoomSettings) -> bool,
+) -> smaltino_core::RoomSettings {
+    let started = std::time::Instant::now();
+    loop {
+        let now = app.room_settings(room).await;
+        if let Ok(now) = &now
+            && check(now)
+        {
+            return now.clone();
+        }
+        assert!(started.elapsed() < TIMEOUT, "{what}: still {now:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// A room's state of one kind, as the server has it, over the plain API.
+async fn api_state(lab: &str, token: &str, room: &str, kind: &str, key: &str) -> serde_json::Value {
+    reqwest::Client::new()
+        .get(format!(
+            "{lab}/_matrix/client/v3/rooms/{room}/state/{kind}/{key}"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .expect("lab server reachable")
+        .error_for_status()
+        .expect("the state there")
+        .json()
+        .await
+        .expect("a JSON response")
+}
+
+/// A room made in a space lets the space's members in, as its settings say, naming the
+/// space. Set to let them in and have anyone else ask (`knock_restricted`), for the same
+/// space: a member of the space joins it uninvited, and one who is not cannot join, but
+/// asks; set back, it lets the members in as before. A room in no space is offered neither
+/// rule, until a space lists it among its rooms; a room of version 9 is offered the
+/// members of a space, but not asking as well (that takes version 10).
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_room_in_a_space_lets_its_members_in_and_has_others_ask() {
+    use Joining::{Anyone, Asking, AskingOrSpaceMembers, Invited, SpaceMembers};
+    use serde_json::json;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (jop_name, kaat_name, rixt_name) = (
+        format!("jop{run}"),
+        format!("kaat{run}"),
+        format!("rixt{run}"),
+    );
+    let jop_id = register(&lab, &jop_name, "jop-secret-1").await;
+    let kaat_id = register(&lab, &kaat_name, "kaat-secret-1").await;
+    let rixt_id = register(&lab, &rixt_name, "rixt-secret-1").await;
+    let (jop, _jop_sub, mut jop_rooms) = syncing(&store, &lab, &jop_name, "jop-secret-1").await;
+    let jop_token = token(&jop);
+    let server = jop_id.server_name().to_string();
+
+    let space = jop
+        .create_space("Glaze club", &[kaat_id.to_string()])
+        .await
+        .unwrap();
+    wait_for(&mut jop_rooms, "the new space, as a space", |list| {
+        find(list, &space)?.is_space.then_some(())
+    })
+    .await;
+    let kiln = jop
+        .create_room(Some("Kiln"), &[], false, Some(&space))
+        .await
+        .unwrap();
+
+    // As it was made: the space's members may join, the space named; both rules offered.
+    let made = settings_once(&jop, &kiln, "a room for the space's members", |now| {
+        now.joining == SpaceMembers
+    })
+    .await;
+    assert_eq!(made.joining_space.as_deref(), Some("Glaze club"));
+    assert_eq!(
+        made.joining_choices,
+        [Invited, Anyone, Asking, SpaceMembers, AskingOrSpaceMembers]
+    );
+
+    // Its members, or anyone who asks: for the same space, at the server too.
+    jop.set_joining(&kiln, AskingOrSpaceMembers).await.unwrap();
+    let asking = jop.room_settings(&kiln).await.unwrap();
+    assert_eq!(
+        (asking.joining, asking.joining_space.as_deref()),
+        (AskingOrSpaceMembers, Some("Glaze club"))
+    );
+    let allow = json!([{ "type": "m.room_membership", "room_id": space }]);
+    assert_eq!(
+        api_state(&lab, &jop_token, &kiln, "m.room.join_rules", "").await,
+        json!({ "join_rule": "knock_restricted", "allow": allow })
+    );
+
+    // Kaat, in the space, joins the room uninvited.
+    let (kaat, _kaat_sub, mut kaat_rooms) =
+        syncing(&store, &lab, &kaat_name, "kaat-secret-1").await;
+    wait_for(&mut kaat_rooms, "the invitation to the space", |list| {
+        find(list, &space).map(|_| ())
+    })
+    .await;
+    kaat.join(&space).await.unwrap();
+    assert_eq!(kaat.join(&kiln).await.unwrap(), kiln);
+
+    // Rixt, who is not, cannot join it; she asks, and Jop sees her asking.
+    let (rixt, _rixt_sub, mut rixt_rooms) =
+        syncing(&store, &lab, &rixt_name, "rixt-secret-1").await;
+    assert!(rixt.join(&kiln).await.is_err());
+    let (on_requests, mut requests) = channel::<Vec<smaltino_core::JoinRequest>>();
+    let _watching = jop.subscribe_join_requests(&kiln, on_requests).unwrap();
+    assert_eq!(rixt.knock(&kiln, None).await.unwrap(), kiln);
+    wait_for(
+        &mut rixt_rooms,
+        "the room asked to join, at rixt",
+        |rooms| {
+            find(rooms, &kiln)
+                .filter(|room| room.membership == Membership::Knocked)
+                .map(|_| ())
+        },
+    )
+    .await;
+    wait_for(&mut requests, "rixt's request at jop", |now| {
+        now.iter()
+            .find(|request| request.user_id == rixt_id.as_str())
+            .map(|_| ())
+    })
+    .await;
+
+    // And back: the members of the same space, without asking.
+    jop.set_joining(&kiln, SpaceMembers).await.unwrap();
+    assert_eq!(
+        jop.room_settings(&kiln).await.unwrap().joining,
+        SpaceMembers
+    );
+    assert_eq!(
+        api_state(&lab, &jop_token, &kiln, "m.room.join_rules", "").await,
+        json!({ "join_rule": "restricted", "allow": allow })
+    );
+
+    // A room in no space: neither rule, and neither can be set.
+    let wheel = jop
+        .create_room(Some("Wheel"), &[], false, None)
+        .await
+        .unwrap();
+    let alone = jop.room_settings(&wheel).await.unwrap();
+    assert_eq!(
+        (alone.joining, alone.joining_space, alone.joining_choices),
+        (Invited, None, vec![Invited, Anyone, Asking])
+    );
+    assert!(jop.set_joining(&wheel, SpaceMembers).await.is_err());
+    assert!(jop.set_joining(&wheel, AskingOrSpaceMembers).await.is_err());
+    // Until the space lists it among its rooms: then both, for that space.
+    reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/rooms/{space}/state/m.space.child/{wheel}"
+        ))
+        .bearer_auth(&jop_token)
+        .json(&json!({ "via": [server] }))
+        .send()
+        .await
+        .expect("lab server reachable")
+        .error_for_status()
+        .expect("the room listed in the space");
+    let listed = settings_once(&jop, &wheel, "the space offered", |now| {
+        now.joining_choices.contains(&AskingOrSpaceMembers)
+    })
+    .await;
+    assert_eq!(listed.joining_space.as_deref(), Some("Glaze club"));
+    jop.set_joining(&wheel, SpaceMembers).await.unwrap();
+    assert_eq!(
+        api_state(&lab, &jop_token, &wheel, "m.room.join_rules", "").await,
+        json!({ "join_rule": "restricted", "allow": allow })
+    );
+
+    // A room of version 9 in the space: its members, but not asking as well.
+    let made: serde_json::Value = reqwest::Client::new()
+        .post(format!("{lab}/_matrix/client/v3/createRoom"))
+        .bearer_auth(&jop_token)
+        .json(&json!({
+            "name": "Old shed", "preset": "private_chat", "room_version": "9",
+            "initial_state": [{
+                "type": "m.space.parent", "state_key": space,
+                "content": { "via": [server], "canonical": true },
+            }],
+        }))
+        .send()
+        .await
+        .expect("lab server reachable")
+        .error_for_status()
+        .expect("a room of version 9")
+        .json()
+        .await
+        .expect("a JSON response");
+    let shed = made["room_id"].as_str().expect("a room ID").to_owned();
+    let old = settings_once(&jop, &shed, "the old room, in the space", |now| {
+        now.version.as_deref() == Some("9") && now.joining_space.is_some()
+    })
+    .await;
+    assert_eq!(old.joining_space.as_deref(), Some("Glaze club"));
+    assert_eq!(old.joining_choices, [Invited, Anyone, Asking, SpaceMembers]);
+    assert!(
+        jop.set_joining(&shed, AskingOrSpaceMembers).await.is_err(),
+        "no asking as well in a room of version 9"
+    );
+    jop.set_joining(&shed, SpaceMembers).await.unwrap();
+    assert_eq!(
+        jop.room_settings(&shed).await.unwrap().joining,
+        SpaceMembers
+    );
+}
+
 /// A room taken out of a space leaves no "Unsupported message" behind, in the room or in
 /// the space. Clients and bridges take such a link away with an `m.space.parent` (in the
 /// room) or `m.space.child` (in the space) without content, which the SDK cannot read

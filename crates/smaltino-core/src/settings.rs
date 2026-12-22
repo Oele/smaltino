@@ -6,6 +6,18 @@ use std::time::Duration;
 
 use matrix_sdk::timeout::timeout;
 use matrix_sdk::{
+    Room, RoomDisplayName,
+    deserialized_responses::SyncOrStrippedState,
+    ruma::{
+        OwnedRoomId, RoomOrAliasId, RoomVersionId,
+        events::{
+            SyncStateEvent,
+            room::join_rules::{AllowRule, Restricted},
+            space::{child::SpaceChildEventContent, parent::SpaceParentEventContent},
+        },
+    },
+};
+use matrix_sdk::{
     ruma::{
         Int, RoomAliasId, UserId,
         api::client::room::Visibility,
@@ -40,7 +52,14 @@ pub enum Joining {
     Anyone,
     /// Anyone may ask; someone in the room lets them in.
     Asking,
-    /// A rule this does not offer, such as "members of a certain space": shown, and
+    /// The members of a space, without being invited (join rule `restricted`, room version
+    /// 8 and later): the space the settings name ([`RoomSettings::joining_space`]). As a
+    /// room made in a space is made.
+    SpaceMembers,
+    /// The members of a space, without being invited; anyone else may ask (join rule
+    /// `knock_restricted`, room version 10 and later).
+    AskingOrSpaceMembers,
+    /// A rule this does not offer, such as a space rule that names no space: shown, and
     /// left as it is unless another is chosen.
     Other,
 }
@@ -103,6 +122,16 @@ pub struct Levels {
 #[allow(clippy::struct_excessive_bools)]
 pub struct RoomSettings {
     pub joining: Joining,
+    /// The space whose members may join without being invited, by its name: the one the
+    /// room's rule names, where it lets the members of a space in (several, their names
+    /// with commas between), else the one such a rule would name (the space the room is
+    /// in). None where there is none: then neither choice is offered.
+    pub joining_space: Option<String>,
+    /// The rules of who may join that this room can be given, in the order they are
+    /// offered: asking from room version 7, the members of a space from 8, and the members
+    /// of a space or anyone who asks from 10; those for a space only where there is a space
+    /// to name.
+    pub joining_choices: Vec<Joining>,
     pub history: History,
     /// The address the room goes by, such as `#pottery:example.org`, if it has one.
     pub address: Option<String>,
@@ -169,14 +198,144 @@ fn level_of(role: Role) -> i64 {
     }
 }
 
-/// Who may come into a room, by its rule as this device has it.
+/// Who may come into a room, by its rule as this device has it. A rule for the members of
+/// a space that names no space lets nobody in by it: another kind of rule.
 pub(crate) fn joining_of(room: &matrix_sdk::Room) -> Joining {
     match room.join_rule() {
         Some(JoinRule::Public) => Joining::Anyone,
         Some(JoinRule::Invite) | None => Joining::Invited,
         Some(JoinRule::Knock) => Joining::Asking,
+        Some(JoinRule::Restricted(rule)) if !spaces_in(&rule.allow).is_empty() => {
+            Joining::SpaceMembers
+        }
+        Some(JoinRule::KnockRestricted(rule)) if !spaces_in(&rule.allow).is_empty() => {
+            Joining::AskingOrSpaceMembers
+        }
         Some(_) => Joining::Other,
     }
+}
+
+/// The rules of who may join that a room of `version` can be given, in the order they are
+/// offered: by invitation and for anyone always; asking from version 7 (and where the
+/// version is not known, as it was always offered); where there is a space to name
+/// (`space`), its members from version 8, and its members or asking from version 10.
+pub(crate) fn joining_choices(version: Option<&RoomVersionId>, space: bool) -> Vec<Joining> {
+    let rules = version
+        .and_then(RoomVersionId::rules)
+        .map(|rules| rules.authorization);
+    let mut choices = vec![Joining::Invited, Joining::Anyone];
+    if rules.as_ref().is_none_or(|rules| rules.knocking) {
+        choices.push(Joining::Asking);
+    }
+    if space
+        && rules
+            .as_ref()
+            .is_some_and(|rules| rules.restricted_join_rule)
+    {
+        choices.push(Joining::SpaceMembers);
+    }
+    if space && rules.is_some_and(|rules| rules.knock_restricted_join_rule) {
+        choices.push(Joining::AskingOrSpaceMembers);
+    }
+    choices
+}
+
+/// The spaces (rooms) whose members an allow list lets in.
+fn spaces_in(allow: &[AllowRule]) -> Vec<OwnedRoomId> {
+    allow
+        .iter()
+        .filter_map(|rule| match rule {
+            AllowRule::RoomMembership(membership) => Some(membership.room_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The allow list a rule for the members of a space has in `room`: the one its rule has
+/// now, where that names a space, which a change between the two rules keeps as it is;
+/// else one for the space the room is in ([`space_of`]). Empty where there is none.
+async fn space_allow(room: &Room) -> Vec<AllowRule> {
+    if let Some(JoinRule::Restricted(rule) | JoinRule::KnockRestricted(rule)) = room.join_rule()
+        && !spaces_in(&rule.allow).is_empty()
+    {
+        return rule.allow;
+    }
+    space_of(room)
+        .await
+        .map_or_default(|space| vec![AllowRule::room_membership(space)])
+}
+
+/// The space a room is in: the one it says it belongs to (`m.space.parent`, the canonical
+/// one first), else one the user is in that holds it among its rooms (`m.space.child`), as
+/// the room list shows it under that space. A link taken away (no servers to join through)
+/// counts for none.
+async fn space_of(room: &Room) -> Option<OwnedRoomId> {
+    let mut parents: Vec<(bool, OwnedRoomId)> = room
+        .get_state_events_static::<SpaceParentEventContent>()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|raw| match raw.deserialize() {
+            Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(event)))
+                if !event.content.via.is_empty() =>
+            {
+                Some((event.content.canonical, event.state_key))
+            }
+            _ => None,
+        })
+        .collect();
+    parents.sort_by_key(|(canonical, _)| !canonical);
+    if let Some((_, parent)) = parents.into_iter().next() {
+        return Some(parent);
+    }
+    for space in room.client().joined_space_rooms() {
+        if let Ok(Some(raw)) = space
+            .get_state_event_static_for_key::<SpaceChildEventContent, _>(room.room_id())
+            .await
+            && let Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(child))) =
+                raw.deserialize()
+            && !child.content.via.is_empty()
+        {
+            return Some(space.room_id().to_owned());
+        }
+    }
+    None
+}
+
+/// How long the settings of a room wait for the server to name a space the user is not in.
+const SPACE_NAME_WAIT: Duration = Duration::from_secs(3);
+
+/// What spaces are called, as the user would see them: each by its name where this device
+/// knows the space, else as the server tells it, else by its ID; with commas between.
+async fn spaces_named(client: &matrix_sdk::Client, spaces: &[OwnedRoomId]) -> Option<String> {
+    let mut names = Vec::new();
+    for space in spaces {
+        // Its own name, else the one the SDK worked out (from its address, say).
+        let known = client.get_room(space).and_then(|room| {
+            room.name()
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| match room.cached_display_name()? {
+                    RoomDisplayName::Empty => None,
+                    name => Some(name.to_string()),
+                })
+        });
+        let name = match known {
+            Some(name) => Some(name),
+            None => timeout(
+                client.get_room_preview(<&RoomOrAliasId>::from(&**space), Vec::new()),
+                SPACE_NAME_WAIT,
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .and_then(|preview| preview.name),
+        };
+        let name = name.filter(|name| !name.trim().is_empty());
+        names.push(crate::bidi::cleaned(
+            name.unwrap_or_else(|| space.to_string()),
+        ));
+    }
+    (!names.is_empty()).then(|| names.join(", "))
 }
 
 /// How long the settings of a room wait for the server to say whether the room is listed.
@@ -200,15 +359,20 @@ impl App {
         .max()
         .unwrap_or(levels.state_default);
         let encrypted = room.encryption_state().is_encrypted();
-        // The one thing here that the server has to be asked for. The settings are not
-        // kept waiting for it: a server that is slow to say counts as "not listed", which
-        // the next look corrects.
+        // The space whose members may join, or would, by what the room says of it.
+        let spaces = spaces_in(&space_allow(&room).await);
+        let joining_space = spaces_named(&self.client, &spaces).await;
+        // The one thing here that the server has to be asked for (but for the name of a
+        // space the user is not in). The settings are not kept waiting for it: a server
+        // that is slow to say counts as "not listed", which the next look corrects.
         let privacy = room.privacy_settings();
         let listed = timeout(privacy.get_room_visibility(), LISTED_WAIT)
             .await
             .is_ok_and(|asked| asked.is_ok_and(|listed| listed == Visibility::Public));
         Ok(RoomSettings {
             joining: joining_of(&room),
+            joining_choices: joining_choices(room.version().as_ref(), !spaces.is_empty()),
+            joining_space,
             history: History::of(&room.history_visibility_or_default()),
             address: room.canonical_alias().map(|alias| alias.to_string()),
             listed,
@@ -252,18 +416,30 @@ impl App {
         }
     }
 
-    /// Says who may come into a room. `Other` is no rule to set.
+    /// Says who may come into a room. `Other` is no rule to set, and neither is one the room
+    /// is not offered ([`RoomSettings::joining_choices`]). The members of a space are those
+    /// of the space the room's rule names already, where it names one, else of the space
+    /// the room is in.
     pub async fn set_joining(&self, room_id: &str, joining: Joining) -> Result<()> {
+        let room = self.room(room_id)?;
         let rule = match joining {
             Joining::Invited => JoinRule::Invite,
             Joining::Anyone => JoinRule::Public,
             Joining::Asking => JoinRule::Knock,
+            Joining::SpaceMembers | Joining::AskingOrSpaceMembers => {
+                let allow = space_allow(&room).await;
+                if !joining_choices(room.version().as_ref(), !allow.is_empty()).contains(&joining) {
+                    return Err(Error::NotASetting);
+                }
+                if joining == Joining::SpaceMembers {
+                    JoinRule::Restricted(Restricted::new(allow))
+                } else {
+                    JoinRule::KnockRestricted(Restricted::new(allow))
+                }
+            }
             Joining::Other => return Err(Error::NotASetting),
         };
-        self.room(room_id)?
-            .privacy_settings()
-            .update_join_rule(rule)
-            .await?;
+        room.privacy_settings().update_join_rule(rule).await?;
         self.settings_settled(room_id, |now| now.joining == joining)
             .await;
         Ok(())
@@ -481,5 +657,50 @@ mod tests {
         for role in [Role::Member, Role::Moderator, Role::Admin] {
             assert_eq!(role_for(level_of(role).try_into().unwrap()), role);
         }
+    }
+}
+
+#[cfg(test)]
+mod joining_tests {
+    use matrix_sdk::ruma::RoomVersionId;
+
+    use super::joining_choices;
+    use crate::Joining::{Anyone, Asking, AskingOrSpaceMembers, Invited, SpaceMembers};
+
+    /// Each rule is offered from the room version that knows it: asking from 7, the members
+    /// of a space from 8, asking or the members of a space from 10; the two for a space
+    /// only where there is a space to name.
+    #[test]
+    fn a_rule_is_offered_from_the_room_version_that_knows_it() {
+        let offered = |version: RoomVersionId, space| joining_choices(Some(&version), space);
+        assert_eq!(offered(RoomVersionId::V6, true), [Invited, Anyone]);
+        assert_eq!(offered(RoomVersionId::V7, true), [Invited, Anyone, Asking]);
+        assert_eq!(
+            offered(RoomVersionId::V8, true),
+            [Invited, Anyone, Asking, SpaceMembers]
+        );
+        assert_eq!(
+            offered(RoomVersionId::V9, true),
+            [Invited, Anyone, Asking, SpaceMembers]
+        );
+        for version in [RoomVersionId::V10, RoomVersionId::V11, RoomVersionId::V12] {
+            assert_eq!(
+                offered(version.clone(), true),
+                [Invited, Anyone, Asking, SpaceMembers, AskingOrSpaceMembers]
+            );
+            assert_eq!(offered(version, false), [Invited, Anyone, Asking]);
+        }
+    }
+
+    /// A room whose version is not known, or not one the SDK knows the rules of, is
+    /// offered what it always was, and nothing for a space.
+    #[test]
+    fn an_unknown_room_version_is_offered_what_it_always_was() {
+        assert_eq!(joining_choices(None, true), [Invited, Anyone, Asking]);
+        let custom = RoomVersionId::try_from("org.example.custom").unwrap();
+        assert_eq!(
+            joining_choices(Some(&custom), true),
+            [Invited, Anyone, Asking]
+        );
     }
 }
