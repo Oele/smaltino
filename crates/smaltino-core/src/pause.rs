@@ -558,8 +558,9 @@ impl App {
             }
             pausing.begun_anew.fetch_add(1, Ordering::SeqCst);
             self.sync.expire_sessions().await;
-            // An expired session forgets the rooms it was asked to bring in full (the
-            // conversation open among them): asked for again before it starts.
+            // The rooms it was asked to bring in full (the conversation open among them),
+            // asked for again before it starts, for an SDK that forgets them with an expired
+            // session (ours keeps them: `full_rooms.rs`).
             self.full_rooms.renew().await;
         }
         self.awake_again().await;

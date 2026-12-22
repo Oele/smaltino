@@ -3720,7 +3720,7 @@ diff -ruN a/src/sliding_sync/client.rs b/src/sliding_sync/client.rs
 diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
 --- a/src/sliding_sync/mod.rs
 +++ b/src/sliding_sync/mod.rs
-@@ -12,6 +12,15 @@
+@@ -12,6 +12,18 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for that specific language governing permissions and
  // limitations under the License.
@@ -3733,10 +3733,13 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
 +
 +// Changed for smaltino on 2026-12-19: `wait_until_answer_taken_in`, for a client that closes
 +// its stores after stopping the sync. See vendor/README.md.
++
++// Changed for smaltino on 2026-12-22: an expired session keeps its room subscriptions
++// (`expire_session`). See vendor/README.md.
  
  #![doc = include_str!("README.md")]
  
-@@ -20,6 +29,7 @@
+@@ -20,6 +32,7 @@
  mod client;
  mod error;
  mod list;
@@ -3744,7 +3747,7 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
  
  use std::{
      collections::{BTreeMap, btree_map::Entry},
-@@ -310,13 +320,30 @@
+@@ -310,13 +323,30 @@
          self.add_list(list_builder).await
      }
  
@@ -3776,7 +3779,7 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
      ) -> Result<UpdateSummary, crate::Error> {
          let pos = Some(sliding_sync_response.pos.clone());
  
-@@ -387,7 +414,7 @@
+@@ -387,7 +417,7 @@
              };
  
              // Release the lock before calling event handlers
@@ -3785,7 +3788,7 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
          };
  
          debug!("Sliding Sync response has been handled by the client");
-@@ -606,10 +633,13 @@
+@@ -606,10 +636,13 @@
          mut position_guard: OwnedMutexGuard<SlidingSyncPositionMarkers>,
      ) -> Result<UpdateSummary> {
          debug!("Sending request");
@@ -3800,7 +3803,7 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
  
          // Send the request and get a response with end-to-end encryption
          // support.
-@@ -698,9 +728,18 @@
+@@ -698,9 +731,18 @@
              // responses are handled one at a time. At this point we still own
              // `position_guard`, so we're fine.
  
@@ -3820,7 +3823,7 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
                  .await?;
  
              this.cache_to_storage(&position_guard).await?;
-@@ -709,6 +748,8 @@
+@@ -709,6 +751,8 @@
              // can be generated and then handled later.
              drop(position_guard);
  
@@ -3829,7 +3832,7 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
              // Handling the response can queue new E2EE requests (e.g. SAS
              // verification replies). Send them now, as `Client::sync_once`
              // does: the next request may long-poll for a while.
-@@ -864,6 +905,22 @@
+@@ -864,6 +908,22 @@
          Ok(self.inner.internal_channel_send(SlidingSyncInternalMessage::SyncLoopStop)?)
      }
  
@@ -3852,6 +3855,67 @@ diff -ruN a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
      /// Expire the current Sliding Sync session on the client-side.
      ///
      /// Expiring a Sliding Sync session means: resetting `pos`.
+@@ -902,9 +962,20 @@
+         }
+ 
+         {
+-            // Clear all room subscriptions: we don't want to resend all room
+-            // subscriptions when the session will restart.
+-            self.inner.room_subscriptions.write().unwrap().clear();
++            // smaltino: keep the room subscriptions, so that the new session asks
++            // for those rooms from its first request on; upstream clears them
++            // here, and leaves it to the app to subscribe again. Since the sync
++            // service begins an expired session anew at once (#7650), an app's
++            // new subscriptions came after that request, whose answer then had
++            // those rooms as rooms of a list only. Their members are fetched
++            // again, as when they are subscribed to anew.
++            let room_subscriptions = self.inner.room_subscriptions.read().unwrap();
++
++            for room_id in room_subscriptions.keys() {
++                if let Some(room) = self.inner.client.get_room(room_id) {
++                    room.mark_members_missing();
++                }
++            }
+         }
+     }
+ }
+@@ -1729,7 +1800,7 @@
+     }
+ 
+     #[async_test]
+-    async fn test_room_subscriptions_are_reset_when_session_expires() -> Result<()> {
++    async fn test_room_subscriptions_are_kept_when_session_expires() -> Result<()> {
+         let (_server, sliding_sync) = new_sliding_sync(vec![
+             SlidingSyncList::builder("foo")
+                 .sync_mode(SlidingSyncMode::new_selective().range(0..=10)),
+@@ -1762,23 +1833,15 @@
+             assert!(room_subscriptions.contains_key(room_id_2));
+         }
+ 
+-        // Suddenly, the session expires!
++        // Suddenly, the session expires! (smaltino: the subscriptions stay, for the
++        // new session's first request.)
+         sliding_sync.expire_session().await;
+ 
+         {
+             let room_subscriptions = sliding_sync.inner.room_subscriptions.read().unwrap();
+ 
+-            assert!(room_subscriptions.is_empty());
+-        }
+-
+-        // Subscribe to one room again.
+-        sliding_sync.add_room_subscriptions(&[room_id_2], None, false);
+-
+-        {
+-            let room_subscriptions = sliding_sync.inner.room_subscriptions.read().unwrap();
+-
+-            assert!(room_subscriptions.contains_key(room_id_0).not());
+-            assert!(room_subscriptions.contains_key(room_id_1).not());
++            assert!(room_subscriptions.contains_key(room_id_0));
++            assert!(room_subscriptions.contains_key(room_id_1));
+             assert!(room_subscriptions.contains_key(room_id_2));
+         }
+ 
 diff -ruN a/src/sliding_sync/v4.rs b/src/sliding_sync/v4.rs
 --- a/src/sliding_sync/v4.rs
 +++ b/src/sliding_sync/v4.rs

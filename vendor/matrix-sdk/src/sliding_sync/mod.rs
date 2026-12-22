@@ -22,6 +22,9 @@
 // Changed for smaltino on 2026-12-19: `wait_until_answer_taken_in`, for a client that closes
 // its stores after stopping the sync. See vendor/README.md.
 
+// Changed for smaltino on 2026-12-22: an expired session keeps its room subscriptions
+// (`expire_session`). See vendor/README.md.
+
 #![doc = include_str!("README.md")]
 
 mod builder;
@@ -959,9 +962,20 @@ impl SlidingSync {
         }
 
         {
-            // Clear all room subscriptions: we don't want to resend all room
-            // subscriptions when the session will restart.
-            self.inner.room_subscriptions.write().unwrap().clear();
+            // smaltino: keep the room subscriptions, so that the new session asks
+            // for those rooms from its first request on; upstream clears them
+            // here, and leaves it to the app to subscribe again. Since the sync
+            // service begins an expired session anew at once (#7650), an app's
+            // new subscriptions came after that request, whose answer then had
+            // those rooms as rooms of a list only. Their members are fetched
+            // again, as when they are subscribed to anew.
+            let room_subscriptions = self.inner.room_subscriptions.read().unwrap();
+
+            for room_id in room_subscriptions.keys() {
+                if let Some(room) = self.inner.client.get_room(room_id) {
+                    room.mark_members_missing();
+                }
+            }
         }
     }
 }
@@ -1786,7 +1800,7 @@ mod tests {
     }
 
     #[async_test]
-    async fn test_room_subscriptions_are_reset_when_session_expires() -> Result<()> {
+    async fn test_room_subscriptions_are_kept_when_session_expires() -> Result<()> {
         let (_server, sliding_sync) = new_sliding_sync(vec![
             SlidingSyncList::builder("foo")
                 .sync_mode(SlidingSyncMode::new_selective().range(0..=10)),
@@ -1819,23 +1833,15 @@ mod tests {
             assert!(room_subscriptions.contains_key(room_id_2));
         }
 
-        // Suddenly, the session expires!
+        // Suddenly, the session expires! (smaltino: the subscriptions stay, for the
+        // new session's first request.)
         sliding_sync.expire_session().await;
 
         {
             let room_subscriptions = sliding_sync.inner.room_subscriptions.read().unwrap();
 
-            assert!(room_subscriptions.is_empty());
-        }
-
-        // Subscribe to one room again.
-        sliding_sync.add_room_subscriptions(&[room_id_2], None, false);
-
-        {
-            let room_subscriptions = sliding_sync.inner.room_subscriptions.read().unwrap();
-
-            assert!(room_subscriptions.contains_key(room_id_0).not());
-            assert!(room_subscriptions.contains_key(room_id_1).not());
+            assert!(room_subscriptions.contains_key(room_id_0));
+            assert!(room_subscriptions.contains_key(room_id_1));
             assert!(room_subscriptions.contains_key(room_id_2));
         }
 

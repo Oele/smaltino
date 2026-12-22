@@ -343,6 +343,30 @@ impl SyncTaskSupervisor {
                     error!("when awaiting encryption sync: {err:#}");
                 }
 
+                // An expired session is a normal reset, not a connectivity
+                // problem. Both services are already stopped and their sessions
+                // expired, so restart them without touching the state.
+                if report.has_expired() {
+                    // Both child tasks have been awaited, so their reports are
+                    // already queued. Discard them, otherwise the next `recv()`
+                    // would treat the stopped sibling's report as a fresh
+                    // termination. `SyncService::stop()` may have queued a
+                    // `Supervisor` report while we were stopping the children,
+                    // so check for it before restarting.
+                    let mut stop_requested = false;
+
+                    while let Ok(pending) = receiver.try_recv() {
+                        stop_requested |= matches!(pending.origin, TerminationOrigin::Supervisor);
+                    }
+
+                    if stop_requested {
+                        state.set(State::Idle);
+                        break;
+                    }
+
+                    continue;
+                }
+
                 let has_unknown_token = report.has_unknown_token();
 
                 let wait = restarts.after(&report, &answered);
@@ -829,8 +853,8 @@ impl TerminationReport {
 /// same request hundreds of times a second. So a sync that fails again without having taken
 /// in an answer since the last start waits before the next start: a second after the second
 /// failure in a row, twice as long after each one after that, up to a minute. A failure
-/// after an answer starts the count anew, and an expired session (`M_UNKNOWN_POS`), which
-/// the next start begins anew without a `pos`, does not count.
+/// after an answer starts the count anew. An expired session (`M_UNKNOWN_POS`) is no failure
+/// and does not come here: the supervisor begins it anew at once (upstream #7650).
 #[derive(Debug, Default)]
 struct Restarts {
     /// Failures in a row of a sync that took in no answer in between.
@@ -853,7 +877,7 @@ impl Restarts {
             TerminationOrigin::Supervisor => return Duration::ZERO,
         };
 
-        if report.error.is_none() || report.has_expired() {
+        if report.error.is_none() {
             return Duration::ZERO;
         }
 

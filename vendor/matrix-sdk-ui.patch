@@ -400,8 +400,34 @@ diff -ruN a/src/sync_service.rs b/src/sync_service.rs
                  )
                  .await;
  
-@@ -324,13 +345,16 @@
+@@ -322,15 +343,42 @@
+                     error!("when awaiting encryption sync: {err:#}");
+                 }
  
++                // An expired session is a normal reset, not a connectivity
++                // problem. Both services are already stopped and their sessions
++                // expired, so restart them without touching the state.
++                if report.has_expired() {
++                    // Both child tasks have been awaited, so their reports are
++                    // already queued. Discard them, otherwise the next `recv()`
++                    // would treat the stopped sibling's report as a fresh
++                    // termination. `SyncService::stop()` may have queued a
++                    // `Supervisor` report while we were stopping the children,
++                    // so check for it before restarting.
++                    let mut stop_requested = false;
++
++                    while let Ok(pending) = receiver.try_recv() {
++                        stop_requested |= matches!(pending.origin, TerminationOrigin::Supervisor);
++                    }
++
++                    if stop_requested {
++                        state.set(State::Idle);
++                        break;
++                    }
++
++                    continue;
++                }
++
                  let has_unknown_token = report.has_unknown_token();
  
 +                let wait = restarts.after(&report, &answered);
@@ -418,7 +444,7 @@ diff -ruN a/src/sync_service.rs b/src/sync_service.rs
                              if let Some(error) = report.error {
                                  state.set(State::Error(Arc::new(error)));
                              } else {
-@@ -366,11 +390,16 @@
+@@ -366,11 +414,16 @@
          sync_permit_guard: MaybeAcquiredPermit,
          sender: Sender<TerminationReport>,
          parent_span: Span,
@@ -437,7 +463,7 @@ diff -ruN a/src/sync_service.rs b/src/sync_service.rs
          );
  
          // Then, take care of the encryption sync.
-@@ -379,6 +408,7 @@
+@@ -379,6 +432,7 @@
                  encryption_sync_service,
                  sender.clone(),
                  sync_permit_guard.acquire().await,
@@ -445,7 +471,7 @@ diff -ruN a/src/sync_service.rs b/src/sync_service.rs
              )
              .instrument(parent_span),
          );
-@@ -390,6 +420,7 @@
+@@ -390,6 +444,7 @@
          encryption_sync: Arc<EncryptionSyncService>,
          sender: Sender<TerminationReport>,
          sync_permit_guard: OwnedMutexGuard<EncryptionSyncPermit>,
@@ -453,7 +479,7 @@ diff -ruN a/src/sync_service.rs b/src/sync_service.rs
      ) {
          let encryption_sync_stream = encryption_sync.sync(sync_permit_guard);
          let mut encryption_sync_stream = pin!(encryption_sync_stream);
-@@ -398,6 +429,7 @@
+@@ -398,6 +453,7 @@
              match encryption_sync_stream.next().await {
                  Some(Ok(())) => {
                      // Carry on.
@@ -461,7 +487,7 @@ diff -ruN a/src/sync_service.rs b/src/sync_service.rs
                  }
                  Some(Err(error)) => {
                      let termination_report = TerminationReport::encryption_sync(Some(error));
-@@ -426,6 +458,7 @@
+@@ -426,6 +482,7 @@
      async fn room_list_sync_task(
          room_list_service: Arc<RoomListService>,
          sender: Sender<TerminationReport>,
@@ -469,7 +495,7 @@ diff -ruN a/src/sync_service.rs b/src/sync_service.rs
      ) {
          let room_list_stream = room_list_service.sync();
          let mut room_list_stream = pin!(room_list_stream);
-@@ -434,6 +467,7 @@
+@@ -434,6 +491,7 @@
              match room_list_stream.next().await {
                  Some(Ok(())) => {
                      // Carry on.
@@ -477,7 +503,7 @@ diff -ruN a/src/sync_service.rs b/src/sync_service.rs
                  }
                  Some(Err(error)) => {
                      let termination_report = TerminationReport::room_list(Some(error));
-@@ -785,6 +819,75 @@
+@@ -785,6 +843,75 @@
      }
  }
  
@@ -491,8 +517,8 @@ diff -ruN a/src/sync_service.rs b/src/sync_service.rs
 +/// same request hundreds of times a second. So a sync that fails again without having taken
 +/// in an answer since the last start waits before the next start: a second after the second
 +/// failure in a row, twice as long after each one after that, up to a minute. A failure
-+/// after an answer starts the count anew, and an expired session (`M_UNKNOWN_POS`), which
-+/// the next start begins anew without a `pos`, does not count.
++/// after an answer starts the count anew. An expired session (`M_UNKNOWN_POS`) is no failure
++/// and does not come here: the supervisor begins it anew at once (upstream #7650).
 +#[derive(Debug, Default)]
 +struct Restarts {
 +    /// Failures in a row of a sync that took in no answer in between.
@@ -515,7 +541,7 @@ diff -ruN a/src/sync_service.rs b/src/sync_service.rs
 +            TerminationOrigin::Supervisor => return Duration::ZERO,
 +        };
 +
-+        if report.error.is_none() || report.has_expired() {
++        if report.error.is_none() {
 +            return Duration::ZERO;
 +        }
 +

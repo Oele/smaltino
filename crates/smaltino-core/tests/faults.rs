@@ -5966,6 +5966,152 @@ async fn a_message_in_a_new_sync_sessions_first_answer_leaves_the_open_conversat
     assert_whole_since(&ada_items, since);
 }
 
+/// Waits for the sync of `connection` ([`ROOM_LIST`] or [`ENCRYPTION`]) to be told that its
+/// session expired, and for the first answer of a new one. The number of the request that
+/// was told so.
+async fn a_new_session_of(proxy: &Proxy, connection: &str) -> u64 {
+    let syncs = json!({ "path": SYNC, "body": connection });
+    let expired = proxy
+        .wait_for("the session, expired", &syncs, |passed| {
+            passed.iter().find(|p| p.status == Some(400)).map(|p| p.id)
+        })
+        .await;
+    proxy
+        .wait_for("a new session, answered", &syncs, |passed| {
+            passed
+                .iter()
+                .any(|p| p.id > expired && p.status == Some(200))
+                .then_some(())
+        })
+        .await;
+    expired
+}
+
+/// The server forgets where the app's syncs stood and says so (`M_UNKNOWN_POS`): it was
+/// restarted, or it let go of a connection after some minutes. That is no outage: the SDK
+/// begins a new session at once, with the rooms it was asked to bring in full, and the app is
+/// never told that it is offline or that its sync failed. Our copy of the SDK took an expiry
+/// for a failure until it had upstream's #7650 (vendor/README.md): the sync state was Offline
+/// until `/versions` answered, the apps said "Offline. Reconnecting…" meanwhile, and a call
+/// counted it as an outage. Here `/versions` answers two seconds late, so that such an
+/// Offline is seen. The room list's session expires first, then the encryption sync's (which
+/// begins both anew); the conversation goes on after each.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn an_expired_sync_session_is_no_outage() {
+    let Some(lab) = lab_url() else { return };
+    let run = common::run();
+    // Only Ada is behind the proxy: it is her sessions that expire.
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let (ada_name, bob_name) = (format!("adanooutage{run}"), format!("bobnooutage{run}"));
+    register(&lab, &ada_name, "ada-secret-1").await;
+    register(&lab, &bob_name, "bob-secret-1").await;
+    let (ada, _ada_sub, mut ada_rooms) =
+        syncing(&store, proxy.url(), &ada_name, "ada-secret-1").await;
+    let (on_state, ada_states) = collecting::<SyncState>();
+    let _ada_state_sub = ada.subscribe_sync_state(on_state);
+    let (bob, _bob_sub, mut bob_rooms) = syncing(&store, &lab, &bob_name, "bob-secret-1").await;
+    let room = shared_room(&lab, (&bob, &mut bob_rooms), (&ada, &mut ada_rooms)).await;
+    let (on_items, mut ada_items) = channel::<Vec<TimelineItem>>();
+    let _ada_timeline = ada.open_timeline(&room, on_items).await.unwrap();
+    let (on_items, _bob_items) = channel::<Vec<TimelineItem>>();
+    let bob_timeline = bob.open_timeline(&room, on_items).await.unwrap();
+    bob_timeline.send_text("hello ada").await.unwrap();
+    wait_for(&mut ada_items, "bob's hello at ada", |i| {
+        has_text(i, "hello ada")
+    })
+    .await;
+    assert_eq!(
+        ada_states.borrow().last(),
+        Some(&SyncState::Running),
+        "ada's sync state before her sessions expire"
+    );
+
+    // Coming back from offline, the SDK asks `/versions` whether the server is there: each
+    // answer comes two seconds late.
+    proxy
+        .add(&json!({ "action": "delay", "path": VERSIONS, "seconds": 2 }))
+        .await;
+
+    // The room list's session expires: its next request is told so. (A message from Bob ends
+    // the request that waits, which brings it on.)
+    let before_room_list = ada_states.borrow().len();
+    proxy.add(&forgotten()).await;
+    bob_timeline.send_text("still there?").await.unwrap();
+    let room_list_expired = a_new_session_of(&proxy, ROOM_LIST).await;
+    wait_for(&mut ada_items, "bob's question at ada", |i| {
+        has_text(i, "still there?")
+    })
+    .await;
+
+    // The encryption sync's session expires: its next request is told so. (Something sent to
+    // Ada's device ends the request that waits.)
+    let before_encryption = ada_states.borrow().len();
+    proxy
+        .add(&json!({
+            "path": SYNC, "body": ENCRYPTION,
+            "action": "answer", "status": 400, "times": 1,
+            "json": { "errcode": "M_UNKNOWN_POS", "error": "Unknown or expired sliding sync position." },
+        }))
+        .await;
+    let poke = json!({ "messages": { ada.user_id(): { ada.device_id(): { "run": run } } } });
+    let response = reqwest::Client::new()
+        .put(format!(
+            "{lab}/_matrix/client/v3/sendToDevice/net.oele.smaltino.test.poke/poke-{run}"
+        ))
+        .bearer_auth(token(&bob))
+        .json(&poke)
+        .send()
+        .await
+        .expect("lab server reachable");
+    assert!(response.status().is_success(), "the poke: {response:?}");
+    let encryption_expired = a_new_session_of(&proxy, ENCRYPTION).await;
+    bob_timeline.send_text("and now?").await.unwrap();
+    wait_for(&mut ada_items, "bob's second question at ada", |i| {
+        has_text(i, "and now?")
+    })
+    .await;
+
+    // Each new session of the room list asked for the open conversation in full from its
+    // first request on (one without a `pos`).
+    let room_list = json!({ "path": SYNC, "body": ROOM_LIST, "bodies": true });
+    let requests = proxy.log(&room_list).await;
+    for (whose, expired) in [
+        ("the room list's", room_list_expired),
+        ("the encryption sync's", encryption_expired),
+    ] {
+        let first = requests
+            .iter()
+            .find(|r| r.id > expired && !r.path.contains("pos="))
+            .unwrap_or_else(|| panic!("no new session of the room list after {whose} expired"));
+        let asked: serde_json::Value =
+            serde_json::from_str(first.body.as_deref().unwrap_or_default()).unwrap();
+        assert!(
+            asked["room_subscriptions"].get(&room).is_some(),
+            "after {whose} session expired, the room list's new session first asked in full \
+             for {}",
+            asked["room_subscriptions"]
+        );
+    }
+
+    // And Ada's app was told nothing of it all.
+    let states = ada_states.borrow();
+    let (after_room_list, after_encryption) = (
+        &states[before_room_list..before_encryption],
+        &states[before_encryption..],
+    );
+    assert!(
+        after_room_list
+            .iter()
+            .chain(after_encryption)
+            .all(|state| *state == SyncState::Running),
+        "ada's sync state when her room list's session expired: {after_room_list:?}; when her \
+         encryption sync's did: {after_encryption:?}"
+    );
+}
+
 /// A conversation left for another is delivered in full for a while yet (`full_rooms.rs`):
 /// what comes to it meanwhile in one answer of the sync comes whole, and opened again it
 /// shows all of it at once. As a room of the list alone, it got the newest event of such an

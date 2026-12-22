@@ -105,7 +105,7 @@ pub struct App {
     /// The devices of people newly followed, asked for at once (`key_queries.rs`).
     _key_queries: Subscription,
     pub(crate) full_rooms: Arc<FullRooms>,
-    /// The rooms of `full_rooms` asked for again after the sync's session expired.
+    /// The rooms of `full_rooms` asked for again whenever the sync stops or starts.
     _full_rooms_kept: Subscription,
     /// The rooms of `full_rooms` read before the open one, let go of when their time is up.
     _full_rooms_let_go: Subscription,

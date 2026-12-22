@@ -1,0 +1,3 @@
+en = "No more brief \"Offline. Reconnecting…\" when the server starts a new sync session; a call no longer takes it for a lost connection either."
+nl = "Geen korte \"Offline. Opnieuw verbinden…\" meer als de server een nieuwe synchronisatie begint; ook een oproep ziet dat niet meer als storing."
+es = "Ya no sale un breve \"Sin conexión. Reconectando…\" cuando el servidor empieza una sincronización nueva, ni una llamada lo toma por un corte."

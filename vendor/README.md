@@ -276,8 +276,9 @@ What it does (`Restarts`): a sync that fails again without having taken in an an
 the last start waits before the next start: a second after the second such failure in a
 row, twice as long after each one after that, up to a minute. A failure after an answer
 starts the count anew (so a network failure after a good while waits no longer than
-before), and an expired session (`M_UNKNOWN_POS`), which the next start begins anew without
-a `pos`, does not count. The wait is part of the offline mode's wait for `/versions`, so
+before). An expired session (`M_UNKNOWN_POS`) is no failure: it did not count, and since
+2026-12-22 it does not come here at all, as the supervisor begins it anew at once (#7650, the
+entry below). The wait is part of the offline mode's wait for `/versions`, so
 stopping the service is not held up by it. `a_sync_whose_answers_cannot_be_read_backs_off`
 in `crates/smaltino-core/tests/sliding_sync_v4.rs` counts the requests (about 2,700 in five
 seconds without the change, four with it).
@@ -290,6 +291,74 @@ service exponential backoff", open since 2026-04-27), with no pull request yet.
 [#7370](https://github.com/matrix-org/matrix-rust-sdk/issues/7370) (open) reports a loop of the
 same shape from Element X, the same `pos` sent several times a second for days, with another
 cause suspected; a wait would slow such a loop, not end it.
+Looked at again on 2026-12-22: `main` (0b5a3e131) has changed `sync_service.rs` only by #7650
+since (the entry below), and #6505 is still open.
+
+## matrix-sdk-ui 0.21.0 + matrix-org/matrix-rust-sdk#7650: an expired sync session is begun anew at once
+
+Upstream pull request 7650, merged on 2026-12-18, the day after 0.21.0 was published, and in no
+release yet (crates.io's newest is still 0.21.0 on 2026-12-22); taken over on 2026-12-22. Its
+hunk in `src/sync_service.rs` is word for word upstream's (`main` has it as 91dd45e5a); its
+changelog fragment and its integration tests are left out (the copies have none).
+`matrix-sdk-ui.patch` holds it beside `Restarts` (the entry above), whose loop it changes.
+
+What it does: when one of the two syncs is told that the server no longer knows its session
+(`M_UNKNOWN_POS`), the supervisor stops both and expires both sessions, as before, and then
+starts both again at once, without touching the service's state; a stop asked for meanwhile
+is still heard. Before, an expiry went the way of a failure: in offline mode, which Smaltino
+uses, the state went to `Offline`, the supervisor asked `/versions`, and the state went back to
+`Running` once that answered (without offline mode it ended in `Error`). An expiry no longer
+reaches `Restarts` either, so its own check for one went.
+
+Why it is needed: the core passes the state on to the apps as it is (`SyncState::Offline`),
+which then said "Offline. Reconnecting…" for at least a round trip to `/versions`, and a call
+took it for an outage, patient with the other's absence for twelve seconds after it
+(`calls.rs`, `BACK_AFTER_AN_OUTAGE`). A server forgets a session when it restarts, or when it
+lets go of a connection; since the evening of 2026-12-21 a production server did so about every
+eight minutes for each app. `an_expired_sync_session_is_no_outage` in
+`crates/smaltino-core/tests/faults.rs` has the room list's session expire and then the
+encryption sync's, with `/versions` answering two seconds late; without the change it fails on
+both lab servers, the state going to `Offline` and back to `Running` after each expiry.
+
+The core asked for the rooms it wants in full again on the change of state that this takes
+away, so the change goes with one in matrix-sdk (the next entry), without which a new session
+went on without them.
+
+When it can go: at the move to the first release of matrix-sdk-ui that holds #7650 (its
+changelog: "`SyncService` now restarts straight away when the sliding sync session
+expires"). `scripts/vendor-sdk.sh` will then find this hunk applied already; the hunks of
+`Restarts` in the same loop, and the one that takes the expiry out of `Restarts::after`, have
+to go in around it: read them.
+
+## matrix-sdk 0.21.0 + an expired sliding sync session keeps its room subscriptions
+
+Ours, added on 2026-12-22, in `src/sliding_sync/mod.rs` (which says so at its top):
+`SlidingSync::expire_session`, and its unit test about that
+(`test_room_subscriptions_are_kept_when_session_expires`); about thirty lines in
+`matrix-sdk.patch`. Not upstream: `main` of 2026-12-21 (0b5a3e131) clears the room
+subscriptions on an expiry, as 0.21.0 does, and leaves it to the app to subscribe again.
+
+Why it is needed: the core asks for a few rooms in full (the conversation that is open, those
+read just before it, a call's, one that rings: `full_rooms.rs`). An expired session forgot
+them, and the core asked for them again whenever the sync service's state changed, which an
+expiry made it do (offline, then running) while the syncs were stopped: the new session's
+first request had them. With #7650 (the entry above) the state no longer changes, and the
+syncs start again at once. Without this change the new session went on without those rooms,
+and the open conversation came as a room of the list only, its newest event alone and
+"limited", which the event cache can take for a gap and drop the rest for (see
+`an_expired_sync_session_leaves_the_open_conversation_whole`). The core asking again on
+another sign would come after the new session's first request, and the answer to that one is
+what counts. Now an expiry keeps the subscriptions, so that the new session asks for those
+rooms from its first request on; their rooms' members are marked as missing, so that they are
+fetched again, as when the core subscribed to them anew after an expiry. The core still asks
+for them whenever the sync stops or starts, which changes nothing where nothing changed.
+`an_expired_sync_session_is_no_outage` looks at the first request of each new session: with
+#7650 alone it asked for no room in full (`room_subscriptions` null) on both lab servers;
+with this change it asks for the open conversation.
+
+When it can go: when a release of matrix-sdk keeps room subscriptions through an expiry, or
+gives an app a way to have rooms asked for in a new session's first request. Upstream on
+2026-12-22: no issue or pull request about it found.
 
 ## matrix-sdk-crypto 0.21.0 + a mark on the key of a backup that was switched off
 

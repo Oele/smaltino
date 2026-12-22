@@ -73,14 +73,16 @@ const READ_BEFORE_FOR: Duration = Duration::from_mins(10);
 /// every request, and what one costs beyond a room of the list is the events of an answer
 /// before its newest, which are few but in a burst.
 ///
-/// The sync connection forgets the rooms asked for when its session expires: when the
-/// server no longer knows where it stood (it was restarted, or the connection was idle
-/// too long), and when a resume begins the sync anew (`pause.rs`). So the rooms are
-/// asked for again whenever the sync stops or starts, and whenever a room is opened, the
-/// same one too ([`FullRooms::keep_through_expiries`]). Without that, a conversation
-/// opened again from a notification after a night away, or left open through a restart of
-/// the server, was a room of the list only, and went blank at its first message (seen on
-/// iOS, 2026-11-23).
+/// The SDK forgets the rooms asked for when the sync's session expires: when the server no
+/// longer knows where it stood (it was restarted, or the connection was idle too long), and
+/// when a resume begins the sync anew (`pause.rs`). Without them, a conversation opened
+/// again from a notification after a night away, or left open through a restart of the
+/// server, was a room of the list only, and went blank at its first message (seen on iOS,
+/// 2026-11-23). Our copy of the SDK keeps them through an expiry, so that the new session
+/// asks for them from its first request on: it begins such a session anew at once, without
+/// a change of the sync's state, before anything here could ask again (vendor/README.md).
+/// They are still asked for again whenever the sync stops or starts, and whenever a room is
+/// opened, the same one too ([`FullRooms::keep_through_expiries`]).
 pub(crate) struct FullRooms {
     service: Arc<RoomListService>,
     /// Held until the SDK has been told, so that of two changes at once the later one is
@@ -204,7 +206,8 @@ impl FullRooms {
     }
 
     /// Has the rooms asked for again whenever the sync changes state: it stops (also to
-    /// go offline, which is what it does when its session expired), and it starts.
+    /// go offline), and it starts. (An expired session changes nothing of the state: the
+    /// SDK keeps the rooms through it, above.)
     pub(crate) fn keep_through_expiries(self: &Arc<Self>, sync: &SyncService) -> Subscription {
         let mut states = sync.state();
         let full_rooms = self.clone();
