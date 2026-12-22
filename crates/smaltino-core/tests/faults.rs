@@ -6112,6 +6112,96 @@ async fn an_expired_sync_session_is_no_outage() {
     );
 }
 
+/// A server that says that the session expired to every request of the room list's sync,
+/// also to the first of a new session, which has no `pos` to be unknown: none should, but
+/// one that is being worked on can. Upstream's #7650 begins an expired session anew at once,
+/// so the sync asked again the moment it was answered, a loop that hammered the server (and
+/// the encryption sync, begun anew with it each time, reached the server too). Our copy of
+/// the SDK begins two expiries in a row anew at once, and takes a third with no answer of
+/// that sync in between for a failure: it waits before starting again, longer each time,
+/// and asks `/versions` (vendor/README.md). Here the room list is told so for ten seconds:
+/// a few requests go out meanwhile, and the sync goes on once it is answered again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_keeps_expiring_is_not_begun_anew_in_a_loop() {
+    /// How long the room list's session keeps expiring.
+    const EXPIRING_FOR: Duration = Duration::from_secs(10);
+    /// Fewer requests than this in that time: seven go out (three at once, then after waits
+    /// of none, one, two and four seconds; the next would after eight).
+    const AT_MOST: usize = 20;
+    let Some(lab) = lab_url() else { return };
+    let run = common::run();
+    // Only Ada is behind the proxy: it is her session that expires.
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let (ada_name, bob_name) = (format!("adaloop{run}"), format!("bobloop{run}"));
+    register(&lab, &ada_name, "ada-secret-1").await;
+    register(&lab, &bob_name, "bob-secret-1").await;
+    let (ada, _ada_sub, mut ada_rooms) =
+        syncing(&store, proxy.url(), &ada_name, "ada-secret-1").await;
+    let (on_state, mut ada_state) = channel::<Option<SyncState>>();
+    let _ada_state_sub = ada.subscribe_sync_state(Box::new(move |s| on_state(Some(s))));
+    let (bob, _bob_sub, mut bob_rooms) = syncing(&store, &lab, &bob_name, "bob-secret-1").await;
+    let room = shared_room(&lab, (&bob, &mut bob_rooms), (&ada, &mut ada_rooms)).await;
+    let (on_items, mut ada_items) = channel::<Vec<TimelineItem>>();
+    let _ada_timeline = ada.open_timeline(&room, on_items).await.unwrap();
+    let (on_items, _bob_items) = channel::<Vec<TimelineItem>>();
+    let bob_timeline = bob.open_timeline(&room, on_items).await.unwrap();
+
+    // Every request of the room list's sync is told that its session expired. (A message
+    // from Bob ends the request that waits, which brings on the first.)
+    let expiring = proxy
+        .add(&json!({
+            "path": SYNC, "body": ROOM_LIST,
+            "action": "answer", "status": 400,
+            "json": { "errcode": "M_UNKNOWN_POS", "error": "Unknown or expired sliding sync position." },
+        }))
+        .await;
+    bob_timeline.send_text("still there?").await.unwrap();
+    let rooms_sync = json!({ "path": SYNC, "body": ROOM_LIST });
+    let first = proxy
+        .wait_for("the first expiry", &rooms_sync, |passed| {
+            passed
+                .iter()
+                .find(|p| p.rule == Some(expiring))
+                .map(|p| p.id)
+        })
+        .await;
+
+    // For ten seconds; a loop is ended at once, so as not to hammer the lab server.
+    let started = std::time::Instant::now();
+    let asked = loop {
+        let passed = proxy.log(&rooms_sync).await;
+        let asked = passed.iter().filter(|p| p.id >= first).count();
+        if asked >= AT_MOST || started.elapsed() >= EXPIRING_FOR {
+            break asked;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let took = started.elapsed();
+    proxy.remove(expiring).await;
+    eprintln!("{asked} requests of the room list's sync in {took:?} of expiries");
+    assert!(
+        asked < AT_MOST,
+        "the room list's sync asked {asked} times in {took:?} of a session that kept expiring"
+    );
+
+    // Answered again, the sync goes on: it brings Bob's question, and what he says next.
+    wait_for(&mut ada_state, "ada syncing again", |state| {
+        (*state == Some(SyncState::Running)).then_some(())
+    })
+    .await;
+    wait_for(&mut ada_items, "bob's question at ada", |i| {
+        has_text(i, "still there?")
+    })
+    .await;
+    bob_timeline.send_text("there you are").await.unwrap();
+    wait_for(&mut ada_items, "bob's answer at ada", |i| {
+        has_text(i, "there you are")
+    })
+    .await;
+}
+
 /// A conversation left for another is delivered in full for a while yet (`full_rooms.rs`):
 /// what comes to it meanwhile in one answer of the sync comes whole, and opened again it
 /// shows all of it at once. As a room of the list alone, it got the newest event of such an

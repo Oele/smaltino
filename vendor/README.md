@@ -277,8 +277,9 @@ the last start waits before the next start: a second after the second such failu
 row, twice as long after each one after that, up to a minute. A failure after an answer
 starts the count anew (so a network failure after a good while waits no longer than
 before). An expired session (`M_UNKNOWN_POS`) is no failure: it did not count, and since
-2026-12-22 it does not come here at all, as the supervisor begins it anew at once (#7650, the
-entry below). The wait is part of the offline mode's wait for `/versions`, so
+2026-12-22 the supervisor begins it anew at once (#7650, the entry below), unless it keeps
+expiring: from the third expiry in a row with no answer in between it counts as a failure
+here (our guard, also below). The wait is part of the offline mode's wait for `/versions`, so
 stopping the service is not held up by it. `a_sync_whose_answers_cannot_be_read_backs_off`
 in `crates/smaltino-core/tests/sliding_sync_v4.rs` counts the requests (about 2,700 in five
 seconds without the change, four with it).
@@ -307,8 +308,26 @@ What it does: when one of the two syncs is told that the server no longer knows 
 starts both again at once, without touching the service's state; a stop asked for meanwhile
 is still heard. Before, an expiry went the way of a failure: in offline mode, which Smaltino
 uses, the state went to `Offline`, the supervisor asked `/versions`, and the state went back to
-`Running` once that answered (without offline mode it ended in `Error`). An expiry no longer
-reaches `Restarts` either, so its own check for one went.
+`Running` once that answered (without offline mode it ended in `Error`). An expiry begun anew
+at once no longer reaches `Restarts`, so `Restarts::after`'s own check for one went.
+
+Ours beside it, not upstream's (added on 2026-12-22, `Restarts::expired_at_once`): a session
+that keeps expiring is not begun anew at once for ever. Two expiries in a row are, as
+upstream has it; from the third in a row in which the sync whose session expired took in no
+answer since the start before, the expiry goes the way of a failure as before #7650:
+`Restarts` counts it and waits (none, then one, two, four seconds and so on, up to a minute),
+and in offline mode the state goes to `Offline` and the supervisor asks `/versions`. An answer
+of that sync starts the count anew; only its answers count, since the other sync's new
+session is answered at once every time. Why: a server that says the session expired even to
+a new session's first request, which has no `pos` to be unknown, made #7650 a loop without a
+pause; a homeserver that is still being worked on can, and a production server expired
+sessions every few minutes when this came. In the lab, with every
+request of the room list told so, the room list's sync asked 72 times in 0.1 seconds without
+the guard (asaroton; 68 on Synapse), the encryption sync reaching the server just as often;
+with it, seven times in ten seconds (`a_session_that_keeps_expiring_is_not_begun_anew_in_a_loop`
+in `crates/smaltino-core/tests/faults.rs`, which also has the sync go on once the server
+answers again). A server that answers one request of each new session and then says it
+expired again is not caught by this: that sync took in an answer each time.
 
 Why it is needed: the core passes the state on to the apps as it is (`SyncState::Offline`),
 which then said "Offline. Reconnecting…" for at least a round trip to `/versions`, and a call
@@ -326,9 +345,11 @@ went on without them.
 
 When it can go: at the move to the first release of matrix-sdk-ui that holds #7650 (its
 changelog: "`SyncService` now restarts straight away when the sliding sync session
-expires"). `scripts/vendor-sdk.sh` will then find this hunk applied already; the hunks of
-`Restarts` in the same loop, and the one that takes the expiry out of `Restarts::after`, have
-to go in around it: read them.
+expires"). `scripts/vendor-sdk.sh` will then find this hunk applied already, but for its
+`if`, where our guard asks `Restarts::expired_at_once` too: that line and the hunks of
+`Restarts` in the same loop have to go in around upstream's: read them. The guard can go when
+upstream waits before beginning a session that keeps expiring anew (#6505's back-off, if it
+covers expiries), or when no server Smaltino meets says a new session expired.
 
 ## matrix-sdk 0.21.0 + an expired sliding sync session keeps its room subscriptions
 

@@ -15,6 +15,9 @@
 // Changed for smaltino on 2026-11-23: in offline mode, a sync that fails again before taking
 // in an answer waits longer each time before it starts again (`Restarts`). See
 // vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino repository.
+//
+// Changed for smaltino on 2026-12-22: a session that keeps expiring is taken for a failure
+// from the third expiry in a row (`Restarts::expired_at_once`). See vendor/README.md.
 
 //! Unified API for both the Room List API and the Encryption Sync API, that
 //! takes care of all the underlying details.
@@ -346,7 +349,10 @@ impl SyncTaskSupervisor {
                 // An expired session is a normal reset, not a connectivity
                 // problem. Both services are already stopped and their sessions
                 // expired, so restart them without touching the state.
-                if report.has_expired() {
+                //
+                // smaltino: unless it keeps expiring, with no answer in between
+                // (`Restarts::expired_at_once`): then it goes the way of a failure.
+                if report.has_expired() && restarts.expired_at_once(&report, &answered) {
                     // Both child tasks have been awaited, so their reports are
                     // already queued. Discard them, otherwise the next `recv()`
                     // would treat the stopped sibling's report as a fresh
@@ -853,12 +859,16 @@ impl TerminationReport {
 /// same request hundreds of times a second. So a sync that fails again without having taken
 /// in an answer since the last start waits before the next start: a second after the second
 /// failure in a row, twice as long after each one after that, up to a minute. A failure
-/// after an answer starts the count anew. An expired session (`M_UNKNOWN_POS`) is no failure
-/// and does not come here: the supervisor begins it anew at once (upstream #7650).
+/// after an answer starts the count anew. An expired session (`M_UNKNOWN_POS`) is no failure:
+/// the supervisor begins it anew at once (upstream #7650), unless it keeps expiring
+/// ([`Restarts::expired_at_once`]).
 #[derive(Debug, Default)]
 struct Restarts {
     /// Failures in a row of a sync that took in no answer in between.
     failures: u32,
+
+    /// Expiries in a row, each of a sync that took in no answer since the start before it.
+    expiries: u32,
 }
 
 impl Restarts {
@@ -868,20 +878,53 @@ impl Restarts {
     /// The longest wait.
     const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
+    /// How many expiries in a row, with no answer in between, are begun anew at once.
+    const EXPIRIES_AT_ONCE: u32 = 2;
+
+    /// Whether the session that expired in `report` is begun anew at once, as upstream does
+    /// it (#7650), with `answered` saying which sync took in an answer since the syncs were
+    /// started. Not from the third expiry in a row of a sync that took in no answer since
+    /// the start before it: a server that says so even to a new session's first request,
+    /// which has no `pos` to be unknown, made a loop without a pause, hundreds of requests a
+    /// second. (Only the answers of the sync whose session expired count: the other one's
+    /// new session is answered at once each time.) Such an expiry goes the way of a
+    /// failure: [`Self::after`] counts it, and in offline mode the supervisor waits for
+    /// `/versions`.
+    fn expired_at_once(&mut self, report: &TerminationReport, answered: &Answered) -> bool {
+        let Some(answered) = answered.by(&report.origin) else {
+            return true;
+        };
+
+        if answered {
+            self.expiries = 0;
+        }
+
+        self.expiries = self.expiries.saturating_add(1);
+
+        if self.expiries <= Self::EXPIRIES_AT_ONCE {
+            return true;
+        }
+
+        warn!(
+            expiries = self.expiries,
+            "A sync's session keeps expiring; taking it for a failure"
+        );
+
+        false
+    }
+
     /// The wait before the syncs start again after `report`, with `answered` saying which
     /// sync took in an answer since they were started.
     fn after(&mut self, report: &TerminationReport, answered: &Answered) -> Duration {
-        let answered = match report.origin {
-            TerminationOrigin::EncryptionSync => &answered.encryption,
-            TerminationOrigin::RoomList => &answered.room_list,
-            TerminationOrigin::Supervisor => return Duration::ZERO,
+        let Some(answered) = answered.by(&report.origin) else {
+            return Duration::ZERO;
         };
 
         if report.error.is_none() {
             return Duration::ZERO;
         }
 
-        if answered.load(Ordering::Relaxed) {
+        if answered {
             self.failures = 0;
         }
 
@@ -910,6 +953,19 @@ impl Restarts {
 struct Answered {
     room_list: Arc<AtomicBool>,
     encryption: Arc<AtomicBool>,
+}
+
+impl Answered {
+    /// Whether the sync that `origin` names took in an answer; `None` for the supervisor.
+    fn by(&self, origin: &TerminationOrigin) -> Option<bool> {
+        let answered = match origin {
+            TerminationOrigin::EncryptionSync => &self.encryption,
+            TerminationOrigin::RoomList => &self.room_list,
+            TerminationOrigin::Supervisor => return None,
+        };
+
+        Some(answered.load(Ordering::Relaxed))
+    }
 }
 
 // Testing helpers, mostly.
