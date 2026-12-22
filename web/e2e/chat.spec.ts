@@ -9997,8 +9997,17 @@ test("a GIF is searched for at Giphy and sent as a picture", async ({ browser })
   const alone = messages(g).locator("li.message", { has: g.getByRole("button", { name: "Show picture: Cat Waving.gif" }) });
   await expect(alone.locator(".bubble")).toHaveClass(/\bbare\b/);
   expect(await gif.evaluate((button) => button.clientWidth)).toBeGreaterThanOrEqual(300);
-  const pictured = (await gif.boundingBox())!;
-  const time = (await alone.locator(".stamp").boundingBox())!;
+  // The picture and its time read in one go, in the same frame: the whole message moves down
+  // as it is sent ("Sending…" with "Stop sending" under it gives way to "Sent", 20 lower), and
+  // read one after the other the time could be read after that and the picture before it (10
+  // under the picture's foot then, about once in six).
+  const { pictured, time } = await alone.evaluate((message) => {
+    const box = (element: Element | null) => {
+      const { x, y, width, height } = element!.getBoundingClientRect();
+      return { x, y, width, height };
+    };
+    return { pictured: box(message.querySelector(".picture")), time: box(message.querySelector(".stamp")) };
+  });
   expect(time.x).toBeGreaterThan(pictured.x);
   expect(time.x + time.width).toBeLessThan(pictured.x + pictured.width);
   expect(time.y + time.height).toBeLessThan(pictured.y + pictured.height);
