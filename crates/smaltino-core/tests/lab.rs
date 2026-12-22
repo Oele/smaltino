@@ -18370,8 +18370,16 @@ async fn connections_since(proxy: &Proxy, token: &str, since: u64, what: &str) -
         let asked = syncs.iter().filter(of).count();
         let anew = syncs.iter().filter(of).filter(|p| !goes_on(p)).count();
         let unknown = refused.iter().filter(of).count();
+        // How long its requests took: the sync for keys holds the lock on the key store for
+        // as long (`EncryptionSyncService::next_sync_with_lock`).
+        let mut took: Vec<u64> = syncs.iter().filter(of).filter_map(|p| p.ms).collect();
+        took.sort_unstable();
+        let took = match (took.get(took.len() / 2), took.last()) {
+            (Some(middle), Some(most)) => format!(", {middle} ms in the middle, {most} at most"),
+            _ => String::new(),
+        };
         said.push(format!(
-            "{conn}: {asked} asked, {anew} begun anew, {unknown} M_UNKNOWN_POS"
+            "{conn}: {asked} asked, {anew} begun anew, {unknown} M_UNKNOWN_POS{took}"
         ));
     }
     eprintln!("connections, {what}: {}", said.join("; "));
@@ -18472,7 +18480,17 @@ async fn a_devices_life_never_loses_its_sync_positions() {
     for n in 1..=EACH {
         let text = format!("firing {n}: woken beside the app");
         let event_id = writer.send_with_a_new_key(&text).await;
+        let began = std::time::Instant::now();
         let woken = woken_for(&session, Some(&key), &room, &event_id, &text).await;
+        eprintln!(
+            "woken beside the syncing app: {} ms, {}",
+            began.elapsed().as_millis(),
+            if woken == Woken::Unknown {
+                "unknown"
+            } else {
+                "read"
+            }
+        );
         wait_for(&mut reader_items, "the message in the app", |i| {
             has_text(i, &text)
         })
