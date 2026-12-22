@@ -394,6 +394,14 @@ pub fn use_words(words: std::collections::HashMap<String, String>) {
     smaltino_core::use_words(words);
 }
 
+/// For the apps' tests: the room lists asked for from now on start with `rooms` rooms and
+/// add as many each time more are asked for; 0 for the usual two hundred again. See
+/// `smaltino_core::set_room_page`.
+#[uniffi::export]
+pub fn set_room_page(rooms: u32) {
+    smaltino_core::set_room_page(usize::try_from(rooms).unwrap_or(usize::MAX));
+}
+
 /// What is typed as a new room's address, made into one as it is typed: see
 /// `smaltino_core::room_address_part`.
 // (UniFFI hands over what it owns.)

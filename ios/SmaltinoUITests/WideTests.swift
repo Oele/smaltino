@@ -246,6 +246,53 @@ final class WideTests: RoomTest {
         chosen(glazeRow, "the open room, lit in the list")
     }
 
+    /// The compact list reaches the rooms beyond the list's first ones, as the full list does:
+    /// scrolled to its end, the rail asks for more, as the list does at its foot, and they come
+    /// into the rail. With a page of twenty-four rooms (`--room-page`, the core's for tests) in
+    /// place of two hundred, and twenty-six rooms: the two joined first are beyond the first
+    /// page, and more than the screen holds before them, in the list and in the rail. (Made
+    /// by three others, nine at most each: Synapse lets one account make ten rooms at once,
+    /// then one a minute.) As the web's and Android's, where "Show more rooms" stands at the
+    /// rail's end as at the list's.
+    func testTheCompactListReachesBeyondItsFirstRooms() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "side by side in any orientation: an iPad's")
+        onItsSide()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("ida\(run)", "ida-secret-1", signedIn: true)
+        var makers: [Someone] = []
+        for name in ["jon", "kit", "lou"] {
+            makers.append(try await lab.register("\(name)\(run)", "\(name)-secret-1", signedIn: true))
+        }
+        var rooms: [String] = []
+        for n in 1...26 {
+            rooms.append(try await makers[(n - 1) / 9].createRoom(named: String(format: "Shelf %02d", n), invite: [me.userId]))
+        }
+        for room in rooms { try await me.join(room) }
+        app.launchArguments += ["--room-page", "24"]
+        signIn(lab, "ida\(run)", "ida-secret-1")
+        XCTAssertTrue(app.buttons["room Shelf 26"].waitForExistence(timeout: 60), "the latest room in the list")
+        notNowToSavingThePassword(seconds: 5)
+
+        let rail = element("list-rail")
+        chooseFold("Compact list", until: rail)
+        XCTAssertTrue(app.buttons["rail Shelf 26"].waitForExistence(timeout: 30), "the latest room in the rail")
+        shot("fold-compact-first-page")
+
+        // Scrolled to its end: the rooms beyond the first page come into the rail there.
+        let beyond = app.buttons["rail Shelf 01"]
+        try await eventually("the oldest room, at the rail's end", seconds: 60) {
+            if !beyond.exists { rail.swipeUp() }
+            return beyond.exists
+        }
+        XCTAssertTrue(app.buttons["rail Shelf 02"].exists, "the other room beyond the first page, before it")
+        shot("fold-compact-more")
+        // And it opens as any room in the rail, lit there.
+        tap(beyond, until: app.buttons["room-title"], "the room, from the rail")
+        try await eventually("the room beside the rail") { app.buttons["room-title"].label.contains("Shelf 01") }
+        chosen(beyond, "the room opened, lit in the rail")
+    }
+
     /// Chooses how the list stands from its "List view" menu, until `then` is there.
     private func chooseFold(_ name: String, until then: XCUIElement) {
         let view = app.buttons["list-view"]

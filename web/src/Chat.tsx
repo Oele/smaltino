@@ -811,7 +811,8 @@ export function Chat({
         {askingSpace && <LoadingBar words={t("Loading your conversations…")} after={askingAgain ? 0 : undefined} />}
         <nav aria-label={t("Rooms")} ref={roomsNav}>
           {/* Folded to a rail: the same rooms, in the same order, as pictures (RailRoom); and
-              nothing else of what the list holds below. */}
+              nothing else of what the list holds below, but the way to more of its rooms,
+              as at the foot of the full list (without it the rail had only the first page). */}
           {railed && inList && (
             <ul className="rail" aria-label={t("Conversations")}>
               {sections.flatMap(({ holds }) => inList.filter(holds)).map((r) => (
@@ -820,6 +821,9 @@ export function Chat({
                 </li>
               ))}
             </ul>
+          )}
+          {railed && inList && (visible?.has_more || moreBase) && (
+            <IconButton icon="down" label={t("Show more rooms")} className="rail-more" data-flip="rail more" onClick={showMore} />
           )}
           {/* While the list has not come, rows in its rows' shape (as many as fill it, at
               most eight); with nothing in it, a page of its own, or a line where a name is

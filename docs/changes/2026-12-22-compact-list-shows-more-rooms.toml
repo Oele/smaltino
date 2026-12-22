@@ -1,0 +1,4 @@
+platforms = ["web", "android"]
+en = "In the “Compact list” beside a conversation, “Show more rooms” at its end now brings in the rooms beyond the first ones, as the full list does."
+nl = "In de “Compacte lijst” naast een gesprek haalt “Meer kamers tonen” aan het eind nu de kamers na de eerste erbij, zoals de volledige lijst."
+es = "En la “Lista compacta” junto a una conversación, “Mostrar más salas” al final trae ahora las salas que siguen a las primeras, como la lista completa."

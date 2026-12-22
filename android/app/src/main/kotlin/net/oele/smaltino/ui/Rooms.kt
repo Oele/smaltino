@@ -441,6 +441,21 @@ fun RoomsScreen(
                                     onMore = { tended = room }.takeIf { room.membership != Membership.INVITED },
                                 ) { onOpen(room.id) }
                             }
+                            // The way to more of the list's rooms, as at the full list's foot:
+                            // without it the rail had only the first of them.
+                            if (shown.hasMore || moreOnBasePage) {
+                                item(key = "more") {
+                                    DrawnButton(
+                                        Drawing.Down,
+                                        t("Show more rooms"),
+                                        onClick = {
+                                            if (shown.hasMore) visible.showMore()
+                                            if (moreOnBasePage) rooms.showMore()
+                                        },
+                                        modifier = moving(settled).padding(vertical = Space.xxs).testTag("rail-more"),
+                                    )
+                                }
+                            }
                         }
                     }
                     // (Nothing is said to be empty before the chosen space's rooms are known: where

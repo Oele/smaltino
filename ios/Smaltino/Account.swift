@@ -172,6 +172,14 @@ final class Account {
         if let at = readingAsBefore, at + 1 < ProcessInfo.processInfo.arguments.count {
             UserDefaults.standard.set([ProcessInfo.processInfo.arguments[at + 1]], forKey: "reading")
         }
+        // For the tests (WideTests): `--room-page N` has the room lists hold N rooms at first
+        // and add N each time more are asked for, in place of two hundred, so that a test
+        // reaches beyond the first page without making hundreds of rooms.
+        let roomPage = ProcessInfo.processInfo.arguments.firstIndex(of: "--room-page")
+        if let at = roomPage, at + 1 < ProcessInfo.processInfo.arguments.count,
+           let rooms = UInt32(ProcessInfo.processInfo.arguments[at + 1]) {
+            setRoomPage(rooms: rooms)
+        }
         if ProcessInfo.processInfo.arguments.contains("--kept-token-ran-out") { KeptSessions.letTheTokensRunOut() }
         // For the tests, the store of every account kept here gone, as if its folder were
         // lost: what was kept can never be brought back (the core's StoreGone).

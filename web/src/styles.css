@@ -2126,6 +2126,8 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 /* A room in the rail (RoomRow.tsx, RailRoom): its picture of 40 in a place of 56 by 48, lit as a
    chosen row is while it is open; what waits in it on the picture's top end, a call at its foot. */
 .rail { display: grid; justify-items: center; gap: var(--space-xs); padding-block: var(--space-xs); }
+/* Under the rail's rooms, where the list has more: "Show more rooms", a drawing, in the middle. */
+button.icon-button.rail-more { display: flex; margin-inline: auto; }
 button.rail-room {
   position: relative; display: grid; place-items: center; width: 3.5rem; height: 3rem; padding: 0;
   border-radius: var(--radius-l); background: none; color: var(--fg);

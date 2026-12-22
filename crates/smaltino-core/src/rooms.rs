@@ -1,6 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, LazyLock, Mutex, PoisonError},
+    sync::{
+        Arc, LazyLock, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -69,6 +72,25 @@ use crate::{
 
 /// How many rooms the list holds before the interface asks for more.
 const PAGE_SIZE: usize = 200;
+
+/// The interface's page as a test set it ([`set_room_page`]); 0 for [`PAGE_SIZE`].
+static TEST_PAGE: AtomicUsize = AtomicUsize::new(0);
+
+/// For the tests of the apps: the room lists asked for from now on start with `rooms` rooms
+/// and add as many each time more are asked for, so that a test need not make two hundred
+/// rooms to reach beyond the first page; 0 for the usual page again. For the whole process.
+#[doc(hidden)]
+pub fn set_room_page(rooms: usize) {
+    TEST_PAGE.store(rooms, Ordering::Relaxed);
+}
+
+/// How many rooms the interface's lists hold at first, and add each time more are asked for.
+fn interface_page() -> usize {
+    match TEST_PAGE.load(Ordering::Relaxed) {
+        0 => PAGE_SIZE,
+        set => set,
+    }
+}
 
 /// More rooms than an account has: what the SDK is asked for so that it keeps none back.
 const WHOLE_LIST: usize = 1 << 30;
@@ -1361,7 +1383,7 @@ impl App {
     /// the rooms whose name matches a text, and asks for more. Updates stop when the
     /// handle is dropped.
     pub fn subscribe_rooms(&self, on_update: Callback<RoomList>) -> RoomListHandle {
-        self.subscribe_rooms_by(PAGE_SIZE, on_update)
+        self.subscribe_rooms_by(interface_page(), on_update)
     }
 
     /// As `subscribe_rooms`, with another number of rooms to start with and to add each
@@ -1380,7 +1402,7 @@ impl App {
         on_update: Callback<RoomList>,
     ) -> RoomListHandle {
         self.watch_room_list(
-            PAGE_SIZE,
+            interface_page(),
             Some(ConversationScope::new(filter, room_ids)),
             query,
             on_update,

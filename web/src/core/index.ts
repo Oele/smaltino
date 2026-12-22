@@ -191,6 +191,12 @@ export type {
 const STALE_STORES_KEY = "smaltino.stale-stores";
 /** A filter for the core's log, such as `warn,matrix_sdk::event_cache=trace`. */
 const LOG_KEY = "smaltino.log";
+/**
+ * For the tests: how many rooms the room list holds at first and adds each time more are
+ * asked for, where it is not the core's two hundred (so that a test reaches beyond the first
+ * page without making hundreds of rooms).
+ */
+const ROOM_PAGE_KEY = "smaltino.room-page";
 
 const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
 let lastNumber = 0;
@@ -295,7 +301,8 @@ let loading: Promise<void> | undefined;
 
 /** Downloads and starts the WebAssembly module; safe to call more than once. */
 export function loadCore(): Promise<void> {
-  return (loading ??= ask({ op: "init", log: localStorage.getItem(LOG_KEY), words: spokenWords() }));
+  const roomPage = Number(localStorage.getItem(ROOM_PAGE_KEY)) || null;
+  return (loading ??= ask({ op: "init", log: localStorage.getItem(LOG_KEY), words: spokenWords(), roomPage }));
 }
 
 /**

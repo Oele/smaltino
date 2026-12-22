@@ -128,7 +128,9 @@ pub use restricted::AccountState;
 pub use ring_end::{RingEnd, ring_end};
 pub use rings::Ring;
 pub use room_address::{room_address_part, room_address_proposal};
-pub use rooms::{LatestEvent, Membership, RoomList, RoomListFilter, RoomListHandle, RoomSummary};
+pub use rooms::{
+    LatestEvent, Membership, RoomList, RoomListFilter, RoomListHandle, RoomSummary, set_room_page,
+};
 pub use search::{SearchAbilities, SearchFilter, SearchHit, SearchKind, SearchResults};
 pub use security::{DeviceTrust, IdentityReset, RecoveryStatus, Security, SignOutRisk};
 pub use session::Session;

@@ -17,14 +17,18 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.net.URLEncoder
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.TimelineItem
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -74,6 +78,8 @@ class WideTest : AppTest() {
         // what comes after.)
         instrumentation.targetContext.getSharedPreferences("smaltino", Context.MODE_PRIVATE).edit()
             .remove("list-width").remove("list-fold").remove("list-fold-shown").commit()
+        // (The core's room lists of two hundred again, where a test asked for fewer.)
+        setRoomPage(0u)
     }
 
     /**
@@ -364,6 +370,72 @@ class WideTest : AppTest() {
         waitUntil("the recovery banner gone from over the conversation") { !shownNow(recovery and inDetail) }
         for ((_, timeline) in rooms.values) timeline.close()
     }
+
+    /**
+     * The compact list reaches the rooms beyond the list's first ones, as the full list does
+     * with "Show more rooms" at its foot: the rail has the same at its end, and the rooms it
+     * brings come into the rail. (The rail held only the rooms the list had loaded, with no
+     * way to the rest.) With a page of twelve rooms, the core's for tests, in place of two
+     * hundred, and fourteen rooms: the two joined first are beyond the first page. (Made by
+     * two others, seven each: Synapse lets one account make ten rooms at once, then one a
+     * minute.)
+     */
+    @Test
+    fun theCompactListReachesBeyondItsFirstRooms() {
+        val me = register("rua$run", "rua-secret-1")
+        register("sid$run", "sid-secret-1")
+        register("tia$run", "tia-secret-1")
+        val makers = listOf(token("sid$run", "sid-secret-1"), token("tia$run", "tia-secret-1"))
+        val mine = token("rua$run", "rua-secret-1")
+        val rooms = (1..14).map { n ->
+            val made = send(
+                "POST",
+                "/_matrix/client/v3/createRoom",
+                JSONObject().put("name", "Shelf %02d".format(n)).put("preset", "private_chat").put("invite", JSONArray().put(me)),
+                makers[if (n <= 7) 0 else 1],
+            )
+            JSONObject(made).getString("room_id")
+        }
+        for (room in rooms) send("POST", "/_matrix/client/v3/join/${URLEncoder.encode(room, "UTF-8")}", JSONObject(), mine)
+        for (token in makers + mine) send("POST", "/_matrix/client/v3/logout", JSONObject(), token)
+        setRoomPage(12u)
+        signIn("rua$run", "rua-secret-1")
+        // (Which of them are in sight: the list keeps the row it showed first in its place as
+        // the others come above it.)
+        waitFor("the rooms in the list", hasText("Shelf", substring = true))
+        screen("2400x1500")
+        waitFor("the list in a pane of its own", hasTestTag("list-pane"))
+        listView(t("Compact list"))
+        waitFor("the rail", hasTestTag("list-rail"))
+        waitFor("the latest room in the rail", railRoom("Shelf 14"))
+
+        // At the rail's end: the last room of the first page, and the way to more.
+        val rail = app.onNodeWithTag("conversation-rail")
+        rail.performScrollToNode(railRoom("Shelf 03"))
+        rail.performScrollToNode(hasTestTag("rail-more") and hasContentDescription(t("Show more rooms")))
+        assertTrue("the rooms beyond the first page, not yet", !shownNow(railRoom("Shelf 02")) && !shownNow(railRoom("Shelf 01")))
+        quiet()
+        shot("list-compact-more")
+
+        // Touched: the rest of the rooms come into the rail, at its end, and the way to more goes.
+        app.onNode(hasTestTag("rail-more")).performClick()
+        waitUntil("the oldest room at the rail's end") { runCatching { rail.performScrollToNode(railRoom("Shelf 01")) }.isSuccess }
+        rail.performScrollToNode(railRoom("Shelf 02"))
+        waitUntil("no more to show") { !shownNow(hasTestTag("rail-more")) }
+        // And it opens as any room in the rail.
+        app.onNode(railRoom("Shelf 01")).performClick()
+        waitFor("the room opened, lit in the rail", railRoom("Shelf 01") and isSelected())
+    }
+
+    /** A sign-in of `name`'s own, over the API, for what the test does as them: its token. */
+    private fun token(name: String, password: String): String = JSONObject(
+        post(
+            "/_matrix/client/v3/login",
+            JSONObject().put("type", "m.login.password")
+                .put("identifier", JSONObject().put("type", "m.id.user").put("user", name))
+                .put("password", password),
+        ),
+    ).getString("access_token")
 
     /** The banner that says recovery is not set up: the account's first device lacks it. */
     private val recovery get() = hasText(t("If you lose this device now, your message history is lost with it."))

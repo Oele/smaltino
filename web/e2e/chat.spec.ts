@@ -12733,6 +12733,52 @@ test("the list beside the conversation: full, compact or hidden", async ({ brows
   await expect(page.locator(".room.empty").getByRole("button", { name: "Show the list" })).toBeVisible();
 });
 
+// The compact list reaches the rooms beyond the list's first ones, as the full list does with
+// "Show more rooms" at its foot: the rail has the same at its end, and the rooms it brings come
+// into the rail. (The rail held only the rooms the list had loaded, with no way to the rest.)
+// With a page of twelve rooms (the core's for tests, index.ts) in place of two hundred, and
+// fourteen rooms: the two joined first are beyond the first page. (Made by two others, seven
+// each: Synapse lets one account make ten rooms at once, then one a minute.)
+test("the compact list reaches beyond its first rooms", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`ada${run}`);
+  const makers = [await apiToken(await register(`bea${run}`)), await apiToken(await register(`cid${run}`))];
+  const token = await apiToken(ada);
+  const rooms: string[] = [];
+  for (let n = 1; n <= 14; n++) rooms.push(await createPlainRoom(makers[n <= 7 ? 0 : 1], `Shelf ${String(n).padStart(2, "0")}`, [ada]));
+  for (const room of rooms) await joinRoom(token, room);
+  const page = await openPage(browser);
+  await page.addInitScript(() => localStorage.setItem("smaltino.room-page", "12"));
+  await signIn(page, ada);
+  await expect(row(page, "Shelf 14")).toBeVisible();
+  const nav = page.getByRole("navigation", { name: "Rooms" });
+  const rail = nav.getByRole("list", { name: "Conversations" });
+  const railItem = (name: string) => rail.getByRole("button", { name: new RegExp(`^${name}`) });
+  await page.locator(".sidebar").getByRole("button", { name: "List view" }).click();
+  await page.getByRole("menu", { name: "List view" }).getByRole("menuitemradio", { name: "Compact list" }).click();
+  await expect(railItem("Shelf 14")).toBeVisible();
+  await expect(rail.getByRole("button")).toHaveCount(12);
+
+  // At the rail's end: the last room of the first page, and the way to more.
+  const more = nav.getByRole("button", { name: "Show more rooms" });
+  await nav.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  await expect(railItem("Shelf 03")).toBeInViewport();
+  await expect(more).toBeInViewport();
+  await expect(railItem("Shelf 02")).toHaveCount(0);
+
+  // Clicked: the rest of the rooms come into the rail, at its end, and the way to more goes.
+  await more.click();
+  await expect(rail.getByRole("button")).toHaveCount(14);
+  await expect(railItem("Shelf 01")).toBeVisible();
+  await expect(more).toHaveCount(0);
+  await nav.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  await expect(railItem("Shelf 01")).toBeInViewport();
+  // And it opens as any room in the rail.
+  await railItem("Shelf 01").click();
+  await expect(page.locator(".room > header").getByRole("heading", { name: "Shelf 01" })).toBeVisible();
+  await expect(railItem("Shelf 01")).toHaveAttribute("aria-current", "page");
+});
+
 test("finding a room by its name", async ({ browser }) => {
   const run = runId();
   const ada = await register(`ada${run}`);

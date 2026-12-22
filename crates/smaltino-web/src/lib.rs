@@ -162,6 +162,15 @@ impl RoomListSubscription {
     }
 }
 
+/// For the web app's tests: the room lists asked for from now on start with `rooms` rooms
+/// and add as many each time more are asked for; 0 for the usual two hundred again. Given
+/// by the worker as it starts, where the page was told to (web/src/core/index.ts). See
+/// `smaltino_core::set_room_page`.
+#[wasm_bindgen(js_name = setRoomPage)]
+pub fn set_room_page(rooms: u32) {
+    smaltino_core::set_room_page(usize::try_from(rooms).unwrap_or(usize::MAX));
+}
+
 /// The words of the language the page speaks, for what the core says itself (why something
 /// could not be done, and the like): its table of that language, by English wording
 /// (web/src/i18n), as an object; empty for English. Given by the worker as it starts, before

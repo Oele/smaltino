@@ -12,6 +12,7 @@ import init, {
   Client as WasmClient,
   type OAuthSignIn,
   QrLogin,
+  setRoomPage,
   signInWays,
   type Subscription as WasmSubscription,
   type Timeline as WasmTimeline,
@@ -23,8 +24,9 @@ limitRequests(self as unknown as { fetch: typeof fetch });
 
 /** What the page asks for. */
 export type Request = { id: number } & (
-  // `words`: the table of the language the page speaks (i18n.ts), for what the core says itself.
-  | { op: "init"; log: string | null; words: Record<string, string> }
+  // `words`: the table of the language the page speaks (i18n.ts), for what the core says itself;
+  // `roomPage`: the room list's page, where a test set another (index.ts, ROOM_PAGE_KEY).
+  | { op: "init"; log: string | null; words: Record<string, string>; roomPage: number | null }
   | { op: "login"; args: [homeserver: string, username: string, password: string, deviceName: string] }
   | { op: "restore"; session: string }
   | { op: "loginAgain"; session: string; password: string }
@@ -170,6 +172,7 @@ async function handle(request: Request): Promise<unknown> {
       words = request.words;
       await Promise.all([init(), holdStores()]);
       useWords(words);
+      if (request.roomPage) setRoomPage(request.roomPage);
       return undefined;
     case "login":
       return signedIn(await WasmClient.login(...request.args));
