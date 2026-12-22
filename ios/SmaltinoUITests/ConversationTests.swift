@@ -151,6 +151,52 @@ func proxyLogSettled(_ proxy: String, _ query: [String: Any]) async throws -> [[
     }
 }
 
+extension AppTest {
+    /// Has the lab proxy tell the app signed in as `name` what its server says of link previews
+    /// (`m.preview_url` among its capabilities, Matrix 1.20): that it makes them or not
+    /// (`enabled`), or (nil) nothing at all, as a server from before 1.20 says. For that session
+    /// alone: classes run side by side through one proxy, and the first rule that fits is
+    /// applied. The lab Synapse says it makes none, the lab asaroton that it does: a test that
+    /// has previews answered for its pages says nothing, and the app asks for them as it always
+    /// did. The core reads it once a session, the first time a conversation wants it: said
+    /// after the sign-in, before a conversation opens. Taken out again when the test is over.
+    func previewsSaid(_ proxy: String, for name: String, _ enabled: Bool?) async throws {
+        // The device keys that the app uploads at sign-in carry its user ID, so their request
+        // names its token (as UserAgentTests finds it).
+        var token: String?
+        let until = Date().addingTimeInterval(60)
+        while token == nil, Date() < until {
+            let uploads = try await askProxy(proxy, "POST", "/_proxy/log", ["path": "/keys/upload$", "body": name]) as? [[String: Any]]
+            token = uploads?.compactMap { $0["token"] as? String }.first { !$0.isEmpty }
+            if token == nil { try await Task.sleep(for: .milliseconds(300)) }
+        }
+        var rule: [String: Any] = [
+            "path": "/capabilities", "token": try XCTUnwrap(token, "the app's session, by the keys it uploaded"),
+            "member": ["capabilities", "m.preview_url"],
+        ]
+        if let enabled {
+            rule["action"] = "set"
+            rule["json"] = ["enabled": enabled]
+        } else {
+            rule["action"] = "strip"
+        }
+        let created = try await askProxy(proxy, "POST", "/_proxy/rules", rule) as? [String: Any]
+        let id = try XCTUnwrap(created?["id"] as? Int, "the proxy rule's number")
+        addTeardownBlock { Self.removeProxyRule(proxy, id) }
+    }
+
+    /// Takes a rule of the lab proxy out again, and lets go of what it still holds. (Waited for
+    /// without the main actor: also in a teardown block, which XCTest runs on the main thread
+    /// after a failed assertion, where waiting for the main actor waits for ever.)
+    nonisolated static func removeProxyRule(_ proxy: String, _ id: Int) {
+        var request = URLRequest(url: URL(string: proxy + "/_proxy/rules/\(id)")!)
+        request.httpMethod = "DELETE"
+        let done = DispatchSemaphore(value: 0)
+        URLSession.shared.dataTask(with: request) { _, _, _ in done.signal() }.resume()
+        _ = done.wait(timeout: .now() + 10)
+    }
+}
+
 /// A conversation's own furniture: links shown with what their page says, effects, the day
 /// of what is at the top, the way to a date and to what is new, and the distances in a
 /// message. As the web's and Android's tests of the same.
@@ -185,6 +231,8 @@ final class ConversationTests: FurnitureTest {
         try await sem.send("the shelf is open", to: openId)
 
         signIn(Lab(through: proxy), me, "rik-secret-1")
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        try await previewsSaid(proxy, for: me, nil)
 
         // A room the server can read: the link gets its preview.
         accept(open, saying: "the shelf is open")
@@ -905,6 +953,7 @@ final class ConversationTests: FurnitureTest {
         try await tam.promote("@\(me):\(tam.server)", in: roomId)
 
         signIn(Lab(through: proxy), me, "una-secret-1")
+        try await previewsSaid(proxy, for: me, nil)
         accept(room, saying: "and the lid stays on until morning")
         let said = message("and the lid stays on until morning")
         XCTAssertTrue(element("link-card").waitForExistence(timeout: 30), "the preview of the page")

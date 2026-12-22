@@ -767,6 +767,8 @@ final class LookAlikeTests: FurnitureTest {
                           mentioning: [cy], to: roomId)
 
         signIn(proxy.map { Lab(through: $0) } ?? lab, me, "ada-secret-1")
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        if let proxy { try await previewsSaid(proxy, for: me, nil) }
         let row = app.buttons["room \(room)"]
         XCTAssertTrue(row.waitForExistence(timeout: 60), "the room, in the list")
         let latest = message("the kiln is yours")

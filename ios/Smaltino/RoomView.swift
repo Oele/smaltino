@@ -1340,9 +1340,14 @@ struct RoomView: View {
             Task { await justTaken.look() }
         }
         .motion(Motion.standard(), value: justTaken.asset?.localIdentifier)
-        // The preview of the link written follows the words (BoxPreview.swift).
+        // The preview of the link written follows the words (BoxPreview.swift), where the
+        // server makes previews: it says so once a session, and the core keeps what it said.
         .onChange(of: words, initial: true) { followLink() }
         .onChange(of: previewsByThemselves) { followLink() }
+        .task(id: roomId) {
+            boxPreview.made = await session.client.previewsAvailable()
+            followLink()
+        }
         .motion(Motion.standard(), value: boxPreview.showing(automatic: previewsByThemselves))
         // Like the words, what lies ready waits with its conversation, also over a new start of
         // the app (LaidReady.swift): what was kept comes back in its own time, before anything

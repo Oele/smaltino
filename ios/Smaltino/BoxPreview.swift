@@ -7,7 +7,9 @@ import SwiftUI
 // after the link is written; in an encrypted one it is offered, and fetched only when asked
 // for, since that shows the server the link (unless previews were switched on there,
 // `ConversationChoices.previewsSealed`). The card can be taken away: the message then says that
-// none is wanted. As on Android (ui/BoxPreview.kt) and the web (LinkCard.tsx).
+// none is wanted. Where the server says it makes no previews (`m.preview_url`, Matrix 1.20),
+// none is asked for or offered; the card a message being corrected came with still shows. As
+// on Android (ui/Room.kt) and the web (LinkCard.tsx).
 
 /// What the box knows of the preview of its first link.
 @Observable @MainActor
@@ -37,6 +39,11 @@ final class BoxPreview {
     /// The link whose preview could not be had (or of which the server had none): not asked
     /// about again by itself, only when the user tries again.
     private(set) var failed: String?
+    /// Whether the homeserver makes previews of links, as it says (the core reads it once a
+    /// session), once known: where it makes none, none is asked for or offered.
+    var made: Bool?
+    /// Whether the preview of the link is asked for by itself: where previews come by
+    /// themselves and the server makes them.
     @ObservationIgnored private var automatic = false
     @ObservationIgnored private var fetching: Task<Void, Never>?
 
@@ -48,6 +55,7 @@ final class BoxPreview {
     func showing(automatic: Bool) -> Showing {
         guard let link, removed != link else { return .nothing }
         if let preview, preview.url == link { return .card(preview) }
+        guard made == true else { return .nothing }
         if failed == link { return .failed }
         if automatic || asked == link || unasked == link { return .nothing }
         return .offer
@@ -63,10 +71,11 @@ final class BoxPreview {
     }
 
     /// The words in the box, or whether previews come by themselves, changed: the card follows
-    /// the first link, asked for a moment later where `automatic` (with `sealedToo`, the
-    /// user's word that the server may learn links from encrypted rooms).
+    /// the first link, asked for a moment later where `automatic` and the server makes previews
+    /// (with `sealedToo`, the user's word that the server may learn links from encrypted rooms).
     func follow(_ words: String, session: Session, roomId: String, automatic: Bool, sealedToo: Bool) {
         let now = firstLink(text: words)
+        let automatic = automatic && made == true
         guard now != link || automatic != self.automatic else { return }
         link = now
         self.automatic = automatic

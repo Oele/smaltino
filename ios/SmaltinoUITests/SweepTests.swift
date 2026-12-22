@@ -71,6 +71,8 @@ final class SweepTests: RoomTest {
         try await bo.send("look at https://glass.example.org/kiln", html: "look at <a href=\"https://kiln.example.net/in\">https://glass.example.org/kiln</a>",
                           to: roomId)
         signIn(Lab(through: proxy), "ada\(run)", "ada-secret-1")
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        try await previewsSaid(proxy, for: "ada\(run)", nil)
         accept(room, saying: "the kiln is warm")
         let card = element("link-card")
         XCTAssertTrue(card.waitForExistence(timeout: 30), "the preview of the page")

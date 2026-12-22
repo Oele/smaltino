@@ -36,6 +36,8 @@ final class BundledPreviewTests: FurnitureTest {
         try await sem.send("the kiln is open", to: openId)
 
         signIn(Lab(through: proxy), me, "ivo-secret-1")
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        try await previewsSaid(proxy, for: me, nil)
         accept(open, saying: "the kiln is open")
         let composer = element("composer")
         XCTAssertTrue(composer.waitForExistence(timeout: 30), "the box to write in")
@@ -175,6 +177,8 @@ final class BundledPreviewTests: FurnitureTest {
         ], to: roomId)
 
         signIn(Lab(through: proxy), me, "una-secret-1")
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        try await previewsSaid(proxy, for: me, nil)
         accept(room, saying: "the glaze is on")
         let composer = element("composer")
         XCTAssertTrue(composer.waitForExistence(timeout: 30), "the box to write in")
@@ -268,6 +272,78 @@ final class BundledPreviewTests: FurnitureTest {
         for rule in rules {
             if let id = (rule as? [String: Any])?["id"] { _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
         }
+    }
+
+    /// A homeserver that says it makes no previews of links (`m.preview_url`, Matrix 1.20) is
+    /// asked for none, and the box offers none: in a room it can read no card comes and none is
+    /// said to have failed, and in an encrypted room there is no offer. A preview that came along
+    /// with someone else's message still shows. (Where the server says nothing of previews the
+    /// box offers one, as `testALinksPreviewGoesAlongWithItsMessage` shows.) As the web's and
+    /// Android's tests of the same.
+    func testWhereTheServerMakesNoPreviewsNoneIsAskedForOrOffered() async throws {
+        let lab = try Lab()
+        guard let proxy = labProxy() else { throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test") }
+        let run = Lab.run
+        // Answered all the same, should the server be asked: then it shows.
+        let pages = "/media/preview_url.*glass\\.example\\.org(/|%2[Ff])unmade\(run)"
+        let rule = try await askProxy(proxy, "POST", "/_proxy/rules", [
+            "action": "answer", "path": pages, "json": ["og:title": "Asked all the same"],
+        ]) as? [String: Any]
+        let me = "pia\(run)"
+        try await lab.register(me, "pia-secret-1")
+        let bo = try await lab.register("bo\(run)", "bo-secret-1", signedIn: true)
+        let myId = "@\(me):\(bo.server)"
+        let open = "Unmade \(run)"
+        let openId = try await bo.createRoom(named: open, invite: [myId])
+        // Bo's app sent this one's preview along, from his own server.
+        let along = "https://glass.example.org/unmade\(run)/along"
+        try await bo.sendEvent("m.room.message", [
+            "msgtype": "m.text", "body": "along: \(along)",
+            "m.url_previews": [["matrix:matched_url": along, "og:title": "Came along"]],
+        ], to: openId)
+        let bare = "bare: https://glass.example.org/unmade\(run)/bare"
+        try await bo.send(bare, to: openId)
+
+        signIn(Lab(through: proxy), me, "pia-secret-1")
+        try await previewsSaid(proxy, for: me, false)
+        accept(open, saying: bare)
+        let composer = element("composer")
+        XCTAssertTrue(composer.waitForExistence(timeout: 30), "the box to write in")
+        notNowToSavingThePassword(seconds: 0)
+        let given = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'link-card' AND label CONTAINS 'Came along'")).firstMatch
+        XCTAssertTrue(given.waitForExistence(timeout: 30), "the preview that came along")
+
+        // Written in a room the server can read: no card comes, and none is said to have failed.
+        let written = "see https://glass.example.org/unmade\(run)/open"
+        composer.tap()
+        composer.typeText(written)
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertFalse(element("outgoing-preview").exists, "no card above the box")
+        XCTAssertFalse(element("preview-failed").exists, "none said to have failed")
+        app.buttons["send"].tap()
+        XCTAssertTrue(message(written).waitForExistence(timeout: 30), "the message sent")
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "link-card").count, 1,
+                       "one card, the one that came along")
+
+        // Written in an encrypted room: no offer.
+        back()
+        let locked = "Unmade sealed \(run)"
+        _ = try await bo.createSealedRoom(named: locked, invite: [myId])
+        expandSection("Invites")
+        let accept = app.buttons["accept \(locked)"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(locked)")
+        tap(accept, until: composer, "the conversation of \(locked)")
+        composer.tap()
+        composer.typeText("sealed https://glass.example.org/unmade\(run)/sealed")
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertFalse(element("add-preview").exists, "no preview offered")
+        XCTAssertFalse(element("preview-failed").exists, "none said to have failed")
+        shot("box-no-preview-offer")
+        let asked = (try await askProxy(proxy, "POST", "/_proxy/log", ["path": pages]) as? [Any])?.count ?? -1
+        XCTAssertEqual(asked, 0, "the server was asked for no preview")
+        if let id = rule?["id"] { _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
     }
 
     /// What `who` reads the message whose words were corrected to `body` to be now: the
