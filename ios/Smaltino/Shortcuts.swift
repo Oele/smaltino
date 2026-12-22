@@ -1,8 +1,10 @@
 import AppIntents
 
 /// The app's App Shortcuts: what Siri, Spotlight and the Shortcuts app offer of it by its name,
-/// with no setting up. For now one, opening the app: "Open Smaltino", "Start Smaltino", in
-/// each language the app has.
+/// with no setting up. For now one, opening the app: "Open Smaltino", "Start Smaltino", and
+/// "Chat with Smaltino", "Messages in Smaltino", in each language the app has. The last two are
+/// none of Siri's own commands for opening an app, which may take "Open" and "Start" before an
+/// App Shortcut is looked at.
 ///
 /// Why: Siri in Dutch did not know the app by its name (December 2026, iOS 27.2). Asked
 /// "Open Smaltino", even half an hour after the install, it searched the web, although the app
@@ -20,7 +22,8 @@ struct SmaltinoShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: OpenSmaltino(),
-            phrases: ["Open \(.applicationName)", "Start \(.applicationName)"],
+            phrases: ["Open \(.applicationName)", "Start \(.applicationName)",
+                      "Chat with \(.applicationName)", "Messages in \(.applicationName)"],
             shortTitle: "Open Smaltino",
             systemImageName: "bubble.left.and.bubble.right"
         )

@@ -29,9 +29,13 @@ final class PhoneSiriTests: AppTest {
     /// What Siri is asked, in the language it speaks, each in a few ways (the app's own example
     /// first): open the app, read out what is new, send an answer, say yes to sending it, mark
     /// as read. What Tom writes, in that language too (Siri leaves out the words of a message it
-    /// takes for another language), and a word of the answer as it arrives.
+    /// takes for another language), and a word of the answer as it arrives. And the phrases of
+    /// the app's App Shortcut (Shortcuts.swift) that are none of Siri's own commands for opening
+    /// an app ("Open …", "Start …"), which may come before an App Shortcut: whether Siri knows
+    /// the app's App Shortcuts at all (only the probe below asks them).
     private struct Phrases {
         let open: [String]
+        let shortcut: [String]
         let read: [String]
         let send: [String]
         let yes: [String]
@@ -43,6 +47,7 @@ final class PhoneSiriTests: AppTest {
             switch language.prefix(2) {
             case "en":
                 Phrases(open: ["Open Smaltino", "Start Smaltino"],
+                        shortcut: ["Chat with Smaltino", "Messages in Smaltino"],
                         read: ["Read my new messages in Smaltino", "Read my Smaltino messages"],
                         send: ["Tell Tom Baker on Smaltino that I am on my way",
                                "Send a message to Tom Baker with Smaltino saying I am on my way"],
@@ -50,6 +55,7 @@ final class PhoneSiriTests: AppTest {
                         written: "I will be there in ten minutes.", answered: "on my way")
             case "nl":
                 Phrases(open: ["Open Smaltino", "Start Smaltino"],
+                        shortcut: ["Chat met Smaltino", "Berichten in Smaltino"],
                         read: ["Lees mijn nieuwe berichten in Smaltino voor", "Lees mijn Smaltino-berichten voor"],
                         send: ["Zeg tegen Tom Baker via Smaltino dat ik eraan kom",
                                "Stuur een bericht naar Tom Baker met Smaltino: ik kom eraan",
@@ -84,8 +90,7 @@ final class PhoneSiriTests: AppTest {
         let status = try await ask("siri allow")
         Phone.keep("siri-status", status)
         XCTAssertTrue(status.contains("user: authorized"), status)
-        let language = status.components(separatedBy: " | ").first { $0.hasPrefix("language: ") }
-            .map { String($0.dropFirst("language: ".count)) } ?? ""
+        let language = Self.language(status)
         guard let say = Phrases.of(language) else {
             return XCTFail("no words for Siri in its language: \(status)")
         }
@@ -136,11 +141,13 @@ final class PhoneSiriTests: AppTest {
     /// this run, as xcodebuild does for every run): whether Siri only took a while to learn the
     /// name of a newly installed app, which the test above, minutes after the install, cannot
     /// tell. The phone is left alone meanwhile, the app in front. Then each phrase once, a
-    /// minute apart (`siri-open-1`…); where none brought the app to the front, "Open Smaltino"
-    /// once more later (`siri-open-again`). Kept, not asserted. "Open Smaltino" and "Start
-    /// Smaltino" are also the phrases of the app's App Shortcut (Shortcuts.swift, in English and
-    /// Dutch alike): each note says whether that ran. It takes half an hour or more, so it runs
-    /// only where asked: SMALTINO_SIRI_OPEN_WAIT=MINUTES[,MINUTES AGAIN] for scripts/ios-device.sh.
+    /// minute apart (`siri-open-1`…), and then the App Shortcut's phrases that are none of Siri's
+    /// own commands, in Siri's language (`Phrases.shortcut`); where none brought the app to the
+    /// front, "Open Smaltino" and those once more later (`siri-open-again`). Kept, not asserted.
+    /// "Open Smaltino" and "Start Smaltino" are also the App Shortcut's phrases (Shortcuts.swift,
+    /// in English and Dutch alike): each note says whether that ran. It takes half an hour or
+    /// more, so it runs only where asked: SMALTINO_SIRI_OPEN_WAIT=MINUTES[,MINUTES AGAIN] for
+    /// scripts/ios-device.sh.
     func testSiriOpensTheAppByNameAWhileAfterItsInstall() async throws {
         try Phone.needed()
         let wait = (ProcessInfo.processInfo.environment["SMALTINO_SIRI_OPEN_WAIT"] ?? "")
@@ -157,10 +164,13 @@ final class PhoneSiriTests: AppTest {
         app.launch()
         XCTAssertTrue(element("siri-heard").waitForExistence(timeout: 60), "the car lab")
         Phone.keep("siri-open-wait", "began \(began.formatted(clock)); waits \(first) min, then \(wait.dropFirst().first ?? 0) min")
+        let status = try await ask("siri status")
+        Phone.keep("siri-status", status)
+        let shortcut = Phrases.of(Self.language(status))?.shortcut ?? []
 
         try await Task.sleep(for: .seconds(first * 60))
         var came = false
-        for (n, phrase) in ["Open Smaltino", "Start Smaltino", "Open Smaltino app"].enumerated() {
+        for (n, phrase) in (["Open Smaltino", "Start Smaltino", "Open Smaltino app"] + shortcut).enumerated() {
             if n > 0 { try await Task.sleep(for: .seconds(60)) }
             if app.state != .runningForeground { Phone.wake(); app.activate() }
             let asked = when()
@@ -172,10 +182,14 @@ final class PhoneSiriTests: AppTest {
             try await Task.sleep(for: .seconds(again * 60))
             if app.state != .runningForeground { Phone.wake(); app.activate() }
             let asked = when()
-            Phone.keep("siri-open-again", "asked \(asked)\n\(opened(["Open Smaltino"]))")
+            Phone.keep("siri-open-again", "asked \(asked)\n\(opened(["Open Smaltino"] + shortcut))")
         }
-        let status = try await ask("siri status")
-        Phone.keep("siri-status", status)
+    }
+
+    /// The language Siri speaks, as the car lab's `siri status` gives it ("nl-NL").
+    private static func language(_ status: String) -> String {
+        status.components(separatedBy: " | ").first { $0.hasPrefix("language: ") }
+            .map { String($0.dropFirst("language: ".count)) } ?? ""
     }
 
     // MARK: Siri

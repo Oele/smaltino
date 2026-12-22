@@ -1338,6 +1338,8 @@
   "Mark my Smaltino messages as read": "Marca mis mensajes de Smaltino como leídos",
   "Open ${applicationName}": "Abre ${applicationName}",
   "Start ${applicationName}": "Inicia ${applicationName}",
+  "Chat with ${applicationName}": "Chatea con ${applicationName}",
+  "Messages in ${applicationName}": "Mensajes en ${applicationName}",
   "Open Smaltino": "Abrir Smaltino",
   "Loading threads…": "Cargando hilos…",
   "Loading people…": "Cargando personas…",
