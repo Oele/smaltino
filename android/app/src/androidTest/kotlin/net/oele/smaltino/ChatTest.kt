@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import net.oele.smaltino.JoinRequestsListener
 import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.Mention
@@ -87,6 +88,7 @@ import net.oele.smaltino.ui.clock
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.Calendar
@@ -450,28 +452,130 @@ class ChatTest : AppTest() {
     }
 
     /**
-     * A message the server refuses (in a room where only moderators write) says why under it,
-     * in the app's words for that kind of refusal and in the app's language, and then, quieter,
-     * what the server said; not the refusal as the core passes it on ("[403 / M_FORBIDDEN] …").
-     * "Try again" and "Delete" stay as they were. As on the web and iOS. Run in Dutch too
-     * (SMALTINO_ANDROID_LANGUAGE=nl).
+     * Where the user may not write (only moderators may, as in a room for announcements), the
+     * box gives way to a line that says so, before anything is written: by the level the room
+     * asks for the kind of event a message is (`m.room.message`, named), or for every kind.
+     * Answering goes with writing; reacting stays where only messages take a moderator, and
+     * goes where everything does. Made a moderator, she has the box again, as it happens. As
+     * on the web and iOS (Element X's advice).
      */
     @Test
-    fun whyAMessageWasNotSentIsSaidInPlainWords() {
+    fun whereOnlySomeMembersMayWriteALineStandsInTheBoxsPlace() {
         val ida = register("ida$run", "ida-secret-1")
         register("jon$run", "jon-secret-1")
         val jon = peer("jon$run", "jon-secret-1")
         val hall = runBlocking { jon.createRoom("Hall", listOf(ida), false, null) }
-        runBlocking {
-            peer("ida$run", "ida-secret-1").joinRoom(hall)
-            jon.setLevels(hall, jon.roomSettings(hall).levels.copy(say = Role.MODERATOR))
+        runBlocking { peer("ida$run", "ida-secret-1").joinRoom(hall) }
+        val jons = runBlocking {
+            jon.openTimeline(
+                hall,
+                object : TimelineListener {
+                    override fun onUpdate(items: List<TimelineItem>) = Unit
+                },
+            )
+        }
+        runBlocking { jons.sendText("the kiln is lit") }
+        // What it takes to write, put by Jon over the plain API as another client would.
+        val token = JSONObject(jon.session()).getString("access_token")
+        val levelsAt = "/_matrix/client/v3/rooms/${java.net.URLEncoder.encode(hall, "UTF-8")}/state/m.room.power_levels/"
+        fun levels(change: JSONObject.() -> Unit) {
+            val now = JSONObject(send("GET", levelsAt, "", token))
+            now.change()
+            send("PUT", levelsAt, now, token)
         }
         signIn("ida$run", "ida-secret-1")
         waitFor("the room in the list", hasText("Hall"))
         app.onNodeWithText("Hall").performClick()
         waitFor("the conversation", hasTestTag("composer"))
-        app.onNodeWithTag("composer").performTextInput("is the kiln on?")
+        waitFor("jon's message", hasText("the kiln is lit"))
+        val line = hasTestTag("may-not-post")
+        assertTrue("no line while she may write", app.onAllNodes(line).fetchSemanticsNodes().isEmpty())
+        // What the message's actions offer, the sheet closed again after.
+        fun offers(what: SemanticsMatcher): Boolean {
+            app.onNode(hasText("the kiln is lit")).performTouchInput { longClick() }
+            waitFor("what can be done with the message", hasText(t("Copy text")))
+            val there = app.onAllNodes(what).fetchSemanticsNodes().isNotEmpty()
+            back()
+            waitUntil("the actions closed") { app.onAllNodes(hasText(t("Copy text"))).fetchSemanticsNodes().isEmpty() }
+            return there
+        }
+        val reply = hasText(t("Reply"))
+        val reactions = hasTestTag("more-reactions")
+
+        // Messages take a moderator, by name: the line in the box's place; no answering, but
+        // reacting still.
+        levels { put("events", optJSONObject("events") ?: JSONObject()).getJSONObject("events").put("m.room.message", 50) }
+        waitFor("the line in the box's place", line and hasText(t("Only some members can write in this conversation."), substring = true))
+        assertTrue("no box", app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes().isEmpty())
+        assertTrue("no answering", !offers(reply))
+        assertTrue("reacting still", offers(reactions))
+        // Everything does: no reacting either.
+        levels { put("events_default", 50) }
+        var reacting = true
+        for (look in 1..20) {
+            reacting = offers(reactions)
+            if (!reacting) break
+            Thread.sleep(500)
+        }
+        assertTrue("no reacting either", !reacting)
+        themedShots("may-not-post")
+
+        // Made a moderator, she may: the box is back, and what goes with it.
+        runBlocking { jon.setRole(hall, ida, Role.MODERATOR) }
+        waitFor("the box again", hasTestTag("composer"))
+        assertTrue("no line", app.onAllNodes(line).fetchSemanticsNodes().isEmpty())
+        assertTrue("answering again", offers(reply))
+        app.onNodeWithTag("composer").performTextInput("on my way")
         send()
+        waitFor("what she wrote", hasText("on my way"))
+    }
+
+    /**
+     * A message the server refuses (in a room where only moderators write) says why under it,
+     * in the app's words for that kind of refusal and in the app's language, and then, quieter,
+     * what the server said; not the refusal as the core passes it on ("[403 / M_FORBIDDEN] …").
+     * "Try again" and "Delete" stay as they were. As on the web and iOS. Run in Dutch too
+     * (SMALTINO_ANDROID_LANGUAGE=nl).
+     *
+     * Where the user may not write the app offers no box (only a line in its place), so the
+     * refusal comes as it would to someone muted while sending: what she sends waits at the
+     * lab proxy (a "stall": before the server has seen it) until the hall is one where only
+     * moderators write, and her app shows the line; then it goes on, and the server refuses it.
+     */
+    @Test
+    fun whyAMessageWasNotSentIsSaidInPlainWords() {
+        val proxy = InstrumentationRegistry.getArguments().getString("smaltinoProxy")
+        assumeTrue("the lab proxy (scripts/test-android.sh names it)", proxy != null)
+        val ida = register("ida$run", "ida-secret-1")
+        register("jon$run", "jon-secret-1")
+        val jon = peer("jon$run", "jon-secret-1")
+        val hall = runBlocking { jon.createRoom("Hall", listOf(ida), false, null) }
+        runBlocking { peer("ida$run", "ida-secret-1").joinRoom(hall) }
+        signIn("ida$run", "ida-secret-1", server = proxy!!)
+        waitFor("the room in the list", hasText("Hall"))
+        app.onNodeWithText("Hall").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val held = JSONObject(
+            send(
+                "POST",
+                "/_proxy/rules",
+                JSONObject().put("action", "stall").put("method", "PUT").put("path", "/send/m\\.room\\.message/"),
+                null,
+                to = proxy,
+            ),
+        ).getInt("id")
+        try {
+            app.onNodeWithTag("composer").performTextInput("is the kiln on?")
+            send()
+            waitUntil("the message held on its way") {
+                val rules = org.json.JSONArray(send("GET", "/_proxy/rules", "", null, to = proxy))
+                (0 until rules.length()).map(rules::getJSONObject).any { it.getInt("id") == held && it.getInt("holding") > 0 }
+            }
+            runBlocking { jon.setLevels(hall, jon.roomSettings(hall).levels.copy(say = Role.MODERATOR)) }
+            waitFor("the line in the box's place", hasTestTag("may-not-post"))
+        } finally {
+            send("DELETE", "/_proxy/rules/$held", "", null, to = proxy)
+        }
         waitFor("the message, not sent", hasTestTag("send-again"))
         val sentence = t("You may not write in this conversation.")
         if (Language.current == "nl") assertTrue("in Dutch: $sentence", sentence != "You may not write in this conversation.")

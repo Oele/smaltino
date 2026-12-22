@@ -10404,6 +10404,63 @@ test("a message that was not sent is tried again or deleted", async ({ browser }
   await expect(sent("and on we go")).toBeVisible();
 });
 
+// Where the user may not write (only moderators may, as in a room for announcements), the box
+// gives way to a line that says so, before anything is written: by the level the room asks
+// for the kind of event a message is (here `m.room.message`, named), or for every kind. Answers
+// and corrections go with writing; reacting stays where only messages take a moderator, and
+// goes where everything does. Made a moderator, she has the box again, as it happens. As on
+// Android and iOS (Element X's advice).
+test("where only some members may write, a line stands in the box's place until she may", async ({ browser }) => {
+  const run = runId();
+  const [ana, bo] = await Promise.all([register(`ana${run}`), register(`bo${run}`)]);
+  const [anaToken, boToken] = await Promise.all([apiToken(ana), apiToken(bo)]);
+  const hall = await createPlainRoom(boToken, `Hall ${run}`, [ana]);
+  await joinRoom(anaToken, hall);
+  await sayRaw(boToken, hall, "the kiln is lit");
+  const levels = async (change: (now: Record<string, unknown>) => Record<string, unknown>) => {
+    const at = `${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(hall)}/state/m.room.power_levels/`;
+    const now = (await (await fetch(at, { headers: { authorization: `Bearer ${boToken}` } })).json()) as Record<string, unknown>;
+    await sendState(boToken, hall, "m.room.power_levels", "", change(now));
+  };
+  const a = await openPage(browser);
+  await signIn(a, ana);
+  await row(a, `Hall ${run}`).click();
+  await expect(composer(a)).toBeVisible();
+  const line = a.locator(".banner.foot.may-not-post");
+  await expect(line).toHaveCount(0);
+  const said = messages(a).getByRole("listitem").filter({ has: a.locator(".text", { hasText: "the kiln is lit" }) });
+  const actions = said.getByRole("group", { name: "Message actions" });
+  const offered = async (name: string) => {
+    await said.locator(".text").first().hover();
+    await expect(actions.getByRole("button", { name: "More", exact: true })).toBeVisible();
+    return actions.getByRole("button", { name, exact: true }).count();
+  };
+  expect(await offered("Reply")).toBe(1);
+
+  // Messages take a moderator, by name: the line in the box's place; no answering, but
+  // reacting still.
+  await levels((now) => ({ ...now, events: { ...(now.events as Record<string, number>), "m.room.message": 50 } }));
+  await expect(line).toBeVisible();
+  await expect(line).toHaveText("Only some members can write in this conversation.");
+  await expect(composer(a)).toHaveCount(0);
+  expect(await offered("Reply")).toBe(0);
+  expect(await offered("React")).toBe(1);
+  // Everything does: no reacting either.
+  await levels((now) => ({ ...now, events_default: 50 }));
+  await expect.poll(() => offered("React")).toBe(0);
+  await expect(line).toBeVisible();
+  await themedShots(a, "may-not-post");
+
+  // Made a moderator, she may: the box is back, and what goes with it.
+  await levels((now) => ({ ...now, users: { ...(now.users as Record<string, number>), [ana.userId]: 50 } }));
+  await expect(composer(a)).toBeVisible();
+  await expect(line).toHaveCount(0);
+  await expect.poll(() => offered("Reply")).toBe(1);
+  expect(await offered("React")).toBe(1);
+  await say(a, "on my way");
+  await expect(messages(a).getByRole("listitem").filter({ hasText: "on my way" }).getByRole("img", { name: "Sent" })).toBeVisible();
+});
+
 // Why a message was not sent, in the page's language: a sentence for the kind of refusal
 // (here, only moderators may write in the room), then what the server said, smaller; not
 // the refusal as the core passes it on ("[403 / M_FORBIDDEN] …"). As on Android and iOS.
@@ -10415,14 +10472,25 @@ for (const locale of ["en-GB", "nl-NL"]) {
     const run = runId();
     const [ana, bo] = await Promise.all([register(`ana${run}`), register(`bo${run}`)]);
     const [anaToken, boToken] = await Promise.all([apiToken(ana), apiToken(bo)]);
-    // Bo's hall, where only moderators may write; Ana is in it.
+    // Bo's hall, where Ana is; only moderators may write there once she has written.
     const hall = await createPlainRoom(boToken, `Hall ${run}`, [ana]);
     await joinRoom(anaToken, hall);
     const at = `${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(hall)}/state/m.room.power_levels/`;
     const levels = (await (await fetch(at, { headers: { authorization: `Bearer ${boToken}` } })).json()) as Record<string, unknown>;
-    await sendState(boToken, hall, "m.room.power_levels", "", { ...levels, events_default: 50 });
 
     const a = await openPage(browser, undefined, { locale });
+    // Where the user may not write the app offers no box (only a line in its place), so the
+    // refusal comes as it would to someone muted while sending: her message waits on its way
+    // until the hall is one where only moderators write, and her app shows the line; then
+    // it goes on, and the server refuses it.
+    let release = () => {};
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    await a.context().route(/\/send\/m\.room\.message\//, async (route) => {
+      if (route.request().method() === "PUT") await held;
+      await route.continue();
+    });
     await openSignInForm(a, L("Server"));
     await a.getByLabel(L("Server")).fill(LAB);
     await a.getByLabel(L("Username")).fill(ana.name);
@@ -10434,6 +10502,9 @@ for (const locale of ["en-GB", "nl-NL"]) {
     await expect(box).toBeEnabled();
     await box.fill("is the kiln on?");
     await box.press("Enter");
+    await sendState(boToken, hall, "m.room.power_levels", "", { ...levels, events_default: 50 });
+    await expect(a.locator(".banner.foot.may-not-post")).toBeVisible();
+    release();
 
     const list = a.getByRole("list", { name: L("Messages") });
     const item = list.getByRole("listitem").filter({ hasText: "is the kiln on?" });

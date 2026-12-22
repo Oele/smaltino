@@ -68,6 +68,19 @@ class FurnitureTest: RoomTest {
         app.buttons["send"].tap()
         XCTAssertTrue(message(text).waitForExistence(timeout: 30), "what was sent: \(text)")
     }
+
+    /// Writes `text` in the box and sends it just as the room stops letting the user write:
+    /// it waits at the lab proxy (`HeldSends`, the app signed in through it as `name`) while
+    /// `mute` changes the room and the app shows the line in the box's place; then it goes on,
+    /// and the server refuses it.
+    func sayAsMuted(_ text: String, through proxy: String, as name: String, mute: () async throws -> Void) async throws {
+        let held = try await HeldSends.start(proxy, signedInAs: name)
+        say(text)
+        try await eventually("\(text): held on its way") { try await held.holding() }
+        try await mute()
+        XCTAssertTrue(element("may-not-post").waitForExistence(timeout: 30), "the line in the box's place")
+        try await held.release()
+    }
 }
 
 /// The lab proxy that scripts/ios.sh starts for a run, if there is one.
@@ -85,6 +98,41 @@ func askProxy(_ proxy: String, _ method: String, _ path: String, _ body: [String
     }
     let (data, _) = try await URLSession.shared.data(for: request)
     return (try? JSONSerialization.jsonObject(with: data)) ?? [String: Any]()
+}
+
+/// The messages the app sends, held at the lab proxy on their way to the server until
+/// `release` (a "stall": the server has not seen them yet): for one sent just before the
+/// room stopped letting the user write, which the server then refuses. (Where the user may not write the app offers no box, only a line in
+/// its place, so that is how such a refusal comes.) About the app's requests alone, by its
+/// access token, learnt from what it asked the proxy as `name`.
+struct HeldSends {
+    let proxy: String
+    let id: Int
+
+    static func start(_ proxy: String, signedInAs name: String) async throws -> HeldSends {
+        var token: String?
+        for select in [["path": name], ["body": name]] where token == nil {
+            let entries = try await askProxy(proxy, "POST", "/_proxy/log", select) as? [[String: Any]] ?? []
+            token = entries.compactMap { $0["token"] as? String }.first { !$0.isEmpty }
+        }
+        guard let token else { throw LabError(what: "the app's access token, at the lab proxy") }
+        let made = try await askProxy(proxy, "POST", "/_proxy/rules", [
+            "action": "stall", "method": "PUT", "path": "/send/m\\.room\\.(message|encrypted)/", "token": token,
+        ]) as? [String: Any]
+        guard let id = made?["id"] as? Int else { throw LabError(what: "a rule at the lab proxy") }
+        return HeldSends(proxy: proxy, id: id)
+    }
+
+    /// Whether a message is held now.
+    func holding() async throws -> Bool {
+        let rules = try await askProxy(proxy, "GET", "/_proxy/rules") as? [[String: Any]] ?? []
+        return rules.contains { $0["id"] as? Int == id && ($0["holding"] as? Int ?? 0) > 0 }
+    }
+
+    /// Lets what is held go on, and holds nothing more.
+    func release() async throws {
+        _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)")
+    }
 }
 
 /// The lab proxy's log of the requests that `query` selects (`POST /_proxy/log`), once each

@@ -12599,6 +12599,191 @@ async fn a_room_is_run_by_its_settings() {
     assert!(last.encrypted && !last.may_encrypt);
 }
 
+/// Changes a room's power levels over the plain API, as another client would: `change`
+/// is given them as the room has them now.
+async fn put_power_levels(
+    lab: &str,
+    app: &App,
+    room: &str,
+    change: impl FnOnce(&mut serde_json::Value),
+) {
+    let url = format!("{lab}/_matrix/client/v3/rooms/{room}/state/m.room.power_levels/");
+    let mut levels = power_levels_at_server(lab, app, room).await;
+    change(&mut levels);
+    reqwest::Client::new()
+        .put(&url)
+        .bearer_auth(token(app))
+        .json(&levels)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+}
+
+/// The power levels of a room as the homeserver keeps them.
+async fn power_levels_at_server(lab: &str, app: &App, room: &str) -> serde_json::Value {
+    reqwest::Client::new()
+        .get(format!(
+            "{lab}/_matrix/client/v3/rooms/{room}/state/m.room.power_levels/"
+        ))
+        .bearer_auth(token(app))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+/// Whether the user may write in a room is said before she writes (`App::subscribe_posting`),
+/// by the level it takes for the kind of event a message goes out as there: a member at 0
+/// is told she may not where every message takes 50 (`events_default`), where a plain
+/// message does by name in a room that is not encrypted (`events["m.room.message"]`), and
+/// where an encrypted one does by name in a room that is (`events["m.room.encrypted"]`).
+/// Reactions take 50 only where everything does. Made a moderator, she is told she may, as
+/// it happens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_is_told_before_writing_whether_she_may() {
+    use smaltino_core::Posting;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (herald_name, lezer_name) = (format!("herald{run}"), format!("lezer{run}"));
+    register(&lab, &herald_name, "herald-secret-1").await;
+    let lezer_id = register(&lab, &lezer_name, "lezer-secret-1").await;
+    let (herald, _herald_sub, _herald_rooms) =
+        syncing(&store, &lab, &herald_name, "herald-secret-1").await;
+    let (lezer, _lezer_sub, mut lezer_rooms) =
+        syncing(&store, &lab, &lezer_name, "lezer-secret-1").await;
+    // Each room: its name, whether it is encrypted, what it takes 50 to send, and whether
+    // reactions take 50 with it.
+    let rooms = [
+        ("Announcements", false, "events_default", true),
+        ("Plain notices", false, "m.room.message", false),
+        ("Sealed notices", true, "m.room.encrypted", false),
+    ];
+    for (name, encrypted, rule, reactions_too) in rooms {
+        let room = herald
+            .create_room(Some(name), &[lezer_id.to_string()], encrypted, None)
+            .await
+            .unwrap();
+        wait_for(&mut lezer_rooms, "lezer's invitation", |rooms| {
+            find(rooms, &room).map(|_| ())
+        })
+        .await;
+        lezer.join_room(&room).await.unwrap();
+        // Open, as the app has it open to write in.
+        let (on_items, _items) = channel::<Vec<TimelineItem>>();
+        let _timeline = lezer.open_timeline(&room, on_items).await.unwrap();
+        let (on_posting, mut posting) = collecting::<Posting>();
+        let _posting = lezer.subscribe_posting(&room, on_posting).unwrap();
+        wait_for(&mut posting, &format!("{name}: she may write"), |seen| {
+            seen.last().filter(|now| now.may_post).map(|_| ())
+        })
+        .await;
+
+        put_power_levels(&lab, &herald, &room, |levels| {
+            if rule == "events_default" {
+                levels["events_default"] = 50.into();
+            } else {
+                levels["events"][rule] = 50.into();
+            }
+        })
+        .await;
+        let muted = wait_for(
+            &mut posting,
+            &format!("{name}: she may not write"),
+            |seen| seen.last().filter(|now| !now.may_post).copied(),
+        )
+        .await;
+        assert_eq!(muted.may_react, !reactions_too, "{name}");
+        assert_eq!(lezer.posting(&room).await.unwrap(), muted, "{name}");
+
+        herald
+            .set_role(&room, lezer_id.as_str(), Role::Moderator)
+            .await
+            .unwrap();
+        wait_for(
+            &mut posting,
+            &format!("{name}: she may write once raised"),
+            |seen| {
+                seen.last()
+                    .filter(|now| now.may_post && now.may_react)
+                    .map(|_| ())
+            },
+        )
+        .await;
+    }
+}
+
+/// Who may write, in a room's settings (`Levels::say`), is read where the room keeps it,
+/// and set there: in the level the room names for the kind of event a message goes out as
+/// (`events["m.room.message"]`; `events["m.room.encrypted"]` in an encrypted room, with a
+/// level named for plain messages kept in step), where it names one. What every other
+/// message takes (`events_default`) is left as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_write_is_set_where_the_room_keeps_it() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let name = format!("redacteur{run}");
+    register(&lab, &name, "redacteur-secret-1").await;
+    let (app, _sub, _rooms) = syncing(&store, &lab, &name, "redacteur-secret-1").await;
+    for (encrypted, named) in [
+        (false, vec!["m.room.message"]),
+        (true, vec!["m.room.encrypted", "m.room.message"]),
+    ] {
+        let room = app
+            .create_room(Some("Notices"), &[], encrypted, None)
+            .await
+            .unwrap();
+        let (on_items, _items) = channel::<Vec<TimelineItem>>();
+        let _timeline = app.open_timeline(&room, on_items).await.unwrap();
+        put_power_levels(&lab, &app, &room, |levels| {
+            for kind in &named {
+                levels["events"][kind] = 50.into();
+            }
+        })
+        .await;
+        // Once this device has them, the settings say it takes a moderator to write.
+        let mut read = None;
+        for _ in 0..100 {
+            let now = app.room_settings(&room).await.unwrap().levels;
+            if now.say == Role::Moderator {
+                read = Some(now);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let mut levels =
+            read.unwrap_or_else(|| panic!("encrypted {encrypted}: writing does not take 50"));
+
+        levels.say = Role::Admin;
+        app.set_levels(&room, levels).await.unwrap();
+        let kept = power_levels_at_server(&lab, &app, &room).await;
+        for kind in &named {
+            assert_eq!(kept["events"][kind], 100, "encrypted {encrypted}: {kept}");
+        }
+        assert_eq!(
+            kept["events_default"].as_i64().unwrap_or(0),
+            0,
+            "encrypted {encrypted}: {kept}"
+        );
+        assert_eq!(app.room_settings(&room).await.unwrap().levels, levels);
+    }
+}
+
 /// A power-levels event that does not say what state takes asks 50 for it, as the
 /// specification has it. The settings say moderators change them; an ordinary member is
 /// offered none of them, and the homeserver refuses her; a moderator is offered them all,

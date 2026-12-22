@@ -848,9 +848,89 @@ final class MessageActionTests: RoomTest {
         XCTAssertTrue(who.waitForNonExistence(timeout: 15), "the conversation again")
     }
 
+    /// Where the user may not write (only moderators may, as in a room for announcements),
+    /// the box gives way to a line that says so, before anything is written: by the level the
+    /// room asks for the kind of event a message is (`m.room.message`, named), or for every
+    /// kind. Answering goes with writing; reacting stays where only messages take a
+    /// moderator, and goes where everything does. Made a moderator, she has the box again, as
+    /// it happens. As on Android and the web (Element X's advice).
+    func testWhereOnlySomeMembersMayWriteALineStandsInTheBoxsPlace() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("jan\(run)", "jan-secret-1", signedIn: true)
+        let kit = try await lab.register("kit\(run)", "kit-secret-1", signedIn: true)
+        let room = "Hall \(run)"
+        let roomId = try await kit.createRoom(named: room, invite: [me.userId])
+        try await me.join(roomId)
+        try await kit.send("the kiln is lit", to: roomId)
+        /// What it takes to write, put by Kit over the plain API as another client would.
+        func levels(_ change: (inout [String: Any]) -> Void) async throws {
+            var now = try await kit.state("m.room.power_levels", in: roomId) ?? [:]
+            change(&now)
+            try await kit.setState("m.room.power_levels", now, in: roomId)
+        }
+
+        signIn(lab, "jan\(run)", "jan-secret-1")
+        touch(app.buttons["room \(room)"], until: message("the kiln is lit"), "the conversation")
+        let composer = element("composer")
+        XCTAssertTrue(composer.waitForExistence(timeout: 30), "the box")
+        let line = element("may-not-post")
+        XCTAssertFalse(line.exists, "no line while she may write")
+        /// Whether the message's actions offer what the tests know as `what`; put away again.
+        func offers(_ what: String) -> Bool {
+            let copy = element("action-copy")
+            press(message("the kiln is lit"), until: copy, "the message's actions")
+            let there = element(what).exists
+            for _ in 0..<3 where copy.exists {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+                _ = copy.waitForNonExistence(timeout: 5)
+            }
+            XCTAssertFalse(copy.exists, "the actions put away")
+            return there
+        }
+
+        // Messages take a moderator, by name: the line in the box's place; no answering, but
+        // reacting still.
+        try await levels { now in
+            var events = now["events"] as? [String: Any] ?? [:]
+            events["m.room.message"] = 50
+            now["events"] = events
+        }
+        XCTAssertTrue(line.waitForExistence(timeout: 30), "the line in the box's place")
+        XCTAssertTrue(showing("Only some members can write in this conversation.").exists, "in words")
+        XCTAssertFalse(composer.exists, "no box")
+        XCTAssertFalse(offers("action-reply"), "no answering")
+        XCTAssertTrue(offers("react-more"), "reacting still")
+        // Everything does: no reacting either.
+        try await levels { $0["events_default"] = 50 }
+        var reacting = true
+        for _ in 0..<20 where reacting {
+            reacting = offers("react-more")
+            if reacting { try await Task.sleep(for: .milliseconds(500)) }
+        }
+        XCTAssertFalse(reacting, "no reacting either")
+        shot("may-not-post")
+
+        // Made a moderator, she may: the box is back, and what goes with it.
+        try await levels { now in
+            var users = now["users"] as? [String: Any] ?? [:]
+            users[me.userId] = 50
+            now["users"] = users
+        }
+        XCTAssertTrue(composer.waitForExistence(timeout: 30), "the box again")
+        XCTAssertFalse(line.exists, "no line")
+        XCTAssertTrue(offers("action-reply"), "answering again")
+        composer.tap()
+        composer.typeText("on my way")
+        app.buttons["send"].tap()
+        try await eventually("what she wrote, at Kit") { try await kit.messages(in: roomId).contains("on my way") }
+    }
+
     /// A message the server would not take says so; it is sent again when the user says,
-    /// or given up.
+    /// or given up. (The server refuses it as the room stops letting her write while it is
+    /// on its way: held at the lab proxy until her app shows the line in the box's place.)
     func testAMessageThatWasNotSentIsTriedAgainOrDeleted() async throws {
+        guard let proxy = labProxy() else { throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test") }
         let lab = try Lab()
         let run = Lab.run
         let me = try await lab.register("jan\(run)", "jan-secret-1", signedIn: true)
@@ -860,7 +940,7 @@ final class MessageActionTests: RoomTest {
         try await me.join(roomId)
         try await kit.send("is anyone throwing today?", to: roomId)
 
-        signIn(lab, "jan\(run)", "jan-secret-1")
+        signIn(Lab(through: proxy), "jan\(run)", "jan-secret-1")
         touch(app.buttons["room \(room)"], until: message("is anyone throwing today?"), "the conversation")
         let composer = element("composer")
         func say(_ words: String) {
@@ -874,9 +954,16 @@ final class MessageActionTests: RoomTest {
         XCTAssertFalse(element("not-sent").exists, "nothing unsent")
 
         // The server refuses what Jan sends, for as long as the test says so: the room
-        // lets only those who keep order write.
-        try await kit.letWrite(from: 50, in: roomId)
-        say("is the kiln on?")
+        // lets only those who keep order write, from just after she sent it.
+        func sayAsMuted(_ words: String) async throws {
+            let held = try await HeldSends.start(proxy, signedInAs: "jan\(run)")
+            say(words)
+            try await eventually("\(words): held on its way") { try await held.holding() }
+            try await kit.letWrite(from: 50, in: roomId)
+            XCTAssertTrue(element("may-not-post").waitForExistence(timeout: 30), "the line in the box's place")
+            try await held.release()
+        }
+        try await sayAsMuted("is the kiln on?")
         let unsent = element("not-sent")
         XCTAssertTrue(unsent.waitForExistence(timeout: 60), "said not to be sent")
         XCTAssertTrue(showing("Not sent").exists, "in words")
@@ -889,19 +976,20 @@ final class MessageActionTests: RoomTest {
         XCTAssertFalse(withServer.contains("is the kiln on?"), "the server did not take it")
         // The server takes messages again, and the user does not wait for the next try.
         try await kit.letWrite(from: 0, in: roomId)
+        XCTAssertTrue(composer.waitForExistence(timeout: 30), "the box again")
         app.buttons["send-again"].tap()
         XCTAssertTrue(unsent.waitForNonExistence(timeout: 60), "no longer unsent")
         try await eventually("sent after all") { try await kit.messages(in: roomId).contains("is the kiln on?") }
         XCTAssertTrue(message("is the kiln on?").exists, "and still in the conversation")
 
         // One that is not wanted any more is given up, and is gone.
-        try await kit.letWrite(from: 50, in: roomId)
-        say("never mind this one")
+        try await sayAsMuted("never mind this one")
         XCTAssertTrue(unsent.waitForExistence(timeout: 60), "the next one, not sent either")
         app.buttons["send-delete"].tap()
         XCTAssertTrue(message("never mind this one").waitForNonExistence(timeout: 30), "given up, and gone")
         XCTAssertFalse(unsent.exists, "nothing unsent any more")
         try await kit.letWrite(from: 0, in: roomId)
+        XCTAssertTrue(composer.waitForExistence(timeout: 30), "the box again")
         say("and on we go")
         try await eventually("the conversation goes on") { try await kit.messages(in: roomId).contains("and on we go") }
         let kept = try await kit.messages(in: roomId)
@@ -910,8 +998,10 @@ final class MessageActionTests: RoomTest {
 
     /// Why a message was not sent is said in the app's language: in Dutch, the words for a
     /// room where only those who keep order may write, then what the server said. As on
-    /// Android and the web.
+    /// Android and the web. (The room stops letting her write while her message is on its
+    /// way, held at the lab proxy until her app shows the line in the box's place.)
     func testWhyAMessageWasNotSentIsSaidInTheAppsLanguage() async throws {
+        guard let proxy = labProxy() else { throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test") }
         let lab = try Lab()
         let run = Lab.run
         let me = try await lab.register("jan\(run)", "jan-secret-1", signedIn: true)
@@ -919,15 +1009,20 @@ final class MessageActionTests: RoomTest {
         let room = "Wheel \(run)"
         let roomId = try await kit.createRoom(named: room, invite: [me.userId])
         try await me.join(roomId)
-        try await kit.letWrite(from: 50, in: roomId)
 
         app.launchArguments += ["-AppleLanguages", "(nl)"]
-        signIn(lab, "jan\(run)", "jan-secret-1")
+        signIn(Lab(through: proxy), "jan\(run)", "jan-secret-1")
         touch(app.buttons["room \(room)"], until: element("composer"), "the conversation")
         let composer = element("composer")
+        let held = try await HeldSends.start(proxy, signedInAs: "jan\(run)")
         composer.tap()
         composer.typeText("staat de oven aan?")
         app.buttons["send"].tap()
+        try await eventually("held on its way") { try await held.holding() }
+        try await kit.letWrite(from: 50, in: roomId)
+        XCTAssertTrue(element("may-not-post").waitForExistence(timeout: 30), "the line in the box's place")
+        XCTAssertTrue(showing("Alleen sommige leden kunnen in dit gesprek schrijven.").exists, "in Dutch")
+        try await held.release()
         XCTAssertTrue(element("not-sent").waitForExistence(timeout: 60), "said not to be sent")
         XCTAssertTrue(showing("Niet verzonden").exists, "in Dutch")
         notSentWhy(is: "Je mag in dit gesprek niet schrijven.", serverSaid: "De server zei: ")

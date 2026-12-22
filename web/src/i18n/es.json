@@ -907,6 +907,8 @@
   "Too many at once. Try again in a moment.": "Demasiados a la vez. Inténtalo en un momento.",
   "No connection to the server.": "No hay conexión con el servidor.",
   "Your account is suspended: you can read, but not send.": "Tu cuenta está suspendida: puedes leer, pero no enviar.",
+  "Only some members can write in this conversation.": "Solo algunos miembros pueden escribir en esta conversación.",
+  "Only some members can react in this conversation.": "Solo algunos miembros pueden reaccionar en esta conversación.",
   "Something went wrong while sending.": "Algo salió mal al enviar.",
   "This account is not signed in here.": "Esta cuenta no tiene la sesión iniciada aquí.",
   "What the camera took could not be read.": "No se pudo leer lo que tomó la cámara.",

@@ -887,7 +887,9 @@ final class LookAlikeTests: FurnitureTest {
         // (GIFs from a stand-in for Giphy, and a tone for the microphone the Mac has not.)
         let also = ["--giphy-stand-in", "--no-microphone"]
         app.launchArguments += also
-        signIn(lab, me, "tess-secret-1")
+        // (Through the lab proxy, where there is one: for the message the server would not take.)
+        let proxy = labProxy()
+        signIn(proxy.map { Lab(through: $0) } ?? lab, me, "tess-secret-1")
         let row = app.buttons["room \(room)"]
         XCTAssertTrue(row.waitForExistence(timeout: 60), "the room, in the list")
         let asked = message("how do I fire it?")
@@ -970,13 +972,16 @@ final class LookAlikeTests: FurnitureTest {
             app.buttons["record-cancel"].tap()
             XCTAssertTrue(record.waitForExistence(timeout: 10), "\(look): the box again")
 
-            // One's own message the server would not take, and then given up.
-            try await ugo.letWrite(from: 50, in: roomId)
-            say("is the kiln on, \(look)?")
+            // One's own message the server would not take (the room stopped letting her
+            // write while it was on its way: the box gives way to a line then), and then
+            // given up, with the box back.
+            guard let proxy else { continue }
+            try await sayAsMuted("is the kiln on, \(look)?", through: proxy, as: me) { try await ugo.letWrite(from: 50, in: roomId) }
             XCTAssertTrue(element("not-sent").waitForExistence(timeout: 60), "\(look): said not to be sent")
+            try await ugo.letWrite(from: 0, in: roomId)
+            XCTAssertTrue(composer.waitForExistence(timeout: 30), "\(look): the box again")
             settle()
             shot("step9b-unsent-\(look)")
-            try await ugo.letWrite(from: 0, in: roomId)
             app.buttons["send-delete"].tap()
             XCTAssertTrue(element("not-sent").waitForNonExistence(timeout: 30), "\(look): given up")
         }
@@ -1065,7 +1070,9 @@ final class LookAlikeTests: FurnitureTest {
             "org.matrix.msc1767.text": "Which day?\n1. Friday\n2. Saturday",
         ], to: roomId)
 
-        signIn(lab, me, "uma-secret-1")
+        // (Through the lab proxy, where there is one: for the message the server would not take.)
+        let proxy = labProxy()
+        signIn(proxy.map { Lab(through: $0) } ?? lab, me, "uma-secret-1")
         let state = element("poll-state")
         tap(app.buttons["room \(room)"], until: state, "the conversation")
         let question = element("poll-question-asked")
@@ -1102,16 +1109,19 @@ final class LookAlikeTests: FurnitureTest {
         measure("a day's line about its word", day.frame.height - line, 2 * 8)
         shot("step10-measures-day")
 
-        // One's own message the server would not take: "Try again" and "Delete" 24 apart (20).
-        try await vic.letWrite(from: 50, in: roomId)
-        say("is it hot yet?")
+        // One's own message the server would not take (the room stopped letting her write
+        // while it was on its way): "Try again" and "Delete" 24 apart (20).
+        guard let proxy else { return }
+        try await sayAsMuted("is it hot yet?", through: proxy, as: me) { try await vic.letWrite(from: 50, in: roomId) }
         let again = app.buttons["send-again"]
         let delete = app.buttons["send-delete"]
         XCTAssertTrue(delete.waitForExistence(timeout: 60), "said not to be sent")
+        // (The box back under it, as it stood before the room changed.)
+        try await vic.letWrite(from: 0, in: roomId)
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the box again")
         still(delete)
         measure("between Try again and Delete", delete.frame.minX - again.frame.maxX, 24)
         shot("step10-measures-unsent")
-        try await vic.letWrite(from: 0, in: roomId)
         delete.tap()
         XCTAssertTrue(element("not-sent").waitForNonExistence(timeout: 30), "given up")
     }

@@ -1272,6 +1272,20 @@ impl Client {
             .map_err(js_error)
     }
 
+    /// `on_update` receives what the user may add to the room's conversation (a `Posting`:
+    /// whether they may write, and react) now and whenever the room's power levels change.
+    #[wasm_bindgen(js_name = subscribePosting)]
+    pub fn subscribe_posting(
+        &self,
+        room_id: &str,
+        on_update: Function,
+    ) -> Result<Subscription, JsError> {
+        self.app
+            .subscribe_posting(room_id, callback(on_update))
+            .map(Subscription::new)
+            .map_err(js_error)
+    }
+
     /// `on_update` receives the people in the room whose identity changed, the user left
     /// out, as `IdentityChange[]`, whenever that changes; nobody is in question until the
     /// first call says otherwise.

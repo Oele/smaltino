@@ -6,15 +6,15 @@ use std::time::Duration;
 
 use matrix_sdk::timeout::timeout;
 use matrix_sdk::{
-    room::power_levels::RoomPowerLevelChanges,
     ruma::{
         Int, RoomAliasId, UserId,
         api::client::room::Visibility,
         events::{
-            StateEventType,
+            MessageLikeEventType, StateEventType, TimelineEventType,
             room::{
-                history_visibility::HistoryVisibility, join_rules::JoinRule,
-                power_levels::UserPowerLevel,
+                history_visibility::HistoryVisibility,
+                join_rules::JoinRule,
+                power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent, UserPowerLevel},
             },
         },
     },
@@ -22,7 +22,7 @@ use matrix_sdk::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{App, Error, Result, Role};
+use crate::{App, Error, Result, Role, posting::message_type};
 
 /// How often, and how far apart, a change is looked for in what sync has brought.
 const KNOWN_CHECKS: u32 = 50;
@@ -134,6 +134,32 @@ fn role_for(level: Int) -> Role {
     }
 }
 
+/// The level it takes to write a message in a room: the one the room names for the kind of
+/// event a message goes out as there (`m.room.encrypted` in an encrypted room,
+/// `m.room.message` in another), else the one for every message (`events_default`). The
+/// same rule as the box to write in follows (`posting.rs`).
+fn say_level(levels: &RoomPowerLevels, encrypted: bool) -> Int {
+    levels.for_message(message_type(encrypted))
+}
+
+/// Puts the level it takes to write a message where [`say_level`] reads it: in the level
+/// the room names for the kind of event sent, where it names one, else in `events_default`.
+/// In an encrypted room, a level the room names for plain messages is kept in step: it
+/// says the same, to those who read it.
+fn set_say_level(levels: &mut RoomPowerLevels, encrypted: bool, say: Int) {
+    match levels.events.get_mut(&message_type(encrypted).into()) {
+        Some(level) => *level = say,
+        None => levels.events_default = say,
+    }
+    if encrypted
+        && let Some(level) = levels
+            .events
+            .get_mut(&TimelineEventType::from(MessageLikeEventType::RoomMessage))
+    {
+        *level = say;
+    }
+}
+
 /// The power level a role stands for.
 fn level_of(role: Role) -> i64 {
     match role {
@@ -188,7 +214,7 @@ impl App {
             listed,
             encrypted,
             levels: Levels {
-                say: role_for(levels.events_default),
+                say: role_for(say_level(&levels, encrypted)),
                 invite: role_for(levels.invite),
                 remove: role_for(levels.kick),
                 ban: role_for(levels.ban),
@@ -317,22 +343,34 @@ impl App {
         Ok(())
     }
 
-    /// Says which role it takes to do each thing in a room.
+    /// Says which role it takes to do each thing in a room. What it takes to write goes
+    /// where the room keeps it ([`set_say_level`]); the rest of the power levels stay as
+    /// they are.
     pub async fn set_levels(&self, room_id: &str, levels: Levels) -> Result<()> {
-        let describe = Some(level_of(levels.describe));
-        let mut changes = RoomPowerLevelChanges::new();
-        changes.events_default = Some(level_of(levels.say));
-        changes.invite = Some(level_of(levels.invite));
-        changes.kick = Some(level_of(levels.remove));
-        changes.ban = Some(level_of(levels.ban));
-        changes.redact = Some(level_of(levels.delete));
-        changes.room_name = describe;
-        changes.room_topic = describe;
-        changes.room_avatar = describe;
-        changes.state_default = Some(level_of(levels.settings));
-        self.room(room_id)?
-            .apply_power_level_changes(changes)
-            .await?;
+        let room = self.room(room_id)?;
+        let level = |role| Int::try_from(level_of(role)).map_err(|_| Error::NotASetting);
+        let describe = level(levels.describe)?;
+        let mut power_levels = room.power_levels().await.map_err(matrix_sdk::Error::from)?;
+        set_say_level(
+            &mut power_levels,
+            room.encryption_state().is_encrypted(),
+            level(levels.say)?,
+        );
+        power_levels.invite = level(levels.invite)?;
+        power_levels.kick = level(levels.remove)?;
+        power_levels.ban = level(levels.ban)?;
+        power_levels.redact = level(levels.delete)?;
+        for what in [
+            StateEventType::RoomName,
+            StateEventType::RoomTopic,
+            StateEventType::RoomAvatar,
+        ] {
+            power_levels.events.insert(what.into(), describe);
+        }
+        power_levels.state_default = level(levels.settings)?;
+        let content =
+            RoomPowerLevelsEventContent::try_from(power_levels).map_err(matrix_sdk::Error::from)?;
+        room.send_state_event(content).await?;
         self.settings_settled(room_id, |now| now.levels == levels)
             .await;
         Ok(())
@@ -361,10 +399,76 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::int;
+    use matrix_sdk::ruma::{
+        RoomVersionId,
+        events::room::power_levels::{
+            RoomPowerLevels, RoomPowerLevelsEventContent, RoomPowerLevelsSource,
+        },
+        int, owned_user_id,
+    };
 
-    use super::{level_of, role_for};
+    use super::{level_of, role_for, say_level, set_say_level};
     use crate::Role;
+
+    /// The power levels of a room of version 11, from their JSON.
+    fn levels(json: &serde_json::Value) -> RoomPowerLevels {
+        let content: RoomPowerLevelsEventContent = serde_json::from_value(json.clone()).unwrap();
+        let rules = RoomVersionId::V11.rules().unwrap();
+        RoomPowerLevels::new(
+            RoomPowerLevelsSource::Original(content),
+            &rules.authorization,
+            [owned_user_id!("@creator:lab")],
+        )
+    }
+
+    #[test]
+    fn what_it_takes_to_write_is_kept_where_the_room_keeps_it() {
+        // Named for nothing: every message, read and set.
+        let mut plain = levels(&serde_json::json!({ "events_default": 50 }));
+        assert_eq!(say_level(&plain, false), int!(50));
+        assert_eq!(say_level(&plain, true), int!(50));
+        set_say_level(&mut plain, true, int!(0));
+        assert_eq!(plain.events_default, int!(0));
+        assert!(plain.events.is_empty());
+
+        // Named for plain messages: read and set there in a room that is not encrypted;
+        // in an encrypted one what goes out takes the default, which is set, and the
+        // level for plain messages is kept in step.
+        let named = serde_json::json!({ "events": { "m.room.message": 50 } });
+        let mut open = levels(&named);
+        assert_eq!(say_level(&open, false), int!(50));
+        set_say_level(&mut open, false, int!(100));
+        assert_eq!(
+            (
+                open.events_default,
+                open.for_message("m.room.message".into())
+            ),
+            (int!(0), int!(100))
+        );
+        let mut sealed = levels(&named);
+        assert_eq!(say_level(&sealed, true), int!(0));
+        set_say_level(&mut sealed, true, int!(100));
+        assert_eq!(
+            (
+                sealed.events_default,
+                sealed.for_message("m.room.message".into())
+            ),
+            (int!(100), int!(100))
+        );
+
+        // Named for encrypted messages: read and set there in an encrypted room.
+        let mut sealed = levels(&serde_json::json!({ "events": { "m.room.encrypted": 50 } }));
+        assert_eq!(say_level(&sealed, true), int!(50));
+        assert_eq!(say_level(&sealed, false), int!(0));
+        set_say_level(&mut sealed, true, int!(0));
+        assert_eq!(
+            (
+                sealed.events_default,
+                sealed.for_message("m.room.encrypted".into())
+            ),
+            (int!(0), int!(0))
+        );
+    }
 
     #[test]
     fn a_level_amounts_to_the_least_role_that_has_it() {

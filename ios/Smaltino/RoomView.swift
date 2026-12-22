@@ -124,6 +124,11 @@ final class Conversation {
     private(set) var members: [Member] = []
     /// The people typing in the room now, the user aside.
     private(set) var typists: [Person] = []
+    /// What the user may add to the room, by its power levels, said again as they change:
+    /// where they may not write, a line stands in the box's place, and answering and
+    /// correcting are not offered; where they may not react, reacting is not. Anything until
+    /// the core says otherwise.
+    private(set) var posting = Posting(mayPost: true, mayReact: true)
     private(set) var timeline: Timeline?
     /// All that the core told of the timeline, in its order, what is not shown too: `items`
     /// is made from it (`shown`). The core tells what changed (TimelineChanges.swift); what it
@@ -140,6 +145,7 @@ final class Conversation {
     @ObservationIgnored private var timelines = 0
     @ObservationIgnored private var details: Subscription?
     @ObservationIgnored private var typingHeard: Subscription?
+    @ObservationIgnored private var postingHeard: Subscription?
     @ObservationIgnored private var notice: TypingNotice?
     @ObservationIgnored private var session: Session?
     @ObservationIgnored private(set) var roomId = ""
@@ -185,6 +191,14 @@ final class Conversation {
             return
         }
         typingHeard = listening
+        // What the user may add here, heard the same way.
+        let mayAdd = PostingHeard { [weak self] now in onMain { if self?.posting != now { self?.posting = now } } }
+        let adding = await Task.detached(priority: .medium) { try? client.subscribePosting(roomId: roomId, listener: mayAdd) }.value
+        guard self.session === session, self.roomId == roomId else {
+            adding?.cancel()
+            return
+        }
+        postingHeard = adding
         notice = TypingNotice { typing in
             Task { try? await session.client.setTyping(roomId: roomId, typing: typing) }
         }
@@ -934,7 +948,8 @@ struct RoomView: View {
                 reply: { then = { write(.reply(message)) } },
                 edit: { then = { write(.edit(message)) } },
                 delete: { Task { await conversation.delete(message) } },
-                work: work)
+                work: work,
+                posting: conversation.posting)
         }
         // The way into a thread, from under a message and from what can be done with one;
         // none from a thread (ThreadView.swift).
@@ -1148,7 +1163,7 @@ struct RoomView: View {
     }
 
     /// Whether there is a box to write in under the messages.
-    private var boxed: Bool { work.chosen == nil && !older && room?.replacedBy == nil }
+    private var boxed: Bool { work.chosen == nil && !older && room?.replacedBy == nil && conversation.posting.mayPost }
 
     /// Whether an older part of the room is shown with the banner in the box's place, which
     /// leads back to the latest. Not where something is written there: an answer or a
@@ -1203,6 +1218,11 @@ struct RoomView: View {
             } else if suspended {
                 // Nor while the account is suspended: the box's place says so (Restricted.swift).
                 SuspendedBanner(placement: .foot)
+            } else if !conversation.posting.mayPost {
+                // Nor where only some members write (an announcement room, or one where the
+                // user was muted): a line, until the room's power levels let them.
+                Banner(tone: .info, text: t("Only some members can write in this conversation."), symbol: "lock",
+                       placement: .foot, id: "may-not-post")
             } else {
                 composer
             }
@@ -1608,9 +1628,16 @@ private struct ConversationRows: View {
                 ItemView(session: session, item: item,
                          before: index > 0 ? items[index - 1].message : nil,
                          act: act,
-                         // (Suspended: who gave which can still be looked at; giving is said not to work.)
+                         // (Suspended, or where only some members react: who gave which can
+                         // still be looked at; giving is said not to work.)
                          react: { message, key in
-                             if suspended { conversation.tell(suspendedWords()) } else { Task { await conversation.react(message, key) } }
+                             if suspended {
+                                 conversation.tell(suspendedWords())
+                             } else if !conversation.posting.mayReact {
+                                 conversation.tell(t("Only some members can react in this conversation."))
+                             } else {
+                                 Task { await conversation.react(message, key) }
+                             }
                          })
                     // (Drawn again only where what it shows changed: TimelineChanges.swift.)
                     .equatable()

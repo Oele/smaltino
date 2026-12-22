@@ -7,7 +7,7 @@ import { CallBar, CallsContext, CallStage } from "./CallBar";
 import { EmojiPicker, picked, quickReactions, usePickedMostOften } from "./EmojiPicker";
 import { Picker, Sticker } from "./StickerPicker";
 import { ReactionKey, reactionName } from "./PackPicture";
-import type { Client, CommandHelp, Commanded, EventBody, ForwardedFrom, IdentityChange, Member, Mention, MessageVersion, NotSent, Person, Pins, Reader, RoomSummary, SendState, SentTo, Shield, Timeline, TimelineItem } from "./core";
+import type { Client, CommandHelp, Commanded, EventBody, ForwardedFrom, IdentityChange, Member, Mention, MessageVersion, NotSent, Person, Pins, Posting, Reader, RoomSummary, SendState, SentTo, Shield, Timeline, TimelineItem } from "./core";
 import { ContextMenu, type MenuItem, type MenuPoint, menuPoint } from "./ContextMenu";
 import { copyWhenReady } from "./clipboard";
 import { Button } from "./Button";
@@ -1097,6 +1097,10 @@ function Conversation({
   };
   // Those who keep order in a room may delete what others wrote there.
   const [moderating, setModerating] = useState(false);
+  // What the user may add here, by the room's power levels, said again as they change:
+  // where they may not write, a line stands in the box's place, and answering and
+  // correcting are not offered; where they may not react, reacting is not.
+  const posting = usePosting(client, roomId);
   // Asked again as the conversation moves: the room's rules come in their own time.
   const moved = items.length;
   useEffect(() => {
@@ -1235,10 +1239,12 @@ function Conversation({
   // it from their menu among the messages (PersonMenu.tsx), which the box keeps here.
   const boxed = !older && !chosen && writable;
   const suspended = useSuspended();
+  // The box itself: not where the account is suspended, nor where the user may not write.
+  const writing = boxed && !suspended && posting.may_post;
   const namer = useRef<(person: Member, among: Member[]) => void>(undefined);
   const ways = useMemo(
-    () => ({ show: onPerson, mention: boxed ? (person: Member, among: Member[]) => namer.current?.(person, among) : undefined, openRoom: onOpenRoom }),
-    [onPerson, boxed, onOpenRoom],
+    () => ({ show: onPerson, mention: writing ? (person: Member, among: Member[]) => namer.current?.(person, among) : undefined, openRoom: onOpenRoom }),
+    [onPerson, writing, onOpenRoom],
   );
 
   // One that could not be opened says so in its place, why in the app's words
@@ -1268,6 +1274,7 @@ function Conversation({
        <PersonWays.Provider value={ways}>
        <People.Provider value={people}>
         <Moderating.Provider value={moderating}>
+        <MayAdd.Provider value={posting}>
          <ThreadOpener.Provider value={onThread}>
           <Choosing.Provider value={choosing}>
           <ForwardTo.Provider value={forwardTo}>
@@ -1304,6 +1311,7 @@ function Conversation({
           </ForwardTo.Provider>
           </Choosing.Provider>
          </ThreadOpener.Provider>
+        </MayAdd.Provider>
         </Moderating.Provider>
        </People.Provider>
        </PersonWays.Provider>
@@ -1362,7 +1370,10 @@ function Conversation({
       </Unfold>
       {/* Suspended: the composer's place says so, in every conversation (account.tsx). */}
       <Unfold>{boxed && suspended && <SuspendedBanner placement="foot" />}</Unfold>
-      {boxed && !suspended && (
+      {/* Where only some members write (an announcement room, or one where the user was
+          muted): a line in the composer's place, until the room's power levels let them. */}
+      <Unfold>{boxed && !suspended && !posting.may_post && <Banner tone="info" icon="lock" text={t("Only some members can write in this conversation.")} placement="foot" className="may-not-post" />}</Unfold>
+      {writing && (
       <Composer
         client={client}
         roomId={roomId}
@@ -1579,6 +1590,22 @@ const OpenRoomMessage = createContext<(eventId: string) => void>(() => {});
 
 /** Whether the user may delete what others wrote in the conversation that is open. */
 const Moderating = createContext(false);
+
+/** What the user may add to a room before the core has said: anything, as before. */
+const ANYTHING: Posting = { may_post: true, may_react: true };
+
+/** What the user may add to the conversation that is open (`usePosting`). */
+const MayAdd = createContext<Posting>(ANYTHING);
+
+/** What the user may add to a room's conversation, now and as its power levels change. */
+function usePosting(client: Client, roomId: string): Posting {
+  const [posting, setPosting] = useState(ANYTHING);
+  useEffect(() => {
+    setPosting(ANYTHING);
+    return client.onPosting(roomId, setPosting);
+  }, [client, roomId]);
+  return posting;
+}
 
 /**
  * What the open room keeps pinned, whether the user may change that, and the changing;
@@ -2945,6 +2972,11 @@ const EventRow = memo(function EventRow({
   // Suspended: what others would see (an answer, a reaction, an edit, a pin, a forward) is
   // not offered; the rest is (account.tsx).
   const suspended = useSuspended();
+  // Where only some members write or react, by the room's power levels: answering and
+  // correcting go with writing, and reacting is offered only where the user may.
+  const adding = useContext(MayAdd);
+  const answers = !suspended && adding.may_post;
+  const reacts = !suspended && adding.may_react;
   const [reason, setReason] = useState("");
   // What was done with it ("Link copied."), said for a moment at the foot of the conversation.
   const say = useContext(Toasts);
@@ -3133,11 +3165,9 @@ const EventRow = memo(function EventRow({
         onSelect: () => void navigator.clipboard.writeText(link).catch(() => setProblem(t("The link could not be copied."))),
       });
     }
-    if (!suspended) {
-      items.push({ label: t("Reply"), icon: "reply", apart: items.length > 0, onSelect: () => onReply(item) });
-      items.push({ label: t("React"), icon: "react", onSelect: () => setAsking("reaction") });
-      if (item.editable) items.push({ label: t("Edit"), icon: "edit", onSelect: () => onEdit(item) });
-    }
+    if (answers) items.push({ label: t("Reply"), icon: "reply", apart: items.length > 0, onSelect: () => onReply(item) });
+    if (reacts) items.push({ label: t("React"), icon: "react", apart: !answers && items.length > 0, onSelect: () => setAsking("reaction") });
+    if (answers && item.editable) items.push({ label: t("Edit"), icon: "edit", onSelect: () => onEdit(item) });
     if (copyable) {
       items.push({
         label: t("Copy text"),
@@ -3345,8 +3375,8 @@ const EventRow = memo(function EventRow({
           side away from the edge it stands at, where it covers no other message. */}
         {item.actionable && timeline && !isChoosing && (
         <span className="message-actions" role="group" aria-label={t("Message actions")}>
-          {!suspended && <IconButton icon="reply" label={t("Reply")} onClick={() => onReply(item)} />}
-          {!suspended && (
+          {answers && <IconButton icon="reply" label={t("Reply")} onClick={() => onReply(item)} />}
+          {reacts && (
             <IconButton
               icon="react"
               label={t("React")}
@@ -3354,7 +3384,7 @@ const EventRow = memo(function EventRow({
               onClick={() => setAsking(asking === "reaction" ? undefined : "reaction")}
             />
           )}
-          {item.editable && !suspended && <IconButton icon="edit" label={t("Edit")} onClick={() => onEdit(item)} />}
+          {item.editable && answers && <IconButton icon="edit" label={t("Edit")} onClick={() => onEdit(item)} />}
           {copyable && (
             <IconButton
               icon="copy"
@@ -3390,8 +3420,15 @@ const EventRow = memo(function EventRow({
               // Who gave it, at a glance; all of them by name with a right click (a long
               // press, where there is no mouse).
               title={r.by.map((p) => p.display_name ?? localpart(p.user_id)).join(", ")}
-              // (Suspended: who gave it can still be looked at; giving is said not to work.)
-              onClick={() => (suspended ? say(suspendedWords()) : act(timeline?.toggleReaction(item.id, r.key)))}
+              // (Suspended, or where only some members react: who gave it can still be
+              // looked at; giving is said not to work.)
+              onClick={() =>
+                suspended
+                  ? say(suspendedWords())
+                  : !adding.may_react
+                    ? say(t("Only some members can react in this conversation."))
+                    : act(timeline?.toggleReaction(item.id, r.key))
+              }
               onContextMenu={(e) => {
                 e.preventDefault();
                 setReacted(true);
@@ -3422,7 +3459,7 @@ const EventRow = memo(function EventRow({
           )}
         </div>
       </div>
-      {asking === "reaction" && !suspended && (
+      {asking === "reaction" && reacts && (
         <QuickReactions
           client={client}
           onReact={(key) => {

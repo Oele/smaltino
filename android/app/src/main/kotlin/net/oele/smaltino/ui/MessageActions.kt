@@ -71,8 +71,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.PostingListener
 import net.oele.smaltino.TypingListener
 import net.oele.smaltino.core.Person
+import net.oele.smaltino.core.Posting
 import net.oele.smaltino.core.Reader
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.core.MessageVersion
@@ -127,6 +129,11 @@ fun MessageActions(
     onChoose: (() -> Unit)? = null,
     /** With developer mode on: the message's source, as the server sent it and decrypted. */
     source: (suspend () -> EventSource)? = null,
+    /**
+     * What the user may add to the room, by its power levels ([posting]): answering and
+     * correcting go with writing, and reacting is offered only where the user may.
+     */
+    posting: Posting = ANYTHING,
 ) {
     var showingSource by remember { mutableStateOf(false) }
     if (showingSource && source != null) {
@@ -248,7 +255,7 @@ fun MessageActions(
                     SharedWhy(it)
                     HorizontalDivider(Modifier.padding(vertical = Space.xs))
                 }
-                if (item.actionable && !suspended) {
+                if (item.actionable && !suspended && posting.mayReact) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = Space.s)) {
                         // Each gets the same share of the width, however narrow the screen.
                         for (key in quick) {
@@ -290,12 +297,14 @@ fun MessageActions(
                         }
                     }
                     HorizontalDivider(Modifier.padding(vertical = Space.xs))
+                }
+                if (item.actionable && !suspended && posting.mayPost) {
                     SheetAction(Drawing.Reply, t("Reply")) {
                         onReply()
                         onDismiss()
                     }
                 }
-                if (item.editable && !suspended) {
+                if (item.editable && !suspended && posting.mayPost) {
                     SheetAction(Drawing.Edit, t("Edit")) {
                         onEdit()
                         onDismiss()
@@ -631,6 +640,33 @@ fun typists(client: Client, roomId: String): List<Person> {
     }
     val people by typing.collectAsStateWithLifecycle()
     return people
+}
+
+/** What the user may add to a room before the core has said: anything, as before. */
+private val ANYTHING = Posting(mayPost = true, mayReact = true)
+
+/**
+ * What the user may add to a room's conversation (write, react), by its power levels: now,
+ * and as they change. Anything until the core says otherwise.
+ */
+@Composable
+fun posting(client: Client, roomId: String): Posting {
+    val known = remember(client, roomId) { MutableStateFlow(ANYTHING) }
+    DisposableEffect(client, roomId) {
+        val subscription = try {
+            client.subscribePosting(
+                roomId,
+                object : PostingListener {
+                    override fun onUpdate(posting: Posting) = onMain { known.value = posting }
+                },
+            )
+        } catch (_: ClientException) {
+            null
+        }
+        onDispose { subscription?.cancel() }
+    }
+    val now by known.collectAsStateWithLifecycle()
+    return now
 }
 
 /** How long a typing notice is taken to hold before the room is told again. */

@@ -56,6 +56,12 @@ final class RoomDetailsHeard: RoomDetailsListener, @unchecked Sendable {
     func onUpdate(details: RoomDetails) { heard(details) }
 }
 
+final class PostingHeard: PostingListener, @unchecked Sendable {
+    private let heard: @Sendable (Posting) -> Void
+    init(_ heard: @escaping @Sendable (Posting) -> Void) { self.heard = heard }
+    func onUpdate(posting: Posting) { heard(posting) }
+}
+
 final class TypingHeard: TypingListener, @unchecked Sendable {
     private let heard: @Sendable ([Person]) -> Void
     init(_ heard: @escaping @Sendable ([Person]) -> Void) { self.heard = heard }

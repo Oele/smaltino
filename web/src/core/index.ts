@@ -35,6 +35,7 @@ import type { CallUpdate } from "./generated/CallUpdate";
 import type { Device } from "./generated/Device";
 import type { Person } from "./generated/Person";
 import type { RoomDetails } from "./generated/RoomDetails";
+import type { Posting } from "./generated/Posting";
 import type { CommandHelp } from "./generated/CommandHelp";
 import type { Commanded } from "./generated/Commanded";
 import type { Notifying } from "./generated/Notifying";
@@ -115,6 +116,7 @@ export type { LocationShare } from "./generated/LocationShare";
 export type { EmailAddresses } from "./generated/EmailAddresses";
 export type { LeftRoom } from "./generated/LeftRoom";
 export type { PictureRules } from "./generated/PictureRules";
+export type { Posting } from "./generated/Posting";
 export type { ThemeChoice } from "./generated/ThemeChoice";
 export type { ShowMedia } from "./generated/ShowMedia";
 export type { ExportedEvent } from "./generated/ExportedEvent";
@@ -1067,6 +1069,11 @@ export class Client {
   /** Declines the ring of a room: the one who called is told, as are the user's other devices. */
   declineRing(roomId: string): Promise<void> {
     return this.call("declineRing", [roomId]);
+  }
+
+  /** What the user may add to a room's conversation (write, react), now and whenever its power levels change. */
+  onPosting(roomId: string, listener: (posting: Posting) => void): () => void {
+    return listen("subscribePosting", listener, [roomId]);
   }
 
   /** Who is typing in a room, without the user, whenever that changes. */

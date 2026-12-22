@@ -907,6 +907,8 @@
   "Too many at once. Try again in a moment.": "Te veel tegelijk. Probeer het zo nog eens.",
   "No connection to the server.": "Geen verbinding met de server.",
   "Your account is suspended: you can read, but not send.": "Je account is opgeschort: je kunt lezen, maar niet verzenden.",
+  "Only some members can write in this conversation.": "Alleen sommige leden kunnen in dit gesprek schrijven.",
+  "Only some members can react in this conversation.": "Alleen sommige leden kunnen in dit gesprek reageren.",
   "Something went wrong while sending.": "Er ging iets mis bij het verzenden.",
   "This account is not signed in here.": "Dit account is hier niet aangemeld.",
   "What the camera took could not be read.": "Wat de camera opnam, kon niet worden gelezen.",

@@ -53,6 +53,10 @@ struct MessageActions: View {
     /// What else the conversation does with a message (MessageWork.swift): a link to it,
     /// choosing, versions, pinning, forwarding, reporting. Without it, none of those.
     var work: MessageWork?
+    /// What the user may add to the room, by its power levels (`Conversation.posting`):
+    /// answering and correcting go with writing, and reacting is offered only where the
+    /// user may.
+    var posting = Posting(mayPost: true, mayReact: true)
 
     @Environment(\.dismiss) private var dismiss
     /// Suspended: what others would see (an answer, a reaction, an edit, a pin, a forward) is
@@ -193,7 +197,7 @@ struct MessageActions: View {
         let code = onlyCode
         return List {
             Group {
-                if message.actionable && !suspended {
+                if message.actionable && !suspended && posting.mayReact {
                     HStack(spacing: 0) {
                         // The emoji picked most often, then the usual ones (as on the web and
                         // Android), in title large as Android's (MessageActions.kt): they grow
@@ -231,13 +235,13 @@ struct MessageActions: View {
                     .listRowInsets(EdgeInsets())
                     .listRowSeparator(.hidden)
                 }
-                if message.actionable && !suspended {
+                if message.actionable && !suspended && posting.mayPost {
                     action(t("Reply"), "arrowshape.turn.up.left", "action-reply") {
                         reply()
                         dismiss()
                     }
                 }
-                if message.editable && !suspended {
+                if message.editable && !suspended && posting.mayPost {
                     action(t("Edit"), "pencil", "action-edit") {
                         edit()
                         dismiss()

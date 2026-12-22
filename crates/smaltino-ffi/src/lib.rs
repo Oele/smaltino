@@ -18,7 +18,7 @@ use smaltino_core::{
     Device, EmojiPermissions, EmojiZipPreview, EventSource, Gif, Hearing, History, IdentityChange,
     IdentityReset, ImagePack, JoinRequest, Joining, Levels, LinkPreview, LinkTarget, Mention,
     MessageVersion, Notifying, OutgoingPreview, PackImage, PackUse, Parental, Person, Pins,
-    Presence, Privacy, PublicRoom, QrStep, Ring, Role, RoomDetails, RoomFiles, RoomList,
+    Posting, Presence, Privacy, PublicRoom, QrStep, Ring, Role, RoomDetails, RoomFiles, RoomList,
     RoomListFilter, RoomPolls, RoomPreview, RoomSettings, RoomSources, RoomThread, SearchAbilities,
     SearchFilter, SearchResults, Security, Session, SessionKeeper, SignInWays, SignOutRisk,
     Standing, Status, StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle,
@@ -749,6 +749,12 @@ pub trait CallListener: Send + Sync {
 #[uniffi::export(with_foreign)]
 pub trait RoomDetailsListener: Send + Sync {
     fn on_update(&self, details: RoomDetails);
+}
+
+/// Receives what the user may add to a room's conversation, now and whenever it changes.
+#[uniffi::export(with_foreign)]
+pub trait PostingListener: Send + Sync {
+    fn on_update(&self, posting: Posting);
 }
 
 /// Receives the account's devices, this one first, now and on every change.
@@ -1815,6 +1821,22 @@ impl Client {
         Ok(Subscription::new(self.app.subscribe_typing(
             &room_id,
             Box::new(move |people| listener.on_update(people)),
+        )?))
+    }
+
+    /// What the user may add to a room's conversation (whether they may write, and react),
+    /// now and whenever the room's power levels change.
+    // A string from the foreign side arrives owned.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn subscribe_posting(
+        &self,
+        room_id: String,
+        listener: Arc<dyn PostingListener>,
+    ) -> Result<Arc<Subscription>, ClientError> {
+        let _runtime = RUNTIME.enter();
+        Ok(Subscription::new(self.app.subscribe_posting(
+            &room_id,
+            Box::new(move |posting| listener.on_update(posting)),
         )?))
     }
 

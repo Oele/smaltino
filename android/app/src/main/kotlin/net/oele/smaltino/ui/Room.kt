@@ -1017,7 +1017,7 @@ private fun Conversation(
 }
 
 /** What stands in the box's place while nothing is written from there. */
-private enum class Foot { Older, Replaced, Choosing, Suspended }
+private enum class Foot { Older, Replaced, Choosing, Suspended, MayNotPost }
 
 /** A timeline of a room that is open (`openTimeline`), and what the conversation keeps of it. */
 @Stable
@@ -1277,9 +1277,15 @@ private fun ConversationAt(
     // is not (Tokens.kt, Haptics).
     val feel = LocalHapticFeedback.current
     val suspendedNow = LocalSuspended.current
+    // What the user may add here, by the room's power levels, said again as they change:
+    // where they may not write, a line stands in the box's place, and answering and
+    // correcting are not offered; where they may not react, reacting is not.
+    val mayAdd = posting(client, roomId)
     fun react(item: TimelineItem.Event, key: String) {
-        // (Suspended: who gave which can still be looked at; giving is said not to work.)
+        // (Suspended, or where only some members react: who gave which can still be looked
+        // at; giving is said not to work.)
         if (suspendedNow) return refuse(suspendedWords())
+        if (!mayAdd.mayReact) return refuse(t("Only some members can react in this conversation."))
         if (item.reactions.none { it.key == key && it.own }) feel.performHapticFeedback(Haptics.done)
         ask { it.toggleReaction(item.id, key) }
     }
@@ -1333,7 +1339,7 @@ private fun ConversationAt(
             val older = at != null && !(writable && (draft !is Draft.New || filled || toTheLatest))
             // Where there is a box under the messages, someone is named in it from their menu
             // among the messages (PersonMenu.kt), through the box's own hold on its words.
-            val boxed = !older && writable && chosen == null
+            val boxed = !older && writable && chosen == null && mayAdd.mayPost
             val toName = remember(client, roomId, thread) { MutableStateFlow<Mention?>(null) }
             val mention: ((String, String) -> Unit)? = if (boxed) {
                 { userId, name -> toName.value = Mention(userId, "@$name") }
@@ -1406,6 +1412,9 @@ private fun ConversationAt(
                 chosen != null -> Foot.Choosing
                 // Suspended by the server's admin: the composer's place says so (Restricted.kt).
                 suspended -> Foot.Suspended
+                // Where only some members write (an announcement room, or one where the user
+                // was muted): a line, until the room's power levels let them.
+                !mayAdd.mayPost -> Foot.MayNotPost
                 else -> null
             }
             BandOf(foot) { now ->
@@ -1418,6 +1427,13 @@ private fun ConversationAt(
                     )
                     Foot.Replaced -> Replaced(client, roomId, onOpenRoom)
                     Foot.Suspended -> SuspendedBanner(Placement.Foot)
+                    Foot.MayNotPost -> Banner(
+                        Tone.Info,
+                        t("Only some members can write in this conversation."),
+                        Modifier.testTag("may-not-post"),
+                        icon = Drawing.Lock,
+                        placement = Placement.Foot,
+                    )
                     Foot.Choosing -> ChoosingBar(
                         client,
                         count = chosen?.size ?: 0,
@@ -1513,6 +1529,7 @@ private fun ConversationAt(
             pinsChanging = pinning?.changing == true,
             onPin = { now -> item.eventId?.let { event -> pinning?.write(event, now) } },
             roomId = roomId,
+            posting = mayAdd,
         )
     }
 }
