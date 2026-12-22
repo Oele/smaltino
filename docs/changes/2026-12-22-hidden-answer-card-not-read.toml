@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "When answering a message in landscape with the keyboard up, VoiceOver no longer reads the message you answer while there is no room to show it."
+nl = "Bij een antwoord, liggend met het toetsenbord open, leest VoiceOver het bericht waarop je antwoordt niet meer voor als er geen ruimte is om het te tonen."
+es = "Al responder a un mensaje en horizontal con el teclado abierto, VoiceOver ya no lee el mensaje al que respondes cuando no hay sitio para mostrarlo."

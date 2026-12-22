@@ -21,6 +21,20 @@ import SwiftUI
 //
 // The same on Android (ui/ComposerRow.kt) and the web (RoomView.tsx, `.composer .entry`).
 
+private struct CardDroppedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Whether the card at the top of the box was given no room (`ComposerRow`): a button in
+    /// it, as its cross, is then left out (MessageActions.swift, `DraftCard`), which hiding
+    /// the card did not take out of reach.
+    var cardDropped: Bool {
+        get { self[CardDroppedKey.self] }
+        set { self[CardDroppedKey.self] = newValue }
+    }
+}
+
 /// The row: `card` (if any) over `attach`, `field` and `emoji` in the box, and `main` beside
 /// it. The box is known to the tests as "composer-box".
 struct ComposerRow<Card: View, Attach: View, Field: View, Emoji: View, Main: View>: View {
@@ -30,12 +44,21 @@ struct ComposerRow<Card: View, Attach: View, Field: View, Emoji: View, Main: Vie
     @ViewBuilder let emoji: Emoji
     @ViewBuilder let main: Main
 
+    /// Whether the card was given no height (`CardOverWords`): then out of VoiceOver's reach
+    /// as well, which otherwise still read a card that was not shown, its cross among it.
+    @State private var cardDropped = false
+
     var body: some View {
         HStack(alignment: .bottom, spacing: Space.xs) {
             CardOverWords {
-                // (Without room for it: none of it, clipped to nothing. Where there is no card,
-                // there is nothing here either: only the words are laid out.)
+                // (Without room for it: none of it, clipped to nothing, and nothing of it read
+                // out. A button in it stays in reach, hidden with it or not: told, the card
+                // leaves its cross out. Where there is no card, there is nothing here either:
+                // only the words are laid out.)
                 card.frame(minHeight: 0, maxHeight: .infinity, alignment: .top).clipped()
+                    .onGeometryChange(for: Bool.self) { $0.size.height < 1 } action: { cardDropped = $0 }
+                    .accessibilityHidden(cardDropped)
+                    .environment(\.cardDropped, cardDropped)
                     .layoutValue(key: IsCard.self, value: true)
                 // (Each button 48 points square, its drawing in the middle of it: level with
                 // the words of one line, and beside the last line of more.)

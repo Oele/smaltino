@@ -436,6 +436,8 @@ struct DraftCard: View {
     let cancel: () -> Void
 
     @Environment(\.dynamicTypeSize) private var size
+    /// Whether the card has no room in the box (ComposerRow.swift).
+    @Environment(\.cardDropped) private var dropped
 
     var body: some View {
         let large = size.isAccessibilitySize
@@ -449,7 +451,13 @@ struct DraftCard: View {
             .scrollDisabled(!large)
             // (Another answer begins at its top again, and shows that it scrolls.)
             .id(line)
-            cross
+            // (Where the card has no room, its place without the button: hidden with the
+            // card, the button was still found, at a place not shown.)
+            if dropped {
+                Color.clear.frame(width: 44, height: 44)
+            } else {
+                cross
+            }
             HiddenWords(text: heading, font: .labelLarge)
             // (A line of them, hidden: how high one is.)
             Text(verbatim: "X").font(.labelLarge).hidden().accessibilityHidden(true)

@@ -879,6 +879,65 @@ final class ComposerTests: RoomTest {
         XCTAssertEqual(composer.frame.height, words.height, accuracy: 1, "\(state): all the box's lines in sight with the offers, as without: \(composer.frame)")
     }
 
+    /// Where an answer's card has no room in the box, an iPhone on its side with the keyboard
+    /// up and the answer a few lines long, the card goes, whole (`CardOverWords`,
+    /// ComposerRow.swift): to VoiceOver as well, its words and its cross, which it still read
+    /// while nothing of them was shown. With room again, the device upright, the card is
+    /// there again, shown and read. (Begun upright: on its side, with the keyboard up, there
+    /// is no room for the card even beside one line.)
+    func testACardWithoutRoomIsNotReadEither() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "an iPhone on its side")
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ines\(run)"
+        let mine = try await lab.register(me, "ines-secret-1", signedIn: true)
+        let ted = try await lab.register("ted\(run)", "ted-secret-1", signedIn: true)
+        let room = "Kiln \(run)"
+        let roomId = try await ted.createRoom(named: room, invite: [mine.userId])
+        // Long enough for two lines on the card.
+        let said = "Who fires the kiln tonight, and who stays to unload it in the morning before the class comes in?"
+        try await ted.send(said, to: roomId)
+        signIn(lab, me, "ines-secret-1")
+        accept(room, saying: said)
+        let composer = element("composer")
+        let drafting = element("drafting")
+        let cross = element("draft-cancel")
+        press(message(said), until: element("action-reply"), "what can be done with the message")
+        element("action-reply").tap()
+        XCTAssertTrue(drafting.waitForExistence(timeout: 10), "the card of what is answered")
+        XCTAssertTrue(cross.exists, "the card's cross")
+        let written = "I do\nat nine\nwith cones\nand a mask\nand gloves"
+        composer.typeText(written)
+        composerHolds(written, "five lines")
+        XCTAssertGreaterThan(drafting.frame.height, 10, "the card shown upright: \(drafting.frame)")
+
+        // On its side, with the keyboard up.
+        addTeardownBlock { MainActor.assumeIsolated { XCUIDevice.shared.orientation = .portrait } }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let window = app.windows.firstMatch
+        try await eventually("the device on its side") { window.frame.width > window.frame.height }
+        settle()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.exists, "the keyboard up")
+        // (The card's frame only where it is there to ask: asked of what is not, the test stops.)
+        let card = drafting.exists ? "\(drafting.frame)" : "none"
+        let state = "box \(element("composer-box").frame), words \(composer.frame), card \(card), keyboard \(keyboard.frame)"
+        shot("composer-card-without-room")
+
+        // No room for the card: not shown, and not read out either.
+        XCTAssertTrue(drafting.waitForNonExistence(timeout: 10), "\(state): the card's words, out of VoiceOver's reach")
+        XCTAssertFalse(cross.exists, "\(state): the card's cross, as well: \(cross.exists ? "\(cross.frame)" : "")")
+        XCTAssertGreaterThanOrEqual(composer.frame.height, 48 - 0.5, "\(state): the box's line with the cursor, kept")
+
+        // Upright, with room for it: there again, to see and to VoiceOver.
+        XCUIDevice.shared.orientation = .portrait
+        try await eventually("the device upright") { window.frame.width < window.frame.height }
+        XCTAssertTrue(drafting.waitForExistence(timeout: 10), "the card's words, there again")
+        XCTAssertTrue(cross.exists, "the card's cross, there again")
+        XCTAssertGreaterThan(drafting.frame.height, 10, "the card shown: \(drafting.frame)")
+        shot("composer-card-with-room")
+    }
+
     /// The line being written stays in view once the box stops growing and its words scroll
     /// (from the seventh line on): after each return, as a long line wraps on, and after a
     /// paste, at the usual size of text and at a large one, with the keyboard up. In view is
