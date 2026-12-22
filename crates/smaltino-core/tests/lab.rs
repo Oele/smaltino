@@ -16296,6 +16296,27 @@ async fn writer_and_reader(
     RoomListHandle,
     watch::Receiver<Vec<RoomSummary>>,
 ) {
+    Box::pin(writer_and_reader_at(
+        lab, lab, stores, names, room_name, encrypted,
+    ))
+    .await
+}
+
+/// [`writer_and_reader`], with the reader signed in at `reader_at` (a lab proxy in front of
+/// `lab`, say): the reader's device, and every process woken for it, asks there.
+async fn writer_and_reader_at(
+    lab: &str,
+    reader_at: &str,
+    stores: (&StoreConfig, &StoreConfig),
+    names: (&str, &str),
+    room_name: &str,
+    encrypted: bool,
+) -> (
+    Writer,
+    App,
+    RoomListHandle,
+    watch::Receiver<Vec<RoomSummary>>,
+) {
     let run = common::run();
     let (writer_name, reader_name) = (format!("{}{run}", names.0), format!("{}{run}", names.1));
     let writer_id = register(lab, &writer_name, "writer-secret-1").await;
@@ -16303,7 +16324,7 @@ async fn writer_and_reader(
     let (writer, writer_sub, mut writer_rooms) =
         syncing(stores.0, lab, &writer_name, "writer-secret-1").await;
     let (reader, reader_sub, mut reader_rooms) =
-        syncing(stores.1, lab, &reader_name, "reader-secret-1").await;
+        syncing(stores.1, reader_at, &reader_name, "reader-secret-1").await;
     let room = writer
         .create_room(Some(room_name), &[reader_id.to_string()], encrypted, None)
         .await
@@ -18291,6 +18312,278 @@ async fn woken_while_the_app_is_paused() {
         rounds.len(),
         each.len(),
         "a message is there twice: {rounds:#?}"
+    );
+}
+
+/// The connection a sliding sync request is on (its `conn_id`), from its body, which the
+/// proxy's log gives where the query asks for bodies.
+fn conn_of(sync: &Passed) -> String {
+    sync.body
+        .as_deref()
+        .and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+        .and_then(|body| body["conn_id"].as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// The position a sliding sync request goes on from (in the body in the accepted form, in
+/// the query in the older one); none where it begins its connection anew.
+fn pos_of(sync: &Passed) -> Option<String> {
+    let in_query = sync
+        .path
+        .split(['?', '&'])
+        .find_map(|part| part.strip_prefix("pos="))
+        .map(str::to_owned);
+    in_query.or_else(|| {
+        sync.body
+            .as_deref()
+            .and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+            .and_then(|body| body["pos"].as_str().map(str::to_owned))
+    })
+}
+
+/// Whether a sliding sync request goes on from a position ([`pos_of`]).
+fn goes_on(sync: &Passed) -> bool {
+    pos_of(sync).is_some()
+}
+
+/// What the proxy saw of the sync connections of `token` after its entry `since`: per
+/// connection, how many requests began it anew and how many the server answered with
+/// `M_UNKNOWN_POS`; printed under `what`, and the refused ones returned.
+async fn connections_since(proxy: &Proxy, token: &str, since: u64, what: &str) -> Vec<String> {
+    let syncs = proxy
+        .log(&serde_json::json!({
+            "path": ANY_SYNC, "token": token, "since": since, "bodies": true,
+        }))
+        .await;
+    let refused = proxy
+        .log(&serde_json::json!({
+            "path": ANY_SYNC, "token": token, "since": since, "bodies": true,
+            "response": "M_UNKNOWN_POS",
+        }))
+        .await;
+    let mut conns: Vec<String> = syncs.iter().map(conn_of).collect();
+    conns.sort();
+    conns.dedup();
+    let mut said = Vec::new();
+    for conn in conns {
+        let of = |p: &&Passed| conn_of(p) == conn;
+        let asked = syncs.iter().filter(of).count();
+        let anew = syncs.iter().filter(of).filter(|p| !goes_on(p)).count();
+        let unknown = refused.iter().filter(of).count();
+        said.push(format!(
+            "{conn}: {asked} asked, {anew} begun anew, {unknown} M_UNKNOWN_POS"
+        ));
+    }
+    eprintln!("connections, {what}: {}", said.join("; "));
+    refused
+        .iter()
+        .map(|p| {
+            format!(
+                "{what}: {} (request {}, {})",
+                conn_of(p),
+                p.id,
+                if goes_on(p) {
+                    "with a pos"
+                } else {
+                    "without one"
+                }
+            )
+        })
+        .collect()
+}
+
+/// One device's ordinary life never has the server forget where one of its sync connections
+/// stood (`M_UNKNOWN_POS`): its app syncs, rests and syncs again (as Android's does out of
+/// sight), a process woken for a push reads messages beside it and while it is paused (iOS's
+/// extension), and it pauses and resumes. The process woken for a message whose key is not
+/// on the device yet fetches the key with a sync for keys of its own, on the connection the
+/// app's sync for keys uses (`encryption`, the SDK's one name for it): begun anew there, the
+/// server forgot the app's position, and the app's next request after the resume was refused
+/// ("the connection was started over"; a production server counted some hundred such an
+/// hour from the apps from 21 December 2026). Synapse takes that position, and is seen to by
+/// what the app sends. Counted through the lab proxy, for the reader's token: the app's
+/// requests and those of every process woken for it.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_devices_life_never_loses_its_sync_positions() {
+    /// How many messages each part of the story has.
+    const EACH: usize = 3;
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().join("writer").to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let key = store_key();
+    let reader_store = StoreConfig {
+        base: dir.path().join("reader").to_str().unwrap().to_owned(),
+        key: Some(key.clone()),
+    };
+    let (mut writer, reader, _reader_sub, _) = Box::pin(writer_and_reader_at(
+        &lab,
+        proxy.url(),
+        (&store, &reader_store),
+        ("lifewim", "lifexan"),
+        "Kiln log",
+        true,
+    ))
+    .await;
+    let session = reader.session().clone();
+    let reader_token = token(&reader);
+    let room = writer.room.clone();
+    let (on_items, mut reader_items) = channel::<Vec<TimelineItem>>();
+    let reader_timeline = reader.open_timeline(&room, on_items).await.unwrap();
+    let mut refused = Vec::new();
+    // Each part ends once the app has asked again on both its connections (a refusal of a
+    // position the part made unknown comes with that), and says what the proxy saw.
+    let settled = async |since: u64, what: &str, refused: &mut Vec<String>| {
+        for conn in ["room-list", "encryption"] {
+            proxy
+                .wait_for(
+                    &format!("the app asking on {conn} after: {what}"),
+                    &serde_json::json!({
+                        "path": ANY_SYNC, "token": reader_token, "since": since,
+                        "body": format!(r#""conn_id":"{conn}""#),
+                    }),
+                    |syncs| (!syncs.is_empty()).then_some(()),
+                )
+                .await;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        refused.extend(connections_since(&proxy, &reader_token, since, what).await);
+        newest(&proxy).await
+    };
+    let mut since = newest(&proxy).await;
+
+    // The app syncs, and reads what is written.
+    for n in 1..=EACH {
+        let text = format!("firing {n}: the app syncs");
+        writer.send_with_a_new_key(&text).await;
+        wait_for(&mut reader_items, "the message in the app", |i| {
+            has_text(i, &text)
+        })
+        .await;
+    }
+    since = settled(since, "syncing", &mut refused).await;
+
+    // A process is woken for each message beside the syncing app: the app holds the lock
+    // on the keys, so the process leaves the keys to it.
+    for n in 1..=EACH {
+        let text = format!("firing {n}: woken beside the app");
+        let event_id = writer.send_with_a_new_key(&text).await;
+        let woken = woken_for(&session, Some(&key), &room, &event_id, &text).await;
+        wait_for(&mut reader_items, "the message in the app", |i| {
+            has_text(i, &text)
+        })
+        .await;
+        if woken == Woken::Unknown {
+            let again = woken_for(&session, Some(&key), &room, &event_id, &text).await;
+            assert_eq!(announced_by(again).0.text, text);
+        }
+    }
+    since = settled(since, "woken beside the syncing app", &mut refused).await;
+
+    // The app rests (Android's does out of sight) and syncs again.
+    reader.stop_sync().await;
+    writer
+        .send_with_a_new_key("firing 1: while the app rests")
+        .await;
+    reader.start_sync().await;
+    wait_for(&mut reader_items, "the message in the app", |i| {
+        has_text(i, "firing 1: while the app rests")
+    })
+    .await;
+    since = settled(since, "a rest", &mut refused).await;
+
+    // The app pauses (iOS's does out of sight), and resumes with nothing woken meanwhile.
+    pause(&reader, &reader_store).await;
+    writer
+        .send_with_a_new_key("firing 1: while the app is paused")
+        .await;
+    resume(&reader).await;
+    wait_for(&mut reader_items, "the message in the app", |i| {
+        has_text(i, "firing 1: while the app is paused")
+    })
+    .await;
+    since = settled(since, "a pause", &mut refused).await;
+
+    // The app pauses, a process is woken for each message and fetches its key, and the app
+    // resumes.
+    pause(&reader, &reader_store).await;
+    let paused_at = newest(&proxy).await;
+    let mut while_paused = Vec::new();
+    for n in 1..=EACH {
+        let text = format!("firing {n}: woken while the app is paused");
+        let event_id = writer.send_with_a_new_key(&text).await;
+        let woken = woken_for(&session, Some(&key), &room, &event_id, &text).await;
+        assert_eq!(announced_by(woken).0.text, text);
+        while_paused.push(text);
+    }
+    let resumed_at = newest(&proxy).await;
+    resume(&reader).await;
+    let all_read = paginate_until(&reader_timeline, &reader_items, |items| {
+        while_paused
+            .iter()
+            .all(|text| has_text(items, text).is_some())
+    })
+    .await;
+    assert!(
+        all_read,
+        "the app does not read what came while it was paused"
+    );
+    // The app's sync for keys goes on from where the woken processes left its connection,
+    // not from where it stood itself before the pause: they began the connection anew, and
+    // that position is from before. (A server that refuses such a position is counted
+    // below; one that takes it, as Synapse does, is seen here.)
+    let encryption = serde_json::json!({
+        "path": ANY_SYNC, "token": reader_token, "body": r#""conn_id":"encryption""#,
+        "bodies": true,
+    });
+    let before: Vec<String> = proxy
+        .log(&encryption)
+        .await
+        .iter()
+        .filter(|sync| sync.id <= paused_at)
+        .filter_map(pos_of)
+        .collect();
+    let after_resume = proxy
+        .wait_for(
+            "the app's sync for keys after the resume",
+            &encryption,
+            |syncs| syncs.iter().find(|sync| sync.id > resumed_at).cloned(),
+        )
+        .await;
+    assert!(
+        pos_of(&after_resume).is_none_or(|pos| !before.contains(&pos)),
+        "after the resume the app's sync for keys went on from where it stood before the \
+         pause, a position from before the woken processes began its connection anew: \
+         {after_resume:?}"
+    );
+    since = settled(since, "woken while the app was paused", &mut refused).await;
+
+    // Woken as the app resumes: the two after the keys at once.
+    pause(&reader, &reader_store).await;
+    let text = "firing 1: woken as the app resumes";
+    let event_id = writer.send_with_a_new_key(text).await;
+    let (woken, resumed) = tokio::join!(
+        woken_for(&session, Some(&key), &room, &event_id, text),
+        reader.resume()
+    );
+    resumed.unwrap();
+    wait_for(&mut reader_items, "the message in the app", |i| {
+        has_text(i, text)
+    })
+    .await;
+    if woken == Woken::Unknown {
+        let again = woken_for(&session, Some(&key), &room, &event_id, text).await;
+        assert_eq!(announced_by(again).0.text, text);
+    }
+    settled(since, "woken as the app resumed", &mut refused).await;
+
+    assert!(
+        refused.is_empty(),
+        "the server forgot where a sync connection of the device stood: {refused:#?}"
     );
 }
 

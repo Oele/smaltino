@@ -1,3 +1,106 @@
+diff -ruN a/src/encryption_sync_service.rs b/src/encryption_sync_service.rs
+--- a/src/encryption_sync_service.rs
++++ b/src/encryption_sync_service.rs
+@@ -11,6 +11,12 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for that specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-22: every request takes up the position that the
++// `encryption` connection stands at in the store, which a notification process may have moved
++// on, and each instance begins the connection anew at its first request
++// (`EncryptionSyncService::begin_anew_once`). See vendor/README.md and
++// vendor/matrix-sdk-ui.patch in the smaltino repository.
+ 
+ //! Encryption Sync API.
+ //!
+@@ -28,6 +34,7 @@
+ 
+ use std::{
+     pin::{Pin, pin},
++    sync::atomic::{AtomicBool, Ordering},
+     time::Duration,
+ };
+ 
+@@ -68,6 +75,9 @@
+ pub struct EncryptionSyncService {
+     client: Client,
+     sliding_sync: SlidingSync,
++    /// smaltino: whether this instance has begun its connection anew
++    /// ([`Self::begin_anew_once`]).
++    begun: AtomicBool,
+ }
+ 
+ impl EncryptionSyncService {
+@@ -82,10 +92,27 @@
+         // whichever process is running this sliding sync. There must be at most
+         // one sliding sync instance that enables the e2ee and to-device
+         // extensions.
++        //
++        // smaltino: and share its position. Each request takes up the position the
++        // connection stands at in the store, where every answer leaves it, instead of the
++        // one this instance had last. A notification process that fetched keys with its own
++        // sync on this connection (`NotificationClient`), while the app's was stopped (an
++        // app that is suspended, out of sight), began it anew: the app's position was then
++        // from before that, and a server that tells the two apart refused it
++        // (`M_UNKNOWN_POS`, "the connection was started over"), at every resume after such
++        // a fetch. Taken up from the store, the app goes on from the other process's last
++        // answer. Upstream leaves this off as racy, for want of a lock between the
++        // processes: with one (`CrossProcessLockConfig::MultiProcess`), both kinds of loop
++        // here hold the store lock across a request and the storing of its answer's
++        // position (`Self::sync` around each request, `Self::run_iterations` for its whole
++        // run), and with none there is one process, which runs one of these at a time (the
++        // permit). Where an answer's handling outlives a loop stopped meanwhile (it is not
++        // cut short), its position is stored after the lock is let go; a moment that the
++        // other process would have to fall into.
+         let mut builder = client
+             .sliding_sync("encryption")
+             .map_err(Error::SlidingSync)?
+-            //.share_pos() // TODO: This is racy, needs cross-process lock :')
++            .share_pos()
+             .with_to_device_extension(
+                 assign!(http::request::ToDevice::default(), { enabled: true }),
+             )
+@@ -115,7 +142,18 @@
+             }
+         }
+ 
+-        Ok(Self { client, sliding_sync })
++        Ok(Self { client, sliding_sync, begun: AtomicBool::new(false) })
++    }
++
++    /// smaltino: begins the connection anew, the first time this is called on this
++    /// instance; with the store lock held, where there is one. Its first request goes out
++    /// without a position, as it did before the position was shared (see
++    /// [`Self::new`]): an app that starts, and a notification process that fetches keys,
++    /// do not take up where another one left the connection.
++    async fn begin_anew_once(&self) {
++        if !self.begun.swap(true, Ordering::SeqCst) {
++            self.sliding_sync.expire_session().await;
++        }
+     }
+ 
+     /// Runs an `EncryptionSyncService` loop, yielding `Ok(())` after each
+@@ -182,6 +220,9 @@
+                 None
+             };
+ 
++            // smaltino: see `Self::begin_anew_once`.
++            self.begin_anew_once().await;
++
+             let sync = self.sliding_sync.sync();
+ 
+             let mut sync = pin!(sync);
+@@ -289,6 +330,9 @@
+             None
+         };
+ 
++        // smaltino: see `Self::begin_anew_once`.
++        self.begin_anew_once().await;
++
+         Ok(sync.next().await)
+     }
+ 
 diff -ruN a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs

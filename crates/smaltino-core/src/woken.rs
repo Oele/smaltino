@@ -27,7 +27,11 @@
 //!   what that sync brings is not written where the app keeps its own. A message whose
 //!   key is not on the device yet has it fetch the key with a sync for keys, under the
 //!   lock on the key store; while the app holds that lock it leaves the fetching to the
-//!   app, and reads the message once the app has put the key in the store.
+//!   app, and reads the message once the app has put the key in the store. That sync is
+//!   on the app's own connection for keys (`encryption`, the SDK's one name for it), which
+//!   it begins anew: the app goes on from where it left the connection, which the key
+//!   store keeps, and not from where the app stood itself, a position from before that,
+//!   which Asaroton refuses (`vendor/README.md`).
 //!
 //! Tokens that ran out. A session signed in at the server's own page (OAuth 2.0) has an
 //! access token that runs out, and renewing it makes the old tokens worthless: renewed

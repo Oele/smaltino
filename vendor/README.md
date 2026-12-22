@@ -1734,3 +1734,44 @@ with and without it.
 When it can go: when a release of matrix-sdk-crypto stores a new Olm session together with
 what its message brought (#7653 fixed, and both tests pass without the change); the switch
 goes with it.
+
+## matrix-sdk-ui 0.21.0 + the sync for keys takes up the position another process left
+
+Ours, added on 2026-12-22, in `src/encryption_sync_service.rs`, which says so at its top:
+`EncryptionSyncService::new` builds its sliding sync with `share_pos()`, the line upstream
+has commented out ("TODO: This is racy, needs cross-process lock"), and each instance begins
+its connection anew at its first request (`begin_anew_once`, under the store lock where
+there is one), as it did before. About thirty lines, in `matrix-sdk-ui.patch`.
+
+Why it is needed: the app's sync for keys and the one a process woken for a push runs to
+fetch a missing key (iOS's notification extension, the web app's service worker:
+`NotificationClient::retry_decryption`) are on one connection, `encryption`, and the woken
+one begins it anew. The app, suspended meanwhile (`crates/smaltino-core/src/pause.rs`), then
+went on from its own position, one from before that. Synapse takes such a position; Asaroton
+refuses it (`M_UNKNOWN_POS`, "the connection was started over"), and the app began both its
+connections anew, the room list's too: once for every resume that followed such a fetch.
+Looked for when a production server counted some hundred `M_UNKNOWN_POS` an hour from
+Smaltino's apps since the evening of 2026-12-21, nearly all "started over". With `share_pos`
+every request takes up the position the connection stands at in the key store, where every
+answer leaves it, so the app goes on from the woken process's last answer. The race upstream
+feared is closed by the store lock between processes: the app's loop holds it across each
+request and the storing of its answer's position (`next_sync_with_lock`), the woken
+process's for its whole run (`run_iterations`); without such a lock there is one process,
+which runs one of these at a time (the permit). A woken process ended by the system between
+beginning the connection anew and storing its first answer leaves no position in the store
+(`expire_session` clears it there too), so the app begins anew as well, unrefused. What is
+left: an answer whose handling goes on after its loop was stopped (it is not cut short)
+stores its position after the lock was let go, over a newer one; that is refused once and
+begun anew, as before.
+
+`a_devices_life_never_loses_its_sync_positions` in `crates/smaltino-core/tests/lab.rs` lets a
+device sync, rest, pause and resume, and be woken for pushes beside its app and while the app
+is paused, and counts through the lab proxy what the server refused. Without the change it
+failed on both lab servers (2026-12-22): after the resume the app's sync for keys went on from
+a position it had used before the pause, which Asaroton refused (and the room list began
+anew); Synapse took it. With it, the app went on from the woken process's position, and
+nothing was refused.
+
+When it can go: when a release of matrix-sdk-ui shares the sync for keys' position between
+processes (the `share_pos` line no longer commented out), or another way keeps the app from
+going on from a position a notification process made old.
