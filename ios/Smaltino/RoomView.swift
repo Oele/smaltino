@@ -1920,9 +1920,11 @@ struct MessageView: View {
         act(message)
     }
 
-    /// Whether it is a picture or a video by itself, which stands without a ground.
+    /// Whether it is a picture or a video by itself, which stands without a ground. (Not an SVG
+    /// drawing without a small version: a file here, on its ground with its time, Svg.swift.)
     private var bare: Bool {
-        guard case let .media(kind, text, _, _, _, _, _, _, _, _, _, _, _) = message.body, kind == .image || kind == .video,
+        guard case let .media(kind, text, _, _, _, thumbnail, mime, _, _, _, _, _, _) = message.body,
+              kind == .image && Svg.shown(mime: mime, thumbnail: thumbnail) || kind == .video,
               text.isEmpty, message.replyTo == nil, message.forwardedFrom == nil, !message.highlighted, !found,
               threadOpen == nil,
               MediaWaiting(message.body, own: message.isOwn, roomIsPublic: roomIsPublic) == nil else { return false }
@@ -2102,7 +2104,10 @@ struct Attached: View {
             SoundView(session: session, source: source, filename: filename, duration: duration,
                       voice: voice, waveform: waveform, held: held)
         } else if case let .media(kind, _, _, filename, source, thumbnail, mime, size, width, height, duration, _, _) = of {
-            let picture = kind == .image || kind == .video
+            // (An SVG drawing without a small version is a file here, offered to be saved or
+            // shared: iOS draws no SVG, Svg.swift.)
+            let drawing = kind == .image && !Svg.shown(mime: mime, thumbnail: thumbnail)
+            let picture = (kind == .image && !drawing) || kind == .video
             // A picture is shown by its small version, where its sender made one, as on Android
             // and the web: the whole of it by itself (`PictureAlone`), which can be opened too
             // where the small one could not be loaded.
@@ -2145,7 +2150,7 @@ struct Attached: View {
                         } else {
                             // Any other file by what it is, its name and its size, in the colour of a
                             // link, as on Android and the web.
-                            Text("\(kind == .audio ? t("Sound") : t("File")): \(filename)\(size.map { " (\(fileSize($0)))" } ?? "")")
+                            Text("\(kind == .audio ? t("Sound") : drawing ? t("Picture") : t("File")): \(filename)\(size.map { " (\(fileSize($0)))" } ?? "")")
                                 .foregroundStyle(Theme.primary)
                                 .padding(.vertical, Space.xs)
                         }
@@ -2172,14 +2177,14 @@ struct Attached: View {
                     .overlay { if fetching { ProgressView() } }
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        if kind == .image || (kind == .video && media.count > 1) {
+                        if picture, kind == .image || (kind == .video && media.count > 1) {
                             if !troubled { alone = true }
                             return
                         }
                         guard !fetching else { return }
                         fetching = true
                         Task {
-                            looking = await session.file(source, named: filename)
+                            looking = await session.file(source, named: drawing ? Svg.named(filename) : filename)
                             fetching = false
                         }
                     }

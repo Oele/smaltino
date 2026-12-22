@@ -75,8 +75,9 @@ struct RoomMedia: Identifiable {
 
     @MainActor
     init?(id: String, body: EventBody, sender: String, sent: UInt64, own: Bool, roomIsPublic: Bool, requested: Bool = false) {
-        guard case let .media(kind, caption, _, filename, _, _, _, _, _, _, _, _, _) = body,
-              kind == .image || kind == .video,
+        // (Not an SVG drawing without a small version: a file here, Svg.swift.)
+        guard case let .media(kind, caption, _, filename, _, thumbnail, mime, _, _, _, _, _, _) = body,
+              kind == .image && Svg.shown(mime: mime, thumbnail: thumbnail) || kind == .video,
               requested || MediaWaiting(body, own: own, roomIsPublic: roomIsPublic) == nil else { return nil }
         self.id = id
         shown = .media(body, sender: sender, sent: sent)
@@ -368,6 +369,17 @@ struct PictureAlone: View {
             }
             if image == nil, let thumbnail { image = await session.picture(thumbnail) }
             guard !Task.isCancelled else { return }
+            if Svg.isSvg(mime) {
+                // An SVG drawing is shown by its small version, also by itself: iOS draws no SVG
+                // (Svg.swift). Its file is there to be shared all the same.
+                whole = image == nil ? .failed : .ready
+                failed = image == nil
+                if let url = await session.file(source, named: Svg.named(filename)) {
+                    let fetched = ViewerFile(url)
+                    if !Task.isCancelled { file = fetched }
+                }
+                return
+            }
             let fresh = attempt > 0
             whole = .loading
             let slow = Task {

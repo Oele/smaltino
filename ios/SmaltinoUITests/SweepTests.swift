@@ -130,6 +130,86 @@ final class SweepTests: RoomTest {
         XCTAssertFalse(app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"].exists, "not opened in QuickLook")
     }
 
+    /// An SVG drawing sent as a picture is shown by its small version (a PNG, as the web app and
+    /// Android send one), in the conversation and by itself. One that came without a small
+    /// version, in a room without encryption or in an encrypted one, is a file here, by its
+    /// name and its size, offered to be saved or shared and not opened: iOS draws no SVG
+    /// (Svg.swift). Never an empty picture, nor one that says it could not be loaded. (The web
+    /// and Android draw one without a small version themselves: their tests of the same.)
+    func testAnSvgDrawingIsShownByItsSmallVersionOrOfferedAsAFile() async throws {
+        let lab = try Lab()
+        let run = Lab.run + "sv"
+        let me = "uma\(run)"
+        try await lab.register(me, "uma-secret-1")
+        try await lab.register("val\(run)", "val-secret-1")
+        let val = try await Peer.signIn(lab, "val\(run)", "val-secret-1")
+        let wes = try await lab.register("wes\(run)", "wes-secret-1", signedIn: true)
+        let myId = "@\(me):\(wes.server)"
+        let (sketches, drawings) = ("Sketches \(run)", "Drawings \(run)")
+        let small = pngOf(.red, width: 800, height: 400)
+
+        // Without encryption, as another app sends them: one with a PNG of it, one without.
+        let sketchesId = try await wes.createRoom(named: sketches, invite: [myId])
+        let smallAddress = try await wes.uploadMedia(small, mime: "image/png", named: "drawing.png")
+        try await wes.sendFile(Data(svgDrawing.utf8), named: "drawing.svg", mime: "image/svg+xml", as: "m.image",
+                               info: ["w": 120, "h": 60, "thumbnail_url": smallAddress,
+                                      "thumbnail_info": ["mimetype": "image/png", "w": 800, "h": 400, "size": small.count]],
+                               to: sketchesId)
+        try await wes.sendFile(Data(svgHostile.utf8), named: "elsewhere.svg", mime: "image/svg+xml", as: "m.image", to: sketchesId)
+        try await wes.send("two drawings", to: sketchesId)
+        signIn(lab, me, "uma-secret-1")
+        accept(sketches, saying: "two drawings")
+        seen(drawing: "drawing.svg", without: "elsewhere.svg", in: sketches)
+
+        // Encrypted, from the core of another device: the same two.
+        let drawingsId = try await val.client.createRoom(name: drawings, invite: [myId], encrypted: true, space: nil)
+        app.navigationBars.buttons.firstMatch.tap()
+        expandSection("Invites")
+        let invited = app.buttons["accept \(drawings)"]
+        XCTAssertTrue(invited.waitForExistence(timeout: 60), "the invitation to \(drawings)")
+        tap(invited, until: element("composer"), "the conversation of \(drawings)")
+        let said = try await val.client.openTimeline(roomId: drawingsId, listener: DrawingsUnheard())
+        try await said.sendFile(file: Attachment(filename: "drawing.svg", mime: "image/svg+xml", bytes: Data(svgDrawing.utf8), width: 120,
+                                                 height: 60, duration: nil, caption: nil,
+                                                 thumbnail: Thumbnail(mime: "image/png", bytes: small, width: 800, height: 400), voice: nil))
+        try await said.sendFile(file: Attachment(filename: "elsewhere.svg", mime: "image/svg+xml", bytes: Data(svgHostile.utf8), width: nil,
+                                                 height: nil, duration: nil, caption: nil, thumbnail: nil, voice: nil))
+        try await said.sendText(text: "two encrypted drawings")
+        XCTAssertTrue(message("two encrypted drawings").waitForExistence(timeout: 60), "the encrypted drawings")
+        seen(drawing: "drawing.svg", without: "elsewhere.svg", in: drawings)
+    }
+
+    /// In the conversation open, `drawing` shown by its small version (also by itself), and
+    /// `without` (no small version) as a file, offered to be saved or shared.
+    private func seen(drawing: String, without: String, in room: String) {
+        let file = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND label CONTAINS %@", without)).firstMatch
+        let there = file.waitForExistence(timeout: 30)
+        // (For a failure: what the screen held.)
+        keepTree("svg-\(room.hasPrefix("Drawings") ? "encrypted" : "plain")")
+        XCTAssertTrue(there, "the drawing without a small version, in \(room)")
+        XCTAssertTrue(file.label.contains("Picture: \(without)"), "a file, said to be a picture: \(file.label)")
+        let picture = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND NOT (label CONTAINS %@)", without)).firstMatch
+        XCTAssertTrue(picture.waitForExistence(timeout: 30), "the drawing with a small version, in \(room)")
+        XCTAssertFalse(element("media-not-come").exists, "no picture that did not come, in \(room)")
+        XCTAssertFalse(element("picture-trouble").exists, "nothing said to have failed, in \(room)")
+        _ = shot("svg-\(room.hasPrefix("Drawings") ? "encrypted" : "plain")")
+        picture.tap()
+        let whole = element("picture-alone")
+        XCTAssertTrue(whole.waitForExistence(timeout: 30), "the drawing by itself, in \(room)")
+        XCTAssertEqual(whole.label, "\(drawing), full size")
+        // (Its small version is all that is shown of it: nothing that failed, nor a way to try again.)
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertFalse(element("picture-trouble").exists, "the drawing by itself, without trouble, in \(room)")
+        element("picture-close").tap()
+        XCTAssertTrue(whole.waitForNonExistence(timeout: 15), "back in \(room)")
+        file.tap()
+        XCTAssertTrue(element("file-not-opened").waitForExistence(timeout: 30), "the drawing without a small version, offered to save or share")
+        XCTAssertFalse(app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"].exists, "not opened in QuickLook")
+        XCTAssertTrue(app.buttons["file-save-or-share"].exists, "the way to save or share it")
+        app.buttons["file-not-opened-close"].tap()
+        XCTAssertTrue(element("file-not-opened").waitForNonExistence(timeout: 15), "put away")
+    }
+
     /// A file fetched to be looked at is cleared away once it has been, and whatever an
     /// earlier run left is cleared away at the next start: iOS's temporary folder is not
     /// emptied by itself while the app is used, and the copy is the file decrypted.
@@ -295,4 +375,24 @@ final class SweepTests: RoomTest {
 /// A part of an address, with what would end it written out.
 private func escaped(_ text: String) -> String {
     text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? text
+}
+
+/// An SVG drawing 120 by 60: red on its left half, blue on its right (as the web's and
+/// Android's tests have it).
+private let svgDrawing =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- a drawing -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"60\">"
+    + "<rect width=\"60\" height=\"60\" fill=\"#f00\"/><rect x=\"60\" width=\"60\" height=\"60\" fill=\"#00f\"/></svg>"
+
+/// The same drawing without a size of its own (only its viewBox's shape, 2:1), with what must
+/// never run or be fetched: scripts, and pictures from elsewhere over the whole of it.
+private let svgHostile =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 40 20\" onload=\"window.harmed = 'onload'\">"
+    + "<script>window.harmed = \"script\"; parent.harmed = \"script\";</script>"
+    + "<rect width=\"20\" height=\"20\" fill=\"#f00\"/><rect x=\"20\" width=\"20\" height=\"20\" fill=\"#00f\"/>"
+    + "<image href=\"https://svg-probe.example.net/leak.png\" width=\"40\" height=\"20\"/>"
+    + "<image xlink:href=\"https://svg-probe.example.net/old.png\" width=\"40\" height=\"20\"/></svg>"
+
+/// Listens to a timeline and does nothing with it: the peer only writes.
+private final class DrawingsUnheard: TimelineListener, @unchecked Sendable {
+    func onUpdate(items: [TimelineItem]) {}
 }

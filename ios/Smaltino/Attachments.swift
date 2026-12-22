@@ -41,7 +41,14 @@ func attachment(named name: String, data: Data, type: UTType?) async -> Picked {
     var thumbnail: Thumbnail?
     var preview: UIImage?
 
-    if mime.hasPrefix("image/"), let source = CGImageSourceCreateWithData(bytes as CFData, nil) {
+    if Svg.isSvg(mime) {
+        // An SVG drawing goes as it is, with the size it says it has; without a small version,
+        // which iOS cannot draw (Svg.swift).
+        if let size = Svg.size(bytes) {
+            width = size.width
+            height = size.height
+        }
+    } else if mime.hasPrefix("image/"), let source = CGImageSourceCreateWithData(bytes as CFData, nil) {
         let moving = CGImageSourceGetCount(source) > 1
         let photo = ["image/jpeg", "image/heic", "image/heif", "image/webp"].contains(mime) && !moving
         let png = mime == "image/png" && !moving

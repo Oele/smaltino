@@ -9,15 +9,18 @@ private struct Shared {
     let thumbnail: String?
     let size: UInt64?
     let voice: Bool
+    /// Whether it is an SVG drawing without a small version: a file here (Svg.swift).
+    let drawing: Bool
 
     init?(_ body: EventBody) {
-        guard case let .media(kind, _, _, filename, source, thumbnail, _, size, _, _, _, voice, _) = body else { return nil }
+        guard case let .media(kind, _, _, filename, source, thumbnail, mime, size, _, _, _, voice, _) = body else { return nil }
         self.kind = kind
         self.filename = filename
         self.source = source
         self.thumbnail = thumbnail
         self.size = size
         self.voice = voice
+        drawing = kind == .image && !Svg.shown(mime: mime, thumbnail: thumbnail)
     }
 
     /// What kind of thing it is, in a word.
@@ -253,14 +256,14 @@ struct RoomFilesPage: View {
         // A touch on a picture or video that waits to be asked for is the asking: it shows from
         // then on, here and in the conversation, as one asked for there does (PictureRules.swift).
         if shared.kind == .image || shared.kind == .video { Shown.shared.ask(for: shared.source) }
-        if shared.kind == .image || (shared.kind == .video && media(including: file.eventId).count > 1) {
+        if shared.kind == .image && !shared.drawing || (shared.kind == .video && media(including: file.eventId).count > 1) {
             alone = Detailing(file: file)
             return
         }
         guard fetching == nil else { return }
         fetching = file.eventId
         Task {
-            looking = await session.file(shared.source, named: shared.filename)
+            looking = await session.file(shared.source, named: shared.drawing ? Svg.named(shared.filename) : shared.filename)
             if looking == nil {
                 problem = t("The file could not be fetched.")
                 failedFile = file
@@ -294,7 +297,7 @@ private struct FileThumbnail: View {
         }
         .accessibilityHidden(true)
         .task(id: hidden ? nil : file.eventId) {
-            guard !hidden, let small = shared.thumbnail ?? (shared.kind == .image ? shared.source : nil) else { return }
+            guard !hidden, let small = shared.thumbnail ?? (shared.kind == .image && !shared.drawing ? shared.source : nil) else { return }
             picture = await session.picture(small)
         }
     }

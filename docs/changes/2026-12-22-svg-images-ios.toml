@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "An SVG drawing sent as a picture shows by the picture that came with it, or else as a file to save or share, not as an empty message."
+nl = "Een als afbeelding verstuurde SVG-tekening verschijnt als de afbeelding die erbij kwam, of anders als bestand om te bewaren of te delen, niet leeg."
+es = "Un dibujo SVG enviado como imagen se muestra con la imagen que vino con él, o si no como archivo para guardar o compartir, no como un mensaje vacío."
