@@ -205,18 +205,20 @@ diff -ruN a/src/gossiping/machine.rs b/src/gossiping/machine.rs
 diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
 --- a/src/machine/mod.rs
 +++ b/src/machine/mod.rs
-@@ -11,6 +11,10 @@
+@@ -11,6 +11,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-21: a switch for tests,
-+// `keep_secret_requests_until_verified`. See vendor/README.md and
-+// vendor/matrix-sdk-crypto.patch in the smaltino repository.
++// `keep_secret_requests_until_verified`. And on 2026-12-22: a new Olm session
++// goes into the changes it is stored with as soon as its message is
++// decrypted. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
++// smaltino repository.
  
  #[cfg(feature = "experimental-encrypted-state-events")]
  use std::borrow::Borrow;
-@@ -617,6 +621,16 @@
+@@ -617,6 +623,16 @@
          self.inner.key_request_machine.set_room_key_requests_enabled(enable)
      }
  
@@ -233,25 +235,58 @@ diff -ruN a/src/machine/mod.rs b/src/machine/mod.rs
      /// Query whether we should send outgoing `m.room_key_request`s on
      /// decryption failure.
      ///
+@@ -1043,6 +1059,15 @@
+             .decrypt_to_device_event(&self.inner.store, event, decryption_settings)
+             .await?;
+ 
++        // (smaltino) A new Olm session is stored with the rest of what the
++        // sync answer brought, the room key in this message among it, in one
++        // commit (matrix-org/matrix-rust-sdk#7653). Into the changes at once,
++        // so that it is kept also when what follows here fails, as it was when
++        // 0.21.0 stored it on its own.
++        if let SessionType::New(session) = &decrypted.session {
++            changes.sessions.push(session.clone());
++        }
++
+         // Return early if the sending device is a dehydrated device
+         self.check_to_device_event_is_not_from_dehydrated_device(&decrypted, &event.sender).await?;
+ 
+@@ -1767,10 +1792,10 @@
+         };
+ 
+         // New sessions modify the account so we need to save that one as well.
+-        match decrypted.session {
+-            SessionType::New(s) | SessionType::Existing(s) => {
+-                changes.sessions.push(s);
+-            }
++        // (smaltino) A new one is in the changes already
++        // (`decrypt_to_device_event`).
++        if let SessionType::Existing(s) = decrypted.session {
++            changes.sessions.push(s);
+         }
+ 
+         changes.message_hashes.push(decrypted.message_hash);
 diff -ruN a/src/machine/tests/olm_encryption.rs b/src/machine/tests/olm_encryption.rs
 --- a/src/machine/tests/olm_encryption.rs
 +++ b/src/machine/tests/olm_encryption.rs
-@@ -11,9 +11,14 @@
+@@ -11,9 +11,16 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-18: tests for a pre-key message that does
-+// not decrypt with its session. See vendor/README.md and
++// not decrypt with its session. And on 2026-12-22: tests for a new Olm session
++// stored with what its message brought. See vendor/README.md and
 +// vendor/matrix-sdk-crypto.patch in the smaltino repository.
  
  use std::{
      collections::BTreeMap,
 +    iter,
++    sync::Arc,
      time::{Duration, SystemTime},
  };
  
-@@ -22,15 +27,15 @@
+@@ -22,28 +29,36 @@
  };
  use matrix_sdk_test::async_test;
  use ruma::{
@@ -260,6 +295,8 @@ diff -ruN a/src/machine/tests/olm_encryption.rs b/src/machine/tests/olm_encrypti
      canonical_json::to_canonical_value,
      device_id,
      events::{AnyToDeviceEvent, dummy::ToDeviceDummyEventContent},
++    room_id,
++    serde::Raw,
      user_id,
  };
 -use serde_json::json;
@@ -269,16 +306,33 @@ diff -ruN a/src/machine/tests/olm_encryption.rs b/src/machine/tests/olm_encrypti
 +use vodozemac::{Ed25519SecretKey, base64_decode, base64_encode, olm::PreKeyMessage};
  
  use crate::{
-     DecryptionSettings, DeviceData, OlmMachine, TrustRequirement,
-@@ -38,6 +43,7 @@
+-    DecryptionSettings, DeviceData, OlmMachine, TrustRequirement,
++    DecryptionSettings, DeviceData, EncryptionSettings, OlmMachine, OlmMachineBuilder,
++    TrustRequirement,
+     machine::{
          test_helpers::{
-             create_session, get_machine_pair, get_machine_pair_with_session,
-             get_machine_pair_with_setup_sessions_test_helper,
+-            create_session, get_machine_pair, get_machine_pair_with_session,
+-            get_machine_pair_with_setup_sessions_test_helper,
++            build_session_for_pair, create_session, get_machine_pair,
++            get_machine_pair_with_session, get_machine_pair_with_setup_sessions_test_helper,
 +            receive_encrypted_to_device_test_helper,
++            send_and_receive_encrypted_to_device_test_helper,
          },
          tests::{self, megolm_sender_data::receive_to_device_event},
      },
-@@ -251,6 +257,106 @@
+-    olm::utility::SignJson,
+-    store::types::Changes,
+-    types::{DeviceKeys, events::ToDeviceEvent},
++    olm::{SessionType, utility::SignJson},
++    store::{CryptoStore, MemoryStore, types::Changes},
++    types::{
++        DeviceKeys,
++        events::{ToDeviceEvent, room::encrypted::ToDeviceEncryptedEventContent},
++    },
+ };
+ 
+ #[async_test]
+@@ -251,6 +266,284 @@
          );
  }
  
@@ -382,24 +436,266 @@ diff -ruN a/src/machine/tests/olm_encryption.rs b/src/machine/tests/olm_encrypti
 +    );
 +}
 +
++// Ours (smaltino): a new Olm session is stored with what its message brought.
++
++/// The process that takes in a pre-key message with a room key ends before the
++/// changes of its sync answer are stored (a notification extension stopped by
++/// the system, say), and the next process gets the message again from the
++/// server. matrix-sdk-crypto 0.21.0 stored the new Olm session on its own, as
++/// it made it: the next process had the session without the room key, could
++/// not decrypt the message with it a second time, and the room key was lost
++/// (matrix-org/matrix-rust-sdk#7653).
++#[async_test]
++async fn test_a_new_olm_session_is_stored_with_the_room_key_it_brought() {
++    let (alice, bob, bob_store) = bob_on_a_store_of_his_own().await;
++    let room_id = room_id!("!test:example.org");
++    let decryption_settings =
++        DecryptionSettings { sender_device_trust_requirement: TrustRequirement::Untrusted };
++    let requests = alice
++        .share_room_key(room_id, iter::once(bob.user_id()), EncryptionSettings::default())
++        .await
++        .unwrap();
++    let message: Raw<ToDeviceEncryptedEventContent> = requests[0]
++        .messages
++        .values()
++        .next()
++        .unwrap()
++        .values()
++        .next()
++        .unwrap()
++        .clone()
++        .cast_unchecked();
++    let event = ToDeviceEvent::new(
++        alice.user_id().to_owned(),
++        tests::to_device_requests_to_content(requests),
++    );
++
++    // Bob's process decrypts it, and ends before it stores what its sync
++    // answer brought.
++    let session_id = {
++        let mut transaction = bob.store().transaction().await;
++        let decrypted = bob
++            .decrypt_to_device_event(
++                &mut transaction,
++                &event,
++                &mut Changes::default(),
++                &decryption_settings,
++            )
++            .await
++            .unwrap();
++        assert_let!(SessionType::New(_) = &decrypted.session);
++        decrypted.inbound_group_session.expect("a room key").session_id().to_owned()
++    };
++    let stored_alone = sessions_stored(&bob_store, &alice).await;
++    drop(bob);
++
++    // The next process gets the message again.
++    let bob = bob_on(&bob_store).await;
++    let processed = receive_encrypted_to_device_test_helper(
++        alice.user_id(),
++        &bob,
++        &decryption_settings,
++        message,
++    )
++    .await;
++    assert!(
++        matches!(processed, ProcessedToDeviceEvent::Decrypted { .. }),
++        "the message did not decrypt again ({stored_alone} Olm session stored without its room \
++         key): {processed:?}"
++    );
++    assert!(
++        bob.store().get_inbound_group_session(room_id, &session_id).await.unwrap().is_some(),
++        "the room key is lost"
++    );
++    assert_eq!(stored_alone, 0, "the new Olm session was stored on its own");
++    assert_eq!(sessions_stored(&bob_store, &alice).await, 1);
++}
++
++/// A new Olm session is kept when what its message brought is not taken: a
++/// room key of an algorithm Bob does not know (the message decrypts, the key
++/// is left out), and one whose content does not parse (the message fails once
++/// decrypted). The next process has the session, and decrypts Alice's next
++/// message with it.
++#[async_test]
++async fn test_a_new_olm_session_is_kept_when_what_its_message_brought_is_not_taken() {
++    let decryption_settings =
++        DecryptionSettings { sender_device_trust_requirement: TrustRequirement::Untrusted };
++    let not_known = json!({
++        "algorithm": "m.megolm.v9.not-known",
++        "room_id": "!test:example.org",
++        "session_id": "a session",
++        "session_key": "a key",
++    });
++    let not_parsed = json!({
++        "algorithm": "m.megolm.v1.aes-sha2",
++        "room_id": "!test:example.org",
++        "session_id": "a session",
++        "session_key": "not a session key",
++    });
++    for (content, decrypts) in [(not_known, true), (not_parsed, false)] {
++        let (alice, bob, bob_store) = bob_on_a_store_of_his_own().await;
++        let processed = send_and_receive_encrypted_to_device_test_helper(
++            &alice,
++            &bob,
++            "m.room_key",
++            &content,
++            &decryption_settings,
++        )
++        .await;
++        assert_eq!(
++            matches!(processed, ProcessedToDeviceEvent::Decrypted { .. }),
++            decrypts,
++            "{content}: {processed:?}"
++        );
++        assert_eq!(
++            sessions_stored(&bob_store, &alice).await,
++            1,
++            "{content}: the new Olm session is not stored"
++        );
++        drop(bob);
++
++        let bob = bob_on(&bob_store).await;
++        let next = send_and_receive_encrypted_to_device_test_helper(
++            &alice,
++            &bob,
++            "m.dummy",
++            &json!({}),
++            &decryption_settings,
++        )
++        .await;
++        assert!(
++            matches!(next, ProcessedToDeviceEvent::Decrypted { .. }),
++            "{content}: Alice's next message, in the next process: {next:?}"
++        );
++    }
++}
++
++/// Bob on a store that outlives his process, with one-time keys, and Alice
++/// with an Olm session to him made from one of them: her next message to Bob
++/// is a pre-key message, from which Bob makes a new session.
++async fn bob_on_a_store_of_his_own() -> (OlmMachine, OlmMachine, Arc<MemoryStore>) {
++    let store = Arc::new(MemoryStore::new());
++    let bob = bob_on(&store).await;
++    let one_time_keys = bob
++        .store()
++        .with_transaction(async |tr| {
++            let account = tr.account().await?;
++            account.update_uploaded_key_count(0);
++            account.generate_one_time_keys_if_needed();
++            Ok(bob.keys_for_upload(account).await.expect("keys to upload").one_time_keys)
++        })
++        .await
++        .unwrap();
++    let alice = OlmMachine::new(tests::alice_id(), tests::alice_device_id()).await;
++    let alice_device = DeviceData::from_machine_test_helper(&alice).await.unwrap();
++    let bob_device = DeviceData::from_machine_test_helper(&bob).await.unwrap();
++    alice.store().save_device_data(&[bob_device]).await.unwrap();
++    bob.store().save_device_data(&[alice_device]).await.unwrap();
++    let (alice, bob) = build_session_for_pair(alice, bob, one_time_keys).await;
++    (alice, bob, store)
++}
++
++/// Bob's machine on `store`, as a process that starts on it makes it.
++async fn bob_on(store: &Arc<MemoryStore>) -> OlmMachine {
++    OlmMachineBuilder::new(tests::user_id(), tests::bob_device_id())
++        .with_crypto_store(store.clone())
++        .build()
++        .await
++        .unwrap()
++}
++
++/// How many Olm sessions with Alice's device `store` holds: the store itself,
++/// not a machine's cache of it.
++async fn sessions_stored(store: &MemoryStore, alice: &OlmMachine) -> usize {
++    store
++        .get_sessions(&alice.identity_keys().curve25519.to_base64())
++        .await
++        .unwrap()
++        .map_or(0, |sessions| sessions.len())
++}
++
  #[async_test]
  async fn test_olm_encryption() {
      olm_encryption_test_helper(false).await;
 diff -ruN a/src/olm/account.rs b/src/olm/account.rs
 --- a/src/olm/account.rs
 +++ b/src/olm/account.rs
-@@ -11,6 +11,10 @@
+@@ -11,6 +11,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-18: a pre-key message that does not decrypt
-+// with its session says who sent it. See vendor/README.md and
-+// vendor/matrix-sdk-crypto.patch in the smaltino repository.
++// with its session says who sent it. And on 2026-12-22: a new Olm session is
++// stored with the rest of what its message brought, not on its own; with a
++// switch for tests. See vendor/README.md and vendor/matrix-sdk-crypto.patch in
++// the smaltino repository.
  
  use std::{
      collections::{BTreeMap, HashMap},
-@@ -1405,8 +1409,11 @@
+@@ -418,7 +424,51 @@
+ pub type OneTimeKeys = BTreeMap<OwnedOneTimeKeyId, Raw<ruma::encryption::OneTimeKey>>;
+ pub type FallbackKeys = OneTimeKeys;
+ 
++/// (smaltino, for tests) The accounts whose store is to be closed right after
++/// their next new Olm session, with whom to tell once it was: see
++/// [`Account::close_the_store_after_the_next_new_session`].
++#[allow(clippy::type_complexity)]
++static CLOSE_AFTER_A_NEW_SESSION: std::sync::Mutex<
++    Vec<(OwnedUserId, tokio::sync::oneshot::Sender<()>)>,
++> = std::sync::Mutex::new(Vec::new());
++
+ impl Account {
++    /// For tests: the next time an Olm session is made for an account of
++    /// `user_id` from a pre-key message, the account's store is closed right
++    /// after, before anything else that message brought is stored. That is
++    /// what a process killed at that moment leaves on disk (a notification
++    /// extension ended by the system, say). The receiver hears once it was
++    /// done. (A change of smaltino's; nothing but its tests calls it.)
++    #[doc(hidden)]
++    pub fn close_the_store_after_the_next_new_session(
++        user_id: &UserId,
++    ) -> tokio::sync::oneshot::Receiver<()> {
++        let (done, closed) = tokio::sync::oneshot::channel();
++        CLOSE_AFTER_A_NEW_SESSION
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner)
++            .push((user_id.to_owned(), done));
++        closed
++    }
++
++    /// Closes the store as [`Self::close_the_store_after_the_next_new_session`]
++    /// asked for this account, if it did.
++    async fn close_the_store_if_asked(&self, store: &Store) -> OlmResult<()> {
++        let asked = {
++            let mut all =
++                CLOSE_AFTER_A_NEW_SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
++            all.iter()
++                .position(|(user_id, _)| *user_id == self.static_data.user_id)
++                .map(|at| all.remove(at).1)
++        };
++        if let Some(done) = asked {
++            warn!("Closing the store after a new Olm session, as a test asked");
++            store.crypto_store().close().await?;
++            let _ = done.send(());
++        }
++        Ok(())
++    }
++
+     pub(crate) fn new_helper(
+         mut account: InnerAccount,
+         user_id: &UserId,
+@@ -1329,6 +1379,9 @@
+     }
+ 
+     /// Try to decrypt an olm message, creating a new session if necessary.
++    ///
++    /// (smaltino) A new session is not stored here, only put in the cache of
++    /// sessions: it is to be stored with the rest of what its message brought.
+     async fn decrypt_olm_message(
+         &mut self,
+         store: &Store,
+@@ -1405,8 +1458,11 @@
                              "Failed to decrypt a pre-key message with the corresponding session"
                          );
  
@@ -412,6 +708,65 @@ diff -ruN a/src/olm/account.rs b/src/olm/account.rs
                              session.sender_key(),
                          ));
                      }
+@@ -1424,28 +1480,39 @@
+                         }
+                     };
+ 
+-                // We need to add the new session to the session cache,
+-                // otherwise we might try to create the same session again.
+-                // TODO: separate the session cache from the storage so we only
+-                // add it to the cache but don't store it.
+-                let mut changes =
+-                    Changes { sessions: vec![result.session.clone()], ..Default::default() };
+-
+                 // Any new Olm session will bump the Olm wedging index for the
+                 // sender's device, if we have their device, which will cause us
+                 // to re-send existing Megolm sessions to them the next time we
+                 // use the session. If we don't have their device, this means
+                 // that we haven't tried to send them any Megolm sessions yet,
+                 // so we don't need to worry about it.
++                //
++                // (smaltino) Stored at once, as 0.21.0 does: should what
++                // follows not be stored, a raised index only shares our keys
++                // with the device once more.
+                 if let Some(device) = store.get_device_from_curve_key(sender, sender_key).await? {
+                     let mut device_data = device.inner;
+                     device_data.olm_wedging_index.increment();
+ 
+-                    changes.devices =
++                    let devices =
+                         DeviceChanges { changed: vec![device_data], ..Default::default() };
++                    store.save_changes(Changes { devices, ..Default::default() }).await?;
+                 }
+ 
+-                store.save_changes(changes).await?;
++                // We need to add the new session to the session cache,
++                // otherwise we might try to create the same session again.
++                //
++                // (smaltino) Only to the cache (this was a TODO here): the
++                // session is stored with the rest of what its message brought,
++                // the room key in it above all, by whoever handles the message.
++                // 0.21.0 stored it here, on its own: a process that ended
++                // before the rest was stored kept the session without the key,
++                // the server sent the message again, the session could not
++                // decrypt it twice, and the key was lost for good
++                // (matrix-org/matrix-rust-sdk#7653).
++                store.crypto_store().cache_session(result.session.clone()).await;
++
++                self.close_the_store_if_asked(store).await?;
+ 
+                 Ok((SessionType::New(result.session), result.plaintext))
+             }
+@@ -1483,6 +1550,9 @@
+                 // We might have created a new session but decryption might
+                 // still have failed, store it for the error case here, this is
+                 // fine since we don't expect this to happen often or at all.
++                //
++                // (smaltino) A new session too: nothing else of its message is
++                // stored, so this is where it is.
+                 match session {
+                     SessionType::New(s) | SessionType::Existing(s) => {
+                         store.save_sessions(&[s]).await?;
 diff -ruN a/src/olm/group_sessions/mod.rs b/src/olm/group_sessions/mod.rs
 --- a/src/olm/group_sessions/mod.rs
 +++ b/src/olm/group_sessions/mod.rs
@@ -530,6 +885,31 @@ diff -ruN a/src/olm/group_sessions/mod.rs b/src/olm/group_sessions/mod.rs
 +        assert!(key.forwarding_curve25519_key_chain.is_empty());
 +    }
  }
+diff -ruN a/src/store/crypto_store_wrapper.rs b/src/store/crypto_store_wrapper.rs
+--- a/src/store/crypto_store_wrapper.rs
++++ b/src/store/crypto_store_wrapper.rs
+@@ -1,3 +1,7 @@
++// Changed for smaltino on 2026-12-22: `cache_session`, which puts a new Olm
++// session in the cache without storing it. See vendor/README.md and
++// vendor/matrix-sdk-crypto.patch in the smaltino repository.
++
+ use std::{future, ops::Deref, sync::Arc};
+ 
+ use futures_core::Stream;
+@@ -273,6 +277,13 @@
+         Ok(())
+     }
+ 
++    /// (smaltino) Puts an Olm session in the cache of sessions without
++    /// storing it: a new one, which is stored with the rest of what the message
++    /// that made it brought.
++    pub(crate) async fn cache_session(&self, session: Session) {
++        self.sessions.add(session).await;
++    }
++
+     pub async fn get_sessions(
+         &self,
+         sender_key: &str,
 diff -ruN a/src/store/mod.rs b/src/store/mod.rs
 --- a/src/store/mod.rs
 +++ b/src/store/mod.rs

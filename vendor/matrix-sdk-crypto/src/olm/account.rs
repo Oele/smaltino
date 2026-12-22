@@ -13,8 +13,10 @@
 // limitations under the License.
 //
 // Changed for smaltino on 2026-12-18: a pre-key message that does not decrypt
-// with its session says who sent it. See vendor/README.md and
-// vendor/matrix-sdk-crypto.patch in the smaltino repository.
+// with its session says who sent it. And on 2026-12-22: a new Olm session is
+// stored with the rest of what its message brought, not on its own; with a
+// switch for tests. See vendor/README.md and vendor/matrix-sdk-crypto.patch in
+// the smaltino repository.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -422,7 +424,51 @@ impl fmt::Debug for Account {
 pub type OneTimeKeys = BTreeMap<OwnedOneTimeKeyId, Raw<ruma::encryption::OneTimeKey>>;
 pub type FallbackKeys = OneTimeKeys;
 
+/// (smaltino, for tests) The accounts whose store is to be closed right after
+/// their next new Olm session, with whom to tell once it was: see
+/// [`Account::close_the_store_after_the_next_new_session`].
+#[allow(clippy::type_complexity)]
+static CLOSE_AFTER_A_NEW_SESSION: std::sync::Mutex<
+    Vec<(OwnedUserId, tokio::sync::oneshot::Sender<()>)>,
+> = std::sync::Mutex::new(Vec::new());
+
 impl Account {
+    /// For tests: the next time an Olm session is made for an account of
+    /// `user_id` from a pre-key message, the account's store is closed right
+    /// after, before anything else that message brought is stored. That is
+    /// what a process killed at that moment leaves on disk (a notification
+    /// extension ended by the system, say). The receiver hears once it was
+    /// done. (A change of smaltino's; nothing but its tests calls it.)
+    #[doc(hidden)]
+    pub fn close_the_store_after_the_next_new_session(
+        user_id: &UserId,
+    ) -> tokio::sync::oneshot::Receiver<()> {
+        let (done, closed) = tokio::sync::oneshot::channel();
+        CLOSE_AFTER_A_NEW_SESSION
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((user_id.to_owned(), done));
+        closed
+    }
+
+    /// Closes the store as [`Self::close_the_store_after_the_next_new_session`]
+    /// asked for this account, if it did.
+    async fn close_the_store_if_asked(&self, store: &Store) -> OlmResult<()> {
+        let asked = {
+            let mut all =
+                CLOSE_AFTER_A_NEW_SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            all.iter()
+                .position(|(user_id, _)| *user_id == self.static_data.user_id)
+                .map(|at| all.remove(at).1)
+        };
+        if let Some(done) = asked {
+            warn!("Closing the store after a new Olm session, as a test asked");
+            store.crypto_store().close().await?;
+            let _ = done.send(());
+        }
+        Ok(())
+    }
+
     pub(crate) fn new_helper(
         mut account: InnerAccount,
         user_id: &UserId,
@@ -1333,6 +1379,9 @@ impl Account {
     }
 
     /// Try to decrypt an olm message, creating a new session if necessary.
+    ///
+    /// (smaltino) A new session is not stored here, only put in the cache of
+    /// sessions: it is to be stored with the rest of what its message brought.
     async fn decrypt_olm_message(
         &mut self,
         store: &Store,
@@ -1431,28 +1480,39 @@ impl Account {
                         }
                     };
 
-                // We need to add the new session to the session cache,
-                // otherwise we might try to create the same session again.
-                // TODO: separate the session cache from the storage so we only
-                // add it to the cache but don't store it.
-                let mut changes =
-                    Changes { sessions: vec![result.session.clone()], ..Default::default() };
-
                 // Any new Olm session will bump the Olm wedging index for the
                 // sender's device, if we have their device, which will cause us
                 // to re-send existing Megolm sessions to them the next time we
                 // use the session. If we don't have their device, this means
                 // that we haven't tried to send them any Megolm sessions yet,
                 // so we don't need to worry about it.
+                //
+                // (smaltino) Stored at once, as 0.21.0 does: should what
+                // follows not be stored, a raised index only shares our keys
+                // with the device once more.
                 if let Some(device) = store.get_device_from_curve_key(sender, sender_key).await? {
                     let mut device_data = device.inner;
                     device_data.olm_wedging_index.increment();
 
-                    changes.devices =
+                    let devices =
                         DeviceChanges { changed: vec![device_data], ..Default::default() };
+                    store.save_changes(Changes { devices, ..Default::default() }).await?;
                 }
 
-                store.save_changes(changes).await?;
+                // We need to add the new session to the session cache,
+                // otherwise we might try to create the same session again.
+                //
+                // (smaltino) Only to the cache (this was a TODO here): the
+                // session is stored with the rest of what its message brought,
+                // the room key in it above all, by whoever handles the message.
+                // 0.21.0 stored it here, on its own: a process that ended
+                // before the rest was stored kept the session without the key,
+                // the server sent the message again, the session could not
+                // decrypt it twice, and the key was lost for good
+                // (matrix-org/matrix-rust-sdk#7653).
+                store.crypto_store().cache_session(result.session.clone()).await;
+
+                self.close_the_store_if_asked(store).await?;
 
                 Ok((SessionType::New(result.session), result.plaintext))
             }
@@ -1490,6 +1550,9 @@ impl Account {
                 // We might have created a new session but decryption might
                 // still have failed, store it for the error case here, this is
                 // fine since we don't expect this to happen often or at all.
+                //
+                // (smaltino) A new session too: nothing else of its message is
+                // stored, so this is where it is.
                 match session {
                     SessionType::New(s) | SessionType::Existing(s) => {
                         store.save_sessions(&[s]).await?;

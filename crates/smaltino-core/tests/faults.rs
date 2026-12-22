@@ -5639,6 +5639,82 @@ async fn a_pause_while_a_sync_answer_is_on_its_way() {
     }
 }
 
+/// A new Olm session is stored together with the message key that came in it. The SDK
+/// (0.21.0, matrix-org/matrix-rust-sdk#7653) wrote the session to the key store on its own,
+/// and the key with the rest of the sync answer a moment later: a process that ended in
+/// between (a notification extension stopped by the system, a woken process killed) kept
+/// the session without the key. The server sent the key again, that session could not
+/// decrypt the same message twice, and every message written with the key stayed unreadable
+/// for good. Here the key store is closed right after the session was made, as such an end
+/// leaves it, and an app made anew on the same store reads the message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_store_ended_right_after_a_new_olm_session_still_gets_its_key() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let (olga_name, pim_name) = (format!("olmolga{run}"), format!("olmpim{run}"));
+    register(&lab, &olga_name, "olga-secret-1").await;
+    register(&lab, &pim_name, "pim-secret-1").await;
+    let (pim, _pim_sub, mut pim_rooms) = syncing(&store, &lab, &pim_name, "pim-secret-1").await;
+    let (olga, olga_sub, mut olga_rooms) = syncing(&store, &lab, &olga_name, "olga-secret-1").await;
+    let room = shared_room(&lab, (&pim, &mut pim_rooms), (&olga, &mut olga_rooms)).await;
+
+    // Pim's first message sends its key to Olga's device in the first Olm message between
+    // the two devices, from which Olga's device makes a new Olm session.
+    let olga_id = UserId::parse(olga.user_id()).expect("a user ID");
+    let closed = matrix_sdk_crypto::Account::close_the_store_after_the_next_new_session(&olga_id);
+    let (on_items, mut pim_items) = channel::<Vec<TimelineItem>>();
+    let pim_timeline = pim.open_timeline(&room, on_items).await.unwrap();
+    pim_timeline
+        .send_text("the ferry leaves at nine")
+        .await
+        .unwrap();
+    wait_for(&mut pim_items, "the message on the server", |i| {
+        is_sent(i, "the ferry leaves at nine")
+    })
+    .await;
+    tokio::time::timeout(TIMEOUT, closed)
+        .await
+        .expect("Olga's key store closed after a new Olm session, in time")
+        .expect("Olga's key store closed after a new Olm session");
+
+    // Olga's process ends there; the next one starts on the same store, and the server
+    // sends what that sync answer brought again.
+    let session = olga.session().clone();
+    drop((olga_sub, olga_rooms));
+    olga.put_away().await.unwrap();
+    drop(olga);
+    let olga = App::restore(session, None).await.unwrap();
+    olga.start_sync().await;
+    let (on_items, mut olga_items) = channel::<Vec<TimelineItem>>();
+    let olga_timeline = olga.open_timeline(&room, on_items).await.unwrap();
+    wait_for(
+        &mut olga_items,
+        "the message whose key came in the new Olm session",
+        |i| has_text(i, "the ferry leaves at nine"),
+    )
+    .await;
+
+    // And on: both read each other, over the session made then.
+    olga_timeline.send_text("I will be on it").await.unwrap();
+    wait_for(&mut pim_items, "Olga's answer at Pim", |i| {
+        has_text(i, "I will be on it")
+    })
+    .await;
+    pim_timeline.send_text("see you aboard").await.unwrap();
+    wait_for(&mut olga_items, "Pim's next message at Olga", |i| {
+        has_text(i, "see you aboard")
+    })
+    .await;
+    assert_there_once(
+        &olga_items.borrow(),
+        "the ferry leaves at nine",
+        "olga",
+        &olga_timeline,
+    );
+}
+
 /// Ada and Bob in a room where Bob wrote a log of 25 lines, and Ada has the conversation
 /// open, paged back to its first line; Ada's requests go through the proxy.
 struct LogOpenAtAda {

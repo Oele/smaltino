@@ -1586,3 +1586,61 @@ had it off on the new device.
 
 When it can go: when a release of the SDK sends a verification's secret requests only once
 its done is through (the test passes without the change).
+
+## matrix-sdk-crypto 0.21.0 + a new Olm session is stored with its room key
+
+Ours, added on 2026-12-22, in `src/olm/account.rs` (`Account::decrypt_olm_message`),
+`src/machine/mod.rs` (`OlmMachine::decrypt_to_device_event`) and
+`src/store/crypto_store_wrapper.rs` (`cache_session`), each saying so at its top, with unit
+tests in `src/machine/tests/olm_encryption.rs` and a switch for tests. Not upstream: reported
+by someone else as [matrix-org/matrix-rust-sdk#7653](https://github.com/matrix-org/matrix-rust-sdk/issues/7653)
+(open since 2026-12-19, no answer, no pull request, looked at on 2026-12-22); `main` at
+0b5a3e1 (2026-12-21) stores the session on its own as 0.21.0 does, under the same TODO.
+
+Why it is needed: a pre-key Olm message that carries a room key (the first message of a new
+Olm session, as a rule the first key another device sends to this one) was stored in three
+transactions. `decrypt_olm_message` wrote the new Olm session as it made it, on its own; the
+room key, the message's hash and the rest of the sync answer came with the next
+`save_changes`; the account, its one-time key used, after that. A process that ended between
+the first two (a notification extension stopped by the system, a woken process killed, a
+crash) kept the session and lost the key. The server sends that sync answer again, since its
+token was not stored either; the session could not decrypt the same message a second time
+("Failed to decrypt a pre-key message with the corresponding session"), and the key was gone,
+with every message written with it, until the sender happened to send it again. Now the new
+session is only put in the cache of sessions (so that a message after it in the same answer
+finds it), and the machine puts it in the answer's changes as soon as the message is
+decrypted: it is stored in the same `save_changes` as the room key and the message's hash. A
+process that ends before that stores none of them, and the next one makes the session again
+from the one-time key, which the account still has. The account is still committed right
+after, in a transaction of its own, as before: ended in between, the session and the key are
+stored, and the message that comes again is known as one already taken in.
+
+What did not change: when what follows the decryption fails (a room key that is not taken, a
+message from a dehydrated device, an error while it is handled), the new session is still
+stored, with the answer's changes; when the message does not parse once decrypted, it is
+stored at once, as before, since nothing else of that message is. The sender's device, whose
+Olm wedging index a new session raises, is still written at once and on its own, as before:
+stored without the rest it only shares our room keys with that device once more, and keeping
+it there leaves no window in which an older copy of the device could be written back over a
+newer one. And a whole answer whose `save_changes` fails while the process goes on (a store
+closed under it by a pause) still leaves the cache ahead of the store, for this session as for
+every session the answer moved on; that is why `crates/smaltino-core/src/pause.rs` still waits
+until no keys are being taken in before it closes the stores.
+
+`a_key_store_ended_right_after_a_new_olm_session_still_gets_its_key` in
+`crates/smaltino-core/tests/faults.rs` closes the receiving device's key store right after the
+new session was made, as a process that ends there leaves it, puts the app away and makes it
+anew on the same store, and waits until the message whose key came in that session can be
+read. Without the change it failed against asaroton and Synapse (2026-12-22): the restored app
+logged "Failed to decrypt a pre-key message with the corresponding session" and the message
+stayed unreadable. The switch: `Account::close_the_store_after_the_next_new_session(user_id)`
+(`#[doc(hidden)]`; nothing but the tests calls it). The unit test
+`test_a_new_olm_session_is_stored_with_the_room_key_it_brought` drops the transaction and the
+changes after the decryption, starts a new machine on the same store and gives it the message
+again; it failed without the change (the session stored on its own, the message not decrypted
+again). `test_a_new_olm_session_is_kept_when_what_its_message_brought_is_not_taken` passes
+with and without it.
+
+When it can go: when a release of matrix-sdk-crypto stores a new Olm session together with
+what its message brought (#7653 fixed, and both tests pass without the change); the switch
+goes with it.

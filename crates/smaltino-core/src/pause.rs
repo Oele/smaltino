@@ -53,17 +53,19 @@
 //!    good.
 //!
 //!    Stopping the sync does not stop the SDK taking in the answer it got last: it does
-//!    that in a task of its own, which nothing ends or waits for. It takes in the keys
-//!    and Olm sessions of an answer in one transaction of the key store, except a new Olm
-//!    session, which it writes at once. Closed in between, the store keeps the session a
-//!    key came in and loses the key; the server sends the answer again, the message with
-//!    the key cannot be decrypted twice, and the key is gone, and with it every message
-//!    written with it (not one of 24 readable). While the transaction lasts, reading the
-//!    key store waits, so the pause reads it last before closing. (That leaves an answer
-//!    whose taking in begins in the last milliseconds, which only one that got no time
-//!    at all since syncing stopped can do. The lock under which the SDK takes in a whole
-//!    answer would close the gap; for the sync of the rooms a change of ours hands it out
-//!    (see 1), not for the sync for keys.)
+//!    that in a task of its own, which nothing ends or waits for. It takes in the keys and
+//!    Olm sessions of an answer in one transaction of the key store. (Except a new Olm
+//!    session, which the SDK wrote at once: closed in between, the store kept the session a
+//!    key came in and lost the key, and not one of 24 messages was readable. A change of
+//!    ours, `vendor/README.md`, has it written with the key.) Closed under that
+//!    transaction, the store keeps none of it, but the sessions the app holds have
+//!    decrypted the answer's messages already: the server sends the answer again, a message
+//!    cannot be decrypted twice, and the key is gone, and with it every message written
+//!    with it. While the transaction lasts, reading the key store waits, so the pause reads
+//!    it last before closing. (That leaves an answer whose taking in begins in the last
+//!    milliseconds, which only one that got no time at all since syncing stopped can do.
+//!    The lock under which the SDK takes in a whole answer would close the gap; for the
+//!    sync of the rooms a change of ours hands it out (see 1), not for the sync for keys.)
 //!
 //!    A key that came is tried on the messages that waited for it, a moment later, and
 //!    what it opens is written to the event cache one message at a time, and only then

@@ -1,3 +1,7 @@
+// Changed for smaltino on 2026-12-22: `cache_session`, which puts a new Olm
+// session in the cache without storing it. See vendor/README.md and
+// vendor/matrix-sdk-crypto.patch in the smaltino repository.
+
 use std::{future, ops::Deref, sync::Arc};
 
 use futures_core::Stream;
@@ -271,6 +275,13 @@ impl CryptoStoreWrapper {
         }
 
         Ok(())
+    }
+
+    /// (smaltino) Puts an Olm session in the cache of sessions without
+    /// storing it: a new one, which is stored with the rest of what the message
+    /// that made it brought.
+    pub(crate) async fn cache_session(&self, session: Session) {
+        self.sessions.add(session).await;
     }
 
     pub async fn get_sessions(

@@ -13,8 +13,10 @@
 // limitations under the License.
 //
 // Changed for smaltino on 2026-12-21: a switch for tests,
-// `keep_secret_requests_until_verified`. See vendor/README.md and
-// vendor/matrix-sdk-crypto.patch in the smaltino repository.
+// `keep_secret_requests_until_verified`. And on 2026-12-22: a new Olm session
+// goes into the changes it is stored with as soon as its message is
+// decrypted. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
+// smaltino repository.
 
 #[cfg(feature = "experimental-encrypted-state-events")]
 use std::borrow::Borrow;
@@ -1057,6 +1059,15 @@ impl OlmMachine {
             .decrypt_to_device_event(&self.inner.store, event, decryption_settings)
             .await?;
 
+        // (smaltino) A new Olm session is stored with the rest of what the
+        // sync answer brought, the room key in this message among it, in one
+        // commit (matrix-org/matrix-rust-sdk#7653). Into the changes at once,
+        // so that it is kept also when what follows here fails, as it was when
+        // 0.21.0 stored it on its own.
+        if let SessionType::New(session) = &decrypted.session {
+            changes.sessions.push(session.clone());
+        }
+
         // Return early if the sending device is a dehydrated device
         self.check_to_device_event_is_not_from_dehydrated_device(&decrypted, &event.sender).await?;
 
@@ -1781,10 +1792,10 @@ impl OlmMachine {
         };
 
         // New sessions modify the account so we need to save that one as well.
-        match decrypted.session {
-            SessionType::New(s) | SessionType::Existing(s) => {
-                changes.sessions.push(s);
-            }
+        // (smaltino) A new one is in the changes already
+        // (`decrypt_to_device_event`).
+        if let SessionType::Existing(s) = decrypted.session {
+            changes.sessions.push(s);
         }
 
         changes.message_hashes.push(decrypted.message_hash);
