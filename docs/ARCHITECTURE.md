@@ -199,7 +199,10 @@ comes. That shows what the core does about it, not that a server does it.
   sends the core's log to logcat under the tag `smaltino`: warnings and errors, or what the
   file `log-filter` among the app's files asks for. That Kotlin half brings network
   settings that forbid plain HTTP to Android's own HTTP stack; the core's requests do
-  not go through it.
+  not go through it. The core holds a rule of its own, on every platform: a released build
+  reaches servers over HTTPS only, but for one on the device itself, and a debug build
+  (`Platform` calls `allowPlainHttp(BuildConfig.DEBUG)`) takes plain HTTP for the lab servers
+  (`crates/smaltino-core/src/transport.rs`).
 - The app (`android/app/src/main/kotlin`): `Account` keeps the one signed-in session
   across restarts, in files Android leaves out of backups; the screens in `ui/` are
   Compose and hold no Matrix logic. The core's listeners feed `StateFlow`s, each through

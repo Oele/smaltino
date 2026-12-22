@@ -199,6 +199,15 @@ pub fn set_room_page(rooms: u32) {
     smaltino_core::set_room_page(usize::try_from(rooms).unwrap_or(usize::MAX));
 }
 
+/// Whether the page may use plain HTTP with servers that are not on the device: in a
+/// development build, unless a test asked for the released behaviour; never in the web app as
+/// published. Given by the worker as it starts (web/src/core/index.ts). See
+/// `smaltino_core::allow_plain_http`.
+#[wasm_bindgen(js_name = allowPlainHttp)]
+pub fn allow_plain_http(allowed: bool) {
+    smaltino_core::allow_plain_http(allowed);
+}
+
 /// The words of the language the page speaks, for what the core says itself (why something
 /// could not be done, and the like): its table of that language, by English wording
 /// (web/src/i18n), as an object; empty for English. Given by the worker as it starts, before

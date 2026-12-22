@@ -790,6 +790,9 @@ const MEDIA_STORE_DATABASE_NAME: &str = "matrix-sdk-media.sqlite3";
 /// file for what it has and what it leaves out. With `cached`, also on the app's cache of
 /// pictures where there is one ([`pictures_for`]); never made where there is none.
 async fn client(session: &Session, key: Option<&[u8]>, cached: bool) -> Result<Client, Failed> {
+    // Not with a server on plain HTTP where the app takes HTTPS only (`transport.rs`): the
+    // session stays as it is, as the app leaves it.
+    crate::transport::check_kept(&session.homeserver).map_err(|e| e.to_string())?;
     // Opening a store that is not there would make one, empty, and a device with new
     // keys in it. The app's files were moved, or it signed out: nothing to go by.
     #[cfg(not(target_family = "wasm"))]

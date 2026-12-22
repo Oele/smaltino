@@ -41,7 +41,9 @@ scripts/build-web.sh        # web packages, WebAssembly and TypeScript definitio
 ```
 
 To try a production build against an existing homeserver, run `scripts/run-web.sh`
-and open `http://localhost:4780`.
+and open `http://localhost:4780`. As published, it takes a server over HTTPS only, or one on
+this computer (`localhost`, 127.0.0.0/8, `::1`); so do Android's release build and iOS's
+Release builds, while development and test builds take plain HTTP too.
 
 Make yourself two users with `scripts/lab.sh user ada` and `scripts/lab.sh user grace`, and
 sign in with server `http://localhost:38008`. "New chat" starts a conversation with the

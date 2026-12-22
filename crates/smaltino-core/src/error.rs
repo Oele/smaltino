@@ -94,6 +94,9 @@ pub enum Error {
     EmojiPreviewChanged,
     CannotAddEmoji,
     NotSignedIn,
+    /// A server on plain HTTP, not on this device, where the app takes only HTTPS
+    /// (`transport.rs`).
+    NotSecure,
 }
 
 /// What the error says, in the user's language (`words.rs`): each in English here, which is
@@ -253,6 +256,7 @@ impl std::fmt::Display for Error {
             Self::EmojiPreviewChanged => t("check the emoji preview again before importing"),
             Self::CannotAddEmoji => t("you cannot add emoji to this room"),
             Self::NotSignedIn => t("not signed in"),
+            Self::NotSecure => t("This server doesn't use a secure connection"),
         };
         f.write_str(&said)
     }
@@ -264,6 +268,11 @@ impl Error {
     /// over "connection refused", or over a certificate that has run out. Each cause is
     /// added once, unless the message above it says the same already.
     pub fn message(&self) -> String {
+        // A server refused for plain HTTP, also where a redirect to it lies deep beneath
+        // what failed (`transport.rs`): that alone, in the same words wherever it was.
+        if crate::transport::refused(self) {
+            return Self::NotSecure.to_string();
+        }
         // Refused because of what the server's admin did to the account (`restricted.rs`):
         // that, rather than what was being done.
         if let Some(words) = self.refused_as().and_then(words_for) {
@@ -368,6 +377,10 @@ impl Error {
     /// the server), which the SDK passes on inside its own errors.
     #[must_use]
     pub fn failure(&self) -> Failure {
+        // (Refused here, not by the server, nor for want of a connection: said as it is.)
+        if crate::transport::refused(self) {
+            return Failure::Other;
+        }
         match self {
             Self::Sdk(e)
             | Self::Recovery(

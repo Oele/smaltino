@@ -1,0 +1,3 @@
+en = "Smaltino connects to servers only over a secure connection (https), except a server on the device itself, and says so when one has none."
+nl = "Smaltino verbindt alleen via een beveiligde verbinding (https) met servers, behalve met een server op het apparaat zelf, en zegt het als die er geen heeft."
+es = "Smaltino solo se conecta a servidores mediante una conexión segura (https), salvo a un servidor en el propio dispositivo, y lo indica cuando no la hay."

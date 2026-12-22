@@ -199,6 +199,22 @@ const LOG_KEY = "smaltino.log";
  * page without making hundreds of rooms).
  */
 const ROOM_PAGE_KEY = "smaltino.room-page";
+/**
+ * For the tests: "1" has a development build take servers as the published app does, over
+ * HTTPS only but for one on this device (the core's `transport.rs`). A published build does
+ * so anyway.
+ */
+const HTTPS_ONLY_KEY = "smaltino.https-only";
+
+/**
+ * Whether servers elsewhere than on this device may be on plain HTTP: in a development build
+ * or one built for the tests (`test-built`), as they run against the lab servers, unless a
+ * test asked otherwise; never in the app as published (scripts/publish-web.sh).
+ */
+function plainHttp(): boolean {
+  const forTests = import.meta.env.DEV || import.meta.env.VITE_SMALTINO_VERSION === "test-built";
+  return forTests && localStorage.getItem(HTTPS_ONLY_KEY) !== "1";
+}
 
 const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
 let lastNumber = 0;
@@ -304,7 +320,7 @@ let loading: Promise<void> | undefined;
 /** Downloads and starts the WebAssembly module; safe to call more than once. */
 export function loadCore(): Promise<void> {
   const roomPage = Number(localStorage.getItem(ROOM_PAGE_KEY)) || null;
-  return (loading ??= ask({ op: "init", log: localStorage.getItem(LOG_KEY), words: spokenWords(), roomPage }));
+  return (loading ??= ask({ op: "init", log: localStorage.getItem(LOG_KEY), words: spokenWords(), roomPage, plainHttp: plainHttp() }));
 }
 
 /**

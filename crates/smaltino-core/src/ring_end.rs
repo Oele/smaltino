@@ -351,6 +351,8 @@ struct Server {
 
 impl Server {
     fn new(session: &Session) -> Result<Self, Failed> {
+        // Not a server on plain HTTP where the app takes HTTPS only (`transport.rs`).
+        crate::transport::check_kept(&session.homeserver).map_err(|e| e.to_string())?;
         // (In a browser the browser's own `fetch`, which keeps its connections itself.)
         #[cfg(target_family = "wasm")]
         let http = matrix_sdk::reqwest::Client::new();

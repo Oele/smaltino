@@ -223,7 +223,7 @@ impl QrLogin {
             }
         };
         let done = until_done(login.into_future(), told).await;
-        done.map_err(|e| Error::SignIn(e.to_string()))?;
+        done.map_err(crate::transport::sign_in_error)?;
         let app = signed_in(client, store_name, shared).await?;
         on_step(QrStep::Done);
         Ok(app)
@@ -272,7 +272,7 @@ impl QrLogin {
             }
         };
         let done = until_done(login.into_future(), told).await;
-        done.map_err(|e| Error::SignIn(e.to_string()))?;
+        done.map_err(crate::transport::sign_in_error)?;
         let app = signed_in(client, store_name, shared).await?;
         on_step(QrStep::Done);
         Ok(app)

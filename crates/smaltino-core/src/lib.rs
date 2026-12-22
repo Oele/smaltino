@@ -83,6 +83,7 @@ mod theme_choice;
 mod threads;
 mod timeline;
 mod timeline_change;
+mod transport;
 mod turns;
 mod typing;
 mod unread_gaps;
@@ -152,6 +153,7 @@ pub use timeline::{
     SendState, Shield, ThreadSummary, Thumbnail, TimelineHandle, TimelineItem,
 };
 pub use timeline_change::TimelineChange;
+pub use transport::allow_plain_http;
 pub use verification::{Verification, VerificationEmoji};
 pub use woken::Woken;
 #[cfg(target_family = "wasm")]

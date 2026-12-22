@@ -95,6 +95,10 @@ final class Account {
     @ObservationIgnored private var clients: [String: Client] = [:]
     /// Accounts being brought back, for whoever asks for one meanwhile.
     @ObservationIgnored private var opening: [String: Task<Client?, Never>] = [:]
+    /// The accounts whose kept sessions were not brought back as their servers are on plain
+    /// HTTP elsewhere than on the device, which a Release build does not take (the core's
+    /// transport.rs): what was kept stays, and their form says why.
+    @ObservationIgnored private var notSecure: Set<String> = []
     /// Each account that has been on screen: its rooms and the rest go on from where they
     /// were when it is shown again.
     @ObservationIgnored private var sessions: [String: Session] = [:]
@@ -369,8 +373,10 @@ final class Account {
     /// `back` (or, without, another account) as the way to another account.
     private func showUnreadForm(_ userId: String, back: String?) {
         adding = back ?? accounts.first { $0 != userId }
-        stage = .signedOut(notice: t("A sign-in kept on this device could not be read. Sign in again."),
-                           unread: unread(userId))
+        let notice = notSecure.contains(userId)
+            ? t("This server doesn't use a secure connection")
+            : t("A sign-in kept on this device could not be read. Sign in again.")
+        stage = .signedOut(notice: notice, unread: unread(userId))
     }
 
     /// What is known of an account whose kept session could not be brought back: whether it
@@ -744,10 +750,16 @@ final class Account {
                 #endif
                 let client = try await Client.restoreShared(session: kept.session, storeKey: kept.storeKey,
                                                             storeDir: Self.stores.path, keeper: KeptSessions())
+                self.notSecure.remove(userId)
                 self.adopt(client)
                 return client
             } catch {
                 NSLog("smaltino: an account could not be brought back: \(said(error))")
+                if said(error) == t("This server doesn't use a secure connection") {
+                    self.notSecure.insert(userId)
+                } else {
+                    self.notSecure.remove(userId)
+                }
                 return nil
             }
         }

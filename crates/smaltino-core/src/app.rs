@@ -342,6 +342,17 @@ pub(crate) async fn build_client(
     key: Option<&[u8]>,
     server: Server,
 ) -> Result<Client> {
+    // Not a server on plain HTTP where the app takes HTTPS only (`transport.rs`): not as
+    // typed, nor where a name leads, nor as it was kept (a kept session stays as it is).
+    match server {
+        Server::AsTyped => {
+            crate::transport::check_typed(homeserver)?;
+            if !crate::transport::plain_http_allowed() {
+                crate::transport::check(&where_it_leads(homeserver).await?)?;
+            }
+        }
+        Server::AsFound => crate::transport::check_kept(homeserver)?,
+    }
     let builder = match server {
         Server::AsTyped => Client::builder()
             .server_name_or_homeserver_url(homeserver)
@@ -386,7 +397,23 @@ pub(crate) async fn build_client(
         matrix_sdk::SqliteStoreConfig::new(store).key(key),
         None::<&std::path::Path>,
     );
-    Ok(builder.build().await?)
+    let client = builder.build().await?;
+    // (Where the name led again, which could have changed since it was looked at.)
+    crate::transport::check(&client.homeserver())?;
+    Ok(client)
+}
+
+/// Where the server named `homeserver` (typed, as for [`Server::AsTyped`]) lives: its
+/// `.well-known` asked, if it has one, and nothing of the server it leads to, which may be on
+/// plain HTTP (`transport.rs`). By a client that keeps nothing, and asks the server nothing
+/// more: the client that signs in asks it for its versions straight after finding it.
+pub(crate) async fn where_it_leads(homeserver: &str) -> Result<url::Url> {
+    let builder = Client::builder()
+        .server_name_or_homeserver_url(homeserver)
+        .sliding_sync_version_builder(VersionBuilder::None);
+    #[cfg(not(target_family = "wasm"))]
+    let builder = builder.http_client(crate::http::client().map_err(Error::Tls)?);
+    Ok(builder.build().await?.homeserver())
 }
 
 /// A client on the store of `session`, as its device: to restore it, or to sign in again as

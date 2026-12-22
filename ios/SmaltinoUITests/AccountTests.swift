@@ -467,6 +467,35 @@ final class AccountTests: AppTest {
         signOutHere()
         XCTAssertTrue(app.textFields["username"].waitForExistence(timeout: 30), "the sign-in form after signing out")
     }
+
+    /// As released, a server typed as a plain http:// address elsewhere is refused before
+    /// anything is asked of it, in plain words, and the lab server on this device is taken
+    /// (decided 22 December 2026). A Debug build, as the tests run, takes plain HTTP from
+    /// anywhere: `--https-only` has it take servers as a Release build does. As the web's test
+    /// of the same (chat.spec.ts) and Android's SignInTest.
+    func testAsReleasedAServerOnPlainHttpElsewhereIsRefusedInPlainWords() async throws {
+        let lab = try Lab()
+        let me = "https\(Lab.run)"
+        try await lab.register(me, "https-secret-1")
+        app.launchArguments.append("--https-only")
+        app.launch()
+        let server = app.textFields["server"]
+        XCTAssertTrue(server.waitForExistence(timeout: 30), "the sign-in form")
+        server.tap()
+        // The lab server, as if it were elsewhere: a name that never resolves (RFC 2606).
+        server.typeText("http://smaltino-lab.invalid:\(URL(string: lab.url)?.port ?? 38008)")
+        app.textFields["username"].tap()
+        app.textFields["username"].typeText(me)
+        app.secureTextFields["password"].tap()
+        app.secureTextFields["password"].typeText("https-secret-1")
+        app.buttons["sign-in"].tap()
+        let refusal = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'sign-in-problem' AND label CONTAINS %@", "This server doesn't use a secure connection")).firstMatch
+        XCTAssertTrue(refusal.waitForExistence(timeout: 30), "the refusal: \(app.debugDescription)")
+        shot("plain-http-refused")
+        // The same server on this device, as released still: signed in.
+        signIn(lab, me, "https-secret-1")
+    }
 }
 
 /// A picture's width and height in pixels.

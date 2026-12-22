@@ -63,6 +63,14 @@ pub fn name_the_app(build: String, system: String) -> String {
     smaltino_core::user_agent()
 }
 
+/// Whether the extension may use plain HTTP with servers that are not on the device: as the
+/// app (`smaltino-ffi`'s `allow_plain_http`), `true` in a Debug build only. Called before the
+/// other calls. See `smaltino_core::allow_plain_http`.
+#[uniffi::export]
+pub fn allow_plain_http(allowed: bool) {
+    smaltino_core::allow_plain_http(allowed);
+}
+
 /// What to tell the user about the event `event_id` in the room `room_id`, for which this
 /// device was woken.
 ///

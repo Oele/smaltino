@@ -52,10 +52,13 @@ pub struct SignInWays {
 /// Asks a server how one can sign in there. `homeserver` is a name or an address, as for
 /// [`App::login`].
 pub async fn sign_in_ways(homeserver: &str) -> Result<SignInWays> {
+    // Not of a server on plain HTTP where the app takes HTTPS only (`transport.rs`).
+    crate::transport::check_typed(homeserver)?;
     let builder = Client::builder().server_name_or_homeserver_url(homeserver);
     #[cfg(not(target_family = "wasm"))]
     let builder = builder.http_client(crate::http::client().map_err(Error::Tls)?);
     let client = builder.build().await?;
+    crate::transport::check(&client.homeserver())?;
     let browser = client.oauth().server_metadata().await.is_ok();
     // A server that leaves sign-ins to its authentication service may not answer this at all.
     let ways = client.matrix_auth().get_login_types().await;
@@ -247,7 +250,10 @@ async fn begin_oauth_with(
         )
         .build()
         .await
-        .map_err(|e| Error::SignIn(e.to_string()))?;
+        .map_err(crate::transport::sign_in_error)?;
+    // The page where the password is typed: not on plain HTTP where the app takes HTTPS only
+    // (`transport.rs`). (The SDK takes such pages only from a server on plain HTTP itself.)
+    crate::transport::check(&asked.url)?;
     Ok(OAuthSignIn {
         client,
         store: store_name,
@@ -377,7 +383,7 @@ impl OAuthSignIn {
         oauth
             .finish_login(UrlOrQuery::Url(came_back))
             .await
-            .map_err(|e| Error::SignIn(e.to_string()))?;
+            .map_err(crate::transport::sign_in_error)?;
         let signed_in = oauth.full_session().ok_or(Error::NotSignedIn)?;
         let matrix = matrix_sdk::authentication::matrix::MatrixSession {
             meta: signed_in.user.meta,

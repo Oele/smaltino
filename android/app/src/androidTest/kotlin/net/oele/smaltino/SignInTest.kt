@@ -61,6 +61,28 @@ class SignInTest : AppTest() {
         waitFor("the field for the password again", hasTestTag("password"))
     }
 
+    /**
+     * As released, a server typed as a plain http:// address elsewhere is refused before
+     * anything is asked of it, in plain words, and the lab server on this device is taken
+     * (decided 22 December 2026). The debug build, as the tests run, takes plain HTTP from
+     * anywhere: `allowPlainHttp(false)` has it take servers as a release build does.
+     */
+    @Test
+    fun asReleasedAServerOnPlainHttpElsewhereIsRefusedInPlainWords() {
+        register("https$run", "https-secret-1")
+        allowPlainHttp(false)
+        try {
+            // The lab server by the emulator's address for this computer, which is not the
+            // device's own: what a debug build would sign in at.
+            signIn("https$run", "https-secret-1", server = "http://10.0.2.2:${Uri.parse(lab).port}")
+            waitFor("the refusal", hasText(t("This server doesn't use a secure connection")))
+            signIn("https$run", "https-secret-1")
+            waitFor("an empty room list", hasText(t("No conversations yet.")))
+        } finally {
+            allowPlainHttp(BuildConfig.DEBUG)
+        }
+    }
+
     @Test
     fun onlyTheExactCallbackOfThisAttemptIsAccepted() {
         val link = BrowserCallback.appLink

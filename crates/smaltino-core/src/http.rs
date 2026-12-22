@@ -28,6 +28,9 @@
 //! matrix-rust-sdk, and one of its devices from another. The app says its build as it
 //! starts ([`name_the_app`]).
 //!
+//! A redirect to plain HTTP is not followed where the app takes HTTPS only
+//! (`transport.rs`).
+//!
 //! What else differs per device stays as it was:
 //!
 //! - On Android, the check of certificates in `android_tls.rs`. That client agrees on no
@@ -124,6 +127,9 @@ pub(crate) fn client() -> Result<reqwest::Client, String> {
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
         .timeout(Duration::from_secs(30));
     keep_alive(builder.user_agent(user_agent()))
+        // Redirects followed as reqwest's own rule follows them, but not to plain HTTP where
+        // the app takes HTTPS only (`transport.rs`).
+        .redirect(reqwest::redirect::Policy::custom(crate::transport::redirect))
         .build()
         .map_err(|e| e.to_string())
 }

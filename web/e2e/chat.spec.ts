@@ -440,6 +440,32 @@ test("the sign-in button can be pressed once there is something to sign in with"
   await expect(button).toBeDisabled();
 });
 
+// The app as published takes its server over HTTPS only, but for one on this device
+// (decided 22 December 2026): a server typed as a plain http:// address elsewhere is refused
+// before anything is asked of it, in plain words, and the lab server on this device is taken.
+// (A development build, as the tests run, takes plain HTTP from anywhere: `smaltino.https-only`
+// has it take servers as the published app does.)
+test("as published, a server on plain HTTP elsewhere is refused in plain words, and one on this device is taken", async ({ browser }) => {
+  const page = await openPage(browser);
+  await page.addInitScript(() => localStorage.setItem("smaltino.https-only", "1"));
+  const user = await register(`https${runId()}`);
+  await openSignInForm(page);
+  const asked: string[] = [];
+  page.context().on("request", (request) => asked.push(request.url()));
+  // The lab server, as if it were elsewhere: a name that never resolves (RFC 2606).
+  const elsewhere = LAB.replace(/^http:\/\/[^/:]+/, "http://smaltino-lab.invalid");
+  await page.getByLabel("Server").fill(elsewhere);
+  await page.getByLabel("Username").fill(user.name);
+  await page.getByLabel("Password").fill(user.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText("This server doesn't use a secure connection");
+  expect(asked.filter((url) => url.includes("smaltino-lab.invalid"))).toEqual([]);
+  // The same server on this device: signed in.
+  await page.getByLabel("Server").fill(LAB);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+});
+
 /**
  * Serves the site's config.json to the profile of `page`: what `says()` gives when it is asked,
  * once `held` lets the answer go, as from a slow server (undefined: as a site that has none).

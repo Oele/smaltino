@@ -5,6 +5,7 @@
 // other end): a numbered request per call, a numbered stream per listener.
 
 import init, {
+  allowPlainHttp,
   beginOauth,
   beginOauthAgain,
   beginSso,
@@ -25,8 +26,9 @@ limitRequests(self as unknown as { fetch: typeof fetch });
 /** What the page asks for. */
 export type Request = { id: number } & (
   // `words`: the table of the language the page speaks (i18n.ts), for what the core says itself;
-  // `roomPage`: the room list's page, where a test set another (index.ts, ROOM_PAGE_KEY).
-  | { op: "init"; log: string | null; words: Record<string, string>; roomPage: number | null }
+  // `roomPage`: the room list's page, where a test set another (index.ts, ROOM_PAGE_KEY);
+  // `plainHttp`: whether servers elsewhere than on this device may be on plain HTTP (index.ts).
+  | { op: "init"; log: string | null; words: Record<string, string>; roomPage: number | null; plainHttp: boolean }
   | { op: "login"; args: [homeserver: string, username: string, password: string, deviceName: string] }
   | { op: "restore"; session: string }
   | { op: "loginAgain"; session: string; password: string }
@@ -172,6 +174,7 @@ async function handle(request: Request): Promise<unknown> {
       words = request.words;
       await Promise.all([init(), holdStores()]);
       useWords(words);
+      allowPlainHttp(request.plainHttp);
       if (request.roomPage) setRoomPage(request.roomPage);
       return undefined;
     case "login":

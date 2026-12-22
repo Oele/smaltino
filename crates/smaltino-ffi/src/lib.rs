@@ -433,6 +433,16 @@ pub fn set_room_page(rooms: u32) {
     smaltino_core::set_room_page(usize::try_from(rooms).unwrap_or(usize::MAX));
 }
 
+/// Whether this build may use plain HTTP with servers that are not on the device: `true` in
+/// development and test builds (Android's debug build, iOS's Debug configuration), which are
+/// tried against the lab servers; never called with it in a released one. Called as the app
+/// and each of its extensions start, before their first client: see
+/// `smaltino_core::allow_plain_http`.
+#[uniffi::export]
+pub fn allow_plain_http(allowed: bool) {
+    smaltino_core::allow_plain_http(allowed);
+}
+
 /// What is typed as a new room's address, made into one as it is typed: see
 /// `smaltino_core::room_address_part`.
 // (UniFFI hands over what it owns.)

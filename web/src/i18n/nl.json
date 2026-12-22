@@ -1586,5 +1586,6 @@
   "Show the list full, compact or hidden": "De lijst volledig, compact of verborgen tonen",
   "Smaltino could not reach your server. Try again.": "Smaltino kon je server niet bereiken. Probeer het opnieuw.",
   "Your server refused this.": "Je server weigerde dit.",
-  "Your server refused this. It said: {words}": "Je server weigerde dit. Hij zei: {words}"
+  "Your server refused this. It said: {words}": "Je server weigerde dit. Hij zei: {words}",
+  "This server doesn't use a secure connection": "Deze server gebruikt geen beveiligde verbinding"
 }

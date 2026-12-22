@@ -6,9 +6,19 @@ import Foundation
 /// `smaltino-notify`), so that a server's log tells it from other apps and the app from its
 /// extension (docs/PRODLOG.md). The core is told the first time this is asked for: by
 /// `Account` as the app starts, and by the extension as a notification arrives, each before
-/// its first client.
+/// its first client; so is whether plain HTTP may be used (below).
 enum UserAgent {
-    static let value: String = nameTheApp(build: build, system: system)
+    static let value: String = {
+        // Servers on plain HTTP elsewhere than on the device: in a Debug build, which is tried
+        // against the lab servers (unless a test starts it with `--https-only`, to be as a
+        // Release build), and never in a Release one, TestFlight's and the App Store's, which
+        // take HTTPS only (the core's transport.rs). Told here, before the first client, as
+        // the app's name is.
+        #if DEBUG
+        allowPlainHttp(allowed: !ProcessInfo.processInfo.arguments.contains("--https-only"))
+        #endif
+        return nameTheApp(build: build, system: system)
+    }()
 
     /// The app's build number (`CFBundleVersion`). The extension's is the app's: App Store
     /// Connect takes no build whose extensions say another.
