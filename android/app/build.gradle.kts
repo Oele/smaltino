@@ -184,6 +184,14 @@ dependencies {
     implementation("androidx.media3:media3-transformer:1.11.1")
     implementation("androidx.media3:media3-effect:1.11.1")
     implementation("androidx.media3:media3-common:1.11.1")
+    // Guava, which Media3 brings (1.11.1 asks for 33.3.1-android, and its kotlinx-coroutines-guava
+    // for 32.0.0-jre), at a version past the advisory GHSA-xxph-c9ww-hj94 (Java deserialization of
+    // its compact collections). The app deserializes nothing that way, but scanners go by the
+    // version. The -android one, as Android's build of it: never -jre. Remove once Media3 asks
+    // for this or newer itself.
+    constraints {
+        implementation("com.google.guava:guava:33.7.2-android")
+    }
     // Push without Google, through a distributor the user installed (UnifiedPushing.kt).
     // (Its crypto library as made for Android: the plain one brings the whole of protobuf,
     // which clashes with the light one Firebase brings.)
