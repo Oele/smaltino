@@ -61,11 +61,15 @@ class ConversationLookTest : AppTest() {
     /** The proxy's answer for this test's page, taken out after it (and no other test's). */
     private var rule: Int? = null
 
+    /** What the proxy tells the app of previews (see [previewsSaid]), taken out after the test. */
+    private var said: Int? = null
+
     @After
     fun asItWas() {
         Whereabouts.forTests = null
         app.runOnUiThread { Appearance.choose(app.activity, Brightness.SYSTEM) }
         rule?.let { send("DELETE", "/_proxy/rules/$it", "", null) }
+        said?.let { send("DELETE", "/_proxy/rules/$it", "", null) }
     }
 
     private val dp get() = instrumentation.targetContext.resources.displayMetrics.density
@@ -160,6 +164,8 @@ class ConversationLookTest : AppTest() {
         ).getInt("id")
         signIn("rik$run", "rik-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        said = previewsSaid(null)
         val room = runBlocking { sem.createRoom("Glaze notes", listOf(rik) + others, false, null) }
         val semToken = token("sem$run", "sem-secret-1")
         val tokens = readers.map { token("$it$run", "$it-secret-1") }

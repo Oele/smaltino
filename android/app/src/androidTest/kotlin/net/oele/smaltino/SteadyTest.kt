@@ -51,10 +51,14 @@ class SteadyTest : AppTest() {
     /** The proxy's answer for this test's page, taken out after it (and no other test's). */
     private var rule: Int? = null
 
+    /** What the proxy tells the app of previews (see [previewsSaid]), taken out after the test. */
+    private var said: Int? = null
+
     @After
     fun asItWas() {
         app.runOnUiThread { Appearance.choose(app.activity, Brightness.SYSTEM) }
         rule?.let { send("DELETE", "/_proxy/rules/$it", "", null) }
+        said?.let { send("DELETE", "/_proxy/rules/$it", "", null) }
     }
 
     /** Where some words stand on the screen. */
@@ -131,6 +135,8 @@ class SteadyTest : AppTest() {
         ).getInt("id")
         signIn("rik$run", "rik-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        said = previewsSaid(null)
         // A second room, to send a message on to: that is said for a moment.
         runBlocking { account.everyone().single().createRoom("Notes", emptyList(), true, null) }
         val room = runBlocking { sem.createRoom("Glaze notes", listOf(rik), false, null) }

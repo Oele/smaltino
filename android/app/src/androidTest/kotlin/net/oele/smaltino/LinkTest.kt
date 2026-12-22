@@ -149,6 +149,8 @@ class LinkTest : AppTest() {
         val sem = peer("sem$run", "sem-secret-1")
         signIn("rik$run", "rik-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        rules += previewsSaid(null)
 
         // A room the server can read: the link gets its preview.
         runBlocking { sem.createRoom("Open shelf", listOf(rik), false, null) }
@@ -245,6 +247,8 @@ class LinkTest : AppTest() {
         val una = peer("una$run", "una-secret-1")
         signIn("tom$run", "tom-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        rules += previewsSaid(null)
         val room = runBlocking { una.createRoom("Counter", listOf(tom), false, null) }
         join("Counter")
         // Plain words that name the bank; formatted ones whose link leads elsewhere.

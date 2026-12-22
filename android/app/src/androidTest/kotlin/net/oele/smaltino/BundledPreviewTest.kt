@@ -107,6 +107,21 @@ class BundledPreviewTest : AppTest() {
     private fun none(what: String, tag: String) =
         waitUntil(what) { app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty() }
 
+    /**
+     * Fails if something tagged `tag` shows within a few seconds: the test's clock is moved on
+     * as the time goes (as `waitUntil` does), so that the box's moment of standing still before
+     * it asks for a preview passes, and the seconds leave time for an answer of the server's,
+     * had it been asked.
+     */
+    private fun neverShows(what: String, tag: String) {
+        val until = System.currentTimeMillis() + 3000
+        while (System.currentTimeMillis() < until) {
+            app.mainClock.advanceTimeBy(250)
+            assertTrue(what, app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty())
+            Thread.sleep(200)
+        }
+    }
+
     private fun path(room: String) = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}"
 
     /** What the latest correction in `room` that makes a message say `body` made it, as the server keeps it. */
@@ -157,6 +172,8 @@ class BundledPreviewTest : AppTest() {
         val token = JSONObject(sem.session()).getString("access_token")
         signIn("rik$run", "rik-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        rules += previewsSaid(null)
         val room = runBlocking { sem.createRoom("Open shelf", listOf(rik), false, null) }
         join("Open shelf")
 
@@ -221,6 +238,8 @@ class BundledPreviewTest : AppTest() {
         runBlocking { peer("tom$run", "tom-secret-1").setMediaShown(ShowMedia.NEVER) }
         signIn("tom$run", "tom-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        rules += previewsSaid(null)
         val room = runBlocking { una.createRoom("Kiln", listOf(tom), false, null) }
         join("Kiln")
 
@@ -309,6 +328,8 @@ class BundledPreviewTest : AppTest() {
         val broken = fail("$pages(/|%2[Ff])broken")
         signIn("rik$run", "rik-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        rules += previewsSaid(null)
         val room = runBlocking { sem.createRoom("Mended shelf", listOf(rik), false, null) }
         join("Mended shelf")
         val inTheBox = hasAnyAncestor(hasTestTag("outgoing-preview"))
@@ -397,6 +418,8 @@ class BundledPreviewTest : AppTest() {
         val bo = peer("bo$run", "bo-secret-1")
         signIn("ada$run", "ada-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        rules += previewsSaid(null)
         runBlocking { bo.createRoom("Locked shelf", listOf(ada), true, null) }
         join("Locked shelf")
 
@@ -417,5 +440,61 @@ class BundledPreviewTest : AppTest() {
         waitFor("the message", hasText(written))
         waitFor("the message's own card, which went along", hasTestTag("link-card"))
         assertEquals("the message's card asked the server nothing", 1, asked(pages))
+    }
+
+    /**
+     * A homeserver that says it makes no previews of links (`m.preview_url`, Matrix 1.20) is
+     * asked for none, and the box offers none: in a room it can read no card comes and none is
+     * said to have failed, and in an encrypted room there is no offer. A preview that came along
+     * with someone else's message still shows. (Where the server says nothing of previews the
+     * box offers one, as [anEncryptedRoomOffersAPreviewAndAsksOnlyWhenTold] shows.)
+     */
+    @Test
+    fun whereTheServerMakesNoPreviewsNoneIsAskedForOrOffered() {
+        assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
+        val pages = "/media/preview_url.*glass\\.example\\.org(/|%2[Ff])unmade-$run"
+        answer(pages, JSONObject().put("og:title", "Asked all the same"))
+        val ada = register("ada$run", "ada-secret-1")
+        register("bo$run", "bo-secret-1")
+        val bo = peer("bo$run", "bo-secret-1")
+        val token = JSONObject(bo.session()).getString("access_token")
+        signIn("ada$run", "ada-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        rules += previewsSaid(false)
+        val room = runBlocking { bo.createRoom("Open shelf", listOf(ada), false, null) }
+        runBlocking { bo.createRoom("Locked shelf", listOf(ada), true, null) }
+        // Bo's app sent this one's preview along, from his own server.
+        val along = "https://glass.example.org/unmade-$run/along"
+        send(
+            "PUT",
+            "${path(room)}/send/m.room.message/along-$run",
+            JSONObject().put("msgtype", "m.text").put("body", "along: $along")
+                .put("m.url_previews", JSONArray().put(JSONObject().put("matrix:matched_url", along).put("og:title", "Came along"))),
+            token,
+        )
+        val bare = "bare: https://glass.example.org/unmade-$run/bare"
+        send("PUT", "${path(room)}/send/m.room.message/bare-$run", JSONObject().put("msgtype", "m.text").put("body", bare), token)
+        join("Open shelf")
+        waitFor("the preview that came along", hasText("Came along"))
+        waitFor("the message without one", hasText(bare))
+
+        // Written in a room the server can read: no card comes, and none is said to have failed.
+        val written = "see https://glass.example.org/unmade-$run/open"
+        app.onNodeWithTag("composer").performTextReplacement(written)
+        neverShows("said to have failed", "preview-failed")
+        assertTrue("a card above the box", app.onAllNodes(hasTestTag("outgoing-preview")).fetchSemanticsNodes().isEmpty())
+        send()
+        waitFor("the message sent", hasText(written))
+        Thread.sleep(1500)
+        assertEquals("one card, the one that came along", 1, app.onAllNodes(hasTestTag("link-card")).fetchSemanticsNodes().size)
+
+        // Written in an encrypted room: no offer.
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        join("Locked shelf")
+        app.onNodeWithTag("composer").performTextReplacement("sealed: https://glass.example.org/unmade-$run/sealed")
+        neverShows("a preview offered", "add-preview")
+        assertTrue("said to have failed", app.onAllNodes(hasTestTag("preview-failed")).fetchSemanticsNodes().isEmpty())
+        shot("no-preview-offer")
+        assertEquals("the server was asked for a preview", 0, asked(pages))
     }
 }

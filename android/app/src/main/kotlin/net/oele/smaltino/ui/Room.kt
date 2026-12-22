@@ -3747,6 +3747,10 @@ private fun Composer(
     // even where the words stay the same (after a correction is sent, what was written before
     // it is back, and may be the very same words), and when it is tried again.
     var previewRound by remember(client, kept) { mutableIntStateOf(0) }
+    // Whether the homeserver makes previews of links, as it says (`m.preview_url`, which the
+    // core reads once), once known: where it makes none, none is fetched or offered. A preview
+    // a message being corrected came with still shows.
+    val previewsMade by produceState<Boolean?>(null, client) { value = client.previewsAvailable() }
     fun forgetPreview() {
         previewShown = null
         previewRemoved = null
@@ -4068,8 +4072,9 @@ private fun Composer(
     // homeserver can read anyway, or where the user let it see links from encrypted rooms.
     val linkNow = remember(text) { firstLink(text) }
     val previewsByThemselves = !LocalRoomSealed.current || Previews.sealedToo(context)
-    LaunchedEffect(client, roomId, linkNow, previewsByThemselves, previewAsked, previewRound) {
+    LaunchedEffect(client, roomId, linkNow, previewsByThemselves, previewAsked, previewRound, previewsMade) {
         val wanted = linkNow ?: return@LaunchedEffect
+        if (previewsMade != true) return@LaunchedEffect
         if (previewShown?.url == wanted || previewRemoved == wanted || previewFailed == wanted) return@LaunchedEffect
         val asked = previewAsked == wanted
         if (!asked && (!previewsByThemselves || previewQuiet == wanted)) return@LaunchedEffect
@@ -4234,7 +4239,8 @@ private fun Composer(
         }
         // The preview of the link in what is written, above the box: a card that can be taken
         // away, or in an encrypted room the offer of one. Not for files or stickers, whose
-        // words are a caption.
+        // words are a caption. Where the server makes no previews, only the card a message
+        // being corrected came with.
         val outgoingCard = previewShown?.takeIf { linkNow != null && it.url == linkNow && previewRemoved != linkNow }
         if (filesToSend.isEmpty() && stickersToSend.isEmpty() && linkNow != null) {
             if (outgoingCard != null) {
@@ -4244,7 +4250,7 @@ private fun Composer(
                     onRemove = { previewRemoved = linkNow },
                     modifier = Modifier.padding(start = Space.l, end = Space.xs, top = Space.xs),
                 )
-            } else if (previewFailed == linkNow && previewRemoved != linkNow) {
+            } else if (previewsMade == true && previewFailed == linkNow && previewRemoved != linkNow) {
                 PreviewFailed(
                     onRetry = {
                         previewFailed = null
@@ -4254,7 +4260,7 @@ private fun Composer(
                     },
                     modifier = Modifier.fillMaxWidth().padding(start = Space.l, end = Space.s),
                 )
-            } else if (!previewsByThemselves && previewRemoved != linkNow && previewAsked != linkNow && previewQuiet != linkNow) {
+            } else if (previewsMade == true && !previewsByThemselves && previewRemoved != linkNow && previewAsked != linkNow && previewQuiet != linkNow) {
                 PreviewOffer(
                     onAdd = { previewAsked = linkNow },
                     modifier = Modifier.fillMaxWidth().padding(start = Space.s, end = Space.l),

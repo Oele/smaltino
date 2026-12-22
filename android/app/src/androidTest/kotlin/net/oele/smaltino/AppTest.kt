@@ -43,6 +43,7 @@ import java.net.URL
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.ui.Appearance
 import net.oele.smaltino.ui.Brightness
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Before
@@ -594,6 +595,30 @@ abstract class AppTest {
         }
         check(answer.substringBefore("\r\n").contains(" 200")) { "$path: ${answer.substringBefore("\r\n")}" }
         return answer.substringAfter("\r\n\r\n")
+    }
+
+    /**
+     * Has the lab proxy (the test's `lab`, where it signs in through one) tell the app what
+     * its server says of link previews (`m.preview_url` among its capabilities, Matrix 1.20):
+     * that it makes them or not (`enabled`), or (null) nothing at all, as a server from before
+     * 1.20 says. For the session signed in now alone, so that the app's own requests are told
+     * and no one else's. The lab Synapse says it makes none, the lab asaroton that it does: a
+     * test that has previews answered for its pages says nothing, and the app asks for them as
+     * it always did. The core reads it once a session, the first time a conversation wants
+     * it: said before one opens. Gives the rule's number, for the test to take out.
+     */
+    protected fun previewsSaid(enabled: Boolean?): Int {
+        val token = JSONObject(account.everyone().single().session()).getString("access_token")
+        val rule = JSONObject()
+            .put("path", "/capabilities")
+            .put("token", token)
+            .put("member", JSONArray().put("capabilities").put("m.preview_url"))
+        if (enabled == null) {
+            rule.put("action", "strip")
+        } else {
+            rule.put("action", "set").put("json", JSONObject().put("enabled", enabled))
+        }
+        return JSONObject(post("/_proxy/rules", rule)).getInt("id")
     }
 
     protected companion object {
