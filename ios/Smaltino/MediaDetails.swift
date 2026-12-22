@@ -91,8 +91,16 @@ struct MediaDetails: View {
     /// itself; a video's from its file, which also says how it is coded.
     private func measure() async {
         guard let session, case let .media(kind, _, _, filename, source, _, mime, _, width, height, _, _, _) = media else { return }
-        if kind == .image, width == nil || height == nil, let picture = await session.picture(source) {
-            measured = (Int(picture.size.width * picture.scale), Int(picture.size.height * picture.scale))
+        if kind == .image, width == nil || height == nil {
+            if Svg.isSvg(mime) {
+                // (A drawing says its size itself, as it is sent: not as large as it is drawn
+                // here, Svg.swift.)
+                if let bytes = try? await session.client.media(source: source, fresh: false), let said = Svg.size(bytes) {
+                    measured = (Int(said.width), Int(said.height))
+                }
+            } else if let picture = await session.picture(source) {
+                measured = (Int(picture.size.width * picture.scale), Int(picture.size.height * picture.scale))
+            }
         }
         guard kind == .video else { return }
         reading = true

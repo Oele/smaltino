@@ -101,9 +101,9 @@ struct MediaWaiting: View {
     private let source: String
 
     init?(_ body: EventBody, own: Bool, roomIsPublic: Bool) {
-        // (Not an SVG drawing without a small version: a file here, shown by its name, Svg.swift.)
+        // (Not an SVG drawing that could not be drawn: a file here, shown by its name, Svg.swift.)
         guard case let .media(kind, _, _, filename, source, thumbnail, mime, _, _, _, _, _, _) = body,
-              kind == .image && Svg.shown(mime: mime, thumbnail: thumbnail) || kind == .video,
+              kind == .image && Svg.shown(mime: mime, thumbnail: thumbnail, source: source) || kind == .video,
               mediaHidden(Shown.shared.rules, roomIsPublic: roomIsPublic, own: own),
               !Shown.shared.asked.contains(source) else { return nil }
         video = kind == .video

@@ -75,9 +75,9 @@ struct RoomMedia: Identifiable {
 
     @MainActor
     init?(id: String, body: EventBody, sender: String, sent: UInt64, own: Bool, roomIsPublic: Bool, requested: Bool = false) {
-        // (Not an SVG drawing without a small version: a file here, Svg.swift.)
-        guard case let .media(kind, caption, _, filename, _, thumbnail, mime, _, _, _, _, _, _) = body,
-              kind == .image && Svg.shown(mime: mime, thumbnail: thumbnail) || kind == .video,
+        // (Not an SVG drawing that could not be drawn: a file here, Svg.swift.)
+        guard case let .media(kind, caption, _, filename, source, thumbnail, mime, _, _, _, _, _, _) = body,
+              kind == .image && Svg.shown(mime: mime, thumbnail: thumbnail, source: source) || kind == .video,
               requested || MediaWaiting(body, own: own, roomIsPublic: roomIsPublic) == nil else { return nil }
         self.id = id
         shown = .media(body, sender: sender, sent: sent)
@@ -368,11 +368,28 @@ struct PictureAlone: View {
                 return
             }
             if image == nil, let thumbnail { image = await session.picture(thumbnail) }
+            // (An SVG drawing without a small version: as the conversation drew it, Svg.swift.)
+            if image == nil, Svg.isSvg(mime) { image = session.drawingAtHand(source, side: Svg.smallSide) }
             guard !Task.isCancelled else { return }
             if Svg.isSvg(mime) {
-                // An SVG drawing is shown by its small version, also by itself: iOS draws no SVG
-                // (Svg.swift). Its file is there to be shared all the same.
-                whole = image == nil ? .failed : .ready
+                // An SVG drawing is drawn here as large as a picture is sent (Svg.swift); where
+                // it cannot be, its small version stays, as the conversation showed it. Its
+                // file is there to be shared all the same, as the drawing it is.
+                let fresh = attempt > 0
+                whole = .loading
+                let slow = Task {
+                    try? await Task.sleep(for: pictureSlowAfter)
+                    if !Task.isCancelled, whole == .loading { whole = .slow }
+                }
+                defer { slow.cancel() }
+                if let drawn = await session.drawing(source, side: Svg.wholeSide, fresh: fresh) {
+                    guard !Task.isCancelled else { return }
+                    image = drawn
+                    whole = .ready
+                } else {
+                    guard !Task.isCancelled else { return }
+                    whole = image == nil ? .failed : .ready
+                }
                 failed = image == nil
                 if let url = await session.file(source, named: Svg.named(filename)) {
                     let fetched = ViewerFile(url)

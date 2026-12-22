@@ -42,11 +42,16 @@ func attachment(named name: String, data: Data, type: UTType?) async -> Picked {
     var preview: UIImage?
 
     if Svg.isSvg(mime) {
-        // An SVG drawing goes as it is, with the size it says it has; without a small version,
-        // which iOS cannot draw (Svg.swift).
+        // An SVG drawing goes as it is, with the size it says it has, and a PNG of it as its
+        // small version: servers make none of SVG, and other apps show that (Svg.swift). Where
+        // it cannot be drawn, it goes without, as it went before. The box shows that PNG.
         if let size = Svg.size(bytes) {
             width = size.width
             height = size.height
+        }
+        if let small = await Svg.png(bytes, side: Svg.smallSide) {
+            thumbnail = Thumbnail(mime: "image/png", bytes: small.bytes, width: UInt32(small.width), height: UInt32(small.height))
+            preview = UIImage(data: small.bytes)
         }
     } else if mime.hasPrefix("image/"), let source = CGImageSourceCreateWithData(bytes as CFData, nil) {
         let moving = CGImageSourceGetCount(source) > 1

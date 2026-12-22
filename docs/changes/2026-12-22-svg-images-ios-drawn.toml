@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "An SVG drawing that came without a picture of it is now drawn in the conversation, and one sent from here goes with a picture of it that other apps show."
+nl = "Een SVG-tekening die zonder afbeelding kwam, wordt nu in het gesprek getekend, en een die je hier verstuurt gaat mee met een afbeelding die andere apps tonen."
+es = "Un dibujo SVG que llegó sin imagen ahora se dibuja en la conversación, y uno enviado desde aquí va con una imagen suya que otras apps muestran."

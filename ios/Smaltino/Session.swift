@@ -73,6 +73,9 @@ final class Session {
     @ObservationIgnored private var picturesComing: [String: (attempt: UUID, coming: Task<Data?, Never>)] = [:]
     @ObservationIgnored private var picturesUnderWay: [String: Int] = [:]
     @ObservationIgnored private var picturesRetried: [String: Data] = [:]
+    /// The SVG drawings being drawn, by where they are kept (`drawing(_:side:fresh:)`): two
+    /// views of one share the drawing.
+    @ObservationIgnored private var drawingsComing: [NSString: (attempt: UUID, coming: Task<UIImage?, Never>)] = [:]
 
     init(client: Client) {
         self.client = client
@@ -337,6 +340,42 @@ final class Session {
     func pictureAtHand(_ source: String) -> UIImage? {
         pictures.object(forKey: source as NSString)
     }
+
+    /// An SVG drawing's file, fetched (and decrypted) and drawn as a picture `side` pixels on
+    /// its longer side (Svg.swift), kept apart by that side; nil where it could not be fetched
+    /// or drawn. One that came but could not be drawn as large as the conversation shows it is
+    /// a file from then on (`Undrawn`), so that a drawing that does not draw is not tried over
+    /// and over. `fresh` is the user's "Try again", as for a picture.
+    func drawing(_ source: String, side: Int, fresh: Bool = false) async -> UIImage? {
+        let key = Self.drawn(source, side)
+        if !fresh {
+            if let kept = pictures.object(forKey: key) { return kept }
+            if let under = drawingsComing[key] { return await under.coming.value }
+        }
+        let attempt = UUID()
+        let coming = Task { [client] () -> UIImage? in
+            guard let bytes = try? await client.media(source: source, fresh: fresh) else { return nil }
+            let drawn = await Svg.picture(bytes, side: side)
+            // (Not where the app went out of sight meanwhile, which WebKit does not draw for.)
+            if drawn == nil, side == Svg.smallSide, UIApplication.shared.applicationState == .active { Undrawn.shared.add(source) }
+            return drawn
+        }
+        drawingsComing[key] = (attempt, coming)
+        let drawn = await coming.value
+        if drawingsComing[key]?.attempt == attempt {
+            drawingsComing[key] = nil
+            if let drawn { pictures.setObject(drawn, forKey: key) }
+        }
+        return drawn
+    }
+
+    /// An SVG drawing drawn `side` pixels on its longer side, if it is at hand.
+    func drawingAtHand(_ source: String, side: Int) -> UIImage? {
+        pictures.object(forKey: Self.drawn(source, side))
+    }
+
+    /// Where an SVG drawing drawn `side` pixels on its longer side is kept.
+    private static func drawn(_ source: String, _ side: Int) -> NSString { "svg \(side) \(source)" as NSString }
 
     /// A picture decoded no larger than `pixels` across, however large it is: for an emoji of
     /// someone's own, drawn a few dozen points high, whose picture could be of millions of

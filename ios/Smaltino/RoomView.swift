@@ -1921,10 +1921,10 @@ struct MessageView: View {
     }
 
     /// Whether it is a picture or a video by itself, which stands without a ground. (Not an SVG
-    /// drawing without a small version: a file here, on its ground with its time, Svg.swift.)
+    /// drawing that could not be drawn: a file here, on its ground with its time, Svg.swift.)
     private var bare: Bool {
-        guard case let .media(kind, text, _, _, _, thumbnail, mime, _, _, _, _, _, _) = message.body,
-              kind == .image && Svg.shown(mime: mime, thumbnail: thumbnail) || kind == .video,
+        guard case let .media(kind, text, _, _, source, thumbnail, mime, _, _, _, _, _, _) = message.body,
+              kind == .image && Svg.shown(mime: mime, thumbnail: thumbnail, source: source) || kind == .video,
               text.isEmpty, message.replyTo == nil, message.forwardedFrom == nil, !message.highlighted, !found,
               threadOpen == nil,
               MediaWaiting(message.body, own: message.isOwn, roomIsPublic: roomIsPublic) == nil else { return false }
@@ -2104,16 +2104,16 @@ struct Attached: View {
             SoundView(session: session, source: source, filename: filename, duration: duration,
                       voice: voice, waveform: waveform, held: held)
         } else if case let .media(kind, _, _, filename, source, thumbnail, mime, size, width, height, duration, _, _) = of {
-            // (An SVG drawing without a small version is a file here, offered to be saved or
-            // shared: iOS draws no SVG, Svg.swift.)
-            let drawing = kind == .image && !Svg.shown(mime: mime, thumbnail: thumbnail)
-            let picture = (kind == .image && !drawing) || kind == .video
+            // (An SVG drawing without a small version is drawn here; one that could not be is a
+            // file, offered to be saved or shared: Svg.swift.)
+            let undrawn = kind == .image && !Svg.shown(mime: mime, thumbnail: thumbnail, source: source)
+            let picture = (kind == .image && !undrawn) || kind == .video
             // A picture is shown by its small version, where its sender made one, as on Android
             // and the web: the whole of it by itself (`PictureAlone`), which can be opened too
             // where the small one could not be loaded.
             let still = kind == .image ? thumbnail ?? source : thumbnail
             // Whether its picture has not come, and says so, with a way to try again.
-            let troubled = kind == .image && load.troubled
+            let troubled = kind == .image && !undrawn && load.troubled
             // A picture as wide and shallow as a screenshot of a line or two (3:1 or wider)
             // has the message's time under it, where it covers none of its words; the whole
             // of it is shown, as wide as any other. As on the web.
@@ -2126,7 +2126,8 @@ struct Attached: View {
                             // (A GIF plays where it stands, once the whole of it is there: Moving.swift.)
                             // A video by its still picture, or dark where it has none, as on Android.
                             Picture(session: session, source: still, width: width, height: height,
-                                    moving: kind == .image && mayMove(mime) ? source : nil, widest: widest,
+                                    moving: kind == .image && mayMove(mime) ? source : nil,
+                                    drawn: kind == .image && thumbnail == nil && Svg.isSvg(mime), widest: widest,
                                     corner: corner, dark: kind == .video, attempt: attempt, load: $load, shape: $came)
                                 .overlay {
                                     if kind == .video {
@@ -2150,7 +2151,7 @@ struct Attached: View {
                         } else {
                             // Any other file by what it is, its name and its size, in the colour of a
                             // link, as on Android and the web.
-                            Text("\(kind == .audio ? t("Sound") : drawing ? t("Picture") : t("File")): \(filename)\(size.map { " (\(fileSize($0)))" } ?? "")")
+                            Text("\(kind == .audio ? t("Sound") : undrawn ? t("Picture") : t("File")): \(filename)\(size.map { " (\(fileSize($0)))" } ?? "")")
                                 .foregroundStyle(Theme.primary)
                                 .padding(.vertical, Space.xs)
                         }
@@ -2184,7 +2185,7 @@ struct Attached: View {
                         guard !fetching else { return }
                         fetching = true
                         Task {
-                            looking = await session.file(source, named: drawing ? Svg.named(filename) : filename)
+                            looking = await session.file(source, named: undrawn ? Svg.named(filename) : filename)
                             fetching = false
                         }
                     }
@@ -2231,6 +2232,8 @@ struct Picture: View {
     let height: UInt32?
     /// The whole file of a picture that may move (a GIF), which then plays here.
     var moving: String?
+    /// Whether it is an SVG drawing without a small version, which is drawn here (Svg.swift).
+    var drawn = false
     /// The widest it is shown, within the room it is given: as wide as that (as a message's
     /// ground may be, on Android and the web), unless that would make it taller than 360
     /// points, when it is narrower.
@@ -2313,7 +2316,7 @@ struct Picture: View {
         // (Tried again only while it has not come: a picture that came after a retry, shown
         // anew, is the one at hand.)
         let fresh = attempt > 0 && load != .ready
-        if !fresh, let kept = session.pictureAtHand(source) {
+        if !fresh, let kept = drawn ? session.drawingAtHand(source, side: Svg.smallSide) : session.pictureAtHand(source) {
             image = kept
             load = .ready
             return
@@ -2326,7 +2329,9 @@ struct Picture: View {
             if !Task.isCancelled, load == .loading { load = .slow }
         }
         let got = await withTaskCancellationHandler {
-            await session.picture(source, fresh: fresh)
+            // (An SVG drawing without a small version is drawn here, Svg.swift.)
+            if drawn { return await session.drawing(source, side: Svg.smallSide, fresh: fresh) }
+            return await session.picture(source, fresh: fresh)
         } onCancel: {
             slow.cancel()
         }

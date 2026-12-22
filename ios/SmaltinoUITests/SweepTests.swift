@@ -1,3 +1,5 @@
+import UIKit
+import UniformTypeIdentifiers
 import XCTest
 
 /// Regression tests covering a name that turns the sentence around it, files
@@ -130,13 +132,25 @@ final class SweepTests: RoomTest {
         XCTAssertFalse(app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"].exists, "not opened in QuickLook")
     }
 
-    /// An SVG drawing sent as a picture is shown by its small version (a PNG, as the web app and
-    /// Android send one), in the conversation and by itself. One that came without a small
-    /// version, in a room without encryption or in an encrypted one, is a file here, by its
-    /// name and its size, offered to be saved or shared and not opened: iOS draws no SVG
-    /// (Svg.swift). Never an empty picture, nor one that says it could not be loaded. (The web
-    /// and Android draw one without a small version themselves: their tests of the same.)
-    func testAnSvgDrawingIsShownByItsSmallVersionOrOfferedAsAFile() async throws {
+    /// An SVG drawing sent as a picture is shown as one: by its small version where it came
+    /// with one (a PNG, as each app sends one), and drawn here where it came without
+    /// (Svg.swift), in the conversation, by itself and among the room's files, in a room
+    /// without encryption and in an encrypted one. One sent from here goes with a PNG of it as
+    /// its small version, 800 pixels on its longer side. One that cannot be drawn is a file,
+    /// by its name and its size, offered to be saved or shared and not opened; never an empty
+    /// picture. Through all of it nothing a drawing holds runs and nothing it names elsewhere
+    /// is fetched: a hostile drawing's script and its onload would each turn a half of it
+    /// green, and the pictures, the style sheet, the font, the drawing and the page it names
+    /// are at a listener of the test's own on this machine, which hears nothing. (The web and
+    /// Android draw one too: their tests of the same.)
+    func testAnSvgDrawingIsShownAsAPictureAndNothingInItRunsOrIsFetched() async throws {
+        let listener = try Listener()
+        defer { listener.stop() }
+        // (The listener hears what connects to it: the test's own knock.)
+        try listener.knock()
+        try await eventually("the listener, hearing the test's knock", seconds: 10) { listener.heard == 1 }
+        let hostile = Data(svgHostile(listener.port).utf8)
+        let broken = Data(svgBroken.utf8)
         let lab = try Lab()
         let run = Lab.run + "sv"
         let me = "uma\(run)"
@@ -148,67 +162,195 @@ final class SweepTests: RoomTest {
         let (sketches, drawings) = ("Sketches \(run)", "Drawings \(run)")
         let small = pngOf(.red, width: 800, height: 400)
 
-        // Without encryption, as another app sends them: one with a PNG of it, one without.
+        // Without encryption, as another app sends them: one with a PNG of it, one without,
+        // and one that is no drawing that can be drawn.
         let sketchesId = try await wes.createRoom(named: sketches, invite: [myId])
         let smallAddress = try await wes.uploadMedia(small, mime: "image/png", named: "drawing.png")
         try await wes.sendFile(Data(svgDrawing.utf8), named: "drawing.svg", mime: "image/svg+xml", as: "m.image",
                                info: ["w": 120, "h": 60, "thumbnail_url": smallAddress,
                                       "thumbnail_info": ["mimetype": "image/png", "w": 800, "h": 400, "size": small.count]],
                                to: sketchesId)
-        try await wes.sendFile(Data(svgHostile.utf8), named: "elsewhere.svg", mime: "image/svg+xml", as: "m.image", to: sketchesId)
-        try await wes.send("two drawings", to: sketchesId)
+        try await wes.sendFile(hostile, named: "elsewhere.svg", mime: "image/svg+xml", as: "m.image", to: sketchesId)
+        try await wes.sendFile(broken, named: "broken.svg", mime: "image/svg+xml", as: "m.image", to: sketchesId)
+        try await wes.send("three drawings", to: sketchesId)
         signIn(lab, me, "uma-secret-1")
-        accept(sketches, saying: "two drawings")
-        seen(drawing: "drawing.svg", without: "elsewhere.svg", in: sketches)
+        accept(sketches, saying: "three drawings")
+        seen(in: sketches)
+        XCTAssertEqual(listener.heard, 1, "nothing fetched of what the drawing names, in \(sketches)")
 
-        // Encrypted, from the core of another device: the same two.
+        // One sent from here goes with a PNG of it, 800 pixels on its longer side, and the size
+        // it says it has (its viewBox's shape at 512).
+        send(hostile)
+        var content: [String: Any] = [:]
+        try await eventually("the drawing at Wes, with its small version", seconds: 60) {
+            guard let sent = try await wes.events(in: sketchesId).filter({ $0["sender"] as? String == myId })
+                .compactMap({ $0["content"] as? [String: Any] }).first(where: { $0["msgtype"] as? String == "m.image" }) else { return false }
+            content = sent
+            return true
+        }
+        let info = content["info"] as? [String: Any] ?? [:]
+        XCTAssertEqual(info["mimetype"] as? String, "image/svg+xml")
+        XCTAssertEqual(info["w"] as? Int, 512)
+        XCTAssertEqual(info["h"] as? Int, 256)
+        let thumbnailInfo = info["thumbnail_info"] as? [String: Any] ?? [:]
+        XCTAssertEqual(thumbnailInfo["mimetype"] as? String, "image/png", "its small version, a PNG: \(info)")
+        XCTAssertEqual(thumbnailInfo["w"] as? Int, 800)
+        XCTAssertEqual(thumbnailInfo["h"] as? Int, 400)
+        let sentSmall = try await wes.media(try XCTUnwrap(info["thumbnail_url"] as? String, "its small version's address: \(info)"))
+        drawnAsItIs(sentSmall, "the small version sent from here", width: 800, height: 400)
+
+        // Encrypted, from the core of another device: the same three.
         let drawingsId = try await val.client.createRoom(name: drawings, invite: [myId], encrypted: true, space: nil)
         app.navigationBars.buttons.firstMatch.tap()
         expandSection("Invites")
         let invited = app.buttons["accept \(drawings)"]
         XCTAssertTrue(invited.waitForExistence(timeout: 60), "the invitation to \(drawings)")
         tap(invited, until: element("composer"), "the conversation of \(drawings)")
-        let said = try await val.client.openTimeline(roomId: drawingsId, listener: DrawingsUnheard())
+        let heard = DrawingsHeard()
+        let said = try await val.client.openTimeline(roomId: drawingsId, listener: heard)
         try await said.sendFile(file: Attachment(filename: "drawing.svg", mime: "image/svg+xml", bytes: Data(svgDrawing.utf8), width: 120,
                                                  height: 60, duration: nil, caption: nil,
                                                  thumbnail: Thumbnail(mime: "image/png", bytes: small, width: 800, height: 400), voice: nil))
-        try await said.sendFile(file: Attachment(filename: "elsewhere.svg", mime: "image/svg+xml", bytes: Data(svgHostile.utf8), width: nil,
-                                                 height: nil, duration: nil, caption: nil, thumbnail: nil, voice: nil))
-        try await said.sendText(text: "two encrypted drawings")
-        XCTAssertTrue(message("two encrypted drawings").waitForExistence(timeout: 60), "the encrypted drawings")
-        seen(drawing: "drawing.svg", without: "elsewhere.svg", in: drawings)
+        for (name, bytes) in [("elsewhere.svg", hostile), ("broken.svg", broken)] {
+            try await said.sendFile(file: Attachment(filename: name, mime: "image/svg+xml", bytes: bytes, width: nil,
+                                                     height: nil, duration: nil, caption: nil, thumbnail: nil, voice: nil))
+        }
+        try await said.sendText(text: "three encrypted drawings")
+        XCTAssertTrue(message("three encrypted drawings").waitForExistence(timeout: 60), "the encrypted drawings")
+        seen(in: drawings)
+
+        // Sent from here into it: its small version comes, decrypted, as the drawing it is.
+        send(hostile)
+        var sentThere: String?
+        try await eventually("the drawing at Val, with its small version", seconds: 60) {
+            sentThere = heard.smallOfTheUsersDrawing()
+            return sentThere != nil
+        }
+        drawnAsItIs(try await val.client.media(source: try XCTUnwrap(sentThere), fresh: false),
+                    "the small version sent from here, encrypted", width: 800, height: 400)
+
+        // Among the room's files: the one drawn here is shown by itself at a touch, the one that
+        // cannot be drawn is offered to be saved or shared.
+        touch(app.buttons["room-title"], until: element("files-row"), "the room's info")
+        let files = app.descendants(matching: .any).matching(identifier: "room-file")
+        touch(element("files-row"), until: files.firstMatch, "the room's files")
+        let elsewhere = files.matching(NSPredicate(format: "label CONTAINS 'elsewhere.svg'")).firstMatch
+        XCTAssertTrue(elsewhere.waitForExistence(timeout: 30), "the drawing among the files")
+        XCTAssertTrue(elsewhere.label.contains("Picture"), "a picture: \(elsewhere.label)")
+        _ = shot("svg-files")
+        elsewhere.tap()
+        let whole = element("picture-alone")
+        XCTAssertTrue(whole.waitForExistence(timeout: 30), "the drawing by itself, from the files")
+        element("picture-close").tap()
+        XCTAssertTrue(whole.waitForNonExistence(timeout: 15), "the files again")
+        let brokenFile = files.matching(NSPredicate(format: "label CONTAINS 'broken.svg'")).firstMatch
+        XCTAssertTrue(brokenFile.waitForExistence(timeout: 30), "the drawing that cannot be drawn, among the files")
+        brokenFile.tap()
+        XCTAssertTrue(element("file-not-opened").waitForExistence(timeout: 30), "offered to save or share, from the files")
+        app.buttons["file-not-opened-close"].tap()
+        XCTAssertTrue(element("file-not-opened").waitForNonExistence(timeout: 15), "put away")
+
+        // (Anything late would have come by now.)
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertEqual(listener.heard, 1, "nothing fetched of what the drawing names, from all of it")
     }
 
-    /// In the conversation open, `drawing` shown by its small version (also by itself), and
-    /// `without` (no small version) as a file, offered to be saved or shared.
-    private func seen(drawing: String, without: String, in room: String) {
-        let file = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND label CONTAINS %@", without)).firstMatch
+    /// In the conversation open, three drawings: the one with a small version shown by it (all
+    /// red), the hostile one drawn here as it is (red on its left half, blue on its right, by
+    /// itself too), and the one that cannot be drawn a file, offered to be saved or shared.
+    private func seen(in room: String) {
+        let kind = room.hasPrefix("Drawings") ? "encrypted" : "plain"
+        let file = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND label CONTAINS 'broken.svg'")).firstMatch
         let there = file.waitForExistence(timeout: 30)
         // (For a failure: what the screen held.)
-        keepTree("svg-\(room.hasPrefix("Drawings") ? "encrypted" : "plain")")
-        XCTAssertTrue(there, "the drawing without a small version, in \(room)")
-        XCTAssertTrue(file.label.contains("Picture: \(without)"), "a file, said to be a picture: \(file.label)")
-        let picture = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND NOT (label CONTAINS %@)", without)).firstMatch
-        XCTAssertTrue(picture.waitForExistence(timeout: 30), "the drawing with a small version, in \(room)")
+        keepTree("svg-\(kind)")
+        XCTAssertTrue(there, "the drawing that cannot be drawn, in \(room)")
+        XCTAssertTrue(file.label.contains("Picture: broken.svg"), "a file, said to be a picture: \(file.label)")
+        let pictures = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'media' AND NOT (label CONTAINS '.svg')"))
+        let two = expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: pictures)
+        XCTAssertEqual(XCTWaiter().wait(for: [two], timeout: 30), .completed, "the two drawings as pictures, in \(room)")
         XCTAssertFalse(element("media-not-come").exists, "no picture that did not come, in \(room)")
         XCTAssertFalse(element("picture-trouble").exists, "nothing said to have failed, in \(room)")
-        _ = shot("svg-\(room.hasPrefix("Drawings") ? "encrypted" : "plain")")
-        picture.tap()
+        // (The one sent first stands higher.)
+        let shown = pictures.allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }
+        guard shown.count == 2 else { return }
+        let (withSmall, drawn) = (shown[0], shown[1])
+        var halves = halvesOf(withSmall)
+        XCTAssertTrue(red(halves.left) && red(halves.right), "the drawing by its small version, all red: \(halves)")
+        // (Drawn once it is there.)
+        for _ in 0 ..< 20 where !(red(halvesOf(drawn).left) && blue(halvesOf(drawn).right)) { Thread.sleep(forTimeInterval: 0.5) }
+        halves = halvesOf(drawn)
+        XCTAssertTrue(red(halves.left), "drawn here, its left half red as it is (no script made it green): \(halves)")
+        XCTAssertTrue(blue(halves.right), "drawn here, its right half blue as it is (no onload made it green): \(halves)")
+        _ = shot("svg-\(kind)")
+        drawn.tap()
         let whole = element("picture-alone")
         XCTAssertTrue(whole.waitForExistence(timeout: 30), "the drawing by itself, in \(room)")
-        XCTAssertEqual(whole.label, "\(drawing), full size")
-        // (Its small version is all that is shown of it: nothing that failed, nor a way to try again.)
+        XCTAssertEqual(whole.label, "elsewhere.svg, full size")
         Thread.sleep(forTimeInterval: 2)
         XCTAssertFalse(element("picture-trouble").exists, "the drawing by itself, without trouble, in \(room)")
+        halves = halvesOf(whole)
+        XCTAssertTrue(red(halves.left) && blue(halves.right), "by itself, drawn as it is: \(halves)")
+        _ = shot("svg-\(kind)-alone")
         element("picture-close").tap()
         XCTAssertTrue(whole.waitForNonExistence(timeout: 15), "back in \(room)")
         file.tap()
-        XCTAssertTrue(element("file-not-opened").waitForExistence(timeout: 30), "the drawing without a small version, offered to save or share")
+        XCTAssertTrue(element("file-not-opened").waitForExistence(timeout: 30), "the drawing that cannot be drawn, offered to save or share")
         XCTAssertFalse(app.buttons["QLOverlayDoneButtonAccessibilityIdentifier"].exists, "not opened in QuickLook")
         XCTAssertTrue(app.buttons["file-save-or-share"].exists, "the way to save or share it")
         app.buttons["file-not-opened-close"].tap()
         XCTAssertTrue(element("file-not-opened").waitForNonExistence(timeout: 15), "put away")
     }
+
+    /// Pastes `drawing` into the box of the conversation open, as an SVG, and sends it.
+    private func send(_ drawing: Data) {
+        UIPasteboard.general.setData(drawing, forPasteboardType: UTType.svg.identifier)
+        let composer = element("composer")
+        composer.tap()
+        let paste = app.menuItems["Paste"]
+        for _ in 0 ..< 4 where !paste.exists {
+            composer.tap()
+            _ = paste.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(paste.exists, "Paste, in iOS's menu")
+        paste.tap()
+        // (iOS asks before an app reads what another app copied, where it does.)
+        for place in [app!, XCUIApplication(bundleIdentifier: "com.apple.springboard")] {
+            let allow = place.buttons["Allow Paste"]
+            if allow.waitForExistence(timeout: 2) {
+                allow.tap()
+                break
+            }
+        }
+        XCTAssertTrue(element("picked").waitForExistence(timeout: 30), "the drawing, ready above the box")
+        _ = shot("svg-picked")
+        app.buttons["send"].tap()
+    }
+
+    /// The colours in the middle of the left and the right half of `element` on the screen.
+    private func halvesOf(_ element: XCUIElement) -> (left: (red: Int, green: Int, blue: Int), right: (red: Int, green: Int, blue: Int)) {
+        let picture = element.screenshot().image
+        let middle = picture.size.height / 2
+        return (colour(at: CGPoint(x: picture.size.width / 4, y: middle), in: picture),
+                colour(at: CGPoint(x: picture.size.width * 3 / 4, y: middle), in: picture))
+    }
+
+    /// `png` is the hostile drawing as it is, `width` by `height`: red on its left half, blue on
+    /// its right, no green from a script or an onload.
+    private func drawnAsItIs(_ png: Data, _ what: String, width: Int, height: Int) {
+        guard let picture = UIImage(data: png), let image = picture.cgImage else {
+            XCTFail("\(what): a picture")
+            return
+        }
+        XCTAssertEqual(image.width, width, what)
+        XCTAssertEqual(image.height, height, what)
+        let left = colour(at: CGPoint(x: picture.size.width / 4, y: picture.size.height / 2), in: picture)
+        let right = colour(at: CGPoint(x: picture.size.width * 3 / 4, y: picture.size.height / 2), in: picture)
+        XCTAssertTrue(red(left) && blue(right), "\(what), red and blue as it is: \(left) \(right)")
+    }
+
+    private func red(_ c: (red: Int, green: Int, blue: Int)) -> Bool { c.red > 200 && c.green < 70 && c.blue < 70 }
+    private func blue(_ c: (red: Int, green: Int, blue: Int)) -> Bool { c.blue > 200 && c.red < 70 && c.green < 70 }
 
     /// A file fetched to be looked at is cleared away once it has been, and whatever an
     /// earlier run left is cleared away at the next start: iOS's temporary folder is not
@@ -384,15 +526,112 @@ private let svgDrawing =
     + "<rect width=\"60\" height=\"60\" fill=\"#f00\"/><rect x=\"60\" width=\"60\" height=\"60\" fill=\"#00f\"/></svg>"
 
 /// The same drawing without a size of its own (only its viewBox's shape, 2:1), with what must
-/// never run or be fetched: scripts, and pictures from elsewhere over the whole of it.
-private let svgHostile =
-    "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 40 20\" onload=\"window.harmed = 'onload'\">"
-    + "<script>window.harmed = \"script\"; parent.harmed = \"script\";</script>"
-    + "<rect width=\"20\" height=\"20\" fill=\"#f00\"/><rect x=\"20\" width=\"20\" height=\"20\" fill=\"#00f\"/>"
-    + "<image href=\"https://svg-probe.example.net/leak.png\" width=\"40\" height=\"20\"/>"
-    + "<image xlink:href=\"https://svg-probe.example.net/old.png\" width=\"40\" height=\"20\"/></svg>"
+/// never run or be fetched: a script and an onload that would each turn a half of it green,
+/// and pictures, a style sheet, a font, another drawing and a page at `port` on this machine,
+/// over http and https.
+private func svgHostile(_ port: Int) -> String {
+    let at = "127.0.0.1:\(port)"
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 40 20\""
+        + " onload=\"document.getElementById('right').setAttribute('fill', '#0f0'); fetch('http://\(at)/onload')\">"
+        + "<style>@import url(\"http://\(at)/import.css\"); @font-face { font-family: far; src: url(\"http://\(at)/font.woff\") }"
+        + " text { font-family: far }</style>"
+        + "<rect id=\"left\" width=\"20\" height=\"20\" fill=\"#f00\"/><rect id=\"right\" x=\"20\" width=\"20\" height=\"20\" fill=\"#00f\"/>"
+        + "<script>document.getElementById('left').setAttribute('fill', '#0f0'); fetch('http://\(at)/script');</script>"
+        + "<image href=\"http://\(at)/leak.png\" width=\"40\" height=\"20\"/>"
+        + "<image xlink:href=\"https://\(at)/old.png\" width=\"40\" height=\"20\"/>"
+        + "<use href=\"http://\(at)/other.svg#x\"/>"
+        + "<text x=\"1\" y=\"19\" font-size=\"1\">far</text>"
+        + "<foreignObject width=\"1\" height=\"1\"><iframe xmlns=\"http://www.w3.org/1999/xhtml\" src=\"http://\(at)/frame\"></iframe></foreignObject>"
+        + "</svg>"
+}
 
-/// Listens to a timeline and does nothing with it: the peer only writes.
-private final class DrawingsUnheard: TimelineListener, @unchecked Sendable {
-    func onUpdate(items: [TimelineItem]) {}
+/// A drawing cut off in its middle, which cannot be drawn.
+private let svgBroken = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect"
+
+/// A listener on this machine's own address (127.0.0.1), at a port of its own, that counts who
+/// connects to it: where every address a hostile drawing names leads. (The simulator's apps
+/// share the Mac's network: what the app would fetch from there would come here.)
+private final class Listener: @unchecked Sendable {
+    let port: Int
+    private let socket: Int32
+    private let lock = NSLock()
+    private var connections = 0
+
+    init() throws {
+        let listening = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = 0
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = listening >= 0 && withUnsafeMutablePointer(to: &address) { at in
+            at.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(listening, $0, size) == 0 && listen(listening, 64) == 0 && getsockname(listening, $0, &size) == 0
+            }
+        }
+        guard bound else {
+            close(listening)
+            throw NoListener()
+        }
+        socket = listening
+        port = Int(UInt16(bigEndian: address.sin_port))
+        Thread.detachNewThread { [weak self] in
+            while true {
+                let connection = accept(listening, nil, nil)
+                guard connection >= 0 else { return }
+                close(connection)
+                guard let self else { return }
+                self.lock.withLock { self.connections += 1 }
+            }
+        }
+    }
+
+    /// Said where no listener could be started.
+    struct NoListener: Error {}
+
+    /// How many have connected to it.
+    var heard: Int { lock.withLock { connections } }
+
+    /// Connects to it once, as the test itself.
+    func knock() throws {
+        let knocking = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(knocking) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = UInt16(port).bigEndian
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(knocking, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+        }
+        XCTAssertEqual(connected, 0, "a knock at the listener")
+    }
+
+    func stop() {
+        shutdown(socket, SHUT_RDWR)
+        close(socket)
+    }
+}
+
+/// Listens to a timeline, for the small version of the drawing the user sent into it.
+private final class DrawingsHeard: TimelineListener, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [TimelineItem] = []
+
+    func onUpdate(items: [TimelineItem]) { lock.withLock { self.items = items } }
+
+    /// Where the small version is of the SVG drawing the user sent (someone else, to this
+    /// timeline's account), once it is here.
+    func smallOfTheUsersDrawing() -> String? {
+        lock.withLock {
+            for item in items {
+                guard case let .event(_, _, _, _, _, _, _, own, body, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = item, !own,
+                      case let .media(_, _, _, _, _, thumbnail, mime, _, _, _, _, _, _) = body, mime == "image/svg+xml",
+                      let thumbnail else { continue }
+                return thumbnail
+            }
+            return nil
+        }
+    }
 }
