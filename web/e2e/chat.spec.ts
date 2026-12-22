@@ -17580,7 +17580,11 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
   await expect(composer(i)).toBeEnabled();
   let settings = await roomInfo(i, "Settings");
   const joining = settings.getByRole("group", { name: "Who may join" });
-  await expect(joining.getByRole("radio")).toHaveCount(3);
+  // (The room is in a space: its members, and its members or anyone who asks, are offered
+  // too, after the three that every room has.)
+  await expect(joining.getByRole("radio")).toHaveCount(5);
+  await expect(joining.getByRole("radio").nth(3)).toHaveAccessibleName(`Members of Studio ${run}`);
+  await expect(joining.getByRole("radio").nth(4)).toHaveAccessibleName(`Members of Studio ${run}; anyone else may ask`);
   const invited = joining.getByRole("radio", { name: "Only people who are invited" });
   await expect(invited).toBeChecked();
   for (const one of await joining.locator(".list-row").all()) expect((await box(one)).height, "a row of one line at least").toBeGreaterThanOrEqual(55.5);
