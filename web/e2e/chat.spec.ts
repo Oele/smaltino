@@ -13135,11 +13135,17 @@ test("the compact list reaches beyond its first rooms", async ({ browser }) => {
   await expect(railItem("Shelf 14")).toBeVisible();
   await expect(rail.getByRole("button")).toHaveCount(12);
 
-  // At the rail's end: the last room of the first page, and the way to more.
+  // At the rail's end: the last room of the first page, and the way to more. Scrolled there
+  // again until both stay in view (as below): just after the switch to the rail it can still
+  // be drawn anew, which takes it back to its top (on Synapse about one run in four, on 22
+  // December 2026).
   const more = nav.getByRole("button", { name: "Show more rooms" });
-  await nav.evaluate((el) => el.scrollTo(0, el.scrollHeight));
-  await expect(railItem("Shelf 03")).toBeInViewport();
-  await expect(more).toBeInViewport();
+  const atEnd = async (...seen: Locator[]) =>
+    expect(async () => {
+      await nav.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+      for (const one of seen) await expect(one).toBeInViewport({ timeout: 2000 });
+    }).toPass();
+  await atEnd(railItem("Shelf 03"), more);
   await expect(railItem("Shelf 02")).toHaveCount(0);
 
   // Clicked: the rest of the rooms come into the rail, at its end, and the way to more goes.
@@ -13147,8 +13153,7 @@ test("the compact list reaches beyond its first rooms", async ({ browser }) => {
   await expect(rail.getByRole("button")).toHaveCount(14);
   await expect(railItem("Shelf 01")).toBeVisible();
   await expect(more).toHaveCount(0);
-  await nav.evaluate((el) => el.scrollTo(0, el.scrollHeight));
-  await expect(railItem("Shelf 01")).toBeInViewport();
+  await atEnd(railItem("Shelf 01"));
   // And it opens as any room in the rail.
   await railItem("Shelf 01").click();
   await expect(page.locator(".room > header").getByRole("heading", { name: "Shelf 01" })).toBeVisible();
