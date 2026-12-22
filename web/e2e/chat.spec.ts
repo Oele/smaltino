@@ -12742,10 +12742,11 @@ test("the list beside the conversation: full, compact or hidden", async ({ brows
 test("the compact list reaches beyond its first rooms", async ({ browser }) => {
   const run = runId();
   const ada = await register(`ada${run}`);
-  const makers = [await apiToken(await register(`bea${run}`)), await apiToken(await register(`cid${run}`))];
+  const bea = await apiToken(await register(`bea${run}`));
+  const cid = await apiToken(await register(`cid${run}`));
   const token = await apiToken(ada);
   const rooms: string[] = [];
-  for (let n = 1; n <= 14; n++) rooms.push(await createPlainRoom(makers[n <= 7 ? 0 : 1], `Shelf ${String(n).padStart(2, "0")}`, [ada]));
+  for (let n = 1; n <= 14; n++) rooms.push(await createPlainRoom(n <= 7 ? bea : cid, `Shelf ${String(n).padStart(2, "0")}`, [ada]));
   for (const room of rooms) await joinRoom(token, room);
   const page = await openPage(browser);
   await page.addInitScript(() => localStorage.setItem("smaltino.room-page", "12"));
