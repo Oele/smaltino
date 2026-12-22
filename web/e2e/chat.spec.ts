@@ -18861,8 +18861,14 @@ test("a message that comes while older ones load leaves what is read where it is
   const annToken = await apiToken(ann);
   const roomId = await createPlainRoom(annToken, `Held ${run}`, [ben]);
   await joinRoom(await apiToken(ben), roomId);
-  // (Enough that the room's start is not among what is loaded at first, on either server.)
-  for (let n = 1; n <= 100; n++) await sendRaw(annToken, roomId, { msgtype: "m.text", body: `held ${n}` });
+  // (Enough that the room's start is not among what is loaded at first, on either server. A
+  // room just opened asks for older messages a few times over before it stands still: an
+  // answer can come before what it brings is drawn, and the view then still stands near the
+  // top of what is. Two to four loads of 30 in 20 runs here; against the lab asaroton, five
+  // reached the start of the hundred messages this room had until 22 December 2026, in about
+  // one run in seven, alike on origin/main.)
+  const count = 250;
+  for (let n = 1; n <= count; n++) await sendRaw(annToken, roomId, { msgtype: "m.text", body: `held ${n}` });
   const b = await openPage(browser);
   // Loads of older messages of this room: how many are on their way; held while `holding`,
   // until `release`.
@@ -18890,7 +18896,7 @@ test("a message that comes while older ones load leaves what is read where it is
   b.on("requestfailed", answered);
   await signIn(b, ben);
   await row(b, `Held ${run}`).click();
-  await expect(messages(b).getByText("held 100", { exact: true })).toBeVisible();
+  await expect(messages(b).getByText(`held ${count}`, { exact: true })).toBeVisible();
   // (Once what the room opened with has come, the screen filled, and nothing is on its way:
   // the conversation reaches well above the view, at its end.)
   const scroller = b.locator(".messages").first();
