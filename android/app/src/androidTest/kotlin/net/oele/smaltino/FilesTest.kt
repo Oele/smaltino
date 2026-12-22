@@ -414,6 +414,88 @@ class FilesTest : AppTest() {
     }
 
     /**
+     * An SVG drawing goes with a PNG of it as its small version, which servers do not make of
+     * SVG, and with the size it says it has; in an encrypted room and in one without
+     * encryption. One that came without a small version (another app's) is drawn here as it is
+     * shown, also without a size of its own: as a picture, in which nothing it names elsewhere
+     * is fetched (a picture from elsewhere over the whole of it would hide its colours). As on
+     * the web (web/e2e/chat.spec.ts) and iOS (MediaTests).
+     */
+    @Test
+    fun anSvgDrawingIsShownAsAPicture() {
+        val kai = register("kai$run", "kai-secret-1")
+        register("lea$run", "lea-secret-1")
+        val lea = peer("lea$run", "lea-secret-1")
+        signIn("kai$run", "kai-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        for ((title, encrypted) in listOf("Drawings" to true, "Sketches" to false)) {
+            val room = runBlocking { lea.createRoom(title, listOf(kai), encrypted, null) }
+            waitFor("the invitation to $title in the list", hasText(title))
+            app.onNodeWithText(title).performClick()
+            waitFor("the offer to join $title", hasTestTag("accept"))
+            app.onNodeWithTag("accept").performClick()
+            waitFor("the conversation $title", hasTestTag("composer"))
+            val seen = AtomicReference<List<TimelineItem>>(emptyList())
+            // (Kept: a timeline nobody holds stops telling.)
+            val leas = runBlocking {
+                lea.openTimeline(
+                    room,
+                    object : TimelineListener {
+                        override fun onUpdate(items: List<TimelineItem>) = seen.set(items)
+                    },
+                )
+            }
+            fun drawing(name: String) = seen.get().filterIsInstance<TimelineItem.Event>()
+                .firstNotNullOfOrNull { event -> (event.body as? EventBody.Media)?.takeIf { it.filename == name && event.eventId != null } }
+
+            // Sent from here: the drawing as it was, its size, and a PNG of 800 by 400.
+            answer(Intent.ACTION_GET_CONTENT, atHand("drawing.svg", SVG_DRAWING.toByteArray()))
+            app.onNode(hasContentDescription(t("Attach"))).performClick()
+            app.onNodeWithTag("attach-files").performClick()
+            waitFor("the picked drawing, named", hasText("drawing.svg", substring = true))
+            send()
+            waitUntil("the drawing at lea, in $title") { drawing("drawing.svg") != null }
+            val sent = drawing("drawing.svg")!!
+            assertEquals("the drawing's type, size and small version in $title", listOf("image/svg+xml", 120u, 60u, true), listOf(sent.mime, sent.width, sent.height, sent.thumbnail != null))
+            assertEquals("the drawing as it was", SVG_DRAWING, runBlocking { lea.media(sent.source, false) }.decodeToString())
+            val small = runBlocking { lea.media(sent.thumbnail!!, false) }
+            val read = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeByteArray(small, 0, small.size, it) }
+            assertEquals("its small version, a PNG", listOf("image/png", 800, 400), listOf(read.outMimeType, read.outWidth, read.outHeight))
+
+            // From another app, without a small version or a size of its own.
+            runBlocking { leas.sendFile(Attachment("elsewhere.svg", "image/svg+xml", SVG_HOSTILE.toByteArray(), null, null, null, null, null, null)) }
+            waitUntil("the other drawing at lea, in $title") { drawing("elsewhere.svg") != null }
+            assertTrue("sent without a small version", drawing("elsewhere.svg")!!.thumbnail == null)
+
+            for (name in listOf("drawing.svg", "elsewhere.svg")) {
+                val tile = hasContentDescription(t("Picture: {name}", "name" to name))
+                app.onNodeWithTag("messages").performScrollToNode(tile)
+                waitFor("$name in $title, shown", tile)
+                app.waitForIdle()
+                val drawn = app.onNode(tile).captureToImage().asAndroidBitmap()
+                val left = drawn.getPixel(drawn.width / 4, drawn.height / 2)
+                val right = drawn.getPixel(drawn.width * 3 / 4, drawn.height / 2)
+                assertTrue("red on the left of $name in $title: ${hex(left)}", Color.red(left) > 230 && Color.green(left) < 25 && Color.blue(left) < 25)
+                assertTrue("blue on the right of $name in $title: ${hex(right)}", Color.blue(right) > 230 && Color.red(right) < 25 && Color.green(right) < 25)
+            }
+            // By itself, drawn as large as a picture is sent.
+            val other = drawing("elsewhere.svg")!!
+            app.onNode(hasContentDescription(t("Picture: {name}", "name" to "elsewhere.svg"))).performClick()
+            waitFor("the drawing by itself", hasContentDescription(t("{name}, full size", "name" to "elsewhere.svg")))
+            waitUntil("the drawing drawn whole") { net.oele.smaltino.ui.Pictures.mediaAtHand(other.source, other.mime, whole = true) != null }
+            val whole = net.oele.smaltino.ui.Pictures.mediaAtHand(other.source, other.mime, whole = true)!!
+            assertEquals("the drawing by itself", listOf(2048, 1024), listOf(whole.width, whole.height))
+            app.onNodeWithContentDescription(t("Back to {room}", "room" to title)).performClick()
+            waitUntil("the drawing by itself gone") {
+                app.onAllNodes(hasContentDescription(t("{name}, full size", "name" to "elsewhere.svg"))).fetchSemanticsNodes().isEmpty()
+            }
+            leas.close()
+            app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+            waitFor("the list", hasTestTag("me"))
+        }
+    }
+
+    /**
      * What is sent says nothing of where, when and by whom it was made ([MediaMetadata]): samples
      * from tests/fixtures/metadata, picked as files, as the server keeps them. A photo made
      * smaller is made anew; with pictures going as they are, each goes as it was but for its
@@ -1707,3 +1789,19 @@ class FilesTest : AppTest() {
 
 /** The orange of the disc in FilesTest's clear sticker: 230, 120, 20. */
 private const val DISC = 0xFFE67814.toInt()
+
+/** An SVG drawing 120 by 60: red on its left half, blue on its right (as web/e2e/chat.spec.ts has it). */
+private const val SVG_DRAWING =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- a drawing -->\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"60\">" +
+        "<rect width=\"60\" height=\"60\" fill=\"#f00\"/><rect x=\"60\" width=\"60\" height=\"60\" fill=\"#00f\"/></svg>"
+
+/**
+ * The same drawing without a size of its own (only its viewBox's shape, 2:1), with what must
+ * never run or be fetched: scripts, and pictures from elsewhere over the whole of it.
+ */
+private const val SVG_HOSTILE =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 40 20\" onload=\"window.harmed = 'onload'\">" +
+        "<script>window.harmed = \"script\"; parent.harmed = \"script\";</script>" +
+        "<rect width=\"20\" height=\"20\" fill=\"#f00\"/><rect x=\"20\" width=\"20\" height=\"20\" fill=\"#00f\"/>" +
+        "<image href=\"https://svg-probe.example.net/leak.png\" width=\"40\" height=\"20\"/>" +
+        "<image xlink:href=\"https://svg-probe.example.net/old.png\" width=\"40\" height=\"20\"/></svg>"

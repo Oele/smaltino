@@ -247,7 +247,16 @@ suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dis
             }
         }
     }
-    if (mime.startsWith("image/")) {
+    if (Svg.isSvg(mime)) {
+        // An SVG drawing goes as it is, with the size it says it has, and a PNG of it as its
+        // small version: servers make none of SVG, and other apps show that ([Svg]). Where it
+        // cannot be drawn, it goes without, as it went before.
+        Svg.size(bytes)?.let { size ->
+            width = size.width.toUInt()
+            height = size.height.toUInt()
+        }
+        thumbnail = Svg.png(bytes, THUMBNAIL_SIDE)
+    } else if (mime.startsWith("image/")) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth > 0 && bounds.outHeight > 0) {
@@ -786,7 +795,8 @@ private fun PictureViewer(
     val latestPages by rememberUpdatedState(pages)
     // Slow to come or not to be had, the whole picture can be tried again from here (as on
     // the web, and as in the conversation).
-    val loading = rememberPicture(client, source)
+    // (An SVG drawing as large as a picture is sent: [Svg].)
+    val loading = rememberPicture(client, source, mime, whole = true)
     val whole = (loading.load as? PictureLoad.Ready)?.picture
     val delayed = loading.load is PictureLoad.Slow || loading.load is PictureLoad.Failed
     val moving by produceState<Drawable?>(null, client, source, loading.tries) {
@@ -794,7 +804,7 @@ private fun PictureViewer(
     }
     var detailing by remember { mutableStateOf(false) }
     // A small version stands in until the whole picture is there, and if it never comes.
-    val small = thumbnail?.let(Pictures::mediaAtHand) ?: standIn
+    val small = thumbnail?.let(Pictures::mediaAtHand) ?: Pictures.mediaAtHand(source, mime).takeIf { Svg.isSvg(mime) } ?: standIn
     val scope = rememberCoroutineScope()
     var scale by remember { mutableFloatStateOf(1f) }
     var moved by remember { mutableStateOf(Offset.Zero) }
@@ -1177,8 +1187,10 @@ private fun MediaDetails(details: List<Pair<String, String>>, onDismiss: () -> U
  */
 private fun detailsOf(context: Context, viewed: Viewed, measured: Pair<Int, Int>?): List<Pair<String, String>> {
     val media = viewed.media
-    val wide = media.width?.toInt() ?: measured?.first
-    val high = media.height?.toInt() ?: measured?.second
+    // (Not a drawing's: what is shown of it is drawn larger or smaller than it is, [Svg].)
+    val read = measured.takeUnless { Svg.isSvg(media.mime) }
+    val wide = media.width?.toInt() ?: read?.first
+    val high = media.height?.toInt() ?: read?.second
     val sent = DateUtils.formatDateTime(
         context,
         viewed.sent,

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.style.LineHeightStyle
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Image
@@ -110,15 +111,24 @@ object Pictures {
     /** Whether a picture of this kind may be one that moves. */
     fun mayMove(mime: String?): Boolean = mime == "image/gif" || mime == "image/webp" || mime == "image/apng"
 
-    fun mediaAtHand(source: String): ImageBitmap? = kept.get("media $source")
+    /** A picture from a message as [media] has it kept, if it has. */
+    fun mediaAtHand(source: String, mime: String? = null, whole: Boolean = false): ImageBitmap? = kept.get(keyOf(source, mime, whole))
+
+    /** Where a picture from a message is kept: an SVG drawing's, by the size it is drawn at. */
+    private fun keyOf(source: String, mime: String?, whole: Boolean) =
+        if (Svg.isSvg(mime)) "svg ${if (whole) Svg.WHOLE_SIDE else Svg.SMALL_SIDE} $source" else "media $source"
 
     /**
-     * A picture from a message; `source` is what the core gave for it. With `fresh` it is
-     * asked of the server anew, not of what the core kept, which it then replaces: for one
-     * that is tried again ([rememberPicture]).
+     * A picture from a message; `source` is what the core gave for it, `mime` what it is.
+     * With `fresh` it is asked of the server anew, not of what the core kept, which it then
+     * replaces: for one that is tried again ([rememberPicture]). An SVG drawing is drawn here
+     * ([Svg]), as large as a small version, or `whole`, as large as a picture is sent.
      */
-    suspend fun media(client: Client, source: String, fresh: Boolean = false): ImageBitmap? =
-        fetched("media $source", fresh) { client.media(source, fresh) }
+    suspend fun media(client: Client, source: String, fresh: Boolean = false, mime: String? = null, whole: Boolean = false): ImageBitmap? {
+        if (!Svg.isSvg(mime)) return fetched(keyOf(source, mime, whole), fresh) { client.media(source, fresh) }
+        val side = if (whole) Svg.WHOLE_SIDE else Svg.SMALL_SIDE
+        return made(keyOf(source, mime, whole), fresh) { Svg.bitmap(client.media(source, fresh), side) }
+    }
 
     /**
      * Inline emoji and reactions have an MXC address but no MIME type. Decode the original
@@ -144,12 +154,14 @@ object Pictures {
     @VisibleForTesting
     internal fun forget() = kept.evictAll()
 
-    private suspend fun fetched(key: String, fresh: Boolean = false, fetch: suspend () -> ByteArray): ImageBitmap? {
+    private suspend fun fetched(key: String, fresh: Boolean = false, fetch: suspend () -> ByteArray): ImageBitmap? =
+        made(key, fresh) { fetch().let { bytes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size) } }
+
+    private suspend fun made(key: String, fresh: Boolean, make: suspend () -> Bitmap?): ImageBitmap? {
         if (!fresh) kept.get(key)?.let { return it }
         return withContext(Dispatchers.Default) {
             try {
-                val bytes = fetch()
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()?.also { kept.put(key, it) }
+                make()?.asImageBitmap()?.also { kept.put(key, it) }
             } catch (_: ClientException) {
                 null
             }
@@ -176,24 +188,27 @@ const val SLOW_PICTURE = 10_000L
 class PictureState(val load: PictureLoad, val tries: Int, val retry: () -> Unit)
 
 /**
- * The picture at `source` (none: [PictureLoad.Loading] for good), fetched as long as this
+ * The picture at `source` (none: [PictureLoad.Loading] for good), of the kind `mime` (an SVG
+ * drawing is drawn: [Pictures.media]), fetched as long as this
  * stays on screen. Tried again, the attempt under way is called off, and with it its answer:
  * one that comes late cannot undo the new one, neither here nor in what the core keeps.
  * The new one asks the server, not what the core kept, which may be what could not be shown.
  * As the web's `usePictureMedia` (media.ts).
  */
 @Composable
-fun rememberPicture(client: Client, source: String?): PictureState {
+fun rememberPicture(client: Client, source: String?, mime: String? = null, whole: Boolean = false): PictureState {
     var tries by remember(client, source) { mutableIntStateOf(0) }
     val load by produceState<PictureLoad>(
-        source?.let(Pictures::mediaAtHand)?.let(PictureLoad::Ready) ?: PictureLoad.Loading,
+        source?.let { Pictures.mediaAtHand(it, mime, whole) }?.let(PictureLoad::Ready) ?: PictureLoad.Loading,
         client,
         source,
+        mime,
+        whole,
         tries,
     ) {
         if (source == null) return@produceState
         if (tries == 0) {
-            Pictures.mediaAtHand(source)?.let {
+            Pictures.mediaAtHand(source, mime, whole)?.let {
                 value = PictureLoad.Ready(it)
                 return@produceState
             }
@@ -203,7 +218,7 @@ fun rememberPicture(client: Client, source: String?): PictureState {
             delay(SLOW_PICTURE)
             value = PictureLoad.Slow
         }
-        val got = Pictures.media(client, source, fresh = tries > 0)
+        val got = Pictures.media(client, source, fresh = tries > 0, mime = mime, whole = whole)
         slow.cancel()
         value = got?.let(PictureLoad::Ready) ?: PictureLoad.Failed
     }

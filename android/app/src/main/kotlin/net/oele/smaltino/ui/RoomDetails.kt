@@ -1714,8 +1714,10 @@ private fun FileRow(client: Client, file: RoomFile, modifier: Modifier, hidden: 
     val body = file.body as? EventBody.Media ?: return
     val context = LocalContext.current
     val small = if (hidden) null else body.thumbnail ?: body.source.takeIf { body.media == MediaKind.IMAGE }
-    val picture by produceState(small?.let(Pictures::mediaAtHand), client, small) {
-        if (small != null) value = Pictures.mediaAtHand(small) ?: Pictures.media(client, small)
+    // (An SVG drawing without a small version is drawn here: [Svg].)
+    val drawing = body.mime.takeIf { small == body.source }
+    val picture by produceState(small?.let { Pictures.mediaAtHand(it, drawing) }, client, small) {
+        if (small != null) value = Pictures.mediaAtHand(small, drawing) ?: Pictures.media(client, small, mime = drawing)
     }
     val sender = file.sender.displayName ?: localpart(file.sender.userId)
     val kind = when (body.media) {

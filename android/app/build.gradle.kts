@@ -211,6 +211,10 @@ dependencies {
     // (zxing-android-embedded, which needs no Google services). Both Apache-2.0.
     implementation("com.google.zxing:core:3.5.4")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") { isTransitive = false }
+    // SVG drawings drawn as pictures (Svg.kt): AndroidSVG, Apache-2.0, with nothing of its own
+    // to bring. It fetches nothing and runs no scripts (what a drawing names elsewhere is asked
+    // of a resolver, and the app registers none).
+    implementation("com.caverock:androidsvg-aar:1.4")
     // Google Play's build only: Android's photo picker inside the attach panel (Android 14 with
     // the SDK extension 15 on). The Views library, in an AndroidView: its Compose half needs a
     // compileSdk of 37.1, which the SDK here does not have.

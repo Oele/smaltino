@@ -1,0 +1,4 @@
+platforms = ["web", "android"]
+en = "An SVG drawing sent as a picture now shows in the conversation, not as an empty message, and goes with a picture of it that other apps show."
+nl = "Een SVG-tekening die als afbeelding is verstuurd, staat nu in het gesprek in plaats van een leeg bericht, en gaat mee met een afbeelding die andere apps tonen."
+es = "Un dibujo SVG enviado como imagen ahora aparece en la conversación, no como un mensaje vacío, y va con una imagen suya que otras apps muestran."

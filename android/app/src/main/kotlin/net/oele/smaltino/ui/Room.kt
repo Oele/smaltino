@@ -3126,8 +3126,9 @@ private fun Attached(
     }
     val source = body.thumbnail ?: body.source
     // Slow or not to be had, it can be tried again by itself; its original looked at, where
-    // only its small version failed (as on the web).
-    val picture = rememberPicture(client, source)
+    // only its small version failed (as on the web). (An SVG drawing without a small version
+    // is drawn here: [Svg].)
+    val picture = rememberPicture(client, source, body.mime.takeIf { source == body.source })
     val shown = (picture.load as? PictureLoad.Ready)?.picture
     // A GIF plays where it stands, once the whole of it is there; its still version until then.
     // (Tried again, it is fetched anew as well.)
@@ -4146,7 +4147,8 @@ private fun Composer(
             ) {
                 // A picture is shown, small, so that it can be seen to be the right one.
                 if (file.mime.startsWith("image/")) {
-                    val small = remember(file) { smallPicture(file.bytes) }
+                    // (An SVG drawing by the PNG of it that goes with it: [Svg].)
+                    val small = remember(file) { smallPicture(file.thumbnail?.bytes?.takeIf { Svg.isSvg(file.mime) } ?: file.bytes) }
                     if (small != null) {
                         Image(
                             small,
