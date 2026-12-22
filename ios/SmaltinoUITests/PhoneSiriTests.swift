@@ -20,7 +20,9 @@ import XCTest
 ///
 /// First, and whatever comes of it, Siri is asked to open the app by its name, the app out of
 /// sight (`siri-open`): whether Siri knows the app by that name at all, apart from its
-/// messages. It did not then: in Dutch and in English Siri searched the web.
+/// messages. It did not then: in Dutch and in English Siri searched the web. Whether it only took
+/// Siri a while to learn the name of the app just installed, a probe of its own asks long after
+/// the install (`testSiriOpensTheAppByNameAWhileAfterItsInstall`, only where asked).
 final class PhoneSiriTests: AppTest {
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
@@ -128,6 +130,51 @@ final class PhoneSiriTests: AppTest {
                     && body.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).contains(say.answered)
             }
         }
+    }
+
+    /// Siri asked to open the app by its name a while after the app was put on the phone (by
+    /// this run, as xcodebuild does for every run): whether Siri only took a while to learn the
+    /// name of a newly installed app, which the test above, minutes after the install, cannot
+    /// tell. The phone is left alone meanwhile, the app in front. Then each phrase once, a
+    /// minute apart (`siri-open-1`…); where none brought the app to the front, "Open Smaltino"
+    /// once more later (`siri-open-again`). Kept, not asserted. It takes half an hour or more,
+    /// so it runs only where asked: SMALTINO_SIRI_OPEN_WAIT=MINUTES[,MINUTES AGAIN] for
+    /// scripts/ios-device.sh.
+    func testSiriOpensTheAppByNameAWhileAfterItsInstall() async throws {
+        try Phone.needed()
+        let wait = (ProcessInfo.processInfo.environment["SMALTINO_SIRI_OPEN_WAIT"] ?? "")
+            .split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard let first = wait.first else {
+            throw XCTSkip("a probe that waits: only with SMALTINO_SIRI_OPEN_WAIT=MINUTES[,MINUTES AGAIN]")
+        }
+        let began = Date()
+        let clock = Date.FormatStyle(date: .omitted, time: .standard).locale(Locale(identifier: "en_GB"))
+        func when() -> String {
+            "at \(Date().formatted(clock)), \(Int(Date().timeIntervalSince(began) / 60)) min after the test began"
+        }
+        app.launchArguments += ["--car-lab"]
+        app.launch()
+        XCTAssertTrue(element("siri-heard").waitForExistence(timeout: 60), "the car lab")
+        Phone.keep("siri-open-wait", "began \(began.formatted(clock)); waits \(first) min, then \(wait.dropFirst().first ?? 0) min")
+
+        try await Task.sleep(for: .seconds(first * 60))
+        var came = false
+        for (n, phrase) in ["Open Smaltino", "Start Smaltino", "Open Smaltino app"].enumerated() {
+            if n > 0 { try await Task.sleep(for: .seconds(60)) }
+            if app.state != .runningForeground { Phone.wake(); app.activate() }
+            let asked = when()
+            let said = opened([phrase])
+            came = came || said.contains("came to the front: yes")
+            Phone.keep("siri-open-\(n + 1)", "asked \(asked)\n\(said)")
+        }
+        if !came, let again = wait.dropFirst().first, again > 0 {
+            try await Task.sleep(for: .seconds(again * 60))
+            if app.state != .runningForeground { Phone.wake(); app.activate() }
+            let asked = when()
+            Phone.keep("siri-open-again", "asked \(asked)\n\(opened(["Open Smaltino"]))")
+        }
+        let status = try await ask("siri status")
+        Phone.keep("siri-status", status)
     }
 
     // MARK: Siri

@@ -51,6 +51,9 @@
 # again at the end. A development build on a phone has a token of Apple's sandbox, as the
 # simulator does: the gateway sends it there (the app says it is net.oele.smaltino.ios.dev).
 #
+# SMALTINO_SIRI_OPEN_WAIT=MINUTES[,MINUTES AGAIN] runs PhoneSiriTests' probe that asks Siri to
+# open the app by its name that long after the install (skipped without it: it waits).
+#
 # SMALTINO_IPHONE=NAME is the phone's name, as `xcrun devicectl list devices` shows it
 # (set this to select a dedicated test device). The Mac is shared: a run waits, as the helpers' rules for
 # the Mac have it, while two other checkouts run `scripts/ios.sh test` or one publishes to
@@ -337,6 +340,7 @@ case "$command" in
             TEST_RUNNER_SMALTINO_SFU="$sfu" TEST_RUNNER_SMALTINO_APPLE="$apple" \
             TEST_RUNNER_SMALTINO_RESTARTS="$([ "$server" != restarts ] || echo 1)" \
             TEST_RUNNER_SMALTINO_PROXY="http://$address:${proxy##*:}" \
+            TEST_RUNNER_SMALTINO_SIRI_OPEN_WAIT="${SMALTINO_SIRI_OPEN_WAIT:-}" \
             xcodebuild test-without-building -xctestrun "$xctestrun" -destination "platform=iOS,id=$id" \
             -derivedDataPath ios/build/device-run -resultBundlePath "ios/build/device-results-$server.xcresult" \
             -collect-test-diagnostics never -quiet "${only[@]}" > "$log" 2>&1 || status=1
