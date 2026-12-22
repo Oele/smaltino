@@ -13870,10 +13870,15 @@ test("what lies ready to be sent is there again after a reload, until it is sent
  * nothing at all (left out), as a server from before 1.20 says. The lab Synapse says it makes
  * none, the lab asaroton that it does: a test that has previews answered for its pages says
  * nothing, as the core then asks for them as it always did.
+ *
+ * The server's answer is fetched from here: once more where that failed, as the test's own
+ * connection to the server breaking just then is no fault of the app's. A second failure
+ * fails the test. The server's own answer is never let through instead: on Synapse it says
+ * there are no previews, and the test would go on testing something else.
  */
 async function previewsSaid(context: BrowserContext, enabled?: boolean) {
   await context.route(/\/_matrix\/client\/[^/]+\/capabilities(\?|$)/, async (route) => {
-    const response = await route.fetch();
+    const response = await route.fetch().catch(() => route.fetch());
     const json = (await response.json()) as { capabilities?: Record<string, unknown> };
     if (json.capabilities) {
       if (enabled === undefined) delete json.capabilities["m.preview_url"];

@@ -4916,6 +4916,58 @@ async fn a_server_that_makes_no_previews_is_asked_for_none() {
     assert_eq!(previews_asked(&proxy, &rune).await, 0);
 }
 
+/// The server's capabilities, read for link previews (`m.preview_url`), that do not come:
+/// the core waits a while, then takes previews as made, as it does where the request failed,
+/// and keeps nothing of it, so the next call asks again. Without that wait a request that
+/// never got an answer held back every preview of the session, and the apps' box offered
+/// none: on the web for good, as the SDK sets no time limit on a request there. (Natively the
+/// request runs out after half a minute, and is tried again: this test shows that path.)
+#[tokio::test(flavor = "multi_thread")]
+async fn previews_are_taken_as_made_while_the_capabilities_do_not_come_and_asked_again() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("tilda{}", common::run());
+    register(&lab, &name, "tilda-secret-1").await;
+    let (tilda, _tilda_sub, _tilda_rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "tilda-secret-1").await;
+    let asked = json!({ "method": "GET", "path": "/capabilities", "token": token(&tilda) });
+    let capabilities_asked = || async { proxy.log(&asked).await.len() };
+
+    // The request waits at the proxy, and the server never hears of it.
+    let mut rule = asked.clone();
+    rule["action"] = json!("stall");
+    let stalling = proxy.add(&rule).await;
+    let before = capabilities_asked().await;
+    let started = std::time::Instant::now();
+    let available = tokio::time::timeout(Duration::from_secs(20), tilda.previews_available())
+        .await
+        .expect("an answer within the core's wait and a margin");
+    let waited = started.elapsed();
+    assert!(available, "previews taken as made without an answer");
+    assert!(
+        waited >= Duration::from_secs(5),
+        "the core waited for the answer a while: {waited:?}"
+    );
+    let stalled = capabilities_asked().await;
+    assert!(stalled > before, "the capabilities asked for");
+    proxy.remove(stalling).await;
+
+    // Not kept: the next call asks again, and goes by what the server says now.
+    proxy
+        .add(&previews_said(Some(token(&tilda)), Some(false)))
+        .await;
+    assert!(
+        !tilda.previews_available().await,
+        "asked again, the server says it makes none"
+    );
+    let answered = capabilities_asked().await;
+    assert!(answered > stalled, "asked again");
+    // An answer is kept.
+    assert!(!tilda.previews_available().await);
+    assert_eq!(capabilities_asked().await, answered);
+}
+
 /// The message with this text among these items, and how its sending stands.
 fn sending_of(items: &[TimelineItem], wanted: &str) -> Option<(String, Option<SendState>)> {
     items.iter().find_map(|item| match item {

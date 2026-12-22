@@ -18,6 +18,7 @@ use matrix_sdk::{
         api::client::{authenticated_media::get_media_preview, discovery::get_capabilities},
         time::Instant,
     },
+    timeout::timeout,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,6 +29,12 @@ use crate::{App, Result};
 /// later (a site that turned its fetcher away lets it in, its fetcher is changed). A
 /// preview it gave is kept for as long as the app runs.
 const NONE_KEPT: Duration = Duration::from_mins(10);
+
+/// How long the homeserver's capabilities are waited for, for whether it makes previews
+/// ([`App::previews_available`]). In the browser the SDK sets no time limit on a request, and
+/// one that never got an answer would have held back every preview of the session; natively
+/// a request runs out only after half a minute, and is then tried again.
+const CAPABILITIES_WAIT: Duration = Duration::from_secs(10);
 
 /// What is known of links (`App::previews`): the homeserver's answer for each, and when it
 /// was had.
@@ -250,9 +257,10 @@ impl App {
     /// Whether the homeserver makes previews of links, as it says among its capabilities
     /// (`m.preview_url`, Matrix 1.20): true where it says nothing of them, as servers from
     /// before then do, and they are asked as always. Read once for the session, when first
-    /// wanted; where no answer came, it is asked again next time, and meanwhile taken as
-    /// true. Where it is false, [`App::link_preview`] asks the server nothing, and the apps
-    /// offer no preview of a link being written.
+    /// wanted; where no answer came (none at all within [`CAPABILITIES_WAIT`], or the
+    /// request failed), it is asked again next time, and meanwhile taken as true. Where it
+    /// is false, [`App::link_preview`] asks the server nothing, and the apps offer no
+    /// preview of a link being written.
     pub async fn previews_available(&self) -> bool {
         let read = self
             .previews_made
@@ -261,12 +269,16 @@ impl App {
                     .client
                     .send(get_capabilities::v3::Request::new())
                     .with_request_config(RequestConfig::short_retry());
-                match asked.await {
+                match timeout(async { asked.await }, CAPABILITIES_WAIT).await {
                     // Left out, the capability is true (ruma's default), as the spec has it.
-                    Ok(answer) => Ok(answer.capabilities.preview_url.enabled),
+                    Ok(Ok(answer)) => Ok(answer.capabilities.preview_url.enabled),
                     // A server that answers, but not with its capabilities, says nothing.
-                    Err(e) if e.as_client_api_error().is_some() => Ok(true),
-                    Err(e) => Err(e),
+                    Ok(Err(e)) if e.as_client_api_error().is_some() => Ok(true),
+                    Ok(Err(e)) => Err(e.to_string()),
+                    Err(_) => Err(format!(
+                        "no answer within {} s",
+                        CAPABILITIES_WAIT.as_secs()
+                    )),
                 }
             })
             .await;
