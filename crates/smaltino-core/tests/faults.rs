@@ -10031,13 +10031,15 @@ async fn takes(lab: &str, name: &str, password: &str) -> bool {
         .is_success()
 }
 
-/// The account's password changed and the account deleted, where the connection breaks off
-/// under the request (a lab server restarted under it, in the iOS nightly of 22 December 2026)
-/// or the server refuses it: the failure is told apart (`Failure`), for the apps to say it in
-/// plain words rather than the core's ("error sending request for url (…/account/deactivate):
-/// … os error 54"), with the server's own words of a refusal. The server had nothing of it, and
-/// asked again it goes through.
+/// The account's password changed, its recovery key checked and used, and the account
+/// deleted, where the connection breaks off under the request (a lab server restarted under
+/// it, in the iOS nightly of 22 December 2026) or the server refuses it: the failure is told
+/// apart (`Failure`), for the apps to say it in plain words rather than the core's ("error
+/// sending request for url (…/account/deactivate): … os error 54"), with the server's own
+/// words of a refusal; also where the SDK passes it on inside its secret storage's errors, as
+/// it does for the recovery key. The server had nothing of it, and asked again it goes through.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
 async fn an_account_change_cut_off_or_refused_is_told_apart_and_goes_through_again() {
     let Some(lab) = lab_url() else { return };
     let proxy = Proxy::start(&lab);
@@ -10092,6 +10094,58 @@ async fn an_account_change_cut_off_or_refused_is_told_apart_and_goes_through_aga
     assert!(
         takes(&lab, &name, "rhoda-secret-2").await,
         "the new password"
+    );
+
+    // The recovery key's steps first read the key's description from the server (the SDK's
+    // secret storage, which passes a failure on inside an error of its own). Every such read
+    // is cut while the rule stands: the SDK reads it by itself too, after the key is made.
+    let key = rhoda.new_recovery_key().await.unwrap();
+    let described =
+        json!({ "method": "GET", "path": "/account_data/m\\.secret_storage\\.default_key$" });
+    let mut rule = described.clone();
+    rule["action"] = json!("fail");
+    let cutting = proxy.add(&rule).await;
+    for (step, cut_off) in [
+        ("checked", rhoda.check_recovery_key(&key).await.map(|_| ())),
+        ("used", rhoda.recover(&key).await),
+    ] {
+        let Err(failed) = cut_off else {
+            panic!("the recovery key {step} through a broken connection")
+        };
+        assert_eq!(
+            failed.failure(),
+            Failure::NoConnection,
+            "{step}: {failed:?}"
+        );
+        assert!(
+            failed.message().contains("error sending request"),
+            "what the core says of it, for the log: {failed:?}"
+        );
+    }
+    proxy.remove(cutting).await;
+    let mut rule = described.clone();
+    rule["action"] = json!("answer");
+    rule["status"] = json!(403);
+    rule["json"] = json!({ "errcode": "M_FORBIDDEN", "error": "Not now" });
+    let refusing = proxy.add(&rule).await;
+    let refused = rhoda.check_recovery_key(&key).await;
+    let Err(refused) = refused else {
+        panic!("the recovery key checked though refused: {refused:?}")
+    };
+    assert_eq!(
+        refused.failure(),
+        Failure::Refused(Some("Not now".to_owned())),
+        "{refused:?}"
+    );
+    proxy.remove(refusing).await;
+    assert!(
+        rhoda.check_recovery_key(&key).await.unwrap(),
+        "the key checked, asked again"
+    );
+    let reads = proxy.log_settled(&described).await;
+    assert!(
+        reads.iter().any(|p| p.fault.as_deref() == Some("fail")),
+        "the request cut off at the proxy: {reads:#?}"
     );
 
     proxy.add(&cut("/account/deactivate$")).await;

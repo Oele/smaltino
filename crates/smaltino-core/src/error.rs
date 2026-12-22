@@ -1,5 +1,5 @@
 use matrix_sdk::{
-    encryption::recovery::RecoveryError,
+    encryption::{recovery::RecoveryError, secret_storage::SecretStorageError},
     ruma::{IdParseError, api::error::ErrorKind},
 };
 
@@ -362,11 +362,17 @@ pub enum Failure {
 }
 
 impl Error {
-    /// What kind of failure this is, as the apps tell them apart ([`Failure`]).
+    /// What kind of failure this is, as the apps tell them apart ([`Failure`]). Also where
+    /// the request was one of the recovery key's secret storage (reading the key's
+    /// description, as checking or using a recovery key does first, or putting the secrets on
+    /// the server), which the SDK passes on inside its own errors.
     #[must_use]
     pub fn failure(&self) -> Failure {
         match self {
-            Self::Sdk(e) | Self::Recovery(RecoveryError::Sdk(e)) => sdk_failure(e),
+            Self::Sdk(e)
+            | Self::Recovery(
+                RecoveryError::Sdk(e) | RecoveryError::SecretStorage(SecretStorageError::Sdk(e)),
+            ) => sdk_failure(e),
             Self::Http(e) => http_failure(e),
             _ => Failure::Other,
         }
@@ -400,7 +406,7 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 mod tests {
     use matrix_sdk::{
         HttpError, RumaApiError,
-        encryption::recovery::RecoveryError,
+        encryption::{recovery::RecoveryError, secret_storage::SecretStorageError},
         ruma::{
             api::error::{
                 Error as Refusal, ErrorBody, ErrorKind, FromHttpResponseError, StandardErrorBody,
@@ -449,6 +455,32 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    /// The same where the request was one of the recovery key's secret storage, which the SDK
+    /// passes on inside an error of its own (`SecretStorageError::Sdk`): checking or using a
+    /// recovery key reads the key's description from the server first. Not the raw text, and
+    /// a key that is not the account's is still the core's own words.
+    #[tokio::test]
+    async fn a_recovery_key_request_not_reached_or_refused_is_told_apart() {
+        let secret_storage = |e: HttpError| {
+            Error::Recovery(RecoveryError::SecretStorage(SecretStorageError::Sdk(
+                e.into(),
+            )))
+        };
+        let cut_off = secret_storage(unanswered().await);
+        assert_eq!(cut_off.failure(), Failure::NoConnection, "{cut_off:?}");
+        let forbidden = ErrorBody::Standard(StandardErrorBody::new(
+            ErrorKind::Forbidden,
+            "Not your account data".to_owned(),
+        ));
+        let refused = secret_storage(refused(403, forbidden));
+        assert_eq!(
+            refused.failure(),
+            Failure::Refused(Some("Not your account data".to_owned())),
+            "{refused:?}"
+        );
+        assert_eq!(Error::WrongRecoveryKey.failure(), Failure::Other);
     }
 
     /// A refusal the core has no words for is told apart, with the server's own words where

@@ -1129,6 +1129,55 @@ test("a password change or account deletion cut off or refused is said plainly, 
   await expect(page.getByLabel("Server")).toBeVisible({ timeout: 30_000 });
 });
 
+// The recovery key checked before signing out, where the connection breaks off under the
+// request or the server refuses it: said in plain words, as the password's change is (above),
+// though the SDK passes such a failure on inside an error of its secret storage, which reads
+// the key's description from the server first; asked again, it goes through.
+test("a recovery key check cut off or refused is said plainly, and goes through again", async ({ browser }) => {
+  const run = runId();
+  const rhea = await register(`rhea${run}`);
+  await createEncryptedRoom(await apiToken(rhea), "Kiln", []);
+  const page = await openPage(browser);
+  await signIn(page, rhea);
+  await expect(row(page, "Kiln")).toBeVisible();
+  await page.getByTitle("Account", { exact: true }).click();
+  await page.getByRole("tab", { name: "Profile" }).click();
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await page.getByRole("alertdialog", { name: "Sign out without recovery?" }).getByRole("button", { name: "Set up recovery" }).click();
+  await page.getByRole("button", { name: "Create recovery key" }).click();
+  const key = (await page.getByLabel("Recovery key").innerText()).trim();
+  await page.getByRole("button", { name: "I have saved it" }).click();
+  const keyAsked = page.getByRole("alertdialog", { name: "Do you have your recovery key?" });
+  const check = keyAsked.getByRole("button", { name: "Check my key" });
+  await check.click();
+  await keyAsked.getByLabel("Recovery key").fill(key);
+  const notRaw = async () => {
+    for (const raw of ["error sending request", "os error", "/_matrix/", "http", "M_FORBIDDEN", "[403"]) await expect(keyAsked).not.toContainText(raw);
+  };
+
+  // Every read of the key's description cut off while the route stands: the SDK reads it by
+  // itself too, now and then.
+  const described = /\/account_data\/m\.secret_storage\.default_key$/;
+  const cut = (route: Route) => (route.request().method() === "GET" ? route.abort("connectionreset") : route.fallback());
+  await page.context().route(described, cut);
+  await check.click();
+  await expect(keyAsked.getByRole("alert")).toHaveText("Smaltino could not reach your server. Try again.");
+  await notRaw();
+  await page.context().unroute(described, cut);
+  // Refused, for a reason the app has no words of its own for: the server's words with it.
+  const refuse = (route: Route) =>
+    route.request().method() === "GET" ? route.fulfill({ status: 403, json: { errcode: "M_FORBIDDEN", error: "Not now" } }) : route.fallback();
+  await page.context().route(described, refuse);
+  await check.click();
+  await expect(keyAsked.getByRole("alert")).toHaveText("Your server refused this. It said: Not now");
+  await notRaw();
+  await page.context().unroute(described, refuse);
+
+  await check.click();
+  await expect(keyAsked.getByRole("status")).toHaveText("That is your recovery key.");
+  await expect(keyAsked.getByRole("alert")).toHaveCount(0);
+});
+
 // An email address on the account: added with the code from its mail, after the password
 // (a wrong one refused, and the code not asked again), and taken off again.
 test("an email address is added with the code from its mail, and taken off", async ({ browser }) => {
