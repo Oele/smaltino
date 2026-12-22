@@ -246,6 +246,74 @@ final class WideTests: RoomTest {
         chosen(glazeRow, "the open room, lit in the list")
     }
 
+    /// While the list is compact or hidden, what it says over itself about the account (here:
+    /// that recovery is not set up) stands over what is beside it instead, under its bar and
+    /// above what it holds: what to do where no conversation is open, the search (from the
+    /// rail), and the conversation; once, never over the list as well. Whole again, over the
+    /// list alone. (Until 2026-12-22 it was said nowhere while the list was compact or hidden.)
+    /// As the web's and Android's.
+    func testTheListsNoticesStandBesideItWhileItIsCompactOrHidden() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "side by side in any orientation: an iPad's")
+        onItsSide()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("una\(run)", "una-secret-1", signedIn: true)
+        let vos = try await lab.register("vos\(run)", "vos-secret-1", signedIn: true)
+        let slip = "Slip \(run)"
+        let slipId = try await vos.createRoom(named: slip, invite: [me.userId])
+        try await me.join(slipId)
+        try await vos.send("the slip is sieved", to: slipId)
+
+        signIn(lab, "una\(run)", "una-secret-1")
+        let slipRow = app.buttons["room \(slip)"]
+        XCTAssertTrue(slipRow.waitForExistence(timeout: 60), "the room in the list")
+        notNowToSavingThePassword(seconds: 5)
+        let advice = element("notice Set up recovery")
+        let nothingOpen = element("pick-conversation")
+        XCTAssertTrue(advice.waitForExistence(timeout: 60), "the advice over the list")
+        XCTAssertTrue(nothingOpen.exists, "nothing open beside it")
+        XCTAssertLessThan(advice.frame.maxX, nothingOpen.frame.minX, "the advice in the list's column")
+
+        // Compact: over what to do, beside the rail.
+        let rail = element("list-rail")
+        chooseFold("Compact list", until: rail)
+        besideTheList(advice, above: nothingOpen, beside: rail, "compact, nothing open")
+        shot("fold-compact-notices")
+        // The search, from the rail's top: over its field.
+        tap(app.buttons["search-open"], until: element("search"), "the search beside the rail")
+        besideTheList(advice, above: element("search"), beside: rail, "compact, the search")
+        tap(app.buttons["search-close"], until: nothingOpen, "what to do again")
+        // A conversation, from the rail: over its messages.
+        let slipRail = app.buttons["rail \(slip)"]
+        tap(slipRail, until: message("the slip is sieved"), "the conversation beside the rail")
+        besideTheList(advice, above: message("the slip is sieved"), beside: rail, "compact, a conversation")
+
+        // Hidden: over the conversation, from the screen's start; and over what to do.
+        let show = app.buttons["show-list"]
+        chooseFold("Hide the list", until: show)
+        XCTAssertTrue(rail.waitForNonExistence(timeout: 10), "no rail")
+        besideTheList(advice, above: message("the slip is sieved"), beside: nil, "hidden, a conversation")
+        shot("fold-hidden-notices")
+
+        // Whole again: over the list alone.
+        tap(show, until: rail, "the rail again")
+        chooseFold("Full list", until: slipRow)
+        XCTAssertTrue(advice.waitForExistence(timeout: 30), "the advice over the list again")
+        try await eventually("the advice in the list's column, once") {
+            advice.frame.maxX <= slipRow.frame.maxX + 1 && app.descendants(matching: .any).matching(identifier: "notice Set up recovery").count == 1
+        }
+    }
+
+    /// That `advice` stands beside the list (`beside`, the rail; nil where it is hidden), once,
+    /// above `under`, what stands there.
+    private func besideTheList(_ advice: XCUIElement, above under: XCUIElement, beside rail: XCUIElement?, _ what: String) {
+        XCTAssertTrue(advice.waitForExistence(timeout: 30), "\(what): the advice beside the list")
+        XCTAssertTrue(under.waitForExistence(timeout: 30), "\(what): what stands beside the list")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "notice Set up recovery").count, 1, "\(what): once")
+        if let rail { XCTAssertGreaterThanOrEqual(advice.frame.minX, rail.frame.maxX, "\(what): beside the rail") }
+        XCTAssertLessThanOrEqual(advice.frame.maxY, under.frame.minY + 1, "\(what): above what stands there")
+    }
+
     /// The compact list reaches the rooms beyond the list's first ones, as the full list does:
     /// scrolled to its end, the rail asks for more, as the list does at its foot, and they come
     /// into the rail. With a page of twenty-four rooms (`--room-page`, the core's for tests) in

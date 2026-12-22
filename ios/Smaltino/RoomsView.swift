@@ -301,7 +301,9 @@ struct RoomsView: View {
             }
     }
 
-    /// What stands beside the list, as said above.
+    /// What stands beside the list, as said above. While the list is compact or hidden, what
+    /// it says over itself stands over this instead, under the bar (`foldedNotices`): over the
+    /// conversation, the search and what to do. As the web's and Android's.
     @ViewBuilder private func besideContent(pages: @escaping (RoomPage) -> Void) -> some View {
         if searching {
             SearchView(session: session, pages: pages)
@@ -312,14 +314,23 @@ struct RoomsView: View {
                             .accessibilityIdentifier("search-close")
                     }
                 }
+                .modifier(foldedNotices(connection: true))
         } else if let open {
             conversation(open, pages: pages)
+                .modifier(foldedNotices(connection: false))
         } else {
             EmptyState(text: t("Pick a conversation, or start a new one."), size: .page,
                        symbol: "bubble.left.and.bubble.right", id: "pick-conversation")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .surfaces()
+                .modifier(foldedNotices(connection: true))
         }
+    }
+
+    /// What the list says over itself, over what stands beside it while it is compact or hidden
+    /// (`FoldedNotices`); nothing beside the list whole, which says it itself.
+    private func foldedNotices(connection: Bool) -> FoldedNotices<some View> {
+        FoldedNotices(session: session, shown: fold != .full, connection: connection) { notices(.top) }
     }
 
     /// The list, with what stands over it and what it opens. Made compact (or hidden) beside
@@ -331,7 +342,7 @@ struct RoomsView: View {
         // The list itself, in its sections: RoomList.swift. (Nothing is sought in it
         // here: finding a room by name is the search's, SearchView.swift.) Side by side,
         // the open room lit.
-        return RoomListView(session: session, sought: "", path: path, chosen: wide && !searching ? open : nil, fold: fold) { notices }
+        return RoomListView(session: session, sought: "", path: path, chosen: wide && !searching ? open : nil, fold: fold) { notices(.card) }
         .navigationTitle(t("Rooms"))
         // Placed as on Android: the account at the start of the bar, the search at its
         // end, and what can be started from a "+" in the lower corner (where iOS's Mail
@@ -429,35 +440,62 @@ struct RoomsView: View {
     }
 
     /// What the user should know or do before anything else: someone who wants to compare
-    /// emoji, and what the safety of the account asks for. As on Android (ui/Rooms.kt).
-    /// Each a banner over the list (Banner.swift): its actions in words, "Not now" first and
-    /// the main one last.
-    @ViewBuilder private var notices: some View {
+    /// emoji, what the safety of the account asks for, and the offer of notifications. As on
+    /// Android (ui/Rooms.kt, ListNotices). Each a banner (Banner.swift): its actions in words,
+    /// "Not now" first and the main one last; over the list as cards, rows of it (`.card`), or
+    /// under the bar beside a list that is compact or hidden (`.top`), never in both.
+    @ViewBuilder private func notices(_ placement: BannerPlacement) -> some View {
         if case let .requested(userId, userName, isSelf, _, _) = session.verification {
             notice(.info, !isSelf ? t("{name} asks to verify with you.", ["name": userName ?? localpart(userId)])
                    : session.security?.device == .verified ? t("Another device asks to be verified.")
                    : t("Another device offers to verify this one."),
-                   symbol: "checkmark.shield", action: t("Respond")) { securing = true }
+                   symbol: "checkmark.shield", action: t("Respond"), placement: placement) { securing = true }
         }
         // What the safety of the account asks for: something to act on, in amber.
         if let security = session.security, let (text, action, symbol) = advice(security) {
-            notice(.warning, text, symbol: symbol, action: action) { securing = true }
+            notice(.warning, text, symbol: symbol, action: action, placement: placement) { securing = true }
         }
         // Asked once, and not of iOS before the user says so here.
         if Push.shared.asks {
             notice(.info, t("Hear of new messages while Smaltino is in the background?"), symbol: "bell", action: t("Turn on"),
-                   dismiss: { Push.shared.turnOff() }) { Push.shared.turnOn() }
+                   placement: placement, dismiss: { Push.shared.turnOff() }) { Push.shared.turnOn() }
         }
     }
 
-    /// A notice over the list: a banner as a card, a row of the list; what it offers is
-    /// known to the tests as "notice ACTION", saying no to it as "dismiss ACTION".
-    private func notice(_ tone: BannerTone, _ text: String, symbol: String, action: String,
-                        dismiss: (() -> Void)? = nil, act: @escaping () -> Void) -> some View {
-        Banner(tone: tone, text: text, symbol: symbol, placement: .card,
-               dismiss: dismiss.map { BannerAction(title: t("Not now"), id: "dismiss \(action)", act: $0) },
-               actions: [BannerAction(title: action, id: "notice \(action)", main: true, act: act)])
-            .bannerRow()
+    /// A notice: a banner as `placement` puts it (a card is a row of the list); what it offers
+    /// is known to the tests as "notice ACTION", saying no to it as "dismiss ACTION".
+    @ViewBuilder private func notice(_ tone: BannerTone, _ text: String, symbol: String, action: String,
+                                     placement: BannerPlacement, dismiss: (() -> Void)? = nil,
+                                     act: @escaping () -> Void) -> some View {
+        let banner = Banner(tone: tone, text: text, symbol: symbol, placement: placement,
+                            dismiss: dismiss.map { BannerAction(title: t("Not now"), id: "dismiss \(action)", act: $0) },
+                            actions: [BannerAction(title: action, id: "notice \(action)", main: true, act: act)])
+        if placement == .card { banner.bannerRow() } else { banner }
+    }
+}
+
+/// What the list says over itself, over what stands beside it on a wide screen while it is
+/// compact or hidden (`shown`): the account's notices (`notices`, RoomsView's), as bands under
+/// the bar; and with `connection`, over what does not say them itself (the search, what to do),
+/// the sync's state and a call going on elsewhere over those, as a conversation says them
+/// (RoomView.swift). From the top: the sync, the call, the notices, as on Android and the web.
+/// (Until 2026-12-22 nothing of the account's was said beside the rail or the hidden list, and
+/// over the search and what to do nothing at all.)
+struct FoldedNotices<Notices: View>: ViewModifier {
+    let session: Session
+    let shown: Bool
+    let connection: Bool
+    @ViewBuilder let notices: () -> Notices
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if shown { VStack(spacing: 0) { notices() } }
+            }
+            .bar(.top, shown && connection ? CallElsewhere.call(session) : nil) {
+                CallBar(state: $0, people: [], ownId: session.userId, elsewhere: true)
+            }
+            .syncLine(session, shown: shown && connection)
     }
 }
 

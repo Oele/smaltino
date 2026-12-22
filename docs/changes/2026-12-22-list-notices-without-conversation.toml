@@ -1,4 +1,4 @@
-platforms = ["web", "android"]
+platforms = ["web", "android", "ios"]
 en = "With the list compact or hidden, its notices (no connection, verification, recovery) now also show over the search and where no conversation is open."
 nl = "Met de lijst compact of verborgen staan haar meldingen (geen verbinding, verificatie, herstel) nu ook boven het zoeken en waar geen gesprek open is."
 es = "Con la lista compacta u oculta, sus avisos (sin conexión, verificación, recuperación) se ven ahora también sobre la búsqueda y sin conversación abierta."
