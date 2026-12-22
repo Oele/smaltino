@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.accessibility.enableAccessibilityChecks
 import androidx.compose.ui.test.hasTestTag
 import android.os.ParcelFileDescriptor
 import com.google.android.apps.common.testing.accessibility.framework.uielement.ViewHierarchyElement
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.core.view.ViewCompat
@@ -286,6 +287,33 @@ abstract class AppTest {
             throw AssertionError("timed out waiting for $what", e)
         }
     }
+
+    /**
+     * What [look] finds once it has stopped changing: the same at every look, with the app idle,
+     * for [STILL_MS] on end, the keyboard standing still with it (it moves what is on the screen
+     * outside Compose's clock). Two looks alike 150 ms apart were taken as rest before: on a
+     * loaded machine both can fall within one slow frame of a layout still on its way, or before
+     * something that comes after a delay of the app's own.
+     */
+    protected fun <T> atRest(what: String, look: () -> T): T {
+        var last: Pair<T, Int>? = null
+        var since = 0L
+        waitUntil(what) {
+            app.waitForIdle()
+            val now = look() to imeBottom()
+            val at = SystemClock.uptimeMillis()
+            if (now != last) {
+                last = now
+                since = at
+            }
+            (at - since >= STILL_MS).also { if (!it) Thread.sleep(50) }
+        }
+        return last!!.first
+    }
+
+    /** How high the keyboard stands from the window's foot, in pixels: 0 where it is down. */
+    protected fun imeBottom(): Int =
+        ViewCompat.getRootWindowInsets(app.activity.window.decorView)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
 
     /**
      * Keeps a picture of the screen as `/sdcard/Download/smaltino-shots/NAME.png` on the
@@ -624,6 +652,9 @@ abstract class AppTest {
     protected companion object {
         /** A sign-in and a first sync on an emulator take their time. */
         const val TIMEOUT = 60_000L
+
+        /** How long what is measured stands still before it is taken to be at rest ([atRest]): longer than a keyboard takes to come up. */
+        const val STILL_MS = 600L
 
         /** The account data the agreement to the community rules is kept in (the core's rules.rs). */
         const val RULES_TYPE = "net.oele.smaltino.rules"

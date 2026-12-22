@@ -1,5 +1,6 @@
 package net.oele.smaltino
 
+import android.content.Context
 import android.content.res.Configuration
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -65,19 +66,7 @@ class ComposerTest : AppTest() {
     )
 
     /** The parts once they stand still. */
-    private fun settled(): Parts {
-        var last: Parts? = null
-        var now = parts()
-        waitUntil("the box and its buttons at rest") {
-            app.waitForIdle()
-            now = parts()
-            (now == last).also {
-                last = now
-                if (!it) Thread.sleep(150)
-            }
-        }
-        return now
-    }
+    private fun settled(): Parts = atRest("the box and its buttons at rest") { parts() }
 
     /**
      * The plus and the emoji inside the box at its foot, at its start and its end, the words
@@ -205,19 +194,9 @@ class ComposerTest : AppTest() {
     }
 
     /** How high the picker under the box stands, once it stands still. */
-    private fun pickerHeight(): Float {
-        var last = -1f
-        var now = 0f
-        waitUntil("the picker at rest") {
-            app.waitForIdle()
-            now = at(hasTestTag("picker")).height
-            (now == last).also {
-                last = now
-                if (!it) Thread.sleep(150)
-            }
-        }
-        return now
-    }
+    private fun pickerHeight(): Float = atRest("the picker at rest") {
+        app.onAllNodes(hasTestTag("picker")).fetchSemanticsNodes().firstOrNull()?.boundsInWindow?.height
+    } ?: throw AssertionError("the picker gone")
 
     /**
      * The picker under the box (Stickers.kt, PickerSize.kt) opens tall: as tall as the
@@ -242,16 +221,23 @@ class ComposerTest : AppTest() {
         app.onNodeWithTag("composer").performTextReplacement("the glaze is ready")
         send()
         waitFor("the message", hasText("the glaze is ready"))
-        // How high the keyboard stands over the navigation bar, where one comes up here:
-        // kept by the app once it has stood still for a moment.
-        val insets = ViewCompat.getRootWindowInsets(app.activity.window.decorView)
-        val keyboard = ((insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0) -
-            (insets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0)).toFloat()
-        Thread.sleep(1500)
+        // How high the keyboard stands over the navigation bar, where one comes up here (not
+        // where the device has keys of its own): kept by the app once it has stood still for a
+        // moment, and waited for here, not slept for.
+        val keyboard = atRest("the keyboard at rest") {
+            val insets = ViewCompat.getRootWindowInsets(app.activity.window.decorView)
+            ((insets?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0) -
+                (insets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0)).toFloat()
+        }
+        if (keyboard >= 160 * dp) {
+            val kept = instrumentation.targetContext.getSharedPreferences("picker", Context.MODE_PRIVATE)
+            waitUntil("the keyboard's height kept, $keyboard") { abs(kept.getFloat("keyboard", 0f) * dp - keyboard) <= 2 }
+        }
         val window = app.activity.window.decorView.height.toFloat()
 
         touchUntil("the picker", hasContentDescription("Emoji"), hasTestTag("picker-handle"))
-        keyboardSettled()
+        // The picker takes the keyboard's place: measured once the keyboard has gone.
+        waitUntil("the keyboard gone for the picker") { imeBottom() == 0 }
         val opened = pickerHeight()
         assertTrue("it opens $opened high, at least 45% of the window, $window", opened >= 0.45f * window - 2)
         if (keyboard >= 160 * dp) assertTrue("it opens $opened high, as the keyboard, $keyboard", opened >= keyboard - 2)
@@ -260,15 +246,13 @@ class ComposerTest : AppTest() {
         val whole = at(hasTestTag("picker")).bottom - list.top
         assertTrue("a quarter of the conversation, $whole high, in sight: $list", list.height >= 0.25f * whole - 2)
         // (A change of look can put the picker away a moment later, the box taking the
-        // keyboard: once all is still, opened again, as tall as it was.)
+        // keyboard: once all is still, the keyboard too, opened again, as tall as it was.)
         val shown = {
             repeat(3) {
-                app.waitForIdle()
-                Thread.sleep(600)
-                keyboardSettled()
-                if (app.onAllNodes(hasTestTag("picker-handle")).fetchSemanticsNodes().isEmpty()) {
-                    touchUntil("the picker again", hasContentDescription("Emoji"), hasTestTag("picker-handle"))
+                val there = atRest("all at rest after the change of look") {
+                    app.onAllNodes(hasTestTag("picker-handle")).fetchSemanticsNodes().isNotEmpty()
                 }
+                if (!there) touchUntil("the picker again", hasContentDescription("Emoji"), hasTestTag("picker-handle"))
             }
             pickerHeight()
             Unit
@@ -381,19 +365,7 @@ class ComposerTest : AppTest() {
             fun one(matcher: SemanticsMatcher) = app.onAllNodes(matcher).fetchSemanticsNodes().firstOrNull()?.boundsInWindow
             return Edges(one(hasTestTag("jump-unread")), one(hasText("Tile 40 is blue")), one(hasTestTag("composer-box")), one(hasTestTag("messages")), one(hasTestTag("picker")))
         }
-        fun resting(): Edges {
-            var last: Edges? = null
-            var now = edges()
-            waitUntil("all at rest") {
-                app.waitForIdle()
-                now = edges()
-                (now == last).also {
-                    last = now
-                    if (!it) Thread.sleep(150)
-                }
-            }
-            return now
-        }
+        fun resting(): Edges = atRest("all at rest") { edges() }
         // The latest wholly in sight: under the way up (and the 48dp a touch on it takes),
         // over the box, within the messages.
         fun inSight(what: String, at: Edges): Float {
@@ -411,7 +383,7 @@ class ComposerTest : AppTest() {
         inSight("before the picker", before)
 
         touchUntil("the picker", hasContentDescription("Emoji"), hasTestTag("picker-handle"))
-        keyboardSettled()
+        waitUntil("the keyboard gone for the picker") { imeBottom() == 0 }
         val opened = resting()
         inSight("as it opens", opened)
         // Dragged up by its handle, in steps, to its highest stop: the latest in sight at every step.
@@ -422,8 +394,11 @@ class ComposerTest : AppTest() {
             app.waitForIdle()
             inSight("dragged, step $step", edges())
         }
-        Thread.sleep(300)
-        app.onNodeWithTag("picker-handle").performTouchInput { up() }
+        // Let go after a pause in the gesture's own time, not a flick.
+        app.onNodeWithTag("picker-handle").performTouchInput {
+            moveBy(Offset.Zero, delayMillis = 300)
+            up()
+        }
         val high = resting()
         assertTrue("dragged up from where it opened to the highest stop: $opened, $high", opened.picker!!.top - high.picker!!.top > 0.1f * window)
         val edge = inSight("at the highest", high)
