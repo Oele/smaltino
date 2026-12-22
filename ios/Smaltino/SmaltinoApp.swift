@@ -28,6 +28,9 @@ struct SmaltinoApp: App {
                 .modifier(StatesLabForTests())
                 // (For the tests: the fields and searches of each kind, at hand. FieldsLab.swift.)
                 .modifier(FieldsLabForTests())
+                // (For the tests: less motion asked for, and whether the list's fold moved.
+                // MotionTold.swift.)
+                .modifier(MotionForTests())
                 #if DEBUG && targetEnvironment(simulator)
                 // (For the tests: the photos "just taken" they put in the library, taken out
                 // again. JustTaken.swift.)

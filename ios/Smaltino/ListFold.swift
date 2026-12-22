@@ -30,14 +30,56 @@ enum ListFold: String, CaseIterable {
         case .hidden: 0
         }
     }
+
+    /// The way with more of the list than this one (hidden, compact, full), if there is one.
+    var more: ListFold? {
+        switch self {
+        case .full: nil
+        case .compact: .full
+        case .hidden: .compact
+        }
+    }
+
+    /// The way with less of the list than this one, if there is one.
+    var less: ListFold? {
+        switch self {
+        case .full: .compact
+        case .compact: .hidden
+        case .hidden: nil
+        }
+    }
+}
+
+/// For the tests (`--tell-motion`, MotionTold.swift): the width of the list's column as it is
+/// drawn, each frame while it moves, counted where it is between two of the three. Behind the
+/// column, moved by SwiftUI as the column is, by the same animation (or none). (A view: the
+/// body of a modifier that is Animatable was not seen called, and the column's own size, as
+/// `onGeometryChange` reads it, is only ever its widths before and after.)
+struct FoldMotionProbe: View, Animatable {
+    var width: CGFloat
+
+    var animatableData: CGFloat {
+        get { width }
+        set { width = newValue }
+    }
+
+    var body: some View {
+        let _ = MotionTold.drawn(width)
+        Color.clear
+    }
 }
 
 /// The "List view" menu: the list whole, compact or hidden, the one that holds ticked (iOS's
 /// own, as the conversation filter's). The drawing of a sidebar, in the words' colour; `touch`:
-/// touched over 44 points, where it stands outside a bar (the rail's top).
+/// touched over 44 points, where it stands outside a bar (the rail's top). To VoiceOver (and
+/// Voice Control, Switch Control) it is adjustable as well, its value the way the list stands:
+/// a swipe up shows more of the list (hidden, compact, full), a swipe down less, without the
+/// menu.
 struct ListViewMenu: View {
     @Binding var fold: ListFold
     var touch = false
+    /// Whether VoiceOver's place is here: see `FoldSwiped`.
+    @AccessibilityFocusState private var focused: Bool
 
     var body: some View {
         Menu {
@@ -52,7 +94,60 @@ struct ListViewMenu: View {
         .tint(Theme.onSurface)
         .accessibilityLabel(t("List view"))
         .accessibilityValue(fold.words)
+        .accessibilityAdjustableAction { direction in
+            let next = direction == .increment ? fold.more : direction == .decrement ? fold.less : nil
+            guard let next else { return }
+            FoldSwiped.now()
+            fold = next
+        }
+        .accessibilityFocused($focused)
         .accessibilityIdentifier("list-view")
+        // (The rail's own stands while the list is compact; the bar's while it is whole.)
+        .modifier(FoldSwiped.Here(shown: touch ? fold == .compact : fold == .full, said: t("List view"), focused: $focused))
+    }
+}
+
+/// VoiceOver's place after its swipe up or down on "List view" (the adjustable action) changed
+/// how the list stands: the "List view" swiped on went with the old way (the rail's, or the
+/// bar's over the list whole), and VoiceOver's place with it, to wherever iOS put it (a banner
+/// in the list, past which a swipe back did not reach the bar). So the "List view" that stands
+/// for the new way, or "Show the list" where the list is hidden, takes it, so that the next
+/// swipe goes on from there.
+enum FoldSwiped {
+    @MainActor private static var at: Date?
+
+    @MainActor static func now() { at = .now }
+
+    /// Whether the list's way was swiped just now.
+    @MainActor static var recent: Bool { at.map { Date.now.timeIntervalSince($0) < 2 } ?? false }
+
+    /// Takes VoiceOver's place for what it is on (VoiceOver knows it as `said`), once it
+    /// stands (`shown`) after a swipe: each one that comes then, as long as it stays (SwiftUI
+    /// may make the one in the rail twice as the list moves, the first gone again at once).
+    struct Here: ViewModifier {
+        let shown: Bool
+        let said: String
+        var focused: AccessibilityFocusState<Bool>.Binding
+
+        func body(content: Content) -> some View {
+            content.task(id: shown) {
+                guard shown, FoldSwiped.recent else { return }
+                // (Once it has come in: a bar that was hidden comes as it moves.)
+                try? await Task.sleep(for: .milliseconds(300))
+                // And back to it while iOS settles VoiceOver after the change, which moves it on
+                // once the list has moved (to the first of what is new, a banner beside it, about
+                // a second after): for about three seconds.
+                for _ in 0..<10 where !Task.isCancelled {
+                    let on = (UIAccessibility.focusedElement(using: .notificationVoiceOver) as? NSObject)?.accessibilityLabel
+                    if on != said {
+                        focused.wrappedValue = false
+                        try? await Task.sleep(for: .milliseconds(50))
+                        focused.wrappedValue = true
+                    }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+            }
+        }
     }
 }
 
@@ -72,12 +167,17 @@ extension View {
 /// beside it (the conversation, the search, what to do), the drawing of the "List view" menu.
 struct ShowListButton: View {
     let show: () -> Void
+    /// Whether VoiceOver's place is here: after a swipe down on "List view" hid the list
+    /// (`FoldSwiped`).
+    @AccessibilityFocusState private var focused: Bool
 
     var body: some View {
         Button(action: show) { Image(systemName: "sidebar.left") }
             .tint(Theme.onSurface)
             .accessibilityLabel(t("Show the list"))
+            .accessibilityFocused($focused)
             .accessibilityIdentifier("show-list")
+            .modifier(FoldSwiped.Here(shown: true, said: t("Show the list"), focused: $focused))
     }
 }
 

@@ -114,6 +114,8 @@ struct RoomsView: View {
                 HStack(spacing: 0) {
                     NavigationStack { rooms }
                         .frame(width: fold.width)
+                        // (For the tests: whether the column moves. MotionTold.swift.)
+                        .background { if MotionTold.telling { FoldMotionProbe(width: fold.width) } }
                         .clipped()
                         .opacity(fold == .hidden ? 0 : 1)
                         .allowsHitTesting(fold != .hidden)

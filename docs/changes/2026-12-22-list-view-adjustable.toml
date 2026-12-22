@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "With VoiceOver, “List view” beside the conversation is adjustable: swipe up for more of the list, down for less, without its menu."
+nl = "Met VoiceOver is “Lijstweergave” naast het gesprek aanpasbaar: veeg omhoog voor meer van de lijst, omlaag voor minder, zonder het menu."
+es = "Con VoiceOver, “Vista de la lista” junto a la conversación es ajustable: desliza hacia arriba para más de la lista, hacia abajo para menos."
