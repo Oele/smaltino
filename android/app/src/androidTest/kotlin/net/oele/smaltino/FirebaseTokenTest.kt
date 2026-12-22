@@ -21,11 +21,22 @@ import org.junit.runner.RunWith
 /** Firebase as Push.kt asks it: only while that is allowed, which is while notifications are on. */
 @RunWith(AndroidJUnit4::class)
 class FirebaseTokenTest {
-    /** Firebase as asked, with what it was asked counted. */
-    private class Counted(private val answer: () -> Task<String> = { Tasks.forResult("device-token") }) : FirebaseCalls {
+    /**
+     * Firebase as asked, with what it was asked counted: a token is of the installation that
+     * stands for the device, made with the first token asked for where there is none.
+     */
+    private class Counted(private val answer: (installation: Int) -> Task<String> = { Tasks.forResult("device-token-$it") }) : FirebaseCalls {
         var started = 0
         var asked = 0
         var forgotten = 0
+        var deleted = 0
+
+        /** The installation there is, by number, if any; and how many were made. */
+        var installation: Int? = null
+        var installations = 0
+
+        /** What was forgotten, in turn. */
+        val order = mutableListOf<String>()
 
         override fun start(context: Context) {
             started++
@@ -33,11 +44,19 @@ class FirebaseTokenTest {
 
         override fun token(): Task<String> {
             asked++
-            return answer()
+            return answer(installation ?: (++installations).also { installation = it })
         }
 
         override fun deleteToken(): Task<Void> {
             forgotten++
+            order += "token"
+            return Tasks.forResult<Void>(null)
+        }
+
+        override fun deleteInstallation(): Task<Void> {
+            deleted++
+            order += "installation"
+            installation = null
             return Tasks.forResult<Void>(null)
         }
     }
@@ -79,17 +98,41 @@ class FirebaseTokenTest {
         val access = FirebaseAccess({ allowed }, { firebase }, context)
         assertNull(access.token())
         allowed = true
-        assertEquals("device-token", access.token())
+        assertEquals("device-token-1", access.token())
         assertTrue(firebase.started > 0)
         assertEquals(1, firebase.asked)
         assertTrue("something to forget", access.asked)
-        // Turned off: Google forgets the token; nothing is asked of it again.
+        // Turned off: Google forgets the token, and then the installation; nothing is asked
+        // of it again.
         allowed = false
         assertTrue(access.forget())
         assertEquals(1, firebase.forgotten)
+        assertEquals("installations deleted", 1, firebase.deleted)
+        assertEquals("forgotten in turn", listOf("token", "installation"), firebase.order)
+        assertNull("an installation left", firebase.installation)
         assertFalse(access.asked)
         assertNull(access.token())
         assertEquals(1, firebase.asked)
+        // On again: a token of a new installation.
+        allowed = true
+        assertEquals("device-token-2", access.token())
+        assertEquals("installations made", 2, firebase.installations)
+    }
+
+    /**
+     * A token the gateway found Google no longer knows is forgotten alone, with notifications
+     * on: the next one is of the same installation.
+     */
+    @Test
+    fun aRefusedTokenIsForgottenAloneAndTheInstallationStays() = runBlocking {
+        val firebase = Counted()
+        val access = FirebaseAccess({ true }, { firebase }, context)
+        assertEquals("device-token-1", access.token())
+        assertTrue(access.forgetToken())
+        assertEquals(1, firebase.forgotten)
+        assertEquals("installations deleted", 0, firebase.deleted)
+        assertEquals("device-token-1", access.token())
+        assertEquals("installations made", 1, firebase.installations)
     }
 
     @Test
@@ -103,14 +146,40 @@ class FirebaseTokenTest {
         assertNull(waiting.await())
     }
 
+    /**
+     * A token Google could not be told to forget keeps its installation: deleted under a
+     * token that is kept, Firebase would make a new one at once. Both are tried again.
+     */
     @Test
-    fun aFirebaseThatCannotForgetSaysSo() = runBlocking {
+    fun aFirebaseThatCannotForgetTheTokenSaysSoAndKeepsTheInstallation() = runBlocking {
         val failing = object : FirebaseCalls {
+            var deleted = 0
             override fun start(context: Context) = Unit
             override fun token(): Task<String> = Tasks.forResult("device-token")
             override fun deleteToken(): Task<Void> = Tasks.forException(IOException("SERVICE_NOT_AVAILABLE"))
+            override fun deleteInstallation(): Task<Void> {
+                deleted++
+                return Tasks.forResult<Void>(null)
+            }
         }
         assertFalse(FirebaseAccess({ false }, { failing }, context).forget())
+        assertEquals("installations deleted", 0, failing.deleted)
+    }
+
+    @Test
+    fun aFirebaseThatCannotForgetTheInstallationSaysSo() = runBlocking {
+        var allowed = true
+        val failing = object : FirebaseCalls {
+            override fun start(context: Context) = Unit
+            override fun token(): Task<String> = Tasks.forResult("device-token")
+            override fun deleteToken(): Task<Void> = Tasks.forResult<Void>(null)
+            override fun deleteInstallation(): Task<Void> = Tasks.forException(IOException("SERVICE_NOT_AVAILABLE"))
+        }
+        val access = FirebaseAccess({ allowed }, { failing }, context)
+        assertEquals("device-token", access.token())
+        allowed = false
+        assertFalse(access.forget())
+        assertTrue("still something to forget", access.asked)
     }
 
     @Test

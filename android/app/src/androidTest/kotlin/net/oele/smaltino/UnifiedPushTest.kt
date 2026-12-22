@@ -91,6 +91,7 @@ class UnifiedPushTest : AppTest() {
     private inner class Firebase : FirebaseCalls {
         val asked = AtomicInteger()
         val forgotten = AtomicInteger()
+        val deleted = AtomicInteger()
 
         @Volatile var token: String? = null
 
@@ -104,6 +105,11 @@ class UnifiedPushTest : AppTest() {
         override fun deleteToken(): Task<Void> {
             forgotten.incrementAndGet()
             token = null
+            return Tasks.forResult<Void>(null)
+        }
+
+        override fun deleteInstallation(): Task<Void> {
+            deleted.incrementAndGet()
             return Tasks.forResult<Void>(null)
         }
     }
@@ -202,7 +208,7 @@ class UnifiedPushTest : AppTest() {
     /**
      * Notifications turned off in the settings, with a distributor chosen: the homeserver
      * forgets every pusher of this device, the distributor's and one of Google's from before
-     * it, and the distributor and Google let go of it. On again, the same distributor is
+     * it, and the distributor and Google let go of it (Google of its token and installation). On again, the same distributor is
      * asked for an endpoint anew, and Google not.
      */
     @Test
@@ -229,6 +235,7 @@ class UnifiedPushTest : AppTest() {
         waitForPushers("no pusher of this device", client) { it.isEmpty() }
         waitUntil("the distributor told to let go") { distributor.unregistrations.get() == 1 }
         waitUntil("Google told to forget the token") { firebase.forgotten.get() == 1 }
+        waitUntil("Google told to forget the installation") { firebase.deleted.get() == 1 }
         assertFalse("registered through the distributor", UnifiedPushing.registered.value)
         assertEquals("the distributor still the one chosen", DISTRIBUTOR, UnifiedPushing.chosen(context))
         waitFor("push said to be off", hasText(t("Off: nothing is announced.")) and hasAnyAncestor(hasTestTag("push")))

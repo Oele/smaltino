@@ -5,6 +5,7 @@ import android.util.Log
 import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -47,6 +48,13 @@ internal interface FirebaseCalls {
 
     /** Has Google forget the token. With automatic tokens off, no new one comes until one is asked for. */
     fun deleteToken(): Task<Void>
+
+    /**
+     * Has Google forget this app's Firebase installation (its installation ID), on the device
+     * and at Google. Only once the token is gone: for a token it still keeps, Firebase would
+     * make a new installation at once. A new one is made when a token is next asked for.
+     */
+    fun deleteInstallation(): Task<Void>
 }
 
 /** Google's own Firebase, for the project this build was told of. */
@@ -67,6 +75,8 @@ private object GoogleFirebase : FirebaseCalls {
     override fun token(): Task<String> = FirebaseMessaging.getInstance().token
 
     override fun deleteToken(): Task<Void> = FirebaseMessaging.getInstance().deleteToken()
+
+    override fun deleteInstallation(): Task<Void> = FirebaseInstallations.getInstance().delete()
 }
 
 /**
@@ -79,7 +89,10 @@ internal class FirebaseAccess(
     private val calls: () -> FirebaseCalls,
     private val context: Context,
 ) {
-    /** Whether a token was asked for since the app started, and not forgotten since: Google may hold one. */
+    /**
+     * Whether a token was asked for since the app started, and not forgotten since with the
+     * installation: Google may hold either.
+     */
     @Volatile var asked = false
         private set
 
@@ -105,31 +118,46 @@ internal class FirebaseAccess(
     }
 
     /**
-     * Has Google forget this device's token, starting Firebase for that alone where it does
-     * not run: for a token from before notifications were off. Whether Google was told.
+     * Has Google forget this device, starting Firebase for that alone where it does not run
+     * (for a token from before notifications were off): its token, and then the app's
+     * Firebase installation, so that nothing that stands for the device is left with Google.
+     * The installation only once the token is gone, as Firebase would make a new one for a
+     * token it still keeps. Asked for a token again, Firebase makes a new installation.
+     * Whether Google was told of both.
      */
     suspend fun forget(): Boolean {
-        val calls = calls()
-        val done = withTimeoutOrNull(FORGET_WAIT) {
-            suspendCancellableCoroutine { waiting ->
-                try {
-                    calls.start(context)
-                    calls.deleteToken().addOnCompleteListener { deleted ->
-                        if (!deleted.isSuccessful) Log.w("smaltino-push", "Google did not forget the token: ${deleted.exception?.message}")
-                        waiting.resume(deleted.isSuccessful)
-                    }
-                } catch (e: Exception) {
-                    Log.w("smaltino-push", "could not have Google forget the token: ${e.message}")
-                    waiting.resume(false)
-                }
-            }
-        } == true
+        val done = forgetToken() && told("installation") { it.deleteInstallation() }
         if (done) asked = false
         return done
     }
 
+    /**
+     * Has Google forget this device's token alone, for one the gateway found it no longer
+     * knows: the installation stays, and the next token is of it. Whether Google was told.
+     */
+    suspend fun forgetToken(): Boolean = told("token") { it.deleteToken() }
+
+    /** Whether Google did what it was asked, within [FORGET_WAIT]. */
+    private suspend fun told(what: String, ask: (FirebaseCalls) -> Task<Void>): Boolean {
+        val calls = calls()
+        return withTimeoutOrNull(FORGET_WAIT) {
+            suspendCancellableCoroutine { waiting ->
+                try {
+                    calls.start(context)
+                    ask(calls).addOnCompleteListener { done ->
+                        if (!done.isSuccessful) Log.w("smaltino-push", "Google did not forget the $what: ${done.exception?.message}")
+                        waiting.resume(done.isSuccessful)
+                    }
+                } catch (e: Exception) {
+                    Log.w("smaltino-push", "could not have Google forget the $what: ${e.message}")
+                    waiting.resume(false)
+                }
+            }
+        } == true
+    }
+
     private companion object {
-        /** How long Google is given to forget a token; else it is tried again at the next start. */
+        /** How long Google is given to forget a token or an installation; else it is tried again at the next start. */
         const val FORGET_WAIT = 30_000L
     }
 }
@@ -150,8 +178,10 @@ internal class FirebaseAccess(
  * device reaches Google: Firebase does not start with the app (the manifest takes its
  * FirebaseInitProvider out) and makes no token by itself (automatic tokens are off there
  * too). Turned on, every account is registered; turned off, every homeserver forgets the
- * token, and Google does too. (With a distributor, UnifiedPushing follows notifications,
- * and has a token left from before it withdrawn here too.)
+ * token, and Google forgets the token and the app's Firebase installation (its installation
+ * ID), so that nothing of the device is left with it; on again, Firebase makes a new
+ * installation. (With a distributor, UnifiedPushing follows notifications, and has a token
+ * left from before it withdrawn here too.)
  *
  * A build that was not told of a Firebase project and a gateway has none of this, and a
  * phone without Google's services gets no token: there "Stay connected" is what remains.
@@ -165,7 +195,8 @@ object Push {
 
     /**
      * A token the homeservers were told to forget when notifications went off, and Google
-     * not yet (it could not be reached): told again at the next start.
+     * not yet, or not yet the installation (it could not be reached): told again at the next
+     * start.
      */
     private const val LEFT = "push-key-left"
 
@@ -223,7 +254,7 @@ object Push {
     /**
      * Notifications turned on, or allowed in Android's settings: every account that is signed
      * in is registered (Account.enter registers each one at sign-in). Turned off: every
-     * homeserver forgets the token, and Google does too ([withdraw]).
+     * homeserver forgets the token, and Google the token and the installation ([withdraw]).
      */
     private suspend fun follow(app: SmaltinoApplication, allowed: Boolean) {
         if (!allowed) {
@@ -334,8 +365,9 @@ object Push {
 
     /**
      * Notifications are off: every homeserver that is signed in to forgets this device's
-     * token, and then Google does, so that nothing for this device goes through Google until
-     * they are on again. Not cut short when they are turned on meanwhile: that registers
+     * token, and then Google forgets the token and the installation, so that nothing for this
+     * device goes through Google, and nothing that stands for it is left there, until they
+     * are on again. Not cut short when they are turned on meanwhile: that registers
      * once this is done ([follow] waits for it). Also where a distributor wakes the device
      * now, for a token from before it (UnifiedPushing).
      */
@@ -352,7 +384,8 @@ object Push {
             }
             replaced = null
             registered.value = false
-            // Where Google could not be told, it is told at the next start.
+            // Where Google could not be told (the token, or the installation), it is told at the
+            // next start.
             if (firebase.forget()) settings.edit().remove(LEFT).apply()
         }
     }
@@ -486,10 +519,13 @@ object Push {
         }
     }
 
-    /** Drops the token the gateway refused; Firebase makes a new one, and [Service.onNewToken] passes it on. */
+    /**
+     * Drops the token the gateway refused; Firebase makes a new one, of the same installation,
+     * and [Service.onNewToken] passes it on.
+     */
     private suspend fun renew() {
         if (!firebase.allowed()) return
-        firebase.forget()
+        firebase.forgetToken()
         token()
     }
 

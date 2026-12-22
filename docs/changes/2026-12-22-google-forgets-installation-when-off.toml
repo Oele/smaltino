@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "Turning notifications off now also has Google delete this device's Firebase installation ID, so no identifier is left there; turning them on makes a new one."
+nl = "Meldingen uitzetten laat Google nu ook het Firebase-installatie-ID van dit apparaat wissen, zodat daar geen kenmerk achterblijft; aanzetten maakt een nieuw."
+es = "Al desactivar las notificaciones, Google también borra el ID de instalación de Firebase de este dispositivo, sin dejar rastro; al activarlas se crea otro."

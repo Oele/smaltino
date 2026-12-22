@@ -29,8 +29,9 @@ import org.junit.runner.RunWith
  * Google's push only while notifications are on (Push.kt). Before Android allows them, as
  * after a fresh install, Firebase is not started and no token is asked for, so nothing of
  * the device reaches Google; allowed, the device is registered with the homeserver; turned
- * off, the homeserver forgets its token, and Google does too; on again, it is registered
- * anew. Firebase is a stand-in that counts what it is asked (Push.forTests): a test build
+ * off, the homeserver forgets its token, and Google forgets the token and the app's Firebase
+ * installation; on again, it is registered anew, with a token of a new installation.
+ * Firebase is a stand-in that counts what it is asked (Push.forTests): a test build
  * has no Firebase project, and the tests never reach Google. Android is said to allow
  * notifications or not (Notifier.allowedForTests): a permission taken back stops the app.
  */
@@ -41,26 +42,43 @@ class GooglePushTest : AppTest() {
     private val settings get() = context.getSharedPreferences("smaltino", Context.MODE_PRIVATE)
     private val firebase = StandIn()
 
-    /** Firebase as the app asks it: a token of its own until it is told to forget it. */
+    /**
+     * Firebase as the app asks it: a token of its own until it is told to forget it, of the
+     * installation that stands for the device with Google, made with the first token asked
+     * for where there is none. As Firebase does, an installation deleted while a token is
+     * kept is made anew at once, for that token.
+     */
     private inner class StandIn : FirebaseCalls {
         val started = AtomicInteger()
         val asked = AtomicInteger()
         val forgotten = AtomicInteger()
+        val installations = AtomicInteger()
+        val deleted = AtomicInteger()
 
         @Volatile var token: String? = null
+        @Volatile var installation: String? = null
 
         override fun start(context: Context) {
             started.incrementAndGet()
         }
 
+        private fun installation() = installation ?: "fid-$run-${installations.incrementAndGet()}".also { installation = it }
+
         override fun token(): Task<String> {
             val made = asked.incrementAndGet()
-            return Tasks.forResult(token ?: "fcm-$run-$made".also { token = it })
+            return Tasks.forResult(token ?: "fcm-${installation()}-$made".also { token = it })
         }
 
         override fun deleteToken(): Task<Void> {
             forgotten.incrementAndGet()
             token = null
+            return Tasks.forResult<Void>(null)
+        }
+
+        override fun deleteInstallation(): Task<Void> {
+            deleted.incrementAndGet()
+            installation = null
+            if (token != null) installation()
             return Tasks.forResult<Void>(null)
         }
     }
@@ -94,7 +112,11 @@ class GooglePushTest : AppTest() {
         return (0 until all.length()).map(all::getJSONObject).filter { it.getString("app_id") == Push.APP_ID }.map { it.getString("pushkey") }
     }
 
-    /** Waits until what the homeserver holds for `client` is as wanted: asked four times a second. */
+    /**
+     * Waits until what the homeserver holds for `client` is as wanted: asked four times a
+     * second. (The app keeps the token, and says it is registered, a moment after the
+     * homeserver lists it: wait for that too.)
+     */
     private fun waitForPushkeys(what: String, client: Client, wanted: (List<String>) -> Boolean) =
         waitUntil(what) { wanted(pushkeys(client)).also { if (!it) Thread.sleep(250) } }
 
@@ -128,16 +150,19 @@ class GooglePushTest : AppTest() {
         notifier.allowedForTests = true
         notifier.want(true)
         waitForPushkeys("the device registered with the homeserver", client) { it.isNotEmpty() && it == listOfNotNull(firebase.token) }
-        assertTrue("registered", Push.registered.value)
+        waitUntil("registered") { Push.registered.value }
         assertEquals("forgotten", 0, firebase.forgotten.get())
 
-        // Turned off in the settings: the homeserver forgets the token, and Google does.
+        // Turned off in the settings: the homeserver forgets the token, and Google forgets
+        // the token and then the installation, so that nothing of the device is left with it.
         app.onNodeWithContentDescription(t("Account")).performClick()
         accountTab("settings")
         app.onNodeWithTag("notify-off").performScrollTo().performClick()
         waitFor("notifications, off", hasTestTag("notify-on"))
         waitForPushkeys("the pusher gone", client) { it.isEmpty() }
         waitUntil("Google told to forget the token") { firebase.forgotten.get() == 1 }
+        waitUntil("Google told to forget the installation") { firebase.deleted.get() == 1 }
+        assertEquals("an installation left with Google", null, firebase.installation)
         assertFalse("registered", Push.registered.value)
         assertFalse("a token kept", settings.contains(KEY) || settings.contains(LEFT))
 
@@ -147,18 +172,73 @@ class GooglePushTest : AppTest() {
         settled()
         assertEquals("tokens asked for while off", asked, firebase.asked.get())
         assertEquals("pushers while off", emptyList<String>(), pushkeys(client))
+        assertEquals("installations deleted", 1, firebase.deleted.get())
 
-        // On again: registered anew, with a new token.
+        // On again: registered anew, with a token of a new installation.
         app.onNodeWithTag("notify-on").performScrollTo().performClick()
         waitFor("notifications, on", hasTestTag("notify-off"))
         waitForPushkeys("the device registered again", client) { it.isNotEmpty() && it == listOfNotNull(firebase.token) }
-        assertTrue("registered", Push.registered.value)
+        waitUntil("registered") { Push.registered.value }
+        assertEquals("installations made", 2, firebase.installations.get())
+        assertTrue("a token of the new installation: ${firebase.token}", firebase.token.orEmpty().startsWith("fcm-fid-$run-2-"))
+    }
+
+    /**
+     * Notifications refused in Android's settings, which stops the app: as an account comes
+     * back at the next start with them off, the homeserver forgets the device's token, and
+     * Google the token and the installation.
+     */
+    @Test
+    fun refusedInAndroidsSettingsGoogleForgetsTheDeviceAtTheNextStart() {
+        register("ria$run", "ria-secret-1")
+        signIn("ria$run", "ria-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val client = account.everyone().single()
+        notifier.allowedForTests = true
+        notifier.want(true)
+        waitForPushkeys("the device registered with the homeserver", client) { it.isNotEmpty() && it == listOfNotNull(firebase.token) }
+        waitUntil("registered") { Push.registered.value }
+
+        // Refused in Android's settings: the app is stopped, and hears of no change. At the
+        // next start the account comes back with notifications off.
+        val asked = firebase.asked.get()
+        notifier.allowedForTests = false
+        Push.register(context, client, account.deviceName())
+        waitForPushkeys("the pusher gone", client) { it.isEmpty() }
+        waitUntil("Google told to forget the token") { firebase.forgotten.get() == 1 }
+        waitUntil("Google told to forget the installation") { firebase.deleted.get() == 1 }
+        assertEquals("an installation left with Google", null, firebase.installation)
+        waitUntil("no token kept") { !settings.contains(KEY) && !settings.contains(LEFT) }
+        assertEquals("tokens asked for while off", asked, firebase.asked.get())
+        assertFalse("registered", Push.registered.value)
+    }
+
+    /**
+     * Where Android allows notifications from the start, as up to Android 12, which has
+     * nothing to ask: no token is asked for, and so no installation made, before an account
+     * is signed in; the device is registered as it signs in. (Such a build starts Firebase
+     * itself with the app, Push.start: before this test, which is not a build with push.)
+     */
+    @Test
+    fun allowedFromTheStartGoogleIsAskedOnlyOnceAnAccountIsSignedIn() {
+        notifier.allowedForTests = true
+        notifier.changes.value += 1
+        settled()
+        assertEquals("tokens asked for before signing in", 0, firebase.asked.get())
+        assertEquals("installations made before signing in", 0, firebase.installations.get())
+
+        register("ola$run", "ola-secret-1")
+        signIn("ola$run", "ola-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val client = account.everyone().single()
+        waitForPushkeys("the device registered as it signed in", client) { it.isNotEmpty() && it == listOfNotNull(firebase.token) }
+        assertEquals("installations made", 1, firebase.installations.get())
     }
 
     /**
      * An earlier version registered the device whatever the notifications: with them off, the
-     * homeserver and Google forget that token at the account's next start, and no new one is
-     * asked for.
+     * homeserver and Google forget that token at the account's next start, Google the
+     * installation as well, and no new one is asked for.
      */
     @Test
     fun aTokenFromBeforeIsTakenBackWhileNotificationsAreOff() {
@@ -168,6 +248,7 @@ class GooglePushTest : AppTest() {
         val client = account.everyone().single()
         val before = "fcm-$run-before"
         firebase.token = before
+        firebase.installation = "fid-$run-before"
         runBlocking { client.setPusher(GATEWAY, Push.APP_ID, before, account.deviceName(), "en", null) }
         settings.edit().putString(KEY, before).commit()
         assertEquals(listOf(before), pushkeys(client))
@@ -175,6 +256,8 @@ class GooglePushTest : AppTest() {
         Push.register(context, client, account.deviceName())
         waitForPushkeys("the pusher from before gone", client) { it.isEmpty() }
         waitUntil("Google told to forget the token") { firebase.forgotten.get() == 1 }
+        waitUntil("Google told to forget the installation") { firebase.deleted.get() == 1 }
+        assertEquals("an installation left with Google", null, firebase.installation)
         waitUntil("no token kept") { !settings.contains(KEY) && !settings.contains(LEFT) }
         assertEquals("tokens asked for", 0, firebase.asked.get())
         assertFalse("registered", Push.registered.value)
