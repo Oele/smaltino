@@ -681,6 +681,35 @@ export function Chat({
   // Where the list is hidden: the way to bring it back, first in the conversation's bar, or in
   // the corner of what stands in its place.
   const showButton = folding === "hidden" ? <IconButton icon="panel" label={t("Show the list")} className="show-list" onClick={showList} /> : undefined;
+  // What the list says over itself about the account: someone who asks to verify, what its
+  // safety asks for (to verify this device, to set up recovery), and the offer of
+  // notifications. Over the list while it is whole; over what stands beside it while it is
+  // compact or hidden (`paneNotices`); never over both. As Android's ListNotices.
+  const accountNotices = (
+    <>
+      <VerificationBanner
+        verification={verification}
+        verified={security?.device === "verified"}
+        onOpen={() => (person ? setVerifyingPerson(true) : setShowingSecurity(true))}
+      />
+      {security && <SecurityBanner security={security} onOpen={() => setShowingSecurity(true)} />}
+      <NotifyBanner />
+    </>
+  );
+  // Over what stands beside the list (the conversation `here`, or in its place the search or
+  // nothing open: `.room-notices`): whether the server is reached and a call elsewhere; and
+  // while the list is compact or hidden, what it says over itself about the account too.
+  // (Until 2026-12-22, over a conversation only: nothing was said beside the rail or the
+  // hidden list where none was open.)
+  const paneNotices = (here: string | undefined) => (
+    <>
+      <SyncBanner sync={sync} catchingUp={catchingUp} />
+      {callState && callState.roomId !== here && !calls.screen && (
+        <CallBar ownId={client.userId} room={callRoom} elsewhere onOpen={() => setSelected(callState.roomId)} />
+      )}
+      {folding !== "full" && accountNotices}
+    </>
+  );
   // Locked by the server's admin: nothing else works, and nothing else is shown.
   if (account.state === "locked") {
     return (
@@ -783,13 +812,9 @@ export function Chat({
         {callState && callState.roomId !== selected && !calls.screen && (
           <CallBar ownId={client.userId} room={callRoom} elsewhere onOpen={() => setSelected(callState.roomId)} />
         )}
-        <VerificationBanner
-          verification={verification}
-          verified={security?.device === "verified"}
-          onOpen={() => (person ? setVerifyingPerson(true) : setShowingSecurity(true))}
-        />
-        {security && <SecurityBanner security={security} onOpen={() => setShowingSecurity(true)} />}
-        <NotifyBanner />
+        {/* What it says about the account: over what stands beside it instead while it is
+            compact or hidden (`paneNotices`), not over both. */}
+        {folding === "full" && accountNotices}
         {/* The spaces the user is in: one of them narrows the list down to its rooms. Choice
             chips in one line that scrolls sideways. */}
         {spaces.length > 0 && (
@@ -1070,25 +1095,7 @@ export function Chat({
           ownProfile={me}
           room={room}
           // Over the conversation too, for a phone's width, where the list is out of sight.
-          notices={
-            <>
-              <SyncBanner sync={sync} catchingUp={catchingUp} />
-              {callState && callState.roomId !== room.id && !calls.screen && (
-                <CallBar ownId={client.userId} room={callRoom} elsewhere onOpen={() => setSelected(callState.roomId)} />
-              )}
-              {/* (And beside a list that is folded or hidden, what else it says over itself.) */}
-              {folding !== "full" && (
-                <>
-                  <VerificationBanner
-                    verification={verification}
-                    verified={security?.device === "verified"}
-                    onOpen={() => (person ? setVerifyingPerson(true) : setShowingSecurity(true))}
-                  />
-                  {security && <SecurityBanner security={security} onOpen={() => setShowingSecurity(true)} />}
-                </>
-              )}
-            </>
-          }
+          notices={paneNotices(room.id)}
           listButton={showButton}
           onCommand={() => setRenamed((n) => n + 1)}
           search={search}
@@ -1115,6 +1122,7 @@ export function Chat({
         // The search by itself, where no conversation is open beside it.
         <section className="room search-alone" aria-label={t("Search messages")}>
           {showButton}
+          {folding !== "full" && <div className="room-notices">{paneNotices(undefined)}</div>}
           <SearchPanel
             client={client}
             ownProfile={me}
@@ -1135,6 +1143,7 @@ export function Chat({
           {/* On a phone this pane is all there is: it must have a way back to the list. */}
           {selected && <IconButton icon="back" label={t("Back to rooms")} className="back" onClick={() => setSelected(undefined)} />}
           {showButton}
+          {folding !== "full" && <div className="room-notices">{paneNotices(selected)}</div>}
           {selected ? <LoadingView words={t("Opening…")} /> : <EmptyState size="page" icon="room" text={t("Pick a conversation, or start a new one.")} />}
         </section>
       )}

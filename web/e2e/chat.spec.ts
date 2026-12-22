@@ -13153,6 +13153,77 @@ test("the list beside the conversation: full, compact or hidden", async ({ brows
   await expect(page.locator(".room.empty").getByRole("button", { name: "Show the list" })).toBeVisible();
 });
 
+// While the list is compact or hidden, what it says over itself (here: the advice to set up
+// recovery) stands over what is beside it where no conversation is open, as over a
+// conversation: the empty pane, and the search that fills the pane; once, and over what that
+// holds, clear of the way to show the list. Whole again, over the list alone. (Until
+// 2026-12-22 it stood over a conversation only.)
+test("the list's notices stand over the empty pane and the search while it is compact or hidden", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`ada${run}`);
+  const page = await openPage(browser);
+  await signIn(page, ada);
+  const advice = page.locator(".banner.security-advice");
+  const overList = page.locator("aside.sidebar .banner.security-advice");
+  const beside = page.locator("main .banner.security-advice");
+  const empty = page.getByText("Pick a conversation, or start a new one.");
+  const search = page.getByRole("complementary", { name: "Search" });
+  const field = search.getByRole("searchbox", { name: "Search" });
+  const show = page.locator(".room").getByRole("button", { name: "Show the list" });
+  const menu = page.getByRole("menu", { name: "List view" });
+  const choose = async (fold: string) => {
+    await page.locator(".sidebar").getByRole("button", { name: "List view" }).click();
+    await menu.getByRole("menuitemradio", { name: fold }).click();
+  };
+  const box = async (locator: Locator) => (await locator.boundingBox())!;
+  // Over what is beside the list, once, above `under`.
+  const overThePane = async (where: string, under: Locator) => {
+    await expect(beside, where).toBeVisible();
+    await expect(page.locator(".banner.security-advice:visible"), `${where}: once`).toHaveCount(1);
+    await expect(overList, where).toBeHidden();
+    expect((await box(beside)).y + (await box(beside)).height, `${where}: above what the pane holds`).toBeLessThanOrEqual((await box(under)).y + 1);
+  };
+  // Clear of the way to show the list, where the list is hidden.
+  const clearOfShow = async (where: string) => {
+    const said = await box(beside);
+    const button = await box(show);
+    const apart = said.x >= button.x + button.width - 1 || said.y >= button.y + button.height - 1;
+    expect(apart, `${where}: the banner ${JSON.stringify(said)} clear of "Show the list" ${JSON.stringify(button)}`).toBe(true);
+  };
+
+  // Whole, nothing open: over the list only.
+  await expect(empty).toBeVisible();
+  await expect(overList).toBeVisible({ timeout: 30_000 });
+  await expect(beside).toHaveCount(0);
+
+  // Compact: over the empty pane; and over the search, from the rail.
+  await choose("Compact list");
+  await overThePane("compact, nothing open", empty);
+  await page.locator(".sidebar").getByRole("button", { name: "Search", exact: true }).click();
+  await expect(field).toBeVisible();
+  await overThePane("compact, the search", field);
+  await search.getByRole("button", { name: "Close" }).click();
+  await expect(empty).toBeVisible();
+
+  // Hidden: over the empty pane and the search (Ctrl+K), beside the way to show the list.
+  await choose("Hide the list");
+  await expect(show).toBeVisible();
+  await overThePane("hidden, nothing open", empty);
+  await clearOfShow("hidden, nothing open");
+  await page.keyboard.press("Control+K");
+  await expect(field).toBeVisible();
+  await overThePane("hidden, the search", field);
+  await clearOfShow("hidden, the search");
+  await search.getByRole("button", { name: "Close" }).click();
+
+  // Whole again: over the list alone.
+  await show.click();
+  await choose("Full list");
+  await expect(overList).toBeVisible();
+  await expect(beside).toHaveCount(0);
+  await expect(advice).toHaveCount(1);
+});
+
 // The compact list reaches the rooms beyond the list's first ones, as the full list does with
 // "Show more rooms" at its foot: the rail has the same at its end, and the rooms it brings come
 // into the rail. (The rail held only the rooms the list had loaded, with no way to the rest.)

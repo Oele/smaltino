@@ -15,12 +15,14 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -346,12 +348,19 @@ fun besideChange(): ContentTransform =
 
 /**
  * The pane beside the list while no conversation is open in it: what it is for, as the web
- * says it.
+ * says it. At its top the [notices] the list would say over itself while it is compact or
+ * hidden ([FoldedListNotices]), as over a conversation, and what it is for under them; beside
+ * the way to show a hidden list, as the web has them.
  */
 @Composable
-fun NothingOpen() {
+fun NothingOpen(notices: @Composable () -> Unit = {}) {
+    val hidden = LocalListFolding.current?.fold == ListFold.HIDDEN
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).testTag("nothing-open")) {
-        EmptyState(t("Pick a conversation, or start a new one."), size = EmptySize.Page, icon = Drawing.Chat)
+        Column(Modifier.fillMaxSize()) {
+            // (Nothing, and no room taken, where there is nothing to say.)
+            Column(Modifier.fillMaxWidth().padding(start = if (hidden) Space.xxxl + Space.s else 0.dp)) { notices() }
+            EmptyState(t("Pick a conversation, or start a new one."), size = EmptySize.Page, icon = Drawing.Chat)
+        }
         // (Where the list is hidden: the way to show it, where a bar's would be.)
         ShowTheList(Modifier.align(Alignment.TopStart).padding(Space.xs))
     }

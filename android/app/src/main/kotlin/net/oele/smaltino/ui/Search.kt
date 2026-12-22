@@ -226,6 +226,11 @@ fun SearchScreen(
     onBack: () -> Unit,
     onJump: (roomId: String, eventId: String) -> Unit,
     onOpenRoom: (roomId: String) -> Unit,
+    /**
+     * Beside a list that is compact or hidden on a wide window, what the list would say over
+     * itself ([FoldedListNotices]): under the bar, over the field, as over a conversation.
+     */
+    notices: @Composable () -> Unit = {},
 ) {
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
@@ -292,6 +297,7 @@ fun SearchScreen(
         },
     ) { inner ->
         Column(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner).imePadding()) {
+            notices()
             Column(Modifier.padding(horizontal = Space.l), verticalArrangement = Arrangement.spacedBy(Space.s)) {
                 // (Emptied by its cross, it shows what it shows with nothing sought.)
                 SearchField(

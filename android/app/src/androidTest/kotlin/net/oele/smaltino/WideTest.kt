@@ -12,6 +12,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
@@ -369,6 +370,91 @@ class WideTest : AppTest() {
         waitFor("the recovery banner over the list again", recovery and inList)
         waitUntil("the recovery banner gone from over the conversation") { !shownNow(recovery and inDetail) }
         for ((_, timeline) in rooms.values) timeline.close()
+    }
+
+    /**
+     * While the list is compact or hidden, what it says over itself about the account (here:
+     * that recovery is not set up) stands over what is beside it where no conversation is: the
+     * empty pane, and the search (from the rail, or from a conversation with the list hidden),
+     * once, over what that holds, as over a conversation; with the list whole again, over the
+     * list only. (Until 2026-12-22 it stood over a conversation only, and nowhere else.)
+     */
+    @Test
+    fun theListsNoticesStandOverThePaneWithoutAConversation() {
+        val me = register("una$run", "una-secret-1")
+        register("vos$run", "vos-secret-1")
+        val vos = peer("vos$run", "vos-secret-1")
+        signIn("una$run", "una-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val una = account.everyone().single()
+        runBlocking {
+            val room = vos.createRoom("Slip recipes", listOf(me), false, null)
+            una.join(room)
+        }
+        waitFor("the room in the list", hasText("Slip recipes"))
+
+        // Wide, nothing open: over the full list only.
+        screen("2400x1500")
+        waitFor("the list in a pane of its own", hasTestTag("list-pane"))
+        waitFor("nothing open beside it", hasTestTag("nothing-open"))
+        waitFor("the recovery banner over the list", recovery and inList)
+        assertTrue("the recovery banner beside the list too", !shownNow(recovery and inDetail))
+
+        // Compact: over the empty pane, above what it says.
+        listView(t("Compact list"))
+        waitFor("the rail", hasTestTag("list-rail"))
+        overWhatIsBeside("compact, nothing open", hasText(t("Pick a conversation, or start a new one.")))
+        shot("list-compact-nothing-open")
+        // The search, from the rail: over its field.
+        app.onNode(hasTestTag("search-open")).performClick()
+        val field = hasTestTag("search") and hasSetTextAction()
+        waitFor("the search beside the rail", field)
+        overWhatIsBeside("compact, the search", field)
+        // (By its "Back": the system's back would put the keyboard away first.)
+        app.onNode(hasContentDescription(t("Back")) and inDetail).performClick()
+        waitFor("nothing open again", hasTestTag("nothing-open"))
+
+        // Hidden: over the empty pane, clear of the way to show the list (beside it).
+        listView(t("Hide the list"))
+        waitFor("the way to show the list", hasTestTag("show-list"))
+        overWhatIsBeside("hidden, nothing open", hasText(t("Pick a conversation, or start a new one.")))
+        val shown = app.onNode(hasTestTag("show-list")).fetchSemanticsNode().boundsInRoot
+        val said = app.onNode(recovery and inDetail).fetchSemanticsNode().boundsInRoot
+        assertTrue("hidden: the banner $said over the way to show the list $shown", said.left >= shown.right - 1 || said.top >= shown.bottom - 1)
+        shot("list-hidden-nothing-open")
+        // A conversation's search, the list hidden: over its field.
+        app.onNode(hasTestTag("show-list")).performClick()
+        waitFor("the list again", hasTestTag("list-rail"))
+        app.onNode(railRoom("Slip recipes")).performClick()
+        waitFor("the conversation, lit in the rail", railRoom("Slip recipes") and isSelected())
+        listView(t("Hide the list"))
+        waitUntil("the rail gone") { !shownNow(hasTestTag("list-rail")) }
+        app.onNode(hasContentDescription(t("Search")) and inDetail).performClick()
+        waitFor("the conversation's search", field)
+        overWhatIsBeside("hidden, the conversation's search", field)
+        app.onNode(hasContentDescription(t("Back")) and inDetail).performClick()
+        waitUntil("the search closed") { !shownNow(field) }
+
+        // Whole again: over the list only.
+        app.onNode(hasTestTag("show-list")).performClick()
+        waitFor("the rail again", hasTestTag("list-rail"))
+        listView(t("Full list"))
+        waitFor("the full list again", hasTestTag("list-pane"))
+        waitFor("the recovery banner over the list again", recovery and inList)
+        waitUntil("the recovery banner gone from beside the list") { !shownNow(recovery and inDetail) }
+    }
+
+    /**
+     * That the recovery banner stands over what is beside the list, above [under] (what that
+     * holds), once: not over the list as well.
+     */
+    private fun overWhatIsBeside(where: String, under: SemanticsMatcher) {
+        waitFor("$where: the recovery banner beside the list", recovery and inDetail)
+        app.waitForIdle()
+        val banner = app.onNode(recovery and inDetail).fetchSemanticsNode().boundsInRoot
+        val below = app.onNode(under and inDetail).fetchSemanticsNode().boundsInRoot
+        assertTrue("$where: the banner $banner not above $below", banner.bottom <= below.top + 1)
+        assertTrue("$where: the banner more than once", app.onAllNodes(recovery).fetchSemanticsNodes().size == 1)
     }
 
     /**

@@ -817,6 +817,33 @@ fun ListNotices(trust: Trust, onAccount: () -> Unit) {
 }
 
 /**
+ * What the list says over itself, over what stands in the conversation's place beside it on a
+ * wide window (nothing open, or the search) while the list is compact or hidden
+ * ([listFoldedAway]): the connection, a call going on elsewhere (a touch leads there, [onOpen])
+ * and the account's notices ([ListNotices]), as over a conversation (RoomScreen). Nothing
+ * while the list is whole, which says them itself. As the web and iOS.
+ */
+@Composable
+fun FoldedListNotices(
+    client: Client,
+    sync: SyncState,
+    catchingUp: Boolean,
+    trust: Trust,
+    onOpen: (String) -> Unit,
+    onAccount: () -> Unit,
+) {
+    if (!listFoldedAway()) return
+    ConnectionNotice(sync, catchingUp)
+    val call by Calls.state.collectAsStateWithLifecycle()
+    // (Not while the call has the whole screen, over this one.)
+    val callScreen by Calls.screen.collectAsStateWithLifecycle()
+    BandOf(call?.takeIf { it.account == client.userId() && !callScreen }) { inCall ->
+        CallBar(client, inCall, emptyList(), elsewhere = true, onOpen = { onOpen(inCall.roomId) })
+    }
+    ListNotices(trust, onAccount)
+}
+
+/**
  * Said above the list or a conversation, in one banner that changes in place: that the app
  * is catching up with the server after a while away ([catchingUp], once that has gone on
  * for a second: `Account.catchingUp`), that the server cannot be reached, or that the sync

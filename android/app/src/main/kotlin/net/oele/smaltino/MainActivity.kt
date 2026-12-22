@@ -95,6 +95,7 @@ import net.oele.smaltino.ui.isDark
 import net.oele.smaltino.ui.rememberRooms
 import net.oele.smaltino.ui.rememberTrust
 import net.oele.smaltino.ui.ListBeside
+import net.oele.smaltino.ui.FoldedListNotices
 import net.oele.smaltino.ui.ListNotices
 import net.oele.smaltino.ui.NothingOpen
 import net.oele.smaltino.ui.besideChange
@@ -659,6 +660,11 @@ private fun Chat(signedIn: Account, client: Client) {
             selected = open.takeIf { wide },
         )
     }
+    // Over what stands in a conversation's place beside a list that is compact or hidden
+    // (nothing open, the search): what the list would say over itself, as over a conversation.
+    val foldedNotices: @Composable () -> Unit = {
+        FoldedListNotices(client, sync, catchingUp, trust, onOpen = ::go, onAccount = { openAccount() })
+    }
     // Each screen, drawn by whichever of the layers below shows it.
     val screen: @Composable (Showing) -> Unit = { showing ->
         when (showing.kind) {
@@ -749,6 +755,7 @@ private fun Chat(signedIn: Account, client: Client) {
                     seeks++
                     if (roomId != open) go(roomId)
                 },
+                notices = foldedNotices,
             )
             Kind.ROOM -> {
                 val room = showing.room!!
@@ -802,7 +809,7 @@ private fun Chat(signedIn: Account, client: Client) {
                 OpeningScreen(onBack = { open = null }, backToRooms = !wide)
             }
             // (On a wide window the list is beside the pane, which holds this then.)
-            Kind.LIST -> if (wide) NothingOpen() else roomsScreen()
+            Kind.LIST -> if (wide) NothingOpen(foldedNotices) else roomsScreen()
         }
     }
     // On a wide window the account's screen and the one that starts something lie over both

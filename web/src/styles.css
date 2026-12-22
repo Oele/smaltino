@@ -2122,6 +2122,9 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
      the corner of what stands in the conversation's place. */
   .room.empty > .show-list, .room.search-alone > .show-list { position: absolute; top: var(--space-m); left: var(--space-s); z-index: 1; }
   .room.search-alone:has(> .show-list) { position: relative; padding-inline-start: calc(var(--space-xxl) + var(--space-l)); }
+  /* What the list says over itself, over the empty pane while the list is compact or hidden
+     (Chat.tsx, `paneNotices`): beside the way to bring it back, as over the search. */
+  .room.empty > .show-list ~ .room-notices { margin-inline-start: calc(var(--space-xxl) + var(--space-l)); }
 }
 /* A room in the rail (RoomRow.tsx, RailRoom): its picture of 40 in a place of 56 by 48, lit as a
    chosen row is while it is open; what waits in it on the picture's top end, a call at its foot. */
@@ -2142,7 +2145,8 @@ button.rail-room.current:hover { background: color-mix(in srgb, var(--md-sys-col
   position: absolute; bottom: 0; right: 0; padding: var(--space-xxs); border-radius: var(--radius-full);
   background: var(--md-sys-color-surface-container-low);
 }
-/* The app's notices over the conversation, only where the list beside it is out of sight. */
+/* The app's notices over the conversation (and over the search or the empty pane in its place),
+   only where the list beside it is out of sight. */
 .room-notices:empty { display: none; }
 @container window (min-width: 44.0625rem) { .room-notices { display: none; } }
 @container window (min-width: 44.0625rem) { .chat:not([data-list="full"]) .room-notices:not(:empty) { display: block; } }
