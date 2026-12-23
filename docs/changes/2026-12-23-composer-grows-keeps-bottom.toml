@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "The latest messages stay in sight above the message box while you type several lines, instead of going behind it."
+nl = "De nieuwste berichten blijven in beeld boven het berichtvak terwijl je meerdere regels typt, in plaats van erachter te verdwijnen."
+es = "Los mensajes más recientes siguen a la vista sobre el cuadro de mensaje mientras escribes varias líneas, en vez de quedar detrás."

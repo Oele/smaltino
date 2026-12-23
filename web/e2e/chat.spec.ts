@@ -14823,6 +14823,146 @@ test("the messages end just above the box, the line of who is typing in their pl
   expect(band, "between the list and the box's row").toBeLessThanOrEqual(1);
 });
 
+// At the end of a conversation the latest message stays whole above the box while the box
+// grows (line after line, a reply's card over the words) and shrinks again (lines deleted, the
+// message sent): the view keeps to the end, with no gap under the latest. Scrolled up, the box
+// growing and shrinking moves nothing that is being read. (A report from the owner, December
+// 2026: as a few lines were typed, the latest messages went out of sight behind the growing
+// box, and the view no longer followed the end.)
+for (const [size, options] of [
+  ["a wide window", {}],
+  ["a narrow window", { hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } }],
+] as const) {
+  test(`the latest message stays above the box as it grows and shrinks, and what is read higher up stays put, in ${size}`, async ({ browser }) => {
+    const run = runId();
+    const ann = await register(`ann${run}`);
+    const bo = await register(`bo${run}`);
+    const annToken = await apiToken(ann);
+    const boToken = await apiToken(bo);
+    const name = `Glaze book ${run}`;
+    const roomId = await createPlainRoom(annToken, name, [bo]);
+    await joinRoom(boToken, roomId);
+    for (let n = 1; n <= 30; n++) await sendRaw(boToken, roomId, { msgtype: "m.text", body: `Glaze test ${n}: the cobalt held at cone 6.` });
+    await sendRaw(boToken, roomId, {
+      msgtype: "m.text",
+      body: "The last tiles came out of the kiln this morning. The cobalt on the rims ran a little, but the shelf held, and the new clay took the glaze evenly.",
+    });
+    const a = await openPage(browser, undefined, options);
+    await signIn(a, ann);
+    await row(a, name).click();
+    const latest = messages(a).getByRole("listitem").filter({ hasText: "The last tiles came out of the kiln" });
+    await expect(latest).toBeVisible();
+    await expect(messages(a).getByRole("listitem").filter({ hasText: "Glaze test 30:" })).toBeVisible();
+    // How far the foot of the view (the top of the box's row) stands under the latest's foot,
+    // and how far the view stands from the end of the conversation.
+    const seen = (message: Locator = latest) =>
+      message.evaluate((row) => {
+        const view = row.closest(".messages")!;
+        return {
+          under: Math.round((view.getBoundingClientRect().bottom - row.getBoundingClientRect().bottom) * 10) / 10,
+          fromEnd: Math.round((view.scrollHeight - view.scrollTop - view.clientHeight) * 10) / 10,
+        };
+      });
+    // Once nothing moves any more: the room opens with the latest alone, and the messages
+    // before it come a moment later.
+    let start = await seen();
+    for (;;) {
+      await a.waitForTimeout(400);
+      const now = await seen();
+      if (now.under === start.under && now.fromEnd === start.fromEnd) break;
+      start = now;
+    }
+    expect(start.fromEnd, "opened at the end").toBeLessThanOrEqual(1);
+    expect(start.under, "the latest whole above the box").toBeGreaterThanOrEqual(0);
+    // At the end, the latest as far above the box as when the room opened.
+    const atEnd = (what: string) =>
+      expect
+        .poll(
+          async () => {
+            const now = await seen();
+            return now.fromEnd <= 1 && Math.abs(now.under - start.under) <= 1 ? "whole, at the end" : JSON.stringify(now);
+          },
+          { message: `${what}: the latest whole above the box, at the end (opened ${JSON.stringify(start)})`, timeout: 5_000 },
+        )
+        .toBe("whole, at the end");
+
+    // A line at a time, the box taller with each; then more words on the last line.
+    await composer(a).click();
+    await a.keyboard.type("Firing notes, line 1");
+    await atEnd("one line");
+    for (let line = 2; line <= 7; line++) {
+      await a.keyboard.press("Shift+Enter");
+      await a.keyboard.type(`Firing notes, line ${line}`);
+      await atEnd(`${line} lines`);
+    }
+    await a.keyboard.type(" and the shelf");
+    await atEnd("more words on the seventh line");
+    // An answer's card over the words; the lines deleted again, under it; no answer.
+    await messages(a).locator(".text", { hasText: "Glaze test 30:" }).click({ button: "right" });
+    await a.getByRole("menuitem", { name: "Reply", exact: true }).click();
+    await expect(a.getByRole("group", { name: /^Replying to/ })).toBeVisible();
+    await atEnd("answering, seven lines");
+    await composer(a).focus();
+    for (let line = 7; line > 1; line--) {
+      await a.keyboard.press("Shift+Home");
+      await a.keyboard.press("Backspace");
+      await a.keyboard.press("Backspace");
+      await atEnd(`answering, back to ${line - 1} lines`);
+    }
+    await a.keyboard.press("Escape");
+    await expect(a.getByRole("group", { name: /^Replying to/ })).toHaveCount(0);
+    await atEnd("no longer answering");
+    // Four lines sent: the box one line high again, the message sent whole above it.
+    await composer(a).fill("Sent notes:\nthe kiln,\nthe cobalt,\nthe shelf.");
+    await atEnd("four lines");
+    await a.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(composer(a)).toHaveValue("");
+    const mine = messages(a).getByRole("listitem").filter({ hasText: "the cobalt," });
+    await expect(mine).toBeVisible();
+    await expect
+      .poll(async () => {
+        const now = await seen(mine);
+        return now.fromEnd <= 1 && now.under >= 0 ? "whole, at the end" : JSON.stringify(now);
+      }, { message: "sent: the message whole above the box, at the end", timeout: 5_000 })
+      .toBe("whole, at the end");
+
+    // Scrolled up: the message at the top of the view stays where it is as the box grows and
+    // shrinks, and the view is not taken to the end.
+    await messages(a).hover();
+    await a.mouse.wheel(0, -500);
+    await expect.poll(async () => (await seen(mine)).fromEnd, { message: "scrolled up" }).toBeGreaterThan(300);
+    await a.waitForTimeout(800);
+    const topmost = await a.locator(".messages").first().evaluate((view) => {
+      const top = view.getBoundingClientRect().top;
+      for (const item of view.querySelectorAll(":scope > .timeline > ol > li")) {
+        const number = item.textContent?.match(/Glaze test (\d+):/)?.[1];
+        if (number && item.getBoundingClientRect().top >= top + 8) return number;
+      }
+      return undefined;
+    });
+    expect(topmost, "a message at the top of the view").toBeDefined();
+    const held = messages(a).getByRole("listitem").filter({ hasText: `Glaze test ${topmost}:` });
+    const heldAt = async () => (await held.boundingBox())!.y;
+    const was = await heldAt();
+    const away = (await seen(mine)).fromEnd;
+    const inPlace = async (what: string) => {
+      expect(Math.abs((await heldAt()) - was), `${what}: what is read stays where it was`).toBeLessThanOrEqual(2);
+      expect((await seen(mine)).fromEnd, `${what}: not taken to the end`).toBeGreaterThanOrEqual(away - 2);
+    };
+    await composer(a).click();
+    await a.keyboard.type("Scrolled-up notes, line 1");
+    for (let line = 2; line <= 7; line++) {
+      await a.keyboard.press("Shift+Enter");
+      await a.keyboard.type(`Scrolled-up notes, line ${line}`);
+      await a.waitForTimeout(100);
+      await inPlace(`scrolled up, ${line} lines`);
+    }
+    await composer(a).fill("");
+    await a.waitForTimeout(100);
+    await inPlace("scrolled up, the box emptied");
+  });
+}
+
 /** What moved by script on a page that has its motion on (motion.ts), as `watchMotion` notes it. */
 type Moved = { item?: string; flip?: string; chip?: string; frames: string };
 /** A row as it came into a conversation: how far the view then stood from the end, and whether it moved. */

@@ -4814,9 +4814,20 @@ function Composer({
     // and is not part of what `scrollHeight` measures: left out, the words are two pixels
     // too tall for the box, and the browser draws a scroll bar over its right side. A bar
     // is for a message longer than the limit, and only then.
+    // (The composer keeps its height while the box is measured at one line: the conversation
+    // over it would have the room of a box one line high for that moment, and the browser
+    // keeps the view within what there is. At the end of the conversation, the view went up by
+    // all the lines but one at every letter typed, and stayed there with the box as high
+    // again: the latest messages went out of sight behind the box, and what came was no
+    // longer followed (a report from the owner, December 2026). A box that really grows or
+    // shrinks changes the room the conversation has once, after this, which keeps the reader
+    // at the end there, and in place elsewhere: see Messages.)
+    const composing = el.closest<HTMLElement>(".composer");
+    if (composing) composing.style.minHeight = `${composing.getBoundingClientRect().height}px`;
     el.style.height = "auto";
     const needed = el.scrollHeight + (el.offsetHeight - el.clientHeight);
     el.style.height = `${Math.min(needed, 200)}px`;
+    if (composing) composing.style.minHeight = "";
     el.style.overflowY = needed > 200 ? "auto" : "hidden";
     // The layer of pills, its words where the field's are: laid out alike, as wide (a scroll
     // bar of the same kind where the field has one) and scrolled as far.
