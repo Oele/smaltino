@@ -9,18 +9,22 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.swipeDown
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -413,5 +417,134 @@ class ComposerTest : AppTest() {
         inSight("put away", after)
         assertEquals("the latest back where it was: $before, $after", before.latest!!.top, after.latest!!.top, 1.5f * dp)
         assertEquals("the box back where it was", before.box!!.top, after.box!!.top, 1f)
+    }
+
+    /**
+     * At the end of a conversation the latest message stays whole above the box while the box
+     * grows, a line at a time and with an answer's card over the words, and shrinks again: as
+     * far above the box as before, the conversation at its end. A message of several lines,
+     * sent, ends whole above the box, which is one line high again. Scrolled up, the box
+     * growing does not take the reader to the end, and what is read stays in sight, moved by
+     * no more than the box grew (the list keeps its foot at the box's top, as a list that
+     * starts at its foot does). As the web's test of the same, where typed lines once hid the
+     * latest messages behind the box (a report from the owner, December 2026).
+     */
+    @Test
+    fun theLatestMessageStaysAboveTheBoxAsItGrowsAndShrinks() {
+        register("lea$run", "lea-secret-1")
+        val tem = register("tem$run", "tem-secret-1")
+        val temToken = token("tem$run", "tem-secret-1")
+        signIn("lea$run", "lea-secret-1")
+        waitFor("an empty list", hasText(t("No conversations yet.")))
+        val name = "Glaze book $run"
+        val room = runBlocking { account.everyone().single().createRoom(name, listOf(tem), false, null) }
+        send("POST", "/_matrix/client/v3/join/${path(room)}", JSONObject(), temToken)
+        fun says(text: String) {
+            send(
+                "PUT",
+                "/_matrix/client/v3/rooms/${path(room)}/send/m.room.message/${UUID.randomUUID()}",
+                JSONObject().put("msgtype", "m.text").put("body", text),
+                temToken,
+            )
+        }
+        for (n in 1..30) says("Glaze test $n: the cobalt held at cone 6.")
+        val latestWords = "The last tiles came out of the kiln this morning. The cobalt on the rims ran a little, " +
+            "but the shelf held, and the new clay took the glaze evenly."
+        says(latestWords)
+        waitFor("the room", hasText(name))
+        app.onNodeWithText(name).performClick()
+        waitFor("the latest", hasText(latestWords))
+        waitFor("the one before it", hasText("Glaze test 30: the cobalt held at cone 6."))
+
+        // Where the latest message, the box and the messages stand.
+        data class Edges(val latest: Rect?, val box: Rect?, val messages: Rect?)
+        fun one(matcher: SemanticsMatcher) = app.onAllNodes(matcher).fetchSemanticsNodes().firstOrNull()?.boundsInWindow
+        fun resting(latest: SemanticsMatcher = hasText(latestWords)): Edges =
+            atRest("all at rest") { Edges(one(latest), one(hasTestTag("composer-box")), one(hasTestTag("messages"))) }
+        // The latest whole over the box, within the messages; how far over the box it stands.
+        fun over(what: String, at: Edges): Float {
+            val latest = at.latest ?: throw AssertionError("$what: the latest not in sight, $at")
+            val box = at.box ?: throw AssertionError("$what: no box, $at")
+            val messages = at.messages ?: throw AssertionError("$what: no messages, $at")
+            assertTrue("$what: the latest over the box, $at", latest.bottom <= box.top + 1)
+            assertTrue("$what: the latest within the messages, $at", latest.top >= messages.top - 1 && latest.bottom <= messages.bottom + 1)
+            return box.top - latest.bottom
+        }
+
+        // A line at a time, the box taller with each (up to the most it grows to), then more
+        // words on the last line: the latest as far over the box as with one line.
+        app.onNodeWithTag("composer").performClick()
+        keyboardSettled()
+        val lines = mutableListOf("Firing notes, line 1")
+        app.onNodeWithTag("composer").performTextReplacement(lines.joinToString("\n"))
+        val oneLine = resting()
+        val start = over("one line", oneLine)
+        fun atEnd(what: String) {
+            val now = resting()
+            assertEquals("$what: the latest as far over the box as with one line, $now", start, over(what, now), 1.5f * dp)
+        }
+        for (n in 2..7) {
+            lines += "Firing notes, line $n"
+            app.onNodeWithTag("composer").performTextReplacement(lines.joinToString("\n"))
+            atEnd("$n lines")
+        }
+        app.onNodeWithTag("composer").performTextInput(" and the shelf")
+        atEnd("more words on the seventh line")
+        assertTrue("the box grew: ${resting().box}, ${oneLine.box}", resting().box!!.height >= oneLine.box!!.height + 3 * 20 * dp)
+
+        // An answer's card over the words; then fewer lines under it; then no answer.
+        app.onNode(hasText("Glaze test 30: the cobalt held at cone 6.")).performTouchInput { longClick() }
+        waitFor("what can be done with it", hasText(t("Reply")))
+        app.onNodeWithText(t("Reply")).performClick()
+        waitUntil("the card of the answer") {
+            app.onAllNodes(hasTestTag("draft-card"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        app.onNodeWithTag("composer").performTextReplacement(lines.joinToString("\n"))
+        atEnd("answering, seven lines")
+        app.onNodeWithTag("composer").performTextReplacement(lines.first())
+        atEnd("answering, one line")
+        app.onNodeWithContentDescription(t("Cancel")).performClick()
+        waitUntil("the card gone") {
+            app.onAllNodes(hasTestTag("draft-card"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+        }
+        atEnd("no longer answering")
+
+        // Four lines sent: the box one line high again, the message whole over it.
+        app.onNodeWithTag("composer").performTextReplacement("Sent notes:\nthe kiln,\nthe cobalt,\nthe shelf.")
+        atEnd("four lines")
+        send()
+        val sent = hasText("Sent notes:", substring = true)
+        waitFor("what was sent", sent)
+        val gone = resting(sent)
+        over("sent", gone)
+        assertTrue("one line high again: ${gone.box}", abs(gone.box!!.height - 48 * dp) <= 1)
+
+        // Scrolled up: a message in the middle of what is in sight stays in sight as the box
+        // grows, moved by no more than the box grew, and what was sent stays out of sight.
+        app.onNodeWithTag("messages").performTouchInput { swipeDown(startY = top + height * 0.2f, endY = bottom - height * 0.2f) }
+        app.onNodeWithTag("composer").performClick()
+        keyboardSettled()
+        fun inSight(): List<Pair<String, Rect>> {
+            val messages = one(hasTestTag("messages")) ?: return emptyList()
+            return app.onAllNodes(hasText("Glaze test ", substring = true)).fetchSemanticsNodes()
+                .mapNotNull { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)?.map { it.text }?.firstOrNull { it.startsWith("Glaze test ") }
+                        ?.let { it to node.boundsInWindow }
+                }
+                .filter { (_, at) -> at.top >= messages.top && at.bottom <= messages.bottom }
+        }
+        val up = atRest("scrolled up, at rest") { Triple(inSight(), one(sent), one(hasTestTag("composer-box"))) }
+        assertTrue("scrolled up: what was sent out of sight, ${up.second}", up.second == null)
+        val middle = one(hasTestTag("messages"))!!.center.y
+        val (held, was) = up.first.minByOrNull { (_, at) -> abs(at.center.y - middle) } ?: throw AssertionError("no message in sight, scrolled up")
+        val boxWas = up.third!!
+        app.onNodeWithTag("composer").performTextReplacement((1..7).joinToString("\n") { "Scrolled-up notes, line $it" })
+        val after = atRest("scrolled up, the box grown") { Triple(one(hasText(held)), one(hasTestTag("composer-box")), one(sent)) }
+        val now = after.first ?: throw AssertionError("scrolled up, the box grown: \"$held\" out of sight (was $was)")
+        val grown = after.second!!.height - boxWas.height
+        assertTrue("scrolled up: the box grew, ${after.second}, $boxWas", grown >= 3 * 20 * dp)
+        assertTrue("scrolled up: \"$held\" in sight, $now", now.top >= one(hasTestTag("messages"))!!.top - 1)
+        assertTrue("scrolled up: \"$held\" moved by no more than the box grew ($grown): $was, $now", abs(now.top - was.top) <= grown + 1)
+        assertTrue("scrolled up: not taken to the end, ${after.third}", after.third == null)
     }
 }
