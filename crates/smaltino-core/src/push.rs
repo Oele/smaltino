@@ -8,7 +8,7 @@ use matrix_sdk::ruma::{
     push::{HttpPusherData, PushFormat},
 };
 
-use crate::{App, Result};
+use crate::{App, Result, app::while_leaving};
 
 impl App {
     /// Has the homeserver wake this device through a push gateway. `gateway` is the
@@ -102,10 +102,10 @@ impl App {
             .any(|pusher| pusher.ids.app_id == app_id && pusher.ids.pushkey == pushkey))
     }
 
-    /// Stops the homeserver waking this device through that key.
+    /// Stops the homeserver waking this device through that key. Asked before signing out, so
+    /// it does not wait long for a server that is gone.
     pub async fn remove_pusher(&self, app_id: &str, pushkey: &str) -> Result<()> {
         let ids = PusherIds::new(pushkey.to_owned(), app_id.to_owned());
-        self.client().pusher().delete(ids).await?;
-        Ok(())
+        while_leaving(async { Ok(self.client().pusher().delete(ids).await?) }).await
     }
 }

@@ -1,0 +1,4 @@
+platforms = ["android", "ios"]
+en = "You can sign out of an account whose server is gone or no longer answers."
+nl = "Uitloggen kan nu ook als de server van het account weg is of niet meer antwoordt."
+es = "Ya puedes cerrar sesión en una cuenta cuyo servidor ha desaparecido o ya no responde."

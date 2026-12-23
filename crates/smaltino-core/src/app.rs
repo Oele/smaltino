@@ -87,6 +87,20 @@ impl From<State> for SyncState {
 /// How long signing out waits for message keys to reach the backup before giving up on it.
 const BACKUP_BEFORE_LOGOUT: Duration = Duration::from_secs(20);
 
+/// How long each thing asked of the server on the way out may take, the sign-out itself
+/// among them. The SDK gives up at once on a server it cannot connect to, but goes on asking
+/// one that answers with a fault (the proxy before a server that is gone: 502) for a quarter
+/// of an hour, with the user waiting to be signed out.
+const PARTING: Duration = Duration::from_secs(15);
+
+/// What the server says to something asked on the way out, or [`Error::NoAnswer`] once that
+/// has taken as long as it may.
+pub(crate) async fn while_leaving<T>(asked: impl Future<Output = Result<T>>) -> Result<T> {
+    timeout(asked, PARTING)
+        .await
+        .unwrap_or(Err(Error::NoAnswer))
+}
+
 /// One signed-in device: the entry point for a user interface.
 pub struct App {
     pub(crate) client: Client,
@@ -851,7 +865,9 @@ impl App {
     }
 
     /// Signs this device out on the server. The local store is left for the platform to
-    /// delete; it is useless without the session.
+    /// delete; it is useless without the session. Where this fails (the server is gone, the
+    /// account was closed there) the platform lets go of the account all the same, or it
+    /// could never leave the device; so this does not keep it waiting long.
     pub async fn logout(&self) -> Result<()> {
         // Keys that are not in the backup yet would be gone with this device. (Not for a
         // locked account, which can send none: signing out is all it can do.)
@@ -864,6 +880,11 @@ impl App {
             }
         }
         self.sync.stop().await;
+        while_leaving(self.end_session()).await
+    }
+
+    /// Has the server end this session, for [`App::logout`].
+    async fn end_session(&self) -> Result<()> {
         match self.client.logout().await {
             // The SDK lets a server on plain HTTP (one on this machine, in development, a
             // lab) be used for everything an OAuth 2.0 sign-in needs, but the crate it signs

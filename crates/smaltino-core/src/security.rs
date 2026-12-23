@@ -24,7 +24,7 @@ use matrix_sdk::{
 };
 use serde::Serialize;
 
-use crate::{App, Callback, Error, Result, Subscription};
+use crate::{App, Callback, Error, Result, Subscription, app::while_leaving};
 
 /// How often, and how far apart, `recover` looks for this device's keys on the server
 /// before it goes ahead without them.
@@ -249,7 +249,9 @@ impl App {
             RecoveryState::Enabled | RecoveryState::Incomplete => SignOutRisk::KeyNeeded,
             RecoveryState::Disabled | RecoveryState::Unknown => {
                 // The devices that can read: those with keys, which the SDK holds.
-                match encryption.recovery().is_last_device().await {
+                // (Asked on the way out: a server that is gone is not waited for long.)
+                let recovery = encryption.recovery();
+                match while_leaving(async { Ok(recovery.is_last_device().await?) }).await {
                     Ok(false) => SignOutRisk::OtherDevices,
                     Ok(true) => SignOutRisk::LastDevice,
                     Err(e) => {

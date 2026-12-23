@@ -705,8 +705,9 @@ class Account(context: Context, private val notifier: Notifier) {
     }
 
     /**
-     * Signs the account on screen out at the server and removes what it kept here. Once this
-     * returns, the account is off the screen: another is on it, or the sign-in form.
+     * Signs the account on screen out at the server, where that can be asked, and removes what
+     * it kept here. Once this returns, the account is off the screen: another is on it, or the
+     * sign-in form.
      */
     suspend fun signOut() {
         val client = (current.value as? Stage.SignedIn)?.client ?: return
@@ -724,7 +725,13 @@ class Account(context: Context, private val notifier: Notifier) {
         leaving.withLock {
             // (Gone meanwhile: signed out elsewhere, and let go of for that.)
             if (onScreen { clients[client.userId()] !== client }) return
-            client.logout()
+            // Let go of here whatever the server says, as on the web and iOS: an account that was
+            // closed there, or whose server is gone, could otherwise never leave this device.
+            try {
+                client.logout()
+            } catch (e: ClientException) {
+                android.util.Log.w("smaltino", "the server was not told of a sign-out", e)
+            }
             letGo(client, null)
         }
     }

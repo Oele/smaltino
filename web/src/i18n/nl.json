@@ -1491,6 +1491,7 @@
   "that address is not the answer to this sign-in": "dat adres is niet het antwoord op deze aanmelding",
   "the call: {problem}": "de oproep: {problem}",
   "failed to log out: {problem}": "afmelden mislukt: {problem}",
+  "the server did not answer in time": "de server antwoordde niet op tijd",
   "this account has no identity to verify against yet": "dit account heeft nog geen identiteit om tegen te verifiëren",
   "no verification is going on": "er loopt geen verificatie",
   "{user} has no verifiable identity: their app has not set up cross-signing": "{user} heeft geen verifieerbare identiteit: hun app heeft kruiselings ondertekenen niet ingesteld",

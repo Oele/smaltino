@@ -197,6 +197,30 @@ class SignInAgainTest : AppTest() {
         asksNothingMore(refused, "signed out")
     }
 
+    /**
+     * An account whose server is gone, behind a proxy that still answers for it, can leave this
+     * device all the same: it is let go of here, with its store, without waiting for long.
+     */
+    @Test
+    fun anAccountWhoseServerIsGoneCanBeSignedOutOfHere() {
+        assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
+        val me = register("uma$run", "uma-secret-1")
+        signIn("uma$run", "uma-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val before = session()
+        val (token, store) = before.getString("access_token") to before.getString("store")
+        app.onNodeWithTag("me").performClick()
+        accountTab("profile")
+        rule(JSONObject().put("action", "answer").put("token", token).put("status", 502).put("json", JSONObject()))
+        signOutHere()
+        waitUntil("the account, gone") { account.accounts.value.isEmpty() }
+        waitUntil("its store, gone") { !File(store).exists() }
+        val username = app.onNodeWithTag("username").fetchSemanticsNode()
+        assertNotEquals("the sign-in form, for anyone", false, username.config.getOrNull(SemanticsProperties.IsEditable))
+        assertFalse(me in account.accounts.value)
+        asksNothingMore(token, "signed out")
+    }
+
     @Test
     fun aDeletedDeviceLeadsToTheSignInFormAndAsksNothingMore() {
         assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)

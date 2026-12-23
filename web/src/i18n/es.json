@@ -1491,6 +1491,7 @@
   "that address is not the answer to this sign-in": "esa dirección no es la respuesta a este inicio de sesión",
   "the call: {problem}": "la llamada: {problem}",
   "failed to log out: {problem}": "no se pudo cerrar la sesión: {problem}",
+  "the server did not answer in time": "el servidor no respondió a tiempo",
   "this account has no identity to verify against yet": "esta cuenta aún no tiene una identidad con la que verificar",
   "no verification is going on": "no hay ninguna verificación en curso",
   "{user} has no verifiable identity: their app has not set up cross-signing": "{user} no tiene una identidad verificable: su app no ha configurado la firma cruzada",

@@ -8258,6 +8258,41 @@ async fn delete_device(lab: &str, name: &str, password: &str, device_id: &str) {
     );
 }
 
+/// A server that is gone, behind a proxy that still answers for it (502): what is asked on the
+/// way out ends within a quarter of a minute each, for the app to let go of the account here.
+/// (Left to itself, the SDK goes on asking for a quarter of an hour.)
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_does_not_wait_long_for_a_server_that_is_gone() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("uma{}", common::run());
+    register(&lab, &name, "uma-secret-1").await;
+    let (uma, _list, _rooms) = syncing(&store_in(&dir), proxy.url(), &name, "uma-secret-1").await;
+    proxy
+        .add(&json!({ "token": token(&uma), "action": "answer", "status": 502, "json": {} }))
+        .await;
+
+    let asked = std::time::Instant::now();
+    let pusher = uma.remove_pusher("net.oele.smaltino.test", "a key").await;
+    assert!(
+        matches!(pusher, Err(smaltino_core::Error::NoAnswer)),
+        "the pusher: {pusher:?}"
+    );
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(20), "the pusher took {took:?}");
+
+    let asked = std::time::Instant::now();
+    let signed_out = uma.logout().await;
+    assert!(
+        matches!(signed_out, Err(smaltino_core::Error::NoAnswer)),
+        "signing out: {signed_out:?}"
+    );
+    // (With what is left of the messages' keys, which has a wait of its own before it.)
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(45), "signing out took {took:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, told in order
 async fn session_end_soft_logout_asks_nothing_more_and_signs_in_again_as_the_device() {

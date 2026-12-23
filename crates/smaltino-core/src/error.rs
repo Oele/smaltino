@@ -26,6 +26,7 @@ pub enum Error {
     RequestVerification(#[from] matrix_sdk::encryption::identities::RequestVerificationError),
     Call(String),
     SignOut(String),
+    NoAnswer,
     NoIdentity,
     NoVerification,
     NoIdentityOf(String),
@@ -143,6 +144,7 @@ impl std::fmt::Display for Error {
             Self::RequestVerification(e) => e.to_string(),
             Self::Call(e) => t_with("the call: {problem}", &[("problem", e)]),
             Self::SignOut(e) => t_with("failed to log out: {problem}", &[("problem", e)]),
+            Self::NoAnswer => t("the server did not answer in time"),
             Self::NoIdentity => t("this account has no identity to verify against yet"),
             Self::NoVerification => t("no verification is going on"),
             Self::NoIdentityOf(user) => t_with(
