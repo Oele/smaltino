@@ -11,16 +11,16 @@ none of it: Play updates it, and it is told no address to look at.
    (`scripts/publish-android-github.py`). A first install can go by
    `https://github.com/Oele/smaltino/releases/latest/download/smaltino.apk`.
 2. **A folder on the project's own site** (`scripts/publish-android.sh`), for builds that know
-   nothing of GitHub, and as the fallback of those that do, for as long as versions are put in
-   both places. Its address is not to be known.
+   nothing of GitHub, for as long as versions are put in both places. Its address is not to be
+   known.
 
 Both hold the same APK, byte for byte, and the same `version.json` but for the name of the
 file: the version's code and name, the APK's SHA-256, and what changed (`docs/changes`).
 
 **The repository's latest release has to be an Android one.** The app asks for the *latest*
 release, so a release of anything else there is made with `gh release create --latest=false`.
-(Where one is the latest all the same, the app finds no `version.json` in it and goes by the
-site, or by nothing, until the next Android release.)
+(Where one is the latest all the same, the app finds no `version.json` in it and hears of no
+new version until the next Android release.)
 
 ## Publishing one
 
@@ -41,8 +41,10 @@ version that is out is never replaced.
 
 Two properties of the build say where it looks (`android/app/build.gradle.kts`):
 `smaltino.releases`, the releases on GitHub, and `smaltino.updates`, the folder.
-`SMALTINO_SITE_FALLBACK= scripts/publish-android.sh` (set, and empty) builds without the
-second: that is how the site's part ends. The folder is still filled then, for older builds.
+`scripts/publish-android.sh` builds with the first alone, so every version it publishes has to
+become a GitHub release as well: the builds it makes know no other place. The folder is filled
+for older builds. `SMALTINO_SITE_FALLBACK=ADDRESS scripts/publish-android.sh` gives a build a
+second place to ask, where GitHub has no answer.
 
 An APK that has the folder's address in it tells it to whoever takes the APK apart. The
 GitHub script therefore refuses such an APK, unless it is told
@@ -74,14 +76,14 @@ GitHub script therefore refuses such an APK, unless it is told
   `User-Agent: smaltino/<version code> (Android <version>)`; beside that only what HTTP itself
   needs (`Host`, `Connection`, `Accept-Encoding`). No account, no identifier, no cookie: those
   GitHub sets are not kept.
-- **The project's own site** is asked, the same questions as often, only where GitHub has no
+- **The second place**, in a build that has one, is asked, the same questions as often, only where GitHub has no
   answer: it cannot be reached, answers with an error, wants to be left alone, or its latest
   release is not whole. And for the APK, where GitHub does not give it whole.
 
 Not GitHub's REST API, which allows 60 requests an hour from one IP address without a sign-in,
 all devices behind that address together, and answers with far more than is needed. Nor
 conditional requests (`ETag`) there: they are answered by the file host only, two redirects
-on, where the first redirect has said already whether anything is new. The project's site is
+on, where the first redirect has said already whether anything is new. A second place is
 asked with them.
 
 What is fetched is trusted as before: the APK is kept only if its SHA-256 is the one in

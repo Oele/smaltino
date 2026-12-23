@@ -6,14 +6,13 @@
 #
 #   scripts/publish-android.sh
 #
-# The build it makes looks at the releases on GitHub first, which
-# scripts/publish-android-github.py makes from what this leaves in .lab/android, and at the
-# folder above only where GitHub has no answer. That fallback is in the build by one setting:
+# The build it makes looks at the releases on GitHub, which scripts/publish-android-github.py
+# makes from what this leaves in .lab/android: so that script has to follow this one, for every
+# version. The folder above is filled for builds from before that, which know nothing of GitHub;
+# nothing in the APK names it, for anyone can read what an APK holds. A build that asks a folder
+# as well, where GitHub has no answer, is made by naming it, best one that may be known:
 #
-#   SMALTINO_SITE_FALLBACK= scripts/publish-android.sh     (set, and empty: none)
-#
-# Without it the app asks GitHub alone, and nothing in the APK names the folder, which anyone
-# can read in an APK that has it. The folder is still filled, for builds that know it.
+#   SMALTINO_SITE_FALLBACK=ADDRESS scripts/publish-android.sh
 #
 # The first run creates .lab/android/updates-url. When moving the release checkout, copy
 # that file privately before publishing so installed clients continue to receive updates.
@@ -53,8 +52,9 @@ if [ -z "${JAVA_HOME:-}" ] && [ -x "$ANDROID_HOME/jdk/bin/java" ]; then
     export JAVA_HOME="$ANDROID_HOME/jdk"
 fi
 # Where the build looks for newer versions, the first place first (build.gradle.kts).
+# Not $url unless told: it is not to be known, and the same APK goes to GitHub.
 places=("-Psmaltino.releases=https://github.com/Oele/smaltino/releases")
-fallback=${SMALTINO_SITE_FALLBACK-$url}
+fallback=${SMALTINO_SITE_FALLBACK:-}
 [ -z "$fallback" ] || places+=("-Psmaltino.updates=$fallback")
 scripts/build-android.sh --only arm64-v8a
 name=$(git rev-parse --short HEAD)

@@ -160,8 +160,8 @@ class Site(BaseHTTPRequestHandler):
 
 
 class Publishing(unittest.TestCase):
-    """A repository where scripts/publish-android.sh has published, once with the site's
-    folder as the build's fallback (`with_folder`) and once without."""
+    """A repository where scripts/publish-android.sh has published, once told to give the build
+    the site's folder as its fallback (`with_folder`) and once as it does by itself (`without`)."""
 
     @classmethod
     def setUpClass(cls):
@@ -209,7 +209,7 @@ class Publishing(unittest.TestCase):
         cls.addClassCleanup(server.shutdown)
 
         cls.published = {}
-        for kind, more in (("with_folder", {}), ("without", {"SMALTINO_SITE_FALLBACK": ""})):
+        for kind, more in (("with_folder", {"SMALTINO_SITE_FALLBACK": SITE}), ("without", {})):
             (home / "calls").write_text("")
             run = cls.run_("scripts/publish-android.sh", **more)
             if run.returncode:

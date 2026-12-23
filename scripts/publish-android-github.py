@@ -25,8 +25,8 @@ else in that repository has to be made with `gh release create --latest=false`.
 --site-address-may-be-known
             also releases an APK that holds the address of the folder on the project's own site
             (.lab/android/updates-url). Whoever downloads an APK can read that address in it,
-            and so it is refused without this. Build it without: SMALTINO_SITE_FALLBACK= (set
-            and empty) for scripts/publish-android.sh.
+            and so it is refused without this. scripts/publish-android.sh builds without it unless
+            SMALTINO_SITE_FALLBACK names it.
 
 Needs `gh`, signed in with the right to make releases, and the SDK's build tools.
 """
@@ -147,7 +147,7 @@ def faults(version: Version, address_may_be_known: bool) -> list[str]:
     if holds and not address_may_be_known:
         found.append(
             "the APK holds the address of the folder on the project's own site, which is not to be known: "
-            "build it with SMALTINO_SITE_FALLBACK= (set and empty), or say --site-address-may-be-known"
+            "build it without SMALTINO_SITE_FALLBACK, or say --site-address-may-be-known"
         )
     return found
 
