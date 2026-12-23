@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -640,7 +641,10 @@ fun RoomDetailsScreen(
             }
         }
       }
-      Toast(told, Modifier.align(Alignment.BottomCenter).padding(bottom = inner.calculateBottomPadding()))
+      // The invitation can still be showing when the People filter opens the keyboard.
+      // Count the space already left for the navigation bar towards the keyboard inset.
+      val bottom = PaddingValues(bottom = inner.calculateBottomPadding())
+      Toast(told, Modifier.align(Alignment.BottomCenter).padding(bottom).consumeWindowInsets(bottom).imePadding())
      }
     }
 
