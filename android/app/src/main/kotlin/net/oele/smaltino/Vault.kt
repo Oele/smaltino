@@ -117,7 +117,7 @@ data class Kept(val session: String, val storeKey: ByteArray?) {
          * or an [org.json.JSONException] where it cannot be read.
          */
         fun from(file: File): Kept {
-            if (BuildConfig.DEBUG) readForTests?.invoke(file)
+            if (BuildConfig.TESTED) readForTests?.invoke(file)
             if (!file.name.endsWith(".sealed")) return Kept(file.readText(), null)
             val json = JSONObject(String(Vault.open(file.readBytes())))
             val storeKey = json.optString("storeKey").takeIf(String::isNotEmpty)?.let {

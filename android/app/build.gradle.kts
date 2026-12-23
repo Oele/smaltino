@@ -1,9 +1,12 @@
+import com.android.build.api.artifact.ScopedArtifact
+import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.instrumentation.AsmClassVisitorFactory
 import com.android.build.api.instrumentation.ClassContext
 import com.android.build.api.instrumentation.ClassData
 import com.android.build.api.instrumentation.FramesComputationMode
 import com.android.build.api.instrumentation.InstrumentationParameters
 import com.android.build.api.instrumentation.InstrumentationScope
+import com.android.build.api.variant.ScopedArtifacts
 import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
@@ -78,6 +81,140 @@ val verifierArchive by configurations.creating {
     isTransitive = false
 }
 
+// Whether the tests run against the build that R8 made small (the build type `minified`)
+// instead of the quick debug build: scripts/build-android.sh and scripts/test-android.sh with
+// --minified say so.
+val testsMinified = providers.gradleProperty("smaltino.tested").orNull == "minified"
+
+// R8 itself, as this version of the Android Gradle plugin has it: for the tool that comes with
+// it and says what one set of classes uses of another (KeptForTests).
+val r8 by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+
+// What native code finds by name has to be in a minified build under that name, and R8 cannot
+// see that it is used: the core's bindings go through JNA, which is one big lookup by name, and
+// WebRTC and the certificate check look up classes from C++ and Rust. minify.pro keeps them.
+// This looks whether it did, in the APK or bundle as it comes out, and stops the build where
+// something is gone: scripts/check-minified.py, which says what it goes by.
+abstract class NativeNamesAreThere : DefaultTask() {
+    /** Every class of the app before R8, its own and the libraries'. */
+    @get:Classpath
+    abstract val jars: ListProperty<RegularFile>
+
+    @get:Classpath
+    abstract val folders: ListProperty<Directory>
+
+    /** The folder with the APK, or the bundle's file. */
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val made: ConfigurableFileCollection
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val script: RegularFileProperty
+
+    /** What it said when all was there. */
+    @get:OutputFile
+    abstract val said: RegularFileProperty
+
+    @get:Inject
+    abstract val processes: ExecOperations
+
+    @TaskAction
+    fun look() {
+        val packages = made.asFileTree.files.filter { it.extension == "apk" || it.extension == "aab" }
+        check(packages.isNotEmpty()) { "no APK or bundle to look into" }
+        val classes = temporaryDir.resolve("classes.txt")
+        classes.writeText((jars.get() + folders.get()).joinToString("") { "${it.asFile.path}\n" })
+        val words = java.io.ByteArrayOutputStream()
+        val ended = processes.exec {
+            commandLine(listOf("python3", script.get().asFile.path, "--classes", classes.path) + packages.map { it.path })
+            standardOutput = words
+            errorOutput = words
+            isIgnoreExitValue = true
+        }
+        if (ended.exitValue != 0) throw GradleException(words.toString().trim())
+        said.get().asFile.writeText(words.toString())
+    }
+}
+
+// What the tests use of the app and of the libraries in it, as rules that keep it: for the
+// build type `minified` alone, which the tests run against. The tests are an APK of their own,
+// that finds the app's classes in the app; R8 does not know them, and would leave out, or make
+// one with something else, what only they use (their stand-ins' places, a function of Kotlin's
+// library that no line of the app calls). R8's own tool reads the list out of the tests as they
+// were compiled, so that it is exactly what they use, and no more.
+//
+// So a test cannot show that something only it uses is gone from the published build, which has
+// none of these rules; nor need it. For what is found by name the published build is looked
+// into by itself (NativeNamesAreThere).
+abstract class KeptForTests : DefaultTask() {
+    @get:Classpath
+    abstract val appJars: ListProperty<RegularFile>
+
+    @get:Classpath
+    abstract val appFolders: ListProperty<Directory>
+
+    @get:Classpath
+    abstract val testJars: ListProperty<RegularFile>
+
+    @get:Classpath
+    abstract val testFolders: ListProperty<Directory>
+
+    @get:Classpath
+    abstract val android: ListProperty<RegularFile>
+
+    @get:Classpath
+    abstract val tool: ConfigurableFileCollection
+
+    @get:OutputFile
+    abstract val rules: RegularFileProperty
+
+    @get:Inject
+    abstract val processes: ExecOperations
+
+    @TaskAction
+    fun trace() {
+        // (The tool reads archives and single classes, not folders: a folder is made an archive.)
+        fun all(kind: String, jars: List<RegularFile>, folders: List<Directory>): List<String> =
+            jars.map { it.asFile.path } + folders.mapIndexed { index, folder ->
+                val archive = temporaryDir.resolve("$kind-$index.jar")
+                java.util.zip.ZipOutputStream(archive.outputStream().buffered()).use { out ->
+                    out.setLevel(0)
+                    folder.asFileTree.matching { include("**/*.class") }.visit {
+                        if (!isDirectory) {
+                            out.putNextEntry(java.util.zip.ZipEntry(path))
+                            file.inputStream().use { it.copyTo(out) }
+                            out.closeEntry()
+                        }
+                    }
+                }
+                archive.path
+            }
+        val traced = temporaryDir.resolve("traced.pro")
+        val arguments = listOf("--keep-rules", "--map-diagnostics", "error", "info", "--output", traced.path) +
+            android.get().flatMap { listOf("--lib", it.asFile.path) } +
+            all("app", appJars.get(), appFolders.get()).flatMap { listOf("--target", it) } +
+            all("tests", testJars.get(), testFolders.get()).flatMap { listOf("--source", it) }
+        val words = java.io.ByteArrayOutputStream()
+        val ended = processes.javaexec {
+            classpath = tool
+            mainClass = "com.android.tools.r8.tracereferences.TraceReferences"
+            maxHeapSize = "1g"
+            args(arguments)
+            standardOutput = words
+            errorOutput = words
+            isIgnoreExitValue = true
+        }
+        if (ended.exitValue != 0) throw GradleException("what the tests use of the app could not be read:\n$words")
+        val kept = traced.readText()
+        check("-keep class net.oele.smaltino." in kept) { "the tests use nothing of the app? What the tool wrote is not read right" }
+        rules.get().asFile.writeText("# What the tests use of the app (KeptForTests in build.gradle.kts): for the build type `minified` alone.\n$kept")
+    }
+}
+
 android {
     namespace = "net.oele.smaltino"
     // Android 17, the newest platform that Android Gradle plugin 9.5 knows.
@@ -149,10 +286,16 @@ android {
             }
         }
     }
+    // Which build the tests are made for and run against.
+    testBuildType = if (testsMinified) "minified" else "debug"
     buildTypes {
         release {
-            // As it is built, without shrinking: the bindings are called by name from the core.
-            isMinifyEnabled = false
+            // Made small by R8: code and resources that nothing uses stay out. What is found by
+            // name is kept by minify.pro and by the rules that libraries bring, and
+            // NativeNamesAreThere looks whether it was.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "minify.pro")
             if (keystore != null) {
                 signingConfig = signingConfigs.getByName("own")
             } else if (providers.gradleProperty("smaltino.debugSigned").orNull == "1") {
@@ -161,6 +304,17 @@ android {
                 signingConfig = signingConfigs.getByName("debug")
             }
         }
+        // The release build as the tests run against it (scripts/test-android.sh --minified):
+        // made small in the same way, and no build to debug, but signed with the debug key and
+        // with what the tests need added: what they use of the app (KeptForTests).
+        create("minified") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            testProguardFiles("minify-tests.pro")
+        }
+        // A build for the tests, or for the user: what lets a test in that a stand-in cannot.
+        configureEach { buildConfigField("boolean", "TESTED", "${name != "release"}") }
     }
 
     // Two builds of the same app, with the same name and key, each able to update the other.
@@ -270,12 +424,42 @@ androidComponents {
         variant.instrumentation.transformClassesWith(UnbrokenOffers::class.java, InstrumentationScope.ALL) {}
         variant.instrumentation.setAsmFramesComputationMode(FramesComputationMode.COPY_FRAMES)
     }
-    // A released build's network security configuration, in the place of the library's.
-    onVariants(selector().withBuildType("release")) { variant ->
-        val made = tasks.register<NetworkOnThisDevice>("${variant.name}NetworkOnThisDevice") {
+    onVariants(selector().all()) { variant ->
+        if (variant.buildType == "debug") return@onVariants
+        val title = variant.name.replaceFirstChar(Char::uppercase)
+        // A released build's network security configuration, in the place of the library's.
+        val network = tasks.register<NetworkOnThisDevice>("${variant.name}NetworkOnThisDevice") {
             verifier.from(verifierArchive)
         }
-        variant.sources.res?.addGeneratedSourceDirectory(made, NetworkOnThisDevice::res)
+        variant.sources.res?.addGeneratedSourceDirectory(network, NetworkOnThisDevice::res)
+
+        // Whether what native code finds by name is still there: in the APK, and in the bundle.
+        for ((kind, done, made) in listOf(
+            Triple("Apk", "assemble$title", variant.artifacts.get(SingleArtifact.APK)),
+            Triple("Bundle", "bundle$title", variant.artifacts.get(SingleArtifact.BUNDLE)),
+        )) {
+            val names = tasks.register<NativeNamesAreThere>("check${title}${kind}Names") {
+                this.made.from(made)
+                script = rootProject.layout.projectDirectory.file("../scripts/check-minified.py")
+                said = layout.buildDirectory.file("outputs/names/${variant.name}/$kind.txt")
+            }
+            variant.artifacts.forScope(ScopedArtifacts.Scope.ALL).use(names)
+                .toGet(ScopedArtifact.CLASSES, NativeNamesAreThere::jars, NativeNamesAreThere::folders)
+            tasks.configureEach { if (name == done) dependsOn(names) }
+        }
+
+        // What the tests use of the app, kept in the build that they run against.
+        val tests = variant.androidTest ?: return@onVariants
+        val used = tasks.register<KeptForTests>("keep${title}ForTests") {
+            android = sdkComponents.bootClasspath
+            tool.from(r8)
+            rules = layout.buildDirectory.file("intermediates/kept-for-tests/${variant.name}.pro")
+        }
+        variant.artifacts.forScope(ScopedArtifacts.Scope.ALL).use(used)
+            .toGet(ScopedArtifact.CLASSES, KeptForTests::appJars, KeptForTests::appFolders)
+        tests.artifacts.forScope(ScopedArtifacts.Scope.ALL).use(used)
+            .toGet(ScopedArtifact.CLASSES, KeptForTests::testJars, KeptForTests::testFolders)
+        variant.proguardFiles.add(used.flatMap { it.rules })
     }
 }
 
@@ -291,6 +475,9 @@ dependencies {
     implementation("org.rustls:rustls-platform-verifier:${verifierVersion.get()}")
     // Its archive itself, for the configuration that a released build adds to (NetworkOnThisDevice).
     verifierArchive("org.rustls:rustls-platform-verifier:${verifierVersion.get()}@aar")
+
+    // R8, as part of the Android Gradle plugin of the version that the root build file names.
+    r8("com.android.tools.build:builder:${com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION}")
 
     // The interface: Compose with Material 3. The bill of materials names the versions.
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
@@ -363,6 +550,7 @@ dependencies {
     // Stands in for Android's embedded photo picker in Google Play's build.
     "androidTestPlayImplementation"("androidx.photopicker:photopicker-embedded-testing:1.0.0-beta01")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    "minifiedImplementation"("androidx.compose.ui:ui-test-manifest")
 }
 
 // The core is built outside Gradle. Without it the app would still assemble, and fail on the
