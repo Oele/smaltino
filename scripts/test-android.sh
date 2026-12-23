@@ -223,6 +223,8 @@ case "$ANDROID_SERIAL" in
 esac
 
 kept=android/app/build/outputs/androidTest-results
+# The port of the lab's ntfy server: NTFY_PORT in scripts/ex-peer.py.
+ntfy_port=38480
 mkdir -p "$kept"
 
 # The app and its tests, built and put on the device. Gradle does no more than this: it
@@ -390,6 +392,21 @@ for server in "${servers[@]}"; do
     proxy_port=${proxy##*:}
     reverse "$proxy_port"
     arguments+=(-e smaltinoProxy "http://localhost:$proxy_port")
+    # The lab's ntfy server (scripts/ex-peer.py starts it), where it runs, on a device that
+    # has the ntfy app: for the test with a real UnifiedPush distributor (NtfyTest). The device
+    # reaches it at the same address. The lab asaroton reaches it at 127.0.0.2, the one
+    # address of this machine that it calls (lab.sh); the lab Synapse reaches nothing here,
+    # and the test plays its part. A reversal that was there before (ex-peer.py's) stays.
+    ntfy_reversed=
+    if [ -n "$("$adb" shell pm path io.heckel.ntfy 2> /dev/null)" ] \
+        && curl -fsS -m 3 -o /dev/null "http://127.0.0.1:$ntfy_port/v1/health" 2> /dev/null; then
+        if ! "$adb" reverse --list | grep -q "tcp:$ntfy_port tcp:$ntfy_port"; then
+            reverse "$ntfy_port"
+            ntfy_reversed=1
+        fi
+        arguments+=(-e smaltinoNtfy "http://localhost:$ntfy_port")
+        [ "$server" != asaroton ] || arguments+=(-e smaltinoNtfyGateway "http://127.0.0.2:$ntfy_port/_matrix/push/v1/notify")
+    fi
     # The lab server that a test restarts in the middle of a call: one run against it at a
     # time on the whole machine, whichever app's (as `restart_test`, and scripts/ios.sh). Not
     # handed on to what the run starts.
@@ -405,6 +422,7 @@ for server in "${servers[@]}"; do
     fi
     unreverse "$port"
     unreverse "$proxy_port"
+    [ -z "$ntfy_reversed" ] || unreverse "$ntfy_port"
     for p in "${sfu[@]}"; do unreverse "$p"; done
     kill "$PROXY_PID" 2> /dev/null || true
     wait "$PROXY_PID" 2> /dev/null || true

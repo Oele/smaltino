@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.util.Log
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -110,6 +111,9 @@ object UnifiedPushing {
 
     /** One change of the pushers at a time: an endpoint told and its withdrawal do not cross. */
     private val turns = Mutex()
+
+    /** How often the distributor has passed on a push since the app started: for the tests. */
+    internal val pushes = AtomicInteger()
 
     /** The distributors installed on this phone, by package name. */
     fun distributors(context: Context): List<String> = calls.installed(context).filter { it != context.packageName }
@@ -357,7 +361,10 @@ object UnifiedPushing {
             scope.launch { endpointArrived(this@Service, endpoint.url) }
         }
 
-        override fun onMessage(message: PushMessage, instance: String) = messageArrived(this, message.content)
+        override fun onMessage(message: PushMessage, instance: String) {
+            pushes.incrementAndGet()
+            messageArrived(this, message.content)
+        }
 
         override fun onRegistrationFailed(reason: FailedReason, instance: String) {
             Log.w(TAG, "the distributor refused to register smaltino: $reason")

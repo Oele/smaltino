@@ -42,6 +42,21 @@ Repeat the call in the same room after both parties hang up. Look for an incomin
 ring in Element X, wait 15 seconds before answering, and check audio in both
 directions. A “Call started” timeline entry alone only confirms the room event.
 
+## Smaltino through ntfy
+
+The same emulator and ntfy server also serve `NtfyTest`, which checks Smaltino's
+UnifiedPush support with the released ntfy app as the distributor.
+`scripts/test-android.sh` passes the ntfy server to the test when that server answers and
+the device has the ntfy app. Without either, the test is skipped:
+
+```sh
+ANDROID_SERIAL=emulator-5556 SMALTINO_ANDROID_CLASS=net.oele.smaltino.NtfyTest scripts/test-android.sh
+```
+
+The lab Asaroton reaches the ntfy server only at 127.0.0.2, so the test gives the
+pusher that gateway address. The lab Synapse cannot reach this machine. Against it,
+the test posts the gateway notification itself.
+
 ## iOS
 
 `scripts/ex-peer-ios.py` coordinates Element X on Android with the Smaltino iOS
