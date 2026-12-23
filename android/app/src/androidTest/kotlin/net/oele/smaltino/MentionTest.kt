@@ -235,6 +235,9 @@ class MentionTest : AppTest() {
         /** Answers their message, with the box written in as above, the people offered. */
         fun answering() {
             waitFor("their message to answer", hasText(said))
+            // (Not while the keyboard comes or goes, as it does after the box was emptied: their
+            // message moves under the touch then, and a long touch on it opens nothing.)
+            keyboardStill()
             app.onNode(hasText(said)).performTouchInput { longClick() }
             waitFor("what can be done with it", hasText(t("Reply")))
             app.onNodeWithText(t("Reply")).performClick()
@@ -261,8 +264,14 @@ class MentionTest : AppTest() {
             inSight("turned on its side", offer, "mention-offers-turned-$server")
             turn(UiAutomation.ROTATION_FREEZE_0)
 
-            // A name chosen: the offers go, the box shows all it holds again.
-            app.onAllNodes(offer).onFirst().performClick()
+            // A name chosen: the offers go, the box shows all it holds again. (Only once upright
+            // again the keyboard, the box and the offers are at rest, and an offer has a height:
+            // turned on its side the offers had none, and a touch before they are laid out anew
+            // lands where that was and misses.)
+            laidStill("upright again", offer)
+            val laidOut = SemanticsMatcher("laid out, with a height") { it.layoutInfo.isPlaced && it.boundsInWindow.height > 0f }
+            waitUntil("an offer to choose, upright again") { app.onAllNodes(offer and laidOut).fetchSemanticsNodes().isNotEmpty() }
+            app.onAllNodes(offer and laidOut).onFirst().performClick()
             waitUntil("the offers gone") { app.onAllNodes(offer).fetchSemanticsNodes().isEmpty() }
             app.onNodeWithTag("composer").assert(hasText("@potter", substring = true))
 
@@ -289,9 +298,16 @@ class MentionTest : AppTest() {
      * [theWordsStayInSightWhileNamesAreOffered] has it: once the keyboard and the layout are
      * still, a picture of it taken first ([shot]) where [shown] names one. With [roomForAll],
      * where the screen has room for all of it: all the box's lines, and the card whole.
+     *
+     * What is measured is one state at rest: where the keyboard changed after it was still,
+     * before all was measured, it is all measured again once it is still once more (up to
+     * [tries] times). Turned on its side, Gboard can show its bar first and all its keys a
+     * second or more later, and the layout follows it a moment after that.
      */
-    private fun inSight(where: String, offer: SemanticsMatcher, shown: String? = null, roomForAll: Boolean = false) {
-        laidStill(where, offer)
+    private fun inSight(
+        where: String, offer: SemanticsMatcher, shown: String? = null, roomForAll: Boolean = false, tries: Int = 3,
+    ) {
+        val still = laidStill(where, offer)
         shown?.let { shot(it) }
         val dp = instrumentation.targetContext.resources.displayMetrics.density
         val field = app.onNodeWithTag("composer").fetchSemanticsNode()
@@ -310,19 +326,33 @@ class MentionTest : AppTest() {
         val offers = app.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, t("People to name"))).fetchSemanticsNode()
         val offersShown = offers.boundsInWindow.height
         val offersLeast = minOf(rows.size.toFloat(), 1.5f) * row
+        // (Only a card that is laid out where it is drawn: one the box has no room for is not
+        // placed, and its node keeps the bounds it last had, which a look then took for a card
+        // over the words.)
         val cards = app.onAllNodes(hasTestTag("draft-card"), useUnmergedTree = true).fetchSemanticsNodes()
+            .filter { it.layoutInfo.isPlaced }
         val card = cards.firstOrNull()?.boundsInWindow
         val cardWhole = cards.isNotEmpty() && card!!.height >= cards.first().size.height - 1
-        val ime = ViewCompat.getRootWindowInsets(shownActivity().window.decorView)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+        // Where the messages begin, under the conversation's bar (none of them in sight where
+        // the box takes all the room).
+        val top = app.onNodeWithTag("messages").fetchSemanticsNode().positionInWindow.y
         val window = windowSize()
+        // (The keyboard last: as it was when all the above was measured.)
+        val ime = ViewCompat.getRootWindowInsets(shownActivity().window.decorView)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0
+        if (ime != still && tries > 1) return inSight(where, offer, shown, roomForAll, tries - 1)
         val foot = window.second - ime
+        // The room there is for the box: from where the messages begin down to the keyboard,
+        // less the 8 over and under the box. Turned on its side with all of Gboard's keys up,
+        // 163 of the window's 1080 pixels, 5 short of a line and those 8s: the box then has all
+        // there is, and no more is asked of it.
+        val boxRoom = foot - top - 2 * 8 * dp
         val state = "$where: the box's words $box (${box.height / dp} dp, ${oneLine / dp} a line, ${whole / dp} all), " +
             "offers ${offersShown / dp} dp (rows of ${row / dp}, least ${offersLeast / dp}), card $card${if (cardWhole) " whole" else ""}, " +
-            "keyboard from $foot, window ${window.first}x${window.second}"
+            "keyboard from $foot, window ${window.first}x${window.second}, room for the box ${boxRoom / dp} dp"
 
         // The line being written, with the cursor, always: the box at least a line high, over
         // the keyboard, and in it the fourth line, which reaches past the end of the others.
-        assertTrue("$state: the box less than a line high", box.height >= oneLine - 2)
+        assertTrue("$state: the box less than a line high", box.height >= minOf(oneLine, boxRoom) - 2)
         assertTrue("$state: the box under the keyboard", box.bottom <= foot + 1)
         assertTrue("$state: the line with the cursor out of sight", fourthLineShows(layout, dp))
         // The offers keep their least (one and a half rows, or all where fewer) unless the box
@@ -387,12 +417,13 @@ class MentionTest : AppTest() {
      * once where the keyboard comes or the screen turns; what the app lays out follows over
      * some frames, as the keyboard's way up is animated. Measured in that time (after other
      * tests, on a busy machine), the box was once 27dp high, turned on its side, the offers
-     * not there yet.
+     * not there yet. Gives the keyboard's height (its inset) at rest, in pixels.
      */
-    private fun laidStill(where: String, offer: SemanticsMatcher) {
+    private fun laidStill(where: String, offer: SemanticsMatcher): Int {
         keyboardStill()
         fun bounds(matcher: SemanticsMatcher, unmerged: Boolean = false) =
-            app.onAllNodes(matcher, useUnmergedTree = unmerged).fetchSemanticsNodes().map { it.boundsInWindow }
+            app.onAllNodes(matcher, useUnmergedTree = unmerged).fetchSemanticsNodes()
+                .filter { it.layoutInfo.isPlaced }.map { it.boundsInWindow }
         fun looked(): List<Any> = listOf(
             windowSize(),
             ViewCompat.getRootWindowInsets(shownActivity().window.decorView)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom ?: 0,
@@ -410,6 +441,7 @@ class MentionTest : AppTest() {
             last = now
             (same >= 4).also { if (!it) Thread.sleep(100) }
         }
+        return last!![1] as Int
     }
 
     /** How wide and how high the app's window shown now is, in pixels. */
