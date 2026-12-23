@@ -1,3 +1,5 @@
+import CryptoKit
+import Network
 import SwiftUI
 
 /// For the tests (SweepTests, ChatTests), started with `--tell-storage` in a build for testing: what the
@@ -15,7 +17,8 @@ import SwiftUI
 /// with `--edge-values`, over everything: a numbered list that starts at the largest number
 /// there is, and a place that may be off by more than the earth is round, drawn as a message
 /// and a place are, which the core never gives (it bounds both) but which are not to stop the
-/// app should they come from elsewhere.
+/// app should they come from elsewhere. With `--tell-loopback`, what App Transport Security
+/// lets the app reach without TLS (`LoopbackToldLabel`), for CallTests.
 struct StorageToldForTests: ViewModifier {
     func body(content: Content) -> some View {
         #if DEBUG
@@ -23,6 +26,8 @@ struct StorageToldForTests: ViewModifier {
             content.overlay(alignment: .topLeading) { StorageToldLabel() }
         } else if ProcessInfo.processInfo.arguments.contains("--edge-values") {
             content.overlay { EdgeValues() }
+        } else if ProcessInfo.processInfo.arguments.contains("--tell-loopback") {
+            content.overlay(alignment: .topLeading) { LoopbackToldLabel() }
         } else {
             content
         }
@@ -99,6 +104,130 @@ private struct EdgeValues: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background)
+    }
+}
+
+/// What iOS's App Transport Security lets the app reach without TLS, where the core takes an
+/// SFU on plain WebSocket: on the device itself (transport.rs: `localhost`, `127.0.0.1`, `::1`),
+/// as a released app does. LiveKit's library reaches an SFU through URLSession (its
+/// signalling, a WebSocket), which App Transport Security keeps to what the app's Info.plist
+/// allows; the app's says nothing of it, so a Debug build is as a Release one here. A server of
+/// the app's own on the device answers each address (Network's listener, which App Transport
+/// Security has no say over): plain HTTP with 204, a WebSocket with the message "ok". Its words,
+/// separated by "; ": `http-NAME=STATUS` and `ws-NAME=ws:MESSAGE` for each of the device's
+/// names, and for a name elsewhere that never resolves (RFC 2606), `elsewhere`; where a request
+/// failed, `error:CODE` (NSURLErrorDomain: -1022 is App Transport Security's refusal).
+private struct LoopbackToldLabel: View {
+    @State private var told = ""
+
+    var body: some View {
+        Color.clear.frame(width: 1, height: 1)
+            .accessibilityElement()
+            .accessibilityLabel(told.isEmpty ? "none" : told)
+            .accessibilityIdentifier("loopback-told")
+            .task { told = await LoopbackProbe.run() }
+    }
+}
+
+private enum LoopbackProbe {
+    static func run() async -> String {
+        guard let listener = try? NWListener(using: .tcp, on: .any) else { return "no listener" }
+        listener.newConnectionHandler = { serve($0) }
+        let port = await withCheckedContinuation { (done: CheckedContinuation<UInt16, Never>) in
+            let once = Once()
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready: once.run { done.resume(returning: listener.port?.rawValue ?? 0) }
+                case .failed, .cancelled: once.run { done.resume(returning: 0) }
+                default: break
+                }
+            }
+            listener.start(queue: .global())
+        }
+        defer { listener.cancel() }
+        guard port != 0 else { return "no listener" }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 10
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        var said: [String] = []
+        for (name, host) in [("localhost", "localhost"), ("127.0.0.1", "127.0.0.1"), ("::1", "[::1]"), ("elsewhere", "smaltino-lab.invalid")] {
+            said.append("http-\(name)=\(await http(session, "http://\(host):\(port)/"))")
+            said.append("ws-\(name)=\(await webSocket(session, "ws://\(host):\(port)/"))")
+        }
+        return said.joined(separator: "; ")
+    }
+
+    private static func http(_ session: URLSession, _ address: String) async -> String {
+        do {
+            let (_, response) = try await session.data(from: URL(string: address)!)
+            return String((response as? HTTPURLResponse)?.statusCode ?? 0)
+        } catch {
+            return "error:\((error as NSError).code)"
+        }
+    }
+
+    private static func webSocket(_ session: URLSession, _ address: String) async -> String {
+        let task = session.webSocketTask(with: URL(string: address)!)
+        task.resume()
+        defer { task.cancel(with: .normalClosure, reason: nil) }
+        do {
+            switch try await task.receive() {
+            case .string(let words): return "ws:\(words)"
+            case .data: return "ws:data"
+            @unknown default: return "ws:?"
+            }
+        } catch {
+            return "error:\((error as NSError).code)"
+        }
+    }
+
+    /// Answers one request: a WebSocket's handshake (RFC 6455) and then a text message, "ok";
+    /// anything else with 204.
+    private static func serve(_ connection: NWConnection) {
+        connection.start(queue: .global())
+        read(connection, Data())
+    }
+
+    private static func read(_ connection: NWConnection, _ had: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, done, error in
+            var request = had
+            if let data { request.append(data) }
+            guard let end = request.range(of: Data("\r\n\r\n".utf8)) else {
+                if done || error != nil { connection.cancel() } else { read(connection, request) }
+                return
+            }
+            let head = String(decoding: request[..<end.lowerBound], as: UTF8.self)
+            let field = "sec-websocket-key:"
+            let key = head.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix(field) }
+                .map { $0.dropFirst(field.count).trimmingCharacters(in: .whitespaces) }
+            guard let key else {
+                let answer = Data("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".utf8)
+                connection.send(content: answer, completion: .contentProcessed { _ in connection.cancel() })
+                return
+            }
+            let accept = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+            var answer = Data("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n".utf8)
+            answer.append(contentsOf: [0x81, 0x02] + Array("ok".utf8))
+            connection.send(content: answer, completion: .contentProcessed { _ in
+                // Until the client closes.
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in connection.cancel() }
+            })
+        }
+    }
+
+    /// Runs what it is given the first time only.
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+
+        func run(_ what: () -> Void) {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !done else { return }
+            done = true
+            what()
+        }
     }
 }
 #endif

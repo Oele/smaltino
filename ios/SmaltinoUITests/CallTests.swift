@@ -611,6 +611,35 @@ final class CallTests: RoomTest {
         shot("call-no-call-server")
     }
 
+    /// What a call's SFU may be reached at without TLS, as iOS's App Transport Security lets
+    /// the app, through which LiveKit's library reaches an SFU (URLSession): the device itself,
+    /// by each of its names, as the core takes such an SFU (transport.rs: `localhost`,
+    /// `127.0.0.1`, `::1`), plain HTTP and a WebSocket alike; and nothing elsewhere. The app's
+    /// Info.plist says nothing of App Transport Security, so a Release build is as this Debug
+    /// one. Found so on 23 December 2026 (iOS 27.2): with nothing said, App Transport Security
+    /// lets all three through, the IP addresses too, without NSAllowsLocalNetworking, and
+    /// refuses a name elsewhere (-1022). The app asks a server of its own on the device
+    /// (`--tell-loopback`, ToldForTests.swift). As Android's test of the same (CallsTest).
+    func testAnSfuOnThisDeviceIsReachedWithoutTlsAndNoneElsewhere() async throws {
+        app.launchArguments += ["--tell-loopback"]
+        app.launch()
+        let told = element("loopback-told")
+        XCTAssertTrue(told.waitForExistence(timeout: 30), "what the app reached")
+        try await eventually("what the app reached: \(told.label)") { told.label != "none" }
+        print("loopback-told: \(told.label)")
+        let said = Dictionary(told.label.components(separatedBy: "; ").compactMap { part -> (String, String)? in
+            guard let at = part.firstIndex(of: "=") else { return nil }
+            return (String(part[..<at]), String(part[part.index(after: at)...]))
+        }, uniquingKeysWith: { first, _ in first })
+        for name in ["localhost", "127.0.0.1", "::1"] {
+            XCTAssertEqual(said["http-\(name)"], "204", "plain HTTP to \(name): \(told.label)")
+            XCTAssertEqual(said["ws-\(name)"], "ws:ok", "a WebSocket to \(name): \(told.label)")
+        }
+        // Refused by App Transport Security (NSURLErrorAppTransportSecurityRequiresSecureConnection).
+        XCTAssertEqual(said["http-elsewhere"], "error:-1022", "plain HTTP elsewhere: \(told.label)")
+        XCTAssertEqual(said["ws-elsewhere"], "error:-1022", "a WebSocket elsewhere: \(told.label)")
+    }
+
     /// Takes a rule of the lab proxy away again, and lets go of what it holds. (Waited for
     /// without the main actor: also in a teardown block, which XCTest runs on the main thread
     /// after a failed assertion, where waiting for the main actor waits for ever.)
