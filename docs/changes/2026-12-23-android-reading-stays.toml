@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "Scrolled up in a conversation, what you are reading stays in place while you write a long reply, instead of jumping to the latest messages."
+nl = "Verder omhoog in een gesprek blijft wat je leest op zijn plek terwijl je een lang antwoord schrijft, in plaats van naar de nieuwste berichten te springen."
+es = "Al leer más arriba en una conversación, lo que lees se queda en su sitio mientras escribes una respuesta larga, sin saltar a los últimos mensajes."

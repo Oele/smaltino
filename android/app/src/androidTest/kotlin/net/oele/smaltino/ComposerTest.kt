@@ -424,10 +424,10 @@ class ComposerTest : AppTest() {
      * grows, a line at a time and with an answer's card over the words, and shrinks again: as
      * far above the box as before, the conversation at its end. A message of several lines,
      * sent, ends whole above the box, which is one line high again. Scrolled up, the box
-     * growing does not take the reader to the end, and what is read stays in sight, moved by
-     * no more than the box grew (the list keeps its foot at the box's top, as a list that
-     * starts at its foot does). As the web's test of the same, where typed lines once hid the
-     * latest messages behind the box (a report from the owner, December 2026).
+     * growing does not take the reader to the end, and what is read stays where it is (it once
+     * moved up with the box, the list keeping its foot). As the web's test of the same, where
+     * typed lines once hid the latest messages behind the box (a report from the owner,
+     * December 2026).
      */
     @Test
     fun theLatestMessageStaysAboveTheBoxAsItGrowsAndShrinks() {
@@ -519,8 +519,8 @@ class ComposerTest : AppTest() {
         over("sent", gone)
         assertTrue("one line high again: ${gone.box}", abs(gone.box!!.height - 48 * dp) <= 1)
 
-        // Scrolled up: a message in the middle of what is in sight stays in sight as the box
-        // grows, moved by no more than the box grew, and what was sent stays out of sight.
+        // Scrolled up: a message in the middle of what is in sight stays where it is as the box
+        // grows, and what was sent stays out of sight.
         app.onNodeWithTag("messages").performTouchInput { swipeDown(startY = top + height * 0.2f, endY = bottom - height * 0.2f) }
         app.onNodeWithTag("composer").performClick()
         keyboardSettled()
@@ -544,7 +544,130 @@ class ComposerTest : AppTest() {
         val grown = after.second!!.height - boxWas.height
         assertTrue("scrolled up: the box grew, ${after.second}, $boxWas", grown >= 3 * 20 * dp)
         assertTrue("scrolled up: \"$held\" in sight, $now", now.top >= one(hasTestTag("messages"))!!.top - 1)
-        assertTrue("scrolled up: \"$held\" moved by no more than the box grew ($grown): $was, $now", abs(now.top - was.top) <= grown + 1)
+        assertEquals("scrolled up: \"$held\" where it was, the box grown by $grown: $was, $now", was.top, now.top, 3f)
         assertTrue("scrolled up: not taken to the end, ${after.third}", after.third == null)
+    }
+
+    /**
+     * Scrolled up and answering an older message near the top of what is in sight, a long answer
+     * typed a line at a time: what is read stays where it is (that message, within a few pixels)
+     * as the answer's card comes over the box, as the box grows with every line and shrinks
+     * again, and as the card goes; and the conversation is never taken to its end. As on the
+     * web and iOS. (Android's list, which keeps its foot, moved up with the card and with every
+     * line, and once the message was pushed past the top it was brought back with a jump of the
+     * whole view: a report from the owner, December 2026.)
+     */
+    @Test
+    fun scrolledUpWhatIsReadStaysWhileALongAnswerIsTyped() {
+        register("ivy$run", "ivy-secret-1")
+        val bas = register("bas$run", "bas-secret-1")
+        val basToken = token("bas$run", "bas-secret-1")
+        signIn("ivy$run", "ivy-secret-1")
+        waitFor("an empty list", hasText(t("No conversations yet.")))
+        val name = "Kiln diary $run"
+        val room = runBlocking { account.everyone().single().createRoom(name, listOf(bas), false, null) }
+        send("POST", "/_matrix/client/v3/join/${path(room)}", JSONObject(), basToken)
+        fun says(text: String) {
+            send(
+                "PUT",
+                "/_matrix/client/v3/rooms/${path(room)}/send/m.room.message/${UUID.randomUUID()}",
+                JSONObject().put("msgtype", "m.text").put("body", text),
+                basToken,
+            )
+        }
+        for (n in 1..40) says("Kiln diary $n: the shelf held at cone 6.")
+        val latestWords = "The kiln is cooling now; we open it tomorrow morning."
+        says(latestWords)
+        waitFor("the room", hasText(name))
+        app.onNodeWithText(name).performClick()
+        waitFor("the latest", hasText(latestWords))
+        waitFor("the one before it", hasText("Kiln diary 40: the shelf held at cone 6."))
+
+        fun one(matcher: SemanticsMatcher) = app.onAllNodes(matcher).fetchSemanticsNodes().firstOrNull()?.boundsInWindow
+        // The messages wholly in sight, by their words, top first.
+        fun inSight(): List<Pair<String, Rect>> {
+            val messages = one(hasTestTag("messages")) ?: return emptyList()
+            return app.onAllNodes(hasText("Kiln diary ", substring = true)).fetchSemanticsNodes()
+                .mapNotNull { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)?.map { it.text }?.firstOrNull { it.startsWith("Kiln diary ") }
+                        ?.let { it to node.boundsInWindow }
+                }
+                .filter { (_, at) -> at.top >= messages.top && at.bottom <= messages.bottom }
+                .sortedBy { it.second.top }
+        }
+        // Where the latest is, if any of it is among the messages in sight.
+        fun latestInSight(): Rect? {
+            val messages = one(hasTestTag("messages")) ?: return null
+            return one(hasText(latestWords))?.takeIf { it.bottom > messages.top && it.top < messages.bottom }
+        }
+
+        // Scrolled up by half the view at a time, slowly, until the latest is out of sight and the
+        // way back to it is in the corner.
+        for (swipes in 1..4) {
+            app.onNodeWithTag("messages").performTouchInput {
+                swipe(Offset(centerX, top + height * 0.25f), Offset(centerX, top + height * 0.75f), durationMillis = 1200)
+            }
+            val away = runCatching {
+                app.waitUntil(2_000) { app.onAllNodes(hasTestTag("jump-latest")).fetchSemanticsNodes().isNotEmpty() }
+            }
+            if (away.isSuccess) break
+        }
+        waitFor("the way back to the latest", hasTestTag("jump-latest"))
+        // The keyboard up, where there is one: its coming is not the box's growing.
+        app.onNodeWithTag("composer").performClick()
+        keyboardSettled()
+        val up = atRest("scrolled up, at rest") { inSight() to latestInSight() }
+        assertTrue("scrolled up: the latest out of sight, ${up.second}", up.second == null)
+        assertTrue("scrolled up: messages in sight, ${up.first}", up.first.size >= 3)
+        // The message answered is watched: the first one a little way under the top of what is in
+        // sight (clear of the day that floats over the top for a moment), which the box growing
+        // under a list that keeps its foot pushes past the top.
+        val list = one(hasTestTag("messages"))!!
+        val from = up.first.indexOfFirst { (_, at) -> at.top >= list.top + 100 * dp }
+        assertTrue("scrolled up: a message under the top, ${up.first}", from >= 0)
+        var (watched, was) = up.first[from]
+        val answered = watched
+        val keyboard = imeBottom()
+
+        // Each step: where the watched message stands, and whether the latest is in sight.
+        val steps = mutableListOf<String>()
+        var wrong = false
+        fun look(what: String) {
+            val (at, latest) = atRest("$what, at rest") { one(hasText(watched)) to latestInSight() }
+            val moved = at?.let { it.top - was.top }
+            val box = one(hasTestTag("composer-box"))?.height
+            steps += "$what: moved ${moved ?: "out of sight"}, box $box, the latest ${if (latest == null) "out of sight" else "in sight"}"
+            if (moved == null || abs(moved) > 3f || latest != null) wrong = true
+        }
+
+        app.onNode(hasText(answered)).performTouchInput { longClick() }
+        waitFor("what can be done with it", hasText(t("Reply")))
+        app.onNodeWithText(t("Reply")).performClick()
+        waitUntil("the card of the answer") {
+            app.onAllNodes(hasTestTag("draft-card"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        keyboardSettled()
+        if (imeBottom() != keyboard) {
+            // (A keyboard that came up again with the answer: from here on.)
+            val again = atRest("the keyboard up again") { one(hasText(watched)) }
+            if (again != null) was = again else watched = inSight().first().also { was = it.second }.first
+            steps += "the keyboard came up again with the answer: from here on"
+        } else {
+            look("the card")
+        }
+        // Eight lines, one at a time, as they are typed.
+        for (n in 1..8) {
+            app.onNodeWithTag("composer").performTextInput((if (n == 1) "" else "\n") + "A long answer, line $n")
+            look("$n lines")
+        }
+        // Back to one line, and the card gone.
+        app.onNodeWithTag("composer").performTextReplacement("A long answer, line 1")
+        look("back to one line")
+        app.onNodeWithContentDescription(t("Cancel")).performClick()
+        waitUntil("the card gone") {
+            app.onAllNodes(hasTestTag("draft-card"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+        }
+        look("no longer answering")
+        assertTrue("what is read stays where it is (\"$watched\" within 3 px), and the latest out of sight:\n" + steps.joinToString("\n"), !wrong)
     }
 }

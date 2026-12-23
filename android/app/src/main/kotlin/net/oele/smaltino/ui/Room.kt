@@ -11,6 +11,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.layout
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -74,6 +75,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -151,6 +153,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -180,6 +184,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.core.content.ContextCompat
@@ -1603,6 +1608,46 @@ private fun rememberKeyboardDownOnDrag(): NestedScrollConnection {
     }
 }
 
+/**
+ * Keeps the top of what is in sight where it is as the list (one laid out from its foot, as the
+ * messages are) grows shorter or taller: what is in it is moved down by as much as the list grew
+ * shorter, or up by as much as it grew taller, in the list's own measuring, before it is laid out
+ * and drawn, so that no frame shows it moved. Not at the end ([atEnd], or there already), where
+ * the foot is kept, which the list does by itself; not while it is being moved, by the reader or
+ * to a message; and not as the window turns, which lays everything in it out anew. [measured]
+ * keeps the width and height it was last measured at.
+ */
+private fun Modifier.keepingWhatIsRead(
+    state: LazyListState,
+    measured: IntArray,
+    atEnd: () -> Boolean,
+    items: () -> List<TimelineItem>,
+): Modifier = layout { measurable, constraints ->
+    val width = constraints.maxWidth
+    val height = constraints.maxHeight
+    val shorter = measured[1] - height
+    if (measured[1] >= 0 && measured[0] == width && shorter != 0) {
+        // (Read as it stands, not as something this measuring is to follow.)
+        Snapshot.withoutReadObservation {
+            val first = state.firstVisibleItemIndex
+            val offset = state.firstVisibleItemScrollOffset
+            if (!atEnd() && !state.isScrollInProgress && (first > 0 || offset > 0)) {
+                // By the message at the foot of what is in sight, as the list itself goes by its
+                // key: what came in at the same moment stands it in another place in the list.
+                val key = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == first }?.key
+                val now = items().indexOfFirst { it.id == key }
+                // (Asked of this measuring, which comes next: no scroll at once, which Compose
+                // refuses while the list is being measured.)
+                state.requestScrollToItem(if (now >= 0) now else first, offset + shorter)
+            }
+        }
+    }
+    measured[0] = width
+    measured[1] = height
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
 @Composable
 private fun Messages(
     client: Client,
@@ -1810,10 +1855,24 @@ private fun Messages(
     // The message being answered or changed stays in sight as the box (with its card) and the
     // keyboard come up under the messages, which grow shorter from below: once they stop
     // changing, it is brought a third of the way up from the box where it is not wholly in sight.
+    // Not again as only the box grows or shrinks, a line at a time as the answer is written: what
+    // is read stays where it is then (see `keepingWhatIsRead`). It went on to move the view each
+    // time the box had pushed the message past the top, the list then still keeping its foot
+    // (the owner's report, December 2026). The keyboard coming or going looks again, and so does
+    // the window turning or changing its size.
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val window = LocalWindowInfo.current
     LaunchedEffect(state, answering) {
         val id = answering ?: return@LaunchedEffect
+        // (Whether the keyboard was up, and how large the window was, when it was last looked
+        // at: not looked at yet at first.)
+        var looked: Pair<Boolean, IntSize>? = null
         snapshotFlow { state.layoutInfo.viewportSize.height }.collectLatest {
             delay(Motion.medium.toLong())
+            val now = (ime.getBottom(density) > 0) to window.containerSize
+            if (now == looked) return@collectLatest
+            looked = now
             val layout = state.layoutInfo
             val index = latest.indexOfFirst { it.id == id }
             val seen = layout.visibleItemsInfo.firstOrNull { it.index == index }
@@ -2101,8 +2160,17 @@ private fun Messages(
     } else {
         null
     }
+    // What is read stays where it is as the messages grow shorter or taller from below: as the
+    // box grows by a line or shrinks again, as an answer's card comes or goes, as the keyboard
+    // or the picker comes up or goes away. The list starts at its foot, and keeps that where it
+    // was: everything moved up with the box, a line at a time, as a long answer was written (the
+    // owner's report, December 2026). As on the web and iOS, away from the end it is moved down
+    // again by as much before it is drawn. At the end the latest stays over the box instead.
+    val measured = remember(state) { IntArray(2) { -1 } }
     LazyColumn(
-        Modifier.fillMaxSize().nestedScroll(keyboardDown).testTag("messages"),
+        Modifier.fillMaxSize()
+            .keepingWhatIsRead(state, measured, atEnd = { following }, items = { latest })
+            .nestedScroll(keyboardDown).testTag("messages"),
         state = state,
         reverseLayout = true,
         contentPadding = PaddingValues(start = Space.m, end = Space.l, top = Space.m, bottom = maxOf(Space.s, foot)),
