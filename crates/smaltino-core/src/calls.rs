@@ -324,9 +324,9 @@ impl App {
         config.transports = crate::transport::call_transports(offered)?;
         let mut company = self.beginning(&room, &mut config).await?;
         // Where the homeserver offers no SFU to publish on (the lab Synapse), the call ends
-        // here, as it would in vermiculatum: at once, in its words. Not through `join`, which,
-        // told of no transports, asks the homeserver for them again (and its call once more),
-        // past what was refused above
+        // here, as it would in vermiculatum: at once (why, in our words: `problem_of`). Not
+        // through `join`, which, told of no transports, asks the homeserver for them again
+        // (and its call once more), past what was refused above
         // (`a_call_at_a_homeserver_without_an_sfu_ends_at_once_and_asks_for_one_once`).
         if vermiculatum::livekit::select(&config.transports).is_none() {
             return Ok(ended_at_once(
@@ -501,10 +501,14 @@ async fn sfu_of(call: &vermiculatum_matrix_sdk::Call, member: &Member) -> Result
     Ok(Some(access.into()))
 }
 
-/// What a call ended with, as vermiculatum says it; the refusal of plain HTTP where that lies
-/// beneath, in our own words (`transport.rs`).
+/// What a call ended with, as vermiculatum says it; in our own words where the homeserver
+/// offers no SFU to publish on, which vermiculatum says in a developer's ("no `LiveKit`
+/// transport to publish on", which the apps showed until 23 December 2026), and the refusal of
+/// plain HTTP where that lies beneath (`transport.rs`).
 fn problem_of(ended: &vermiculatum_matrix_sdk::CallError) -> String {
-    if crate::transport::refused(ended) {
+    if matches!(ended, vermiculatum_matrix_sdk::CallError::NoTransport) {
+        Error::NoCallServer.to_string()
+    } else if crate::transport::refused(ended) {
         Error::CallNotSecure.to_string()
     } else {
         ended.to_string()

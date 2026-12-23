@@ -563,6 +563,54 @@ final class CallTests: RoomTest {
         XCTAssertEqual(asked?.count, 0, "asked for the call: \(asked ?? [])")
     }
 
+    /// A homeserver that offers no SFU (call server) to publish a call on, as the lab Synapse:
+    /// the call ends at once, and its bar says why in plain words, in the app's language (the
+    /// core's words.rs). In the words of the library beneath, "no LiveKit transport to publish
+    /// on", until 23 December 2026. The lab proxy makes the lab server such a homeserver: its
+    /// route lists no SFU, and its well-known names none, as the core's test of the same has it
+    /// (faults.rs, SfuNamed::Nowhere). As Android's and the web's test of the same.
+    func testACallAtAHomeserverWithoutACallServerEndsAtOnceInPlainWords() async throws {
+        guard let proxy = labProxy() else { throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test") }
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "callnone\(run)"
+        let mine = try await lab.register(me, "call-secret-1")
+        let cas = try await lab.register("callnonecas\(run)", "cas-secret-1", signedIn: true)
+        let room = "Kiln \(run)"
+        let roomId = try await cas.createRoomForCalls(named: room, invite: [mine.userId])
+        func rule(_ rule: [String: Any]) async throws {
+            let created = try await askProxy(proxy, "POST", "/_proxy/rules", rule) as? [String: Any]
+            let id = try XCTUnwrap(created?["id"] as? Int, "the proxy's rule")
+            addTeardownBlock { Self.removeRule(proxy, id) }
+        }
+        // The well-known for everyone who signs in through the proxy, before the app does (a
+        // client keeps what it said); it is only asked where the route lists no SFU.
+        try await rule(["action": "strip", "path": #"^/\.well-known/matrix/client"#, "member": ["org.matrix.msc4143.rtc_foci"]])
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(Lab(through: proxy), me, "call-secret-1")
+        let start = element("call-start")
+        expandSection("Invites")
+        let accept = app.buttons["accept \(room)"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        tap(accept, until: start, "the conversation, with the way into a call")
+
+        // The app's session is the one that joined this room through the proxy; the join's
+        // answer names the room. Its homeserver's route lists no SFU.
+        let joins = try await askProxy(proxy, "POST", "/_proxy/log", [
+            "method": "POST", "path": #"/(?:rooms/[^/?]+/join|join/[^/?]+)(?:\?.*)?$"#,
+            "response": #""room_id"\s*:\s*"# + NSRegularExpression.escapedPattern(for: "\"\(roomId)\""),
+        ]) as? [[String: Any]]
+        let tokens = Set((joins ?? []).compactMap { $0["token"] as? String }.filter { !$0.isEmpty })
+        let token = try XCTUnwrap(tokens.count == 1 ? tokens.first : nil, "the app's session, which joined the room")
+        try await rule(["action": "answer", "token": token, "path": "^/_matrix/client/v1/rtc/transports", "json": ["transports": [Any]()]])
+
+        start.tap()
+        let told = element("call-told")
+        try await says(told, "The call ended: This homeserver has no call server, so calls can't be made here.", "why the call ended, in plain words")
+        shot("call-no-call-server")
+    }
+
     /// Takes a rule of the lab proxy away again, and lets go of what it holds. (Waited for
     /// without the main actor: also in a teardown block, which XCTest runs on the main thread
     /// after a failed assertion, where waiting for the main actor waits for ever.)

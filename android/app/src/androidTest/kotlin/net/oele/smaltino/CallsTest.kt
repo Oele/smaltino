@@ -170,6 +170,64 @@ class CallsTest : AppTest() {
     }
 
     /**
+     * A homeserver that offers no SFU (call server) to publish a call on, as the lab Synapse:
+     * the call ends at once, and its bar says why in plain words, in the app's language (the
+     * core's words.rs). In the words of the library beneath, "no LiveKit transport to publish
+     * on", until 23 December 2026. The lab proxy makes the lab server such a homeserver: its
+     * route lists no SFU, and its well-known names none, as the core's test of the same has it
+     * (faults.rs, SfuNamed::Nowhere). As the web's test of the same (chat.spec.ts) and iOS's
+     * (CallTests).
+     */
+    @Test
+    fun aCallAtAHomeserverWithoutACallServerEndsAtOnceInPlainWords() {
+        val proxy = InstrumentationRegistry.getArguments().getString("smaltinoProxy")
+        assumeTrue("through the lab proxy, named in smaltinoProxy", proxy != null)
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        register("callnone$run", "call-secret-1")
+        val token = JSONObject(
+            post(
+                "/_matrix/client/v3/login",
+                JSONObject()
+                    .put("type", "m.login.password")
+                    .put("identifier", JSONObject().put("type", "m.id.user").put("user", "callnone$run"))
+                    .put("password", "call-secret-1"),
+            ),
+        ).getString("access_token")
+        send("POST", "/_matrix/client/v3/createRoom", JSONObject().put("name", "Kiln"), token)
+        val rules = mutableListOf<Int>()
+        fun rule(rule: JSONObject) {
+            rules += JSONObject(send("POST", "/_proxy/rules", rule, null, to = proxy!!)).getInt("id")
+        }
+        try {
+            // The well-known for everyone who signs in through the proxy, before the app does (a
+            // client keeps what it said); it is only asked where the route lists no SFU.
+            rule(
+                JSONObject()
+                    .put("action", "strip").put("path", "^/\\.well-known/matrix/client")
+                    .put("member", JSONArray().put("org.matrix.msc4143.rtc_foci")),
+            )
+            signIn("callnone$run", "call-secret-1", server = proxy!!)
+            // (Signed in once the room list is there: the session's token is the app's then.)
+            waitFor("the room", hasText("Kiln"))
+            val mine = JSONObject(account.everyone().single().session()).getString("access_token")
+            rule(
+                JSONObject()
+                    .put("action", "answer").put("path", "^/_matrix/client/v1/rtc/transports").put("token", mine)
+                    .put("json", JSONObject().put("transports", JSONArray())),
+            )
+            app.onNodeWithText("Kiln").performClick()
+            waitFor("the way into a call", hasTestTag("call-start"))
+            app.onNodeWithTag("call-start").performClick()
+            val ended = t("The call ended: {problem}", "problem" to t("This homeserver has no call server, so calls can't be made here."))
+            waitFor("why the call ended, in plain words", hasTestTag("call-told") and hasText(ended))
+            shot("call-no-call-server")
+        } finally {
+            for (id in rules) runCatching { send("DELETE", "/_proxy/rules/$id", "", null, to = proxy!!) }
+        }
+    }
+
+    /**
      * What a call's SFU may be reached at without TLS, as Android's own network code is told,
      * which LiveKit's library connects through (OkHttp): the device itself, by each of its
      * names, as the core takes such an SFU (transport.rs: `localhost`, `127.0.0.1`, `::1`), and

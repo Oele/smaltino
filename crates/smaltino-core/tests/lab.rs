@@ -15258,7 +15258,12 @@ async fn two_in_a_call_know_of_each_other_and_have_each_others_keys() {
             CallUpdate::Status {
                 status: CallStatus::Joined,
             } => Some(true),
-            CallUpdate::Ended { problem: Some(why) } if why.contains("transport") => Some(false),
+            // (A homeserver without an SFU, as the lab Synapse: the call ends at once.)
+            CallUpdate::Ended { problem: Some(why) }
+                if *why == smaltino_core::Error::NoCallServer.to_string() =>
+            {
+                Some(false)
+            }
             _ => None,
         })
     })
@@ -15507,7 +15512,12 @@ async fn a_rung_call_of_two_ends_when_the_caller_hangs_up(direct: bool) {
             CallUpdate::Status {
                 status: CallStatus::Joined,
             } => Some(true),
-            CallUpdate::Ended { problem: Some(why) } if why.contains("transport") => Some(false),
+            // (A homeserver without an SFU, as the lab Synapse: the call ends at once.)
+            CallUpdate::Ended { problem: Some(why) }
+                if *why == smaltino_core::Error::NoCallServer.to_string() =>
+            {
+                Some(false)
+            }
             _ => None,
         })
     })

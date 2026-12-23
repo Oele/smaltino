@@ -505,6 +505,52 @@ test("as published, a call through an SFU on plain HTTP elsewhere is refused in 
   }
 });
 
+// A homeserver that offers no SFU (call server) to publish a call on, as the lab Synapse: the
+// call ends at once, and its bar says why in plain words, in the page's language. (In the
+// words of the library beneath, "no LiveKit transport to publish on", until 23 December 2026.)
+// The lab server is made such a homeserver in the browser: its route lists no SFU, and its
+// well-known names none, as the core's test of the same has it (faults.rs, SfuNamed::Nowhere).
+test("a call at a homeserver without a call server ends at once in plain words", async ({ browser }) => {
+  const run = runId();
+  const user = await register(`callnone${run}`);
+  await createPlainRoom(await apiToken(user), `Kiln ${run}`);
+  const dutch = JSON.parse(readFileSync(resolve(import.meta.dirname, "../src/i18n/nl.json"), "utf8")) as Record<string, string>;
+  for (const words of [{} as Record<string, string>, dutch]) {
+    const L = (english: string, values: Record<string, string> = {}) =>
+      (words[english] ?? english).replace(/\{(\w+)\}/g, (whole, name: string) => values[name] ?? whole);
+    const page = await openPage(browser, undefined, words === dutch ? { locale: "nl-NL" } : undefined);
+    const cors = { "access-control-allow-origin": "*" };
+    await page.context().route(/\/_matrix\/client\/v1\/rtc\/transports/, (route) => route.fulfill({ headers: cors, json: { transports: [] } }));
+    // (Before signing in: the client keeps what the well-known said.)
+    await page.context().route(/\/\.well-known\/matrix\/client(\?.*)?$/, async (route) => {
+      const response = await route.fetch().catch(() => null);
+      if (!response) return route.abort();
+      const said = response.ok() ? ((await response.json().catch(() => null)) as Record<string, unknown> | null) : null;
+      if (!said) return route.fulfill({ response });
+      delete said["org.matrix.msc4143.rtc_foci"];
+      await route.fulfill({ response, json: said });
+    });
+    await openSignInForm(page, L("Server"));
+    await page.getByLabel(L("Server")).fill(LAB);
+    await page.getByLabel(L("Username")).fill(user.name);
+    await page.getByLabel(L("Password")).fill(user.password);
+    await page.getByRole("button", { name: L("Sign in"), exact: true }).click();
+    const rooms = page.getByRole("navigation", { name: L("Rooms") });
+    await expect(rooms).toBeVisible();
+    await expect(async () => {
+      await rooms.locator("button.room-row").filter({ hasText: `Kiln ${run}` }).click();
+      await expect(page.locator(".room > header").getByRole("heading", { name: `Kiln ${run}` })).toBeVisible({ timeout: 2000 });
+    }).toPass();
+    await page.locator(".room > header").getByRole("button", { name: L("Start a call") }).click();
+    const why = L("This homeserver has no call server, so calls can't be made here.");
+    if (words === dutch) expect(why).not.toBe("This homeserver has no call server, so calls can't be made here.");
+    await expect(page.locator(".in-call-bar")).toContainText(L("The call ended: {problem}", { problem: why }), { timeout: 30_000 });
+    await expect(page.locator(".in-call-bar")).not.toContainText("LiveKit");
+    if (process.env.SHOTS) await page.screenshot({ path: `../.lab/shots/call-no-call-server${words === dutch ? "-nl" : ""}.png` });
+    await page.close();
+  }
+});
+
 /**
  * Serves the site's config.json to the profile of `page`: what `says()` gives when it is asked,
  * once `held` lets the answer go, as from a slow server (undefined: as a site that has none).

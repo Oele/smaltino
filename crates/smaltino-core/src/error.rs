@@ -100,6 +100,9 @@ pub enum Error {
     /// The same of what a call is to go through: the SFU, or its token service
     /// (`transport.rs`, `calls.rs`).
     CallNotSecure,
+    /// A homeserver that offers no SFU to publish a call on (none at its route, none in its
+    /// well-known): a call there ends at once (`calls.rs`).
+    NoCallServer,
 }
 
 /// What the error says, in the user's language (`words.rs`): each in English here, which is
@@ -261,6 +264,9 @@ impl std::fmt::Display for Error {
             Self::NotSignedIn => t("not signed in"),
             Self::NotSecure => t("This server doesn't use a secure connection"),
             Self::CallNotSecure => t("Calls on this server don't use a secure connection"),
+            Self::NoCallServer => {
+                t("This homeserver has no call server, so calls can't be made here.")
+            }
         };
         f.write_str(&said)
     }

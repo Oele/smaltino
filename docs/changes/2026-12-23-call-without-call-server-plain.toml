@@ -1,0 +1,3 @@
+en = "A call on a homeserver without a call server now says so in plain words, instead of a message meant for developers."
+nl = "Een gesprek op een homeserver zonder gespreksserver zegt dat nu in gewone woorden, in plaats van een melding voor ontwikkelaars."
+es = "Una llamada en un servidor sin servidor de llamadas ahora lo dice con palabras sencillas, en vez de un mensaje para desarrolladores."

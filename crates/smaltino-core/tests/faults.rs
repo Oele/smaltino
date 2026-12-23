@@ -3063,7 +3063,12 @@ async fn a_ring_that_arrives_before_its_key_rings_when_the_key_comes() {
             CallUpdate::Status {
                 status: CallStatus::Joined,
             } => Some(true),
-            CallUpdate::Ended { problem: Some(why) } if why.contains("transport") => Some(false),
+            // (A homeserver without an SFU, as the lab Synapse: the call ends at once.)
+            CallUpdate::Ended { problem: Some(why) }
+                if *why == smaltino_core::Error::NoCallServer.to_string() =>
+            {
+                Some(false)
+            }
             _ => None,
         })
     })
@@ -3609,7 +3614,12 @@ async fn in_a_call(
             CallUpdate::Status {
                 status: CallStatus::Joined,
             } => Some(true),
-            CallUpdate::Ended { problem: Some(why) } if why.contains("transport") => Some(false),
+            // (A homeserver without an SFU, as the lab Synapse: the call ends at once.)
+            CallUpdate::Ended { problem: Some(why) }
+                if *why == smaltino_core::Error::NoCallServer.to_string() =>
+            {
+                Some(false)
+            }
             _ => None,
         })
     })
@@ -10073,8 +10083,9 @@ async fn a_call_finds_its_sfu_in_the_well_known_of_a_homeserver_without_a_route(
 }
 
 /// A homeserver that offers no SFU ([`SfuNamed::Nowhere`], as the lab Synapse): a call
-/// there ends at once, as it always did, in vermiculatum's words, which the apps show as why
-/// it ended. The homeserver is asked for its SFU once, as the call is joined, and not again:
+/// there ends at once, as it always did, with why in plain words, which the apps show as why
+/// it ended (in vermiculatum's, "no `LiveKit` transport to publish on", until 23 December
+/// 2026). The homeserver is asked for its SFU once, as the call is joined, and not again:
 /// vermiculatum's `join`, told of no transports, asked twice more (its own call once more),
 /// past what the app had refused of them (`transport.rs`). Nothing of the call goes out: no
 /// membership, no ring, no token asked for.
@@ -10108,7 +10119,10 @@ async fn a_call_at_a_homeserver_without_an_sfu_ends_at_once_and_asks_for_one_onc
     let [CallUpdate::Ended { problem: Some(why) }] = told.as_slice() else {
         panic!("told otherwise: {told:?}")
     };
-    assert_eq!(why, "no LiveKit transport to publish on");
+    assert_eq!(
+        why,
+        "This homeserver has no call server, so calls can't be made here."
+    );
     assert!(
         call.own_sfu().await.is_err(),
         "an SFU of a call that is over"
