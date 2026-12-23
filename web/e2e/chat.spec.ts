@@ -18720,6 +18720,11 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
   const role = about.getByRole("radiogroup", { name: "Role" });
   await i.mouse.move(1, 1);
   await segmented(i, role, "Member", "someone's role");
+  // With the role there the panel scrolls; it does not squeeze the portrait.
+  const portrait = await box(about.locator(".avatar").first());
+  const rem = await i.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+  near(portrait.width, 6 * rem, "someone's picture: 6 rem wide");
+  near(portrait.height, 6 * rem, "someone's picture: as high as it is wide");
   await role.getByRole("radio", { name: "Member" }).focus();
   await i.keyboard.press("ArrowRight");
   await expect(role.getByRole("radio", { name: "Moderator" })).toBeChecked({ timeout: 30_000 });
