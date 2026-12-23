@@ -477,7 +477,7 @@ dependencies {
     verifierArchive("org.rustls:rustls-platform-verifier:${verifierVersion.get()}@aar")
 
     // R8, as part of the Android Gradle plugin of the version that the root build file names.
-    r8("com.android.tools.build:builder:${com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION}")
+    r8("com.android.tools.build:builder:${com.android.build.api.AndroidPluginVersion.getCurrent().version}")
 
     // The interface: Compose with Material 3. The bill of materials names the versions.
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))

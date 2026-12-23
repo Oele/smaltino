@@ -156,6 +156,21 @@ SMALTINO_ANDROID_FLAVOR=play scripts/test-android.sh         # the play build's 
 (cd android && ./gradlew bundlePlayRelease -Psmaltino.debugSigned=1)   # a bundle to try, debug-signed
 ```
 
+A released build of either is made small by R8: code and resources that nothing uses are left
+out, and what remains is shortened. `android/app/minify.pro` keeps what is found by name, which
+R8 cannot see, and every such build is looked into at its end: it fails, saying what is missing,
+where something that native code looks up is gone (`scripts/check-minified.py`). The debug build
+the tests usually run against is not made small. To run them against one that is, before a
+release that changed a library, the bindings or those rules:
+
+```sh
+scripts/build-android.sh --dev --only x86_64 --minified      # → apk/website/minified/app-website-minified.apk
+scripts/test-android.sh --minified                           # results: SERVER-minified.xml
+```
+
+[What that build holds beyond the published one](docs/ANDROID-RELEASES.md#made-small-by-r8), and
+how a stack trace from a published version is read, is in the page about releases.
+
 The versions belong together. Android Gradle plugin 9.5.1 (`android/build.gradle.kts`) needs
 Gradle 9.6 or newer (the wrapper fetches 9.6.1), uses build-tools 36.0.0 and NDK
 28.2.13676358 unless told otherwise, and knows Android up to 17 (API level 37). Raise them
