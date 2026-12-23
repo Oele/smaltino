@@ -9459,6 +9459,10 @@ enum SfuNamed {
     /// transport with its `livekit_service_url` and no `url`), no `get_token` at the
     /// homeserver, and no `org.matrix.msc4143.stable`.
     InTheWellKnown,
+    /// None: the specified route answers an empty list, the proposal's is not there, and the
+    /// well-known names no SFU, as the lab Synapse has it. Not one to call through
+    /// ([`a_call_at_a_homeserver_without_an_sfu_ends_at_once_and_asks_for_one_once`]).
+    Nowhere,
 }
 
 const STABLE_TRANSPORTS: &str = r"^/_matrix/client/v1/rtc/transports";
@@ -9523,6 +9527,7 @@ impl SfuNamed {
             Self::InTheWellKnown => {
                 json!([{ "type": "livekit", "livekit_service_url": sfu.service_url }])
             }
+            Self::Nowhere => json!([]),
         }
     }
 
@@ -9530,7 +9535,7 @@ impl SfuNamed {
     /// newest first, the next only where the one before is not there.
     fn routes(self) -> &'static [(&'static str, Option<u16>)] {
         match self {
-            Self::AsSpecified | Self::OfMatrix120Alone => &[("v1", Some(200))],
+            Self::AsSpecified | Self::OfMatrix120Alone | Self::Nowhere => &[("v1", Some(200))],
             Self::AsProposed | Self::NotFoundAtTheSpecifiedRoute => {
                 &[("v1", Some(404)), ("unstable", Some(200))]
             }
@@ -9585,7 +9590,7 @@ impl SfuNamed {
         let answer = |body: serde_json::Value| json!({ "action": "answer", "json": body });
         let offered = self.offered(sfu);
         let rules = match self {
-            Self::AsSpecified => vec![
+            Self::AsSpecified | Self::Nowhere => vec![
                 with(
                     &path(STABLE_TRANSPORTS),
                     answer(json!({ "transports": offered })),
@@ -10065,6 +10070,57 @@ async fn a_call_finds_its_sfu_in_the_well_known_of_a_homeserver_without_a_route(
         &guest,
     ))
     .await;
+}
+
+/// A homeserver that offers no SFU ([`SfuNamed::Nowhere`], as the lab Synapse): a call
+/// there ends at once, as it always did, in vermiculatum's words, which the apps show as why
+/// it ended. The homeserver is asked for its SFU once, as the call is joined, and not again:
+/// vermiculatum's `join`, told of no transports, asked twice more (its own call once more),
+/// past what the app had refused of them (`transport.rs`). Nothing of the call goes out: no
+/// membership, no ring, no token asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_at_a_homeserver_without_an_sfu_ends_at_once_and_asks_for_one_once() {
+    let Some(lab) = lab_url() else { return };
+    let named = SfuNamed::Nowhere;
+    let proxy = Proxy::start(&lab);
+    named.rules(&proxy, &lab_sfu(&lab).await).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("rtcnonehost{}", common::run());
+    register(&lab, &name, "host-secret-1").await;
+    let (host, _host_sub, _host_rooms) = syncing(&store, proxy.url(), &name, "host-secret-1").await;
+    let room = host
+        .create_room(Some("Calls"), &[], false, None)
+        .await
+        .unwrap();
+
+    let (on_update, mut heard) = collecting::<CallUpdate>();
+    let call = host
+        .join_call(&room, on_update)
+        .await
+        .expect("the call, which ends at once");
+    let told = wait_for(&mut heard, "the end of the call", |all| {
+        all.iter()
+            .any(|u| matches!(u, CallUpdate::Ended { .. }))
+            .then(|| all.clone())
+    })
+    .await;
+    let [CallUpdate::Ended { problem: Some(why) }] = told.as_slice() else {
+        panic!("told otherwise: {told:?}")
+    };
+    assert_eq!(why, "no LiveKit transport to publish on");
+    assert!(
+        call.own_sfu().await.is_err(),
+        "an SFU of a call that is over"
+    );
+
+    assert_eq!(named.asked(&proxy, &host).await, 1, "the routes asked");
+    let of_the_call =
+        format!(r"call\.member|rtc\.member|delayed_event|/send/|{GET_TOKEN}|{OPENID}");
+    let sent = proxy
+        .log(&json!({ "path": of_the_call, "token": token(&host) }))
+        .await;
+    assert!(sent.is_empty(), "sent for the call: {sent:?}");
 }
 
 /// Whether the server takes `password` for `name` now.

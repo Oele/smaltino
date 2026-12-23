@@ -315,8 +315,7 @@ impl App {
         // `Client::discover_rtc_transports`. (`a_call_finds_its_sfu_*` in tests/faults.rs,
         // web/e2e/chat.spec.ts.) Asked here, so that one on plain HTTP elsewhere, where the app
         // takes HTTPS only, is refused before anything is asked of it, or our membership names
-        // it (`transport.rs`). (Where the homeserver offers none, `join` asks again, and the
-        // call ends for want of one, as it did.)
+        // it (`transport.rs`).
         let offered = vermiculatum_matrix_sdk::SdkClient::new(room.client())
             .ok_or(Error::NotSignedIn)?
             .rtc_transports()
@@ -324,6 +323,17 @@ impl App {
             .map_err(crate::transport::call_error)?;
         config.transports = crate::transport::call_transports(offered)?;
         let mut company = self.beginning(&room, &mut config).await?;
+        // Where the homeserver offers no SFU to publish on (the lab Synapse), the call ends
+        // here, as it would in vermiculatum: at once, in its words. Not through `join`, which,
+        // told of no transports, asks the homeserver for them again (and its call once more),
+        // past what was refused above
+        // (`a_call_at_a_homeserver_without_an_sfu_ends_at_once_and_asks_for_one_once`).
+        if vermiculatum::livekit::select(&config.transports).is_none() {
+            return Ok(ended_at_once(
+                &vermiculatum_matrix_sdk::CallError::NoTransport,
+                on_update,
+            ));
+        }
         // (Listening before the ring goes out, so that no decline of it is missed.)
         let mut declines = self.ringer.declines.subscribe();
         // Every event of the room reaches the call from here on, also while the room is not
@@ -434,6 +444,28 @@ impl App {
             asked,
             _running: running,
         })
+    }
+}
+
+/// A call that ended before it was joined, with `ended`: told so as a call that ends by
+/// itself is, from a task of its own, and what is asked of it after that answered as of a
+/// call that is over. Never before the end is told: an app that asks for its SFU as soon as
+/// it has the handle (all three do) hears first why the call ended, and says that.
+fn ended_at_once(
+    ended: &vermiculatum_matrix_sdk::CallError,
+    on_update: Callback<CallUpdate>,
+) -> CallHandle {
+    let problem = problem_of(ended);
+    let (asked, asking) = mpsc::unbounded_channel::<Asked>();
+    let running = Subscription::spawn(async move {
+        on_update(CallUpdate::Ended {
+            problem: Some(problem),
+        });
+        drop(asking);
+    });
+    CallHandle {
+        asked,
+        _running: running,
     }
 }
 
