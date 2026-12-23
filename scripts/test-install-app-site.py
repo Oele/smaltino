@@ -53,11 +53,13 @@ class Files(unittest.TestCase):
             self.assertEqual(re.findall(line, app), re.findall(line, chat))
 
     def test_a_frontend_that_maps_names(self):
-        text = "map $ssl_server_name $cert {\n    links.smaltino.org  links;\n    default  other;\n}\n"
-        self.assertEqual(site.with_frontend(text), text.replace(
-            "    links.smaltino.org  links;\n", "    links.smaltino.org  links;\n    app.smaltino.org  links;\n"))
+        line = "    links.smaltino.org  /live/links.smaltino.org/;\n"
+        text = "map $ssl_server_name $folder {\n" + line + "    default  other;\n}\n"
+        self.assertEqual(site.with_frontend(text), text.replace(line, line + line.replace("links.", "app.")))
         self.assertIsNone(site.with_frontend("server { server_name links.smaltino.org.example; }\n"))
         self.assertIsNone(site.with_frontend("# links.smaltino.org x;\n"))
+        with self.assertRaisesRegex(RuntimeError, "certificate of its own name"):
+            site.with_frontend("server {\n server_name links.smaltino.org;\n ssl_certificate /live/all/fullchain.pem;\n}\n")
 
     def test_the_opener_line_goes_in_once(self):
         text = (DEPLOY / "chat.cluephone.org.conf").read_text()
@@ -66,6 +68,21 @@ class Files(unittest.TestCase):
         once = site.with_opener(without)
         self.assertEqual(once.count(site.OPENER), 1)
         self.assertEqual(site.with_opener(once), once)
+
+    def test_the_opener_line_beside_other_ways_to_write_the_policy(self):
+        head = "server {\n    server_name chat.cluephone.org;\n    listen 80;\n    return 301 https://$host$request_uri;\n}\n"
+        body = "server {\n    server_name chat.cluephone.org;\n    root /x;\n%s\n}\n"
+        for policy in ("    add_header Content-Security-Policy \"default-src 'none'; img-src 'self'\" always;",
+                       "    add_header 'content-security-policy' \"a; b\" always; # why",
+                       "    add_header Content-Security-Policy\n        \"default-src 'none';\n         img-src 'self'\"\n        always;"):
+            with self.subTest(policy=policy):
+                self.assertEqual(site.with_opener(head + body % policy), head + body % f"{policy}\n    {site.OPENER}")
+        # In a file that the site includes: beside the include, so that no other site changes.
+        include = "    include snippets/kept.conf;\n    include snippets/headers.conf;"
+        files = {Path("/etc/nginx/snippets/headers.conf"): "add_header Content-Security-Policy \"a; b\" always;\n",
+                 Path("/etc/nginx/snippets/kept.conf"): "gzip on;\n"}
+        self.assertEqual(site.with_opener(head + body % include, files), head + body % f"{include}\n    {site.OPENER}")
+        self.assertIsNone(site.with_opener(head + body % "", files))
 
 
 @unittest.skipUnless(NGINX, "no nginx")
@@ -88,6 +105,9 @@ class Host(unittest.TestCase):
         chat = (DEPLOY / "chat.cluephone.org.conf").read_text().replace(f"    {site.OPENER}\n", "")
         chat = re.sub(r"    listen 443 ssl;\n", "    include snippets/oele-https-listen.conf;\n", chat)
         chat = re.sub(r"    ssl_certificate.*\n", "", chat).replace(site.ROOT, f"{tmp}/www")
+        # And one that only redirects, before it.
+        chat = (f"server {{\n    listen unix:{tmp}/http.sock;\n    server_name {site.CHAT};\n"
+                f"    return 301 https://$host$request_uri;\n}}\n{chat}")
         links = (DEPLOY / "links.smaltino.org.conf").read_text().replace("/var/www-smaltino-links", f"{tmp}/links")
         links = links.replace("listen 80;", f"listen unix:{tmp}/http.sock;")
         for host, text in ((site.CHAT, chat), (site.LINKS, links)):
@@ -198,6 +218,28 @@ http {{
         self.assertNotIn("marker-of-this-test", logs)
         with self.assertRaisesRegex(RuntimeError, "already has a site"):
             self.install()
+
+    def test_a_policy_that_cannot_be_found_does_not_hold_up_the_new_address(self):
+        chat = self.tmp / f"sites-available/{site.CHAT}.conf"
+        # A name in a variable: sent all the same, but not where the script looks.
+        text = chat.read_text()
+        policy = site.POLICY.search(text)[0]
+        text = text.replace(policy, policy.split("add_header")[0] + "add_header $policy_name " + policy.split("Policy ", 1)[1])
+        chat.write_text(f"map $uri $policy_name {{ default Content-Security-Policy; }}\n{text}")
+        try:
+            self.run_nginx("-s", "reload")
+        except subprocess.CalledProcessError:
+            self.skipTest("this nginx takes no variable there")
+        for _ in range(50):
+            answer = self.fetch(site.CHAT, "/")[1]
+            if "$policy_name" in answer:
+                break
+            time.sleep(0.02)
+        before = chat.read_text()
+        with patch.object(site, "HEADERS", [name for name in site.HEADERS if name != "Content-Security-Policy"]):
+            self.install()
+        self.assertEqual(chat.read_text(), before)
+        self.assertEqual(self.fetch(site.APP, "/")[0], 200)
 
     def test_a_failure_puts_everything_back(self):
         with patch.object(site, "verify", side_effect=RuntimeError("no")), patch.object(site.time, "sleep"):

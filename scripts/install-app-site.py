@@ -3,8 +3,8 @@
 
 Run as root on the nginx host. Without --apply it only says what it would do. With it: asks
 for the certificate as links.smaltino.org's was asked for, adds the site and its TLS frontend,
-adds the Cross-Origin-Opener-Policy line to chat.cluephone.org where that is missing, tests
-nginx, reloads it and checks both sites over HTTPS. If anything fails, the files are put back.
+adds the Cross-Origin-Opener-Policy line to chat.cluephone.org where that is missing (and says
+so where it cannot), tests nginx, reloads it and checks both sites over HTTPS. If anything fails, the files are put back.
 --check does the last step alone, from any machine."""
 import argparse
 import configparser
@@ -120,31 +120,48 @@ def with_frontend(text):
     for start, end in blocks(text):
         block = text[start:end]
         if names(block) == [LINKS]:
-            return text[:end] + "\n" + block.replace(LINKS, APP) + text[end:]
-    # Or names mapped to a certificate or an address, one on a line.
+            added = block.replace(LINKS, APP)
+            certificates = re.findall(r"^\s*ssl_certificate(?:_key)?\s+([^;]+);", added, re.M)
+            if not certificates or not all(f"/{APP}/" in path for path in certificates):
+                raise RuntimeError(f"The TLS frontend of {LINKS} does not use a certificate of its own name")
+            return text[:end] + "\n" + added + text[end:]
+    # Or names mapped to what is theirs (a folder with their certificate), one on a line.
     lines = text.splitlines(keepends=True)
     out = [added for line in lines for added in
-           ([line, line.replace(LINKS, APP)] if re.match(rf"\s*{re.escape(LINKS)}\s+\S+;", line) else [line])]
+           ([line, line.replace(LINKS, APP)] if re.match(rf"\s*{re.escape(LINKS)}\s+\S*{re.escape(LINKS)}\S*;", line) else [line])]
     return "".join(out) if len(out) > len(lines) else None
 
 
-def with_opener(text):
-    """chat.cluephone.org's file with the missing line after its Content-Security-Policy."""
+POLICY = re.compile(r"""^([ \t]*)add_header\s+["']?Content-Security-Policy["']?\s+(?:"[^"]*"|'[^']*'|[^\s;"']+)(?:\s+always)?\s*;[^\n]*""",
+                    re.M | re.I)
+
+
+def with_opener(text, files=None):
+    """The chat site's file with the missing line beside its Content-Security-Policy, which it
+    may also take from a file it includes. None where that policy cannot be found."""
+    elsewhere = [path for path, other in (files or {}).items() if POLICY.search(other)]
+
+    def included(line):
+        wanted = line[2].strip("\"'")
+        return any(path.match(wanted.lstrip("/")) for path in elsewhere)
+
     for start, end in blocks(text):
         block = text[start:end]
-        if CHAT not in names(block) or "Cross-Origin-Opener-Policy" in block:
-            continue
-        policy = re.findall(r"^[ \t]*add_header\s+Content-Security-Policy\s.*;[ \t]*$", block, re.M)
-        if len(policy) != 1:
-            raise RuntimeError(f"Expected one Content-Security-Policy line for {CHAT}, found {len(policy)}")
-        indent = re.match(r"[ \t]*", policy[0])[0]
-        block = block.replace(policy[0], f"{policy[0]}\n{indent}{OPENER}")
-        return text[:start] + block + text[end:]
-    return text
+        if CHAT not in names(block) or not re.search(r"^\s*root\s", block, re.M):
+            continue  # Another site, or one that only redirects to this.
+        if "cross-origin-opener-policy" in block.lower():
+            return text
+        spots = list(POLICY.finditer(block)) or [
+            line for line in re.finditer(r"^([ \t]*)include\s+([^;\s]+)\s*;[^\n]*", block, re.M) if included(line)]
+        for spot in reversed(spots):
+            block = f"{block[:spot.end()]}\n{spot[1]}{OPENER}{block[spot.end():]}"
+        return text[:start] + block + text[end:] if spots else None
+    return None
 
 
 def plan(files):
-    """What changes: {real path: new text}, and the link to make in sites-enabled, if any."""
+    """What changes: {real path: new text}; the link to make in sites-enabled, if any; and
+    whether the chat site then sends the opener line."""
     links_path, _ = http_site(files, LINKS)
     chat_path, chat = http_site(files, CHAT)
     if not re.search(rf"^\s*root\s+{re.escape(ROOT)}\s*;", chat, re.M):
@@ -174,9 +191,13 @@ def plan(files):
     changes.update(frontends)
     chat_real = chat_path.resolve(strict=True)
     text = chat_real.read_text()
-    if (new := with_opener(text)) != text:
+    new = with_opener(text, {path: other for path, other in files.items() if path != chat_path})
+    if new is None:
+        print(f"Not done: {chat_real} is left as it is, its Content-Security-Policy was not found.\n"
+              f"  Beside that line, wherever it is, belongs: {OPENER}")
+    elif new != text:
         changes[chat_real] = new
-    return changes, link
+    return changes, link, new is not None
 
 
 def certificate(letsencrypt, apply):
@@ -187,8 +208,8 @@ def certificate(letsencrypt, apply):
     renewal = configparser.ConfigParser(interpolation=None, strict=False)
     renewal.read_string("[top]\n" + (letsencrypt / "renewal" / f"{LINKS}.conf").read_text().replace("[[", "[").replace("]]", "]"))
     how = renewal["renewalparams"]
-    webroot = how.get("webroot_path", "").strip(" ,")
-    if how.get("authenticator") != "webroot" or not Path(webroot).is_dir():
+    webroot = how.get("webroot_path", "").strip(" ,") or renewal.get("webroot_map", LINKS, fallback="")
+    if how.get("authenticator") != "webroot" or not webroot or not Path(webroot).is_dir():
         raise RuntimeError(f"Expected {LINKS}'s certificate to be renewed through a webroot")
     command = ["certbot", "certonly", "--webroot", "-w", webroot, "-d", APP, "--non-interactive"]
     if how.get("renew_hook"):
@@ -208,24 +229,30 @@ def fetch(host, path):
         connection.close()
 
 
-def verify():
+def verify(opener=True):
+    """Both sites as they should be; without `opener`, chat's lack of that one line is let pass."""
     pages = {}
     for host in (APP, CHAT):
         status, headers, body = fetch(host, "/")
         if status != 200 or b"<html" not in body.lower():
             raise RuntimeError(f"{host} does not serve the app (HTTP {status})")
-        missing = [name for name in HEADERS if not headers.get(name)]
+        asked = [name for name in HEADERS if opener or host == APP or name != "Cross-Origin-Opener-Policy"]
+        missing = [name for name in asked if not headers.get(name)]
         if missing:
             raise RuntimeError(f"{host} does not send {', '.join(missing)}")
-        pages[host] = {name: headers.get_all(name) for name in HEADERS}, body
+        pages[host] = {name: headers.get_all(name) for name in asked}, body
         if fetch(host, "/version.txt")[0] != 200:
             raise RuntimeError(f"{host} does not serve version.txt")
-    if pages[APP] != pages[CHAT]:
-        raise RuntimeError(f"{APP} and {CHAT} do not serve the same page and headers")
+    if pages[APP][1] != pages[CHAT][1]:
+        raise RuntimeError(f"{APP} and {CHAT} do not serve the same page")
+    for name, value in pages[CHAT][0].items():
+        if pages[APP][0][name] != value:
+            raise RuntimeError(f"{APP} and {CHAT} send a different {name}")
     for path in ("/config.json", "/app-example/version.json"):
         if (status := fetch(APP, path)[0]) != 404:
             raise RuntimeError(f"{APP}{path}: HTTP {status}, expected 404")
-    print(f"HTTPS OK: {APP} and {CHAT} serve the same app with the same headers")
+    print(f"HTTPS OK: {APP} and {CHAT} serve the same app"
+          + (" with the same headers" if opener else f"; {CHAT} still lacks Cross-Origin-Opener-Policy"))
 
 
 def addresses(host):
@@ -253,7 +280,7 @@ def run(*command):
 
 
 def install(files, letsencrypt, backups, apply):
-    changes, link = plan(files)
+    changes, link, opener = plan(files)
     for path in changes:
         print("Change" if path.exists() else "New file", path)
     if link:
@@ -278,7 +305,7 @@ def install(files, letsencrypt, backups, apply):
         # systemctl may return before the new workers answer.
         for attempt in range(5):
             try:
-                verify()
+                verify(opener)
                 break
             except (OSError, http.client.HTTPException, RuntimeError):
                 if attempt == 4:
