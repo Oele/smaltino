@@ -31,3 +31,9 @@
 # The Kotlin half of rustls-platform-verifier, which has Android check a server's certificate:
 # only Rust calls it, by name (the rule is the one in its README).
 -keep,includedescriptorclasses class org.rustls.platformverifier.** { *; }
+
+# The screen capture's helper, which Calls.kt asks for by the field's name (WebRTC has no other
+# way to it), to have a still screen shown to who comes in later.
+-keepclassmembers class org.webrtc.ScreenCapturerAndroid, livekit.org.webrtc.ScreenCapturerAndroid {
+    *** surfaceTextureHelper;
+}

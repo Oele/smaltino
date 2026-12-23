@@ -1,3 +1,4 @@
+import com.android.build.api.AndroidPluginVersion
 import com.android.build.api.artifact.ScopedArtifact
 import com.android.build.api.artifact.SingleArtifact
 import com.android.build.api.instrumentation.AsmClassVisitorFactory
@@ -7,6 +8,9 @@ import com.android.build.api.instrumentation.FramesComputationMode
 import com.android.build.api.instrumentation.InstrumentationParameters
 import com.android.build.api.instrumentation.InstrumentationScope
 import com.android.build.api.variant.ScopedArtifacts
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
@@ -109,7 +113,7 @@ abstract class NativeNamesAreThere : DefaultTask() {
     /** The folder with the APK, or the bundle's file. */
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val made: ConfigurableFileCollection
+    abstract val packed: ConfigurableFileCollection
 
     @get:InputFile
     @get:PathSensitive(PathSensitivity.NONE)
@@ -124,11 +128,11 @@ abstract class NativeNamesAreThere : DefaultTask() {
 
     @TaskAction
     fun look() {
-        val packages = made.asFileTree.files.filter { it.extension == "apk" || it.extension == "aab" }
+        val packages = packed.asFileTree.files.filter { it.extension == "apk" || it.extension == "aab" }
         check(packages.isNotEmpty()) { "no APK or bundle to look into" }
         val classes = temporaryDir.resolve("classes.txt")
         classes.writeText((jars.get() + folders.get()).joinToString("") { "${it.asFile.path}\n" })
-        val words = java.io.ByteArrayOutputStream()
+        val words = ByteArrayOutputStream()
         val ended = processes.exec {
             commandLine(listOf("python3", script.get().asFile.path, "--classes", classes.path) + packages.map { it.path })
             standardOutput = words
@@ -163,8 +167,9 @@ abstract class KeptForTests : DefaultTask() {
     @get:Classpath
     abstract val testFolders: ListProperty<Directory>
 
+    /** Android's own classes: not the app's to keep. */
     @get:Classpath
-    abstract val android: ListProperty<RegularFile>
+    abstract val platform: ListProperty<RegularFile>
 
     @get:Classpath
     abstract val tool: ConfigurableFileCollection
@@ -181,11 +186,11 @@ abstract class KeptForTests : DefaultTask() {
         fun all(kind: String, jars: List<RegularFile>, folders: List<Directory>): List<String> =
             jars.map { it.asFile.path } + folders.mapIndexed { index, folder ->
                 val archive = temporaryDir.resolve("$kind-$index.jar")
-                java.util.zip.ZipOutputStream(archive.outputStream().buffered()).use { out ->
+                ZipOutputStream(archive.outputStream().buffered()).use { out ->
                     out.setLevel(0)
                     folder.asFileTree.matching { include("**/*.class") }.visit {
                         if (!isDirectory) {
-                            out.putNextEntry(java.util.zip.ZipEntry(path))
+                            out.putNextEntry(ZipEntry(path))
                             file.inputStream().use { it.copyTo(out) }
                             out.closeEntry()
                         }
@@ -195,10 +200,10 @@ abstract class KeptForTests : DefaultTask() {
             }
         val traced = temporaryDir.resolve("traced.pro")
         val arguments = listOf("--keep-rules", "--map-diagnostics", "error", "info", "--output", traced.path) +
-            android.get().flatMap { listOf("--lib", it.asFile.path) } +
+            platform.get().flatMap { listOf("--lib", it.asFile.path) } +
             all("app", appJars.get(), appFolders.get()).flatMap { listOf("--target", it) } +
             all("tests", testJars.get(), testFolders.get()).flatMap { listOf("--source", it) }
-        val words = java.io.ByteArrayOutputStream()
+        val words = ByteArrayOutputStream()
         val ended = processes.javaexec {
             classpath = tool
             mainClass = "com.android.tools.r8.tracereferences.TraceReferences"
@@ -313,7 +318,9 @@ android {
             matchingFallbacks += "release"
             testProguardFiles("minify-tests.pro")
         }
-        // A build for the tests, or for the user: what lets a test in that a stand-in cannot.
+        // Whether tests run against this build, for the one place where the app lets a test in
+        // that a published build is not to have (Kept.readForTests). Not DEBUG, which the
+        // build type `minified` is not.
         configureEach { buildConfigField("boolean", "TESTED", "${name != "release"}") }
     }
 
@@ -434,12 +441,12 @@ androidComponents {
         variant.sources.res?.addGeneratedSourceDirectory(network, NetworkOnThisDevice::res)
 
         // Whether what native code finds by name is still there: in the APK, and in the bundle.
-        for ((kind, done, made) in listOf(
+        for ((kind, done, artifact) in listOf(
             Triple("Apk", "assemble$title", variant.artifacts.get(SingleArtifact.APK)),
             Triple("Bundle", "bundle$title", variant.artifacts.get(SingleArtifact.BUNDLE)),
         )) {
             val names = tasks.register<NativeNamesAreThere>("check${title}${kind}Names") {
-                this.made.from(made)
+                packed.from(artifact)
                 script = rootProject.layout.projectDirectory.file("../scripts/check-minified.py")
                 said = layout.buildDirectory.file("outputs/names/${variant.name}/$kind.txt")
             }
@@ -451,7 +458,7 @@ androidComponents {
         // What the tests use of the app, kept in the build that they run against.
         val tests = variant.androidTest ?: return@onVariants
         val used = tasks.register<KeptForTests>("keep${title}ForTests") {
-            android = sdkComponents.bootClasspath
+            platform = sdkComponents.bootClasspath
             tool.from(r8)
             rules = layout.buildDirectory.file("intermediates/kept-for-tests/${variant.name}.pro")
         }
@@ -477,7 +484,7 @@ dependencies {
     verifierArchive("org.rustls:rustls-platform-verifier:${verifierVersion.get()}@aar")
 
     // R8, as part of the Android Gradle plugin of the version that the root build file names.
-    r8("com.android.tools.build:builder:${com.android.build.api.AndroidPluginVersion.getCurrent().version}")
+    r8("com.android.tools.build:builder:${AndroidPluginVersion.getCurrent().version}")
 
     // The interface: Compose with Material 3. The bill of materials names the versions.
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
