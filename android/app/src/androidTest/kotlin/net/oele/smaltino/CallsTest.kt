@@ -17,6 +17,7 @@ import android.os.Build
 import android.app.NotificationManager
 import android.app.Notification
 import android.content.Intent
+import androidx.core.content.ContextCompat
 import android.media.projection.MediaProjectionManager
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -209,6 +210,65 @@ class CallsTest : AppTest() {
             server.close()
             serving.join(5_000)
         }
+    }
+
+    /**
+     * The call's service, started again while it is in the foreground (as [InCall.want] does
+     * when the call comes to use the camera, which Android wants named), and the call over
+     * before that start has reached it: the service is stopped, and the app goes on. Android
+     * stops the whole app where a service started for the foreground is stopped before it got
+     * there (ForegroundServiceDidNotStartInTimeException), but it does not ask that again of
+     * one in the foreground already ("Service already foreground; no new timeout").
+     */
+    @Test
+    fun aCallsServiceStartedAgainAndStoppedAtOnceLeavesTheAppRunning() {
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        instrumentation.runOnMainSync { InCall.want(context, true) }
+        waitUntil("the call's service in the foreground") { callsService(context)?.foreground == true }
+        instrumentation.runOnMainSync {
+            ContextCompat.startForegroundService(context, Intent(context, InCall::class.java))
+            InCall.want(context, false)
+        }
+        stoppedWithTheAppStillThere(context)
+    }
+
+    /**
+     * A call over, and another that begins and is over at once (refused, say), before the
+     * first one's service is gone: the second one's service, not yet in the foreground, is not
+     * stopped from outside, which would stop the whole app
+     * (ForegroundServiceDidNotStartInTimeException), but stops itself once it is. The service
+     * said that it was in the foreground until it was gone, which a new one was not.
+     */
+    @Test
+    fun aCallOverAtOnceRightAfterAnotherLeavesTheAppRunning() {
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        instrumentation.runOnMainSync { InCall.want(context, true) }
+        waitUntil("the call's service in the foreground") { callsService(context)?.foreground == true }
+        instrumentation.runOnMainSync {
+            InCall.want(context, false)
+            InCall.want(context, true)
+            InCall.want(context, false)
+        }
+        stoppedWithTheAppStillThere(context)
+    }
+
+    /** The call's service as Android has it, while it runs. */
+    @Suppress("DEPRECATION") // (Still told of the app's own services.)
+    private fun callsService(context: android.content.Context) =
+        context.getSystemService(android.app.ActivityManager::class.java).getRunningServices(Int.MAX_VALUE)
+            .firstOrNull { it.service.className == InCall::class.java.name }
+
+    /**
+     * The call's service gone, and the app still there a while after: where Android stops it, it
+     * does so as the service is stopped, and this test's process, the app's, goes with it.
+     */
+    private fun stoppedWithTheAppStillThere(context: android.content.Context) {
+        waitUntil("the call's service gone") { callsService(context) == null }
+        android.os.SystemClock.sleep(3_000)
+        assertTrue("the call's service started again", callsService(context) == null)
+        waitFor("the app still on screen", hasText(t("Sign in")))
     }
 
     /**

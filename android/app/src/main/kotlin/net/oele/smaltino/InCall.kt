@@ -28,7 +28,16 @@ import androidx.core.content.ContextCompat
  * that captures it is in the foreground too, with this same notification: see Calls.kt.)
  */
 class InCall : Service() {
+    /** Which of the services started so far this one is (see [current]). */
+    private var number = 0
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        number = ++made
+        current = number
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -43,21 +52,28 @@ class InCall : Service() {
         }
         try {
             ServiceCompat.startForeground(this, NOTIFICATION, notification(this, Calls.state.value?.screen == true), uses(this))
-            foreground = true
+            // (Not where this one was stopped meanwhile: a start that follows goes to the next.)
+            if (number == current) foreground = true
         } catch (e: Exception) {
             // Refused (the app was not on screen when the call began, say): the call goes
             // on for as long as Android lets the app be.
             Log.w("smaltino-call", "no foreground service for the call: $e")
-            stopSelf()
+            stop()
         }
         // A call that was over before the service came this far (refused at once, say)
         // stops it only now: see [want].
-        if (running == null) stopSelf()
+        if (running == null) stop()
         return START_NOT_STICKY
     }
 
+    /** Stops the service from within: a start that follows goes to the next, not yet in the foreground. */
+    private fun stop() {
+        gone(number)
+        stopSelf()
+    }
+
     override fun onDestroy() {
-        foreground = false
+        gone(number)
         super.onDestroy()
     }
 
@@ -115,8 +131,26 @@ class InCall : Service() {
          */
         @Volatile private var running: Pair<Int, Boolean>? = null
 
-        /** Whether the service, once started, has gone into the foreground as Android asks. */
+        /**
+         * Whether the service that a start goes to now has gone into the foreground, as Android
+         * asks of each one started for that: false from the moment it is stopped (from outside,
+         * or by itself), as the next start goes to a new one, though it is in the foreground until
+         * it is gone ([onDestroy]). Taken as in the foreground until then, a call that began and
+         * was over at once meanwhile stopped the new one before it got there, and Android stopped
+         * the whole app (CallsTest.aCallOverAtOnceRightAfterAnotherLeavesTheAppRunning).
+         */
         @Volatile private var foreground = false
+
+        /** How many services were made so far, and which of them a start goes to now: 0 for a new one. */
+        private var made = 0
+        @Volatile private var current = 0
+
+        /** The service [number] stopped: what is said of the current one no longer holds, if it was that one. */
+        private fun gone(number: Int) {
+            if (number != current) return
+            current = 0
+            foreground = false
+        }
 
         /**
          * What a call uses that Android wants named: the microphone and the camera, each if
@@ -141,7 +175,10 @@ class InCall : Service() {
                 // whole app where a service started for that is stopped before it did
                 // (ForegroundServiceDidNotStartInTimeException), as a call that is refused at
                 // once ends in milliseconds. The service stops itself then (onStartCommand).
-                if (was != null && foreground) context.stopService(Intent(context, InCall::class.java))
+                if (was != null && foreground) {
+                    gone(current)
+                    context.stopService(Intent(context, InCall::class.java))
+                }
                 return
             }
             // Started once, and again when the call comes to use more (the camera, once allowed),
