@@ -75,6 +75,9 @@ an answer that comes late, such as a broken download that arrives after a retry.
                               and with "since", which leaves out entries up to that id;
                               with "bodies": true each entry has its request's "body" too,
                               as text
+    GET    /_proxy/story      every request so far as one short line of text, for a person to
+                              read after a failed test: no bodies and no tokens, the devices
+                              numbered by when they came
     GET    /_proxy/tile/Z/X/Y.png  a map tile for the apps' tests (always the same small
                               picture, kept for a week as OpenStreetMap's are): tests never
                               ask OpenStreetMap, whose rules forbid tiles fetched by machines
@@ -135,6 +138,11 @@ MATCHERS = ("method", "path", "token", "body", "response")
 ACTIONS = ("hold", "delay", "stall", "drop", "fail", "strip", "set", "answer")
 # The two answers in which a homeserver says where it lives; see `own_address`.
 NAMES_HOMESERVER = re.compile(r"^/\.well-known/matrix/client|^/_matrix/client/[^/]+/login$")
+
+# For `story`: what is worth telling of an answer.
+KIND = re.compile(rb'"type": ?"([a-z][\w.]+)"')
+DEVICES_CHANGED = re.compile(rb'"device_lists": ?\{[^}]*?"changed": ?\[([^\]]*)\]')
+SIGNATURE = re.compile(rb'"ed25519:[^"]+": ?"[^"]{80,}"')
 
 lock = threading.Lock()  # guards everything below
 rules = []
@@ -227,6 +235,36 @@ def with_member(data, member, value):
         return data
 
 
+def told(entry):
+    """What an answer said, as far as it explains what a client did next: which kinds of event
+    a sync brought and whose devices changed, and how many signatures the keys came with."""
+    answer = entry.get("answer") or b""
+    if "/sync" in entry["path"]:
+        kinds = sorted({kind.decode() for kind in KIND.findall(answer)})
+        changed = DEVICES_CHANGED.search(answer)
+        users = changed.group(1).decode().count('"') // 2 if changed else 0
+        return " ".join(kinds + [f"(devices of {users} changed)"] if users else kinds)
+    if entry["path"].endswith("/keys/query"):
+        return f"{len(SIGNATURE.findall(answer))} signatures"
+    return ""
+
+
+def story():
+    """The log as text, a line for each request. Call with the lock held."""
+    devices, lines = {}, []
+    for entry in log:
+        token = entry["token"]
+        who = f"device {devices.setdefault(token, len(devices) + 1)}" if token else "-"
+        took = "" if entry["ms"] is None else f"{entry['ms']} ms"
+        path = entry["path"].split("?")[0].removeprefix("/_matrix/client")
+        rule = f" [rule {entry['rule']}: {entry['fault']}]" if entry["rule"] else ""
+        lines.append(
+            f"{entry['at']:>7} {who:<9} {entry['state']:<8} {entry['status'] or '':<3} "
+            f"{took:>8}  {entry['method']} {path}{rule}  {told(entry)}".rstrip()
+        )
+    return "\n".join(lines) + "\n"
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # clients keep their connections open
     # An answer is written in two pieces; without this the second can wait 40 ms.
@@ -287,6 +325,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.tile()
         if what.startswith("mail") and self.command == "GET":
             return self.mail()
+        if what == "story" and self.command == "GET":
+            with lock:
+                text = story()
+            return self.answer(200, [("Content-Type", "text/plain; charset=utf-8")], text.encode())
         try:
             spec = json.loads(body) if body else {}
             with lock:

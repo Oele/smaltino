@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
     time::Duration,
 };
@@ -1102,8 +1102,36 @@ impl Proxy {
     }
 }
 
+impl Proxy {
+    /// Every request the proxy saw, a line of text for each (`GET /_proxy/story`). Without
+    /// the async client: it is asked for while a failed test unwinds.
+    fn story(&self) -> std::io::Result<String> {
+        let address = self.url.trim_start_matches("http://");
+        let mut proxy = std::net::TcpStream::connect(address)?;
+        proxy.set_read_timeout(Some(Duration::from_secs(5)))?;
+        write!(
+            proxy,
+            "GET /_proxy/story HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        )?;
+        let mut answer = String::new();
+        proxy.read_to_string(&mut answer)?;
+        Ok(answer
+            .split_once("\r\n\r\n")
+            .map_or(String::new(), |(_, story)| story.to_owned()))
+    }
+}
+
+/// A test that fails says what its proxy saw. A device that stayed unverified for the 30
+/// seconds a test waits, once in a full check and in none of 180 runs after it, left nothing
+/// to tell whether the server, the SDK or the app was at fault (2026-12-23).
 impl Drop for Proxy {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            match self.story() {
+                Ok(story) => eprintln!("what the lab proxy saw:\n{story}"),
+                Err(e) => eprintln!("the lab proxy could not say what it saw: {e}"),
+            }
+        }
         let _ = self.process.kill();
         let _ = self.process.wait();
     }
