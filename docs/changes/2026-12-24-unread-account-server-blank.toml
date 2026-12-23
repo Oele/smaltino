@@ -1,0 +1,4 @@
+platforms = ["web", "android", "ios"]
+en = "Signing in again to an account that could not be read no longer fills in another account's server."
+nl = "Opnieuw inloggen bij een account dat niet gelezen kon worden, vult niet meer de server van een ander account in."
+es = "Al volver a iniciar sesión en una cuenta que no se pudo leer, ya no se rellena el servidor de otra cuenta."
