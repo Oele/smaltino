@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Publishes the web client to https://chat.cluephone.org: builds what is committed and copies
 # it to the server. The site's nginx configuration is deploy/chat.cluephone.org.conf.
+# https://app.smaltino.org serves the same files (deploy/app.smaltino.org.conf).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # How long this run took goes into .lab/rounds.log.

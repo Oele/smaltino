@@ -78,6 +78,8 @@ scripts/check-design.py
 scripts/check-theme.py
 # The page at links.smaltino.org reads a link to a room as the apps do (deploy/sign-in-links).
 node --test scripts/test-links-page.cjs
+# The web app's second address, and the script that puts it on the host.
+python3 -I scripts/test-install-app-site.py
 # No two lab tests of one test program make the same user name (the run's letters are the
 # program's, so the second is refused).
 scripts/check-test-names.py

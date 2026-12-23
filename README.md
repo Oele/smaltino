@@ -80,6 +80,9 @@ files for any web server, served over HTTPS. The browser talks to each user's ho
 directly, so nothing is proxied. [deploy/chat.cluephone.org.conf](deploy/chat.cluephone.org.conf)
 is the nginx site of the copy at chat.cluephone.org, with the Content-Security-Policy and the
 caching the app expects.
+[deploy/app.smaltino.org.conf](deploy/app.smaltino.org.conf) serves the same files at a second
+address, without a preset server; `scripts/install-app-site.py` puts it on the host (run as
+root; a preview unless given `--apply`).
 
 Put an optional `config.json` beside `index.html` to set up your copy:
 
