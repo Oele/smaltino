@@ -193,6 +193,7 @@ impl App {
     /// smaltino device of the account; a search here right after goes by it.
     pub async fn set_adult_rooms_shown(&self, shown: bool) -> Result<()> {
         let content = DirectoryContent { adult_rooms: shown };
+        let turn = self.setting.lock().await;
         self.client
             .account()
             .set_account_data_raw(
@@ -200,6 +201,7 @@ impl App {
                 Raw::new(&content)?.cast_unchecked(),
             )
             .await?;
+        drop(turn);
         // The device holds the account's data as sync brings it back, a moment later.
         for _ in 0..KNOWN_CHECKS {
             if self.adult_rooms_shown().await == shown {

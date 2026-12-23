@@ -101,6 +101,12 @@ pub struct App {
     _ignored: Subscription,
     /// What the user tells others, taken up as it changes; their presence kept up.
     pub(crate) presenting: crate::privacy::Presenting,
+    /// The theme chosen here, until sync brings it back (`theme_choice.rs`).
+    pub(crate) theme_here: Arc<crate::theme_choice::ChosenHere>,
+    /// Held while something the user set is read from the account's data, changed and written
+    /// back, so that two changes made in a row neither undo one another nor arrive in the
+    /// other order: how pictures show, rooms for adults, and sticker packs.
+    pub(crate) setting: tokio::sync::Mutex<()>,
     pub(crate) verifier: Arc<Verifier>,
     /// The devices of people newly followed, asked for at once (`key_queries.rs`).
     _key_queries: Subscription,
@@ -644,6 +650,8 @@ impl App {
             ignored,
             _ignored: ignored_task,
             presenting: presence,
+            theme_here: Arc::default(),
+            setting: tokio::sync::Mutex::default(),
             verifier,
             _key_queries: key_queries,
             full_rooms,

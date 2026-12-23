@@ -9435,6 +9435,115 @@ async fn a_privacy_change_elsewhere_can_replace_a_skipped_echo() {
     set_privacy_elsewhere(&lab, id.as_str(), &other, &app, Privacy::default()).await;
 }
 
+/// Several themes chosen quickly, on a server that is slow with the first: the account keeps
+/// the one chosen last. They were sent side by side once, and the first arrived last.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_theme_chosen_last_is_kept_when_the_first_is_slow() {
+    use smaltino_core::ThemeChoice;
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("tesse{}", common::run());
+    register(&lab, &name, "tesse-secret-1").await;
+    let (app, _sub, _rooms) = syncing(&store, proxy.url(), &name, "tesse-secret-1").await;
+    let choice = |theme: &str, accent: &str| ThemeChoice {
+        theme: theme.to_owned(),
+        accent: accent.to_owned(),
+    };
+    let (nord, dracula, teal) = (
+        choice("nord", "gold"),
+        choice("dracula", "gold"),
+        choice("smaltino", "teal"),
+    );
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let _choices = {
+        let told = told.clone();
+        app.subscribe_theme_choice(Box::new(move |now| told.lock().unwrap().push(now)))
+            .await
+            .unwrap()
+    };
+    let writes = json!({
+        "method": "PUT", "path": r"/account_data/net\.oele\.smaltino\.theme",
+        "token": token(&app), "bodies": true,
+    });
+    let slow = proxy
+        .add(&with(&writes, json!({ "action": "stall", "times": 1 })))
+        .await;
+    let (first, (second, third, ())) = tokio::join!(app.set_theme_choice(nord.clone()), async {
+        proxy
+            .wait_for("the first choice, held up", &writes, one_held)
+            .await;
+        tokio::join!(
+            app.set_theme_choice(dracula),
+            app.set_theme_choice(teal.clone()),
+            async {
+                // Time for these to overtake the first, if they are sent.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                assert_eq!(app.theme_choice().await, teal, "the latest, at once");
+                proxy.remove(slow).await;
+            }
+        )
+    });
+    first.unwrap();
+    second.unwrap();
+    third.unwrap();
+    // The one before the last was never sent: another had followed it by then.
+    let sent: Vec<ThemeChoice> = proxy
+        .log_settled(&writes)
+        .await
+        .iter()
+        .map(|p| serde_json::from_str(p.body.as_deref().expect("a body")).unwrap())
+        .collect();
+    assert_eq!(sent, [nord.clone(), teal.clone()]);
+    let there = api_login(&lab, &name, "tesse-secret-1").await;
+    let kept: ThemeChoice = reqwest::Client::new()
+        .get(format!(
+            "{lab}/_matrix/client/v3/user/{}/account_data/net.oele.smaltino.theme",
+            app.user_id()
+        ))
+        .bearer_auth(there)
+        .send()
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(kept, teal, "what the account keeps");
+    assert_eq!(app.theme_choice().await, teal);
+    // The apps draw what they are told: never back to the first while the last was under way.
+    assert!(
+        !told.lock().unwrap().contains(&nord),
+        "told of a choice that was over: {told:?}"
+    );
+}
+
+/// Two settings about pictures changed at the same moment, which are kept in one piece of
+/// the account's data: neither undoes the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_picture_settings_changed_at_once_are_both_kept() {
+    use smaltino_core::ShowMedia;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("tonko{}", common::run());
+    register(&lab, &name, "tonko-secret-1").await;
+    let (app, _sub, _rooms) = syncing(&store, &lab, &name, "tonko-secret-1").await;
+    let before = app.picture_rules().await.unwrap();
+    assert!(before.invite_pictures && before.media != ShowMedia::Never);
+    let (media, invites) = tokio::join!(
+        app.set_media_shown(ShowMedia::Never),
+        app.set_invite_pictures(false)
+    );
+    media.unwrap();
+    invites.unwrap();
+    let after = app.picture_rules().await.unwrap();
+    assert_eq!(
+        (after.media, after.invite_pictures),
+        (ShowMedia::Never, false)
+    );
+}
+
 /// The ways homeservers have had of naming the SFU of calls (`MatrixRTC`, MSC4143), newest
 /// first: what the proxy makes the lab server look like in the tests below. A call finds
 /// its SFU through vermiculatum, which asks the specified route first, then the proposal's,

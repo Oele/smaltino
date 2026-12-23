@@ -1,0 +1,4 @@
+platforms = ["android", "ios", "web"]
+en = "When you try several themes quickly, your account now always keeps the last one, also on a slow server."
+nl = "Als je snel een paar thema's uitprobeert, bewaart je account nu altijd het laatste, ook op een trage server."
+es = "Si pruebas varios temas rápidamente, tu cuenta conserva siempre el último, también con un servidor lento."

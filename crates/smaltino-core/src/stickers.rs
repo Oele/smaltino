@@ -577,6 +577,7 @@ impl App {
         attribution: Option<&str>,
         usage: PackUse,
     ) -> Result<()> {
+        let _turn = self.setting.lock().await;
         let mut content = self
             .packs()
             .kept(OWN_BEFORE)
@@ -628,6 +629,7 @@ impl App {
 
     /// Takes a picture out of the user's own pack.
     pub async fn remove_from_own_pack(&self, name: &str) -> Result<()> {
+        let _turn = self.setting.lock().await;
         let mut content = self
             .packs()
             .kept(OWN_BEFORE)
@@ -756,6 +758,7 @@ impl App {
     /// Has a pack of a room with the user in every room, or only in its own again.
     pub async fn set_pack_everywhere(&self, room_id: &str, key: &str, on: bool) -> Result<()> {
         let room: OwnedRoomId = <&RoomId>::try_from(room_id)?.to_owned();
+        let _turn = self.setting.lock().await;
         // Under the name that lasts always; under the one from before only where that
         // is kept already and says otherwise, so that the two do not disagree.
         for event_type in [EVERYWHERE, EVERYWHERE_BEFORE] {

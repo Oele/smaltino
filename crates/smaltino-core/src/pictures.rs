@@ -119,6 +119,7 @@ impl App {
     /// 1.20's first, which this and newer clients read first, then the proposal's, which
     /// older ones read.
     async fn store(&self, change: impl FnOnce(&mut MediaPreviewConfigEventContent)) -> Result<()> {
+        let _turn = self.setting.lock().await;
         let account = self.client.account();
         let mut config = account
             .fetch_media_preview_config_event_content()
