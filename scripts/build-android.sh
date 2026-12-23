@@ -112,4 +112,10 @@ fi
 for abi in "${abis[@]}"; do
     ls -l "$generated/jniLibs/$abi/libsmaltino_ffi.so" | awk -v abi="$abi" '{printf "%s: %.1f MB\n", abi, $5/1048576}'
 done
-ls -l "android/app/build/outputs/apk/$flavor/debug/app-$flavor-debug.apk" | awk '{printf "apk: %.1f MB\n", $5/1048576}'
+apk=android/app/build/outputs/apk/$flavor/debug/app-$flavor-debug.apk
+# Hardware that a permission says the app cannot do without (AndroidManifest.xml): Google Play
+# would not offer the app to a device without it. (A touch screen is what every app needs.)
+requires=$("$(ls -d "$ANDROID_HOME"/build-tools/*/ | tail -1)aapt2" dump badging "$apk" \
+    | sed -n "s/^ *uses-implied-feature: name='\([^']*\)'.*/\1/p" | grep -vx android.hardware.faketouch || true)
+[ -z "$requires" ] || { echo "build-android: the app would require $(echo $requires): say in AndroidManifest.xml that a device may lack it" >&2; exit 1; }
+ls -l "$apk" | awk '{printf "apk: %.1f MB\n", $5/1048576}'
