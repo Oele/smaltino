@@ -64,7 +64,7 @@ The tests ran on the test device with iOS 27.2 and 27.2.1. Siri's language was D
 - **The App Shortcut never ran.** Siri in Dutch ran it for none of its phrases ("Open Smaltino", "Start Smaltino", "Chat met Smaltino", "Berichten in Smaltino"). It searched the web for the first two and showed nothing more than the words for the others.
 - **Spoken, Siri does not recognise the name.** Asked aloud by hand rather than by a test, in Dutch and in English, Siri heard the name differently each time ("small tino", "smile tino"), searched the web for "tino" or "smino", or answered that there is no app called "smile Tino". In the same session, "Open Clock" and opening another installed app by name worked.
 
-These findings were reported to Apple through Feedback Assistant in December 2026: the routing of requests that name the app, the spoken name, and the lack of a language for a message that Siri reads out.
+These findings were reported to Apple through Feedback Assistant in December 2026 (FB26097069): the routing of requests that name the app, the spoken name, and the lack of a language for a message that Siri reads out.
 
 ## CarPlay Simulator
 
