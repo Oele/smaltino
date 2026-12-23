@@ -17981,6 +17981,121 @@ test("fields are one outlined field and one search pill", async ({ browser }) =>
   await expect(composer(i)).toHaveValue("🚒");
 });
 
+// A field of several lines in a dialog that is scrolled to its end (a poll's question over a
+// list of answers long enough to scroll) grows and shrinks as it is typed in without the
+// dialog jumping: as it grows, the question stays where it is on the screen; as it shrinks,
+// the dialog keeps to its end and moves only as far as the field got shorter. (The field
+// finds its height by being one line high for a moment, as the message box did: there the
+// browser kept the conversation's view within what was left of it for that moment, and the
+// latest messages went out of sight, December 2026.)
+for (const [size, options] of [
+  ["a wide window", {}],
+  ["a narrow window", { hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } }],
+] as const) {
+  test(`a field of several lines grows and shrinks in a dialog scrolled to its end, and the dialog stays put, in ${size}`, async ({ browser }) => {
+    const run = runId();
+    const ann = await register(`ann${run}`);
+    const token = await apiToken(ann);
+    const name = `Rim glazes ${run}`;
+    await createPlainRoom(token, name);
+    const a = await openPage(browser, undefined, options);
+    await signIn(a, ann);
+    await openRow(a, name);
+    await expect(composer(a)).toBeEnabled();
+    await a.getByRole("button", { name: "Attach", exact: true }).click();
+    await a.getByRole("dialog", { name: "Attach" }).getByRole("button", { name: "Poll" }).click();
+    const making = a.getByRole("dialog", { name: "Poll" });
+    const question = making.getByLabel("Question", { exact: true });
+    await expect(question).toBeFocused();
+    // Where the question stands on the screen, how high it is, and how far the dialog is
+    // scrolled, of how far it can be.
+    const seen = () =>
+      question.evaluate((field) => {
+        const dialog = field.closest("dialog")!;
+        const round = (n: number) => Math.round(n * 10) / 10;
+        const box = field.getBoundingClientRect();
+        const view = dialog.getBoundingClientRect();
+        return {
+          top: round(box.top),
+          height: round(box.height),
+          bottom: round(box.bottom),
+          viewTop: round(view.top),
+          viewBottom: round(view.bottom),
+          scrolled: round(dialog.scrollTop),
+          most: round(dialog.scrollHeight - dialog.clientHeight),
+        };
+      });
+    // Three lines of question, then answers until the dialog scrolls by more than a line.
+    await a.keyboard.type("Which glaze for the rims?");
+    await a.keyboard.press("Enter");
+    await a.keyboard.type("Cobalt runs at cone 6,");
+    await a.keyboard.press("Enter");
+    await a.keyboard.type("the copper held");
+    await expect(question).toHaveValue("Which glaze for the rims?\nCobalt runs at cone 6,\nthe copper held");
+    expect((await seen()).height, "three lines").toBeGreaterThan(100);
+    for (let n = 1; (await seen()).most < 30; n++) {
+      expect(n, "the dialog scrolls before twelve answers").toBeLessThanOrEqual(12);
+      await making.getByLabel(`Answer ${n}`, { exact: true }).fill(`Glaze ${n}`);
+      await expect(making.getByLabel(`Answer ${n + 1}`, { exact: true })).toBeVisible();
+    }
+    // To the end of the dialog, as a reader scrolls, the caret at the end of the question.
+    const toEnd = async () => {
+      await making.hover();
+      await a.mouse.wheel(0, 2000);
+      await expect
+        .poll(async () => {
+          const now = await seen();
+          return now.most - now.scrolled <= 1 ? "at the end" : JSON.stringify(now);
+        }, { message: "the dialog scrolled to its end" })
+        .toBe("at the end");
+      await a.waitForTimeout(200);
+    };
+    await question.focus();
+    await a.keyboard.press("Control+End");
+    await toEnd();
+    const start = await seen();
+    expect(start.scrolled, "the dialog scrolled down by more than a line").toBeGreaterThanOrEqual(24);
+    expect(start.bottom, "the question's last line in sight").toBeLessThanOrEqual(start.viewBottom);
+    expect(start.bottom - 24, "the question's last line in sight").toBeGreaterThanOrEqual(start.viewTop);
+    // Growing (and words on its last line): the question stays where it is, and so does the
+    // dialog.
+    const stays = async (what: string) => {
+      await a.waitForTimeout(150);
+      const now = await seen();
+      expect(Math.abs(now.top - start.top), `${what}: the question where it was (${JSON.stringify(start)} → ${JSON.stringify(now)})`).toBeLessThanOrEqual(2);
+      expect(Math.abs(now.scrolled - start.scrolled), `${what}: the dialog as far down as it was (${JSON.stringify(start)} → ${JSON.stringify(now)})`).toBeLessThanOrEqual(2);
+    };
+    await a.keyboard.type(" best");
+    await stays("words on the third line");
+    for (const [line, words] of [[4, "and the white"], [5, "on the new clay?"]] as const) {
+      await a.keyboard.press("Enter");
+      await stays(`${line} lines, the last empty`);
+      await a.keyboard.type(words);
+      await stays(`${line} lines`);
+    }
+    expect((await seen()).height, "four lines high at most").toBeGreaterThan(120);
+    // Shrinking, at the end again: a line at a time, the dialog keeps to its end, and comes up
+    // no further than by what the question lost.
+    await toEnd();
+    for (let line = 5; line > 1; line--) {
+      const was = await seen();
+      await a.keyboard.press("Shift+Home");
+      await a.keyboard.press("Backspace");
+      await a.waitForTimeout(100);
+      const emptied = await seen();
+      expect(Math.abs(emptied.scrolled - Math.min(was.scrolled, emptied.most)), `line ${line} emptied: the dialog where it was (${JSON.stringify(was)} → ${JSON.stringify(emptied)})`).toBeLessThanOrEqual(2);
+      await a.keyboard.press("Backspace");
+      await a.waitForTimeout(150);
+      const now = await seen();
+      expect(Math.abs(now.scrolled - Math.min(was.scrolled, now.most)), `back to ${line - 1} lines: the dialog at its end, up by what the question lost (${JSON.stringify(was)} → ${JSON.stringify(now)})`).toBeLessThanOrEqual(2);
+      expect(now.most - now.scrolled, `back to ${line - 1} lines: at the end`).toBeLessThanOrEqual(2);
+    }
+    await expect(question).toHaveValue("Which glaze for the rims?");
+    await making.getByRole("button", { name: "Cancel" }).click();
+    await expect(making).toHaveCount(0);
+  });
+}
+
 // The design system's choices (step 8b, Choices.tsx): a select is the field's outlined look,
 // 56 high, its label above it and a `down` of 24 at its end; segmented buttons are 40 high,
 // fully round at their ends, the chosen one on the secondary container with a tick, and the

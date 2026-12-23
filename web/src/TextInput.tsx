@@ -214,11 +214,28 @@ export function TextInput({
   );
 }
 
-/** A multi-line field as high as its words, up to the most its style lets it be. */
+/**
+ * A multi-line field as high as its words, up to the most its style lets it be.
+ *
+ * (The field is measured at one line high, and the whole of it, label and all, keeps its
+ * height meanwhile, its rows at its top. Without that, what it stands in, a dialog scrolled
+ * to its end, was a few lines shorter for that moment, and the browser kept the dialog's
+ * scroll within it: at the next letter typed the field went down by all its lines but one, and
+ * stayed there, December 2026. Now only a real change of its height moves what is under it.)
+ */
 function fit(el: HTMLTextAreaElement | null) {
   if (!el) return;
+  const whole = el.closest<HTMLElement>(".text-input");
+  if (whole) {
+    whole.style.minHeight = getComputedStyle(whole).height;
+    whole.style.alignContent = "start";
+  }
   el.style.height = "auto";
   el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+  if (whole) {
+    whole.style.minHeight = "";
+    whole.style.alignContent = "";
+  }
 }
 
 /**

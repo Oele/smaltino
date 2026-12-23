@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "A field of several lines, such as a poll's question, no longer moves the dialog it is in as you type, when that is scrolled down."
+nl = "Een veld van meerdere regels, zoals de vraag van een peiling, verschuift het dialoogvenster niet meer tijdens het typen als dat omlaag gescrold is."
+es = "Un campo de varias líneas, como la pregunta de una encuesta, ya no mueve el diálogo en el que está mientras escribes, si está desplazado hacia abajo."
