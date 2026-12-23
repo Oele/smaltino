@@ -18,7 +18,7 @@ use matrix_sdk_ui::sync_service::State;
 use serde::Serialize;
 use tokio::sync::{broadcast::error::RecvError, mpsc, oneshot};
 use vermiculatum::notification::Kind;
-use vermiculatum::{Member, Slot, call::Event, upkeep::Status};
+use vermiculatum::{MatrixClient as _, Member, Slot, call::Event, upkeep::Status};
 use vermiculatum_matrix_sdk::SfuAccess;
 
 use crate::{
@@ -304,15 +304,25 @@ impl App {
             self.client.user_id().map(ToString::to_string),
             self.client.device_id().map(ToString::to_string),
         );
-        // With no transports in it, `join` asks the homeserver for its SFU (MSC4143): at
-        // `/_matrix/client/v1/rtc/transports` as Matrix 1.20 has it, else at the proposal's
-        // unstable route, else in the well-known (`org.matrix.msc4143.rtc_foci`); a route that
-        // answers 404, with `M_UNRECOGNIZED` or `M_NOT_FOUND`, is one the homeserver does not
-        // have. Not through the SDK's `Client::discover_rtc_transports`.
-        // (`a_call_finds_its_sfu_*` in tests/faults.rs, web/e2e/chat.spec.ts.)
         let mut config = vermiculatum_matrix_sdk::default_config(&room)
             .await
             .map_err(|e| Error::Call(e.to_string()))?;
+        // The homeserver's SFU (MSC4143), asked for as vermiculatum's `join` asks when it is
+        // told of no transports: at `/_matrix/client/v1/rtc/transports` as Matrix 1.20 has it,
+        // else at the proposal's unstable route, else in the well-known
+        // (`org.matrix.msc4143.rtc_foci`); a route that answers 404, with `M_UNRECOGNIZED` or
+        // `M_NOT_FOUND`, is one the homeserver does not have. Not through the SDK's
+        // `Client::discover_rtc_transports`. (`a_call_finds_its_sfu_*` in tests/faults.rs,
+        // web/e2e/chat.spec.ts.) Asked here, so that one on plain HTTP elsewhere, where the app
+        // takes HTTPS only, is refused before anything is asked of it, or our membership names
+        // it (`transport.rs`). (Where the homeserver offers none, `join` asks again, and the
+        // call ends for want of one, as it did.)
+        let offered = vermiculatum_matrix_sdk::SdkClient::new(room.client())
+            .ok_or(Error::NotSignedIn)?
+            .rtc_transports()
+            .await
+            .map_err(crate::transport::call_error)?;
+        config.transports = crate::transport::call_transports(offered)?;
         let mut company = self.beginning(&room, &mut config).await?;
         // (Listening before the ring goes out, so that no decline of it is missed.)
         let mut declines = self.ringer.declines.subscribe();
@@ -391,21 +401,21 @@ impl App {
                         Some(Event::Members(now)) => seen.change(now, &room, &own, company.as_mut(), &mut held).await,
                         Some(event) => report(event, &mut held, &on_update),
                         // The stream ends when the call does.
-                        None => break call.ended().await.err().map(|e| e.to_string()),
+                        None => break call.ended().await.err().map(|e| problem_of(&e)),
                     },
                     wanted = asking.recv() => match wanted {
                         Some(Asked::OwnSfu(answer)) => {
-                            let _ = answer.send(call.own_sfu().await.map(Into::into).map_err(|e| Error::Call(e.to_string())));
+                            let _ = answer.send(own_sfu(&call).await);
                         }
                         Some(Asked::SfuOf(member_id, answer)) => {
                             let found = match seen.members.iter().find(|m: &&Member| m.member_id == member_id) {
-                                Some(member) => call.sfu_of(member).await.map(|sfu| sfu.map(Into::into)).map_err(|e| Error::Call(e.to_string())),
+                                Some(member) => sfu_of(&call, member).await,
                                 None => Ok(None),
                             };
                             let _ = answer.send(found);
                         }
                         // Asked to leave, or the handle was dropped.
-                        Some(Asked::Leave) | None => break call.leave().await.err().map(|e| e.to_string()),
+                        Some(Asked::Leave) | None => break call.leave().await.err().map(|e| problem_of(&e)),
                     },
                 }
             };
@@ -424,6 +434,48 @@ impl App {
             asked,
             _running: running,
         })
+    }
+}
+
+/// How to get into the SFU that our own media goes to, as vermiculatum gets in: not one on
+/// plain HTTP elsewhere where the app takes HTTPS only, as the token service of our
+/// homeserver may name one (`transport.rs`). (What the homeserver offers was looked at as
+/// the call was joined.)
+async fn own_sfu(call: &vermiculatum_matrix_sdk::Call) -> Result<CallSfu> {
+    let access = call.own_sfu().await.map_err(crate::transport::call_error)?;
+    crate::transport::check_sfu(&access.url)?;
+    Ok(access.into())
+}
+
+/// How to get into the SFU that `member`'s media comes from, as vermiculatum gets in: not
+/// one on plain HTTP elsewhere where the app takes HTTPS only, as their membership may name
+/// one, which is refused before a token for it is asked (`transport.rs`).
+async fn sfu_of(call: &vermiculatum_matrix_sdk::Call, member: &Member) -> Result<Option<CallSfu>> {
+    let allowed = crate::transport::plain_http_allowed();
+    if member
+        .transport()
+        .is_some_and(|transport| !crate::transport::may_use_transport(transport, allowed))
+    {
+        return Err(Error::CallNotSecure);
+    }
+    let Some(access) = call
+        .sfu_of(member)
+        .await
+        .map_err(crate::transport::call_error)?
+    else {
+        return Ok(None);
+    };
+    crate::transport::check_sfu(&access.url)?;
+    Ok(Some(access.into()))
+}
+
+/// What a call ended with, as vermiculatum says it; the refusal of plain HTTP where that lies
+/// beneath, in our own words (`transport.rs`).
+fn problem_of(ended: &vermiculatum_matrix_sdk::CallError) -> String {
+    if crate::transport::refused(ended) {
+        Error::CallNotSecure.to_string()
+    } else {
+        ended.to_string()
     }
 }
 

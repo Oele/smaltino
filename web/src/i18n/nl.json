@@ -1587,5 +1587,6 @@
   "Smaltino could not reach your server. Try again.": "Smaltino kon je server niet bereiken. Probeer het opnieuw.",
   "Your server refused this.": "Je server weigerde dit.",
   "Your server refused this. It said: {words}": "Je server weigerde dit. Hij zei: {words}",
-  "This server doesn't use a secure connection": "Deze server gebruikt geen beveiligde verbinding"
+  "This server doesn't use a secure connection": "Deze server gebruikt geen beveiligde verbinding",
+  "Calls on this server don't use a secure connection": "Gesprekken op deze server gebruiken geen beveiligde verbinding"
 }

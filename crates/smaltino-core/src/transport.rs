@@ -25,13 +25,22 @@
 //!   (`app::build_client`, as the app resumes, signs in again as the same device, or is
 //!   woken for a notification): its keys may hold messages that are nowhere else, which
 //!   deleting it would lose for good, and the user can still let it go (sign out). Only an
-//!   app from before this rule can have made one.
+//!   app from before this rule can have made one;
+//! - the addresses of a call (`calls.rs`): the SFU and its token service that the homeserver
+//!   offers (MSC4143, its routes or its `.well-known`), looked at before the call is joined
+//!   ([`call_transports`]), the SFU of someone else in the call, as their membership names it,
+//!   before a token for it is asked ([`may_use_transport`]), and the SFU that a token service
+//!   or the homeserver tells the app to connect to, before the app gets it ([`check_sfu`]).
+//!   An SFU is reached over WebSocket: `ws://` is plain as `http://` is, `wss://` as secure
+//!   as `https://`. What the apps' media libraries connect to comes from here alone.
 //!
 //! Links (`matrix:`, matrix.to, the project's own) name no homeserver: what they lead to is
 //! asked of the server the user signed in at.
 //!
 //! What is said on a refusal is one sentence ([`crate::Error::NotSecure`]), also where the
-//! refusal lies deep in what failed ([`refused`], which `Error::message` asks).
+//! refusal lies deep in what failed ([`refused`], which `Error::message` asks); for a call,
+//! one of its own ([`crate::Error::CallNotSecure`], [`call_error`]), as the server the user
+//! signed in at may well be on HTTPS.
 
 use std::{
     net::IpAddr,
@@ -39,6 +48,7 @@ use std::{
 };
 
 use url::{Host, Url};
+use vermiculatum::{Transport, livekit};
 
 use crate::{Error, Result};
 
@@ -60,10 +70,11 @@ pub(crate) fn plain_http_allowed() -> bool {
 }
 
 /// Whether a server at `url` may be used: over HTTPS, over plain HTTP where `plain_http`
-/// allows that, and on the device itself in any case. Other schemes are not this rule's to
+/// allows that, and on the device itself in any case. The same for WebSocket, an SFU's:
+/// `wss://` as `https://`, `ws://` as `http://`. Other schemes are not this rule's to
 /// refuse: no homeserver has one, and the SDK refuses them itself.
 pub(crate) fn may_use(url: &Url, plain_http: bool) -> bool {
-    url.scheme() != "http" || plain_http || on_this_device(url)
+    !matches!(url.scheme(), "http" | "ws") || plain_http || on_this_device(url)
 }
 
 /// Whether `url` names this device itself: `localhost`, an address in 127.0.0.0/8, or `::1`
@@ -167,8 +178,74 @@ pub(crate) fn sign_in_error<E: std::error::Error + 'static>(error: E) -> Error {
     }
 }
 
+/// The addresses in a transport of a call (MSC4143) that the app reaches: the SFU's (`url`,
+/// over WebSocket), and that of the token service in front of it (`livekit_service_url`,
+/// from before homeservers gave out the tokens themselves).
+const CALL_ADDRESSES: [&str; 2] = ["url", "livekit_service_url"];
+
+/// Whether a transport of a call may be used: every address in it that the app would reach,
+/// as [`may_use`] says. One that is no address is not this rule's to refuse: nothing
+/// connects to it.
+pub(crate) fn may_use_transport(transport: &Transport, plain_http: bool) -> bool {
+    CALL_ADDRESSES
+        .iter()
+        .filter_map(|name| transport.properties.get(*name)?.as_str())
+        .filter_map(|address| Url::parse(address).ok())
+        .all(|url| may_use(&url, plain_http))
+}
+
+/// Of the transports that the homeserver offers for calls, those the app may use now
+/// ([`may_use_transport`]): before the call is joined, so that nothing is asked of one that
+/// is refused, nor does our membership name it. [`Error::CallNotSecure`] where it offered an
+/// SFU to publish on and none of those is left.
+pub(crate) fn call_transports(offered: Vec<Transport>) -> Result<Vec<Transport>> {
+    transports_to_use(offered, plain_http_allowed())
+}
+
+/// [`call_transports`], where `plain_http` says whether plain HTTP may be used.
+fn transports_to_use(offered: Vec<Transport>, plain_http: bool) -> Result<Vec<Transport>> {
+    let had_one = livekit::select(&offered).is_some();
+    let kept: Vec<Transport> = offered
+        .into_iter()
+        .filter(|transport| may_use_transport(transport, plain_http))
+        .collect();
+    if had_one && livekit::select(&kept).is_none() {
+        Err(Error::CallNotSecure)
+    } else {
+        Ok(kept)
+    }
+}
+
+/// Whether the SFU at `address` may be connected to now, as a token service or the
+/// homeserver told it ([`may_use`]); [`Error::CallNotSecure`] where not. One that is no
+/// address is not this rule's to refuse: the media library fails on it itself.
+pub(crate) fn check_sfu(address: &str) -> Result<()> {
+    if may_connect(address, plain_http_allowed()) {
+        Ok(())
+    } else {
+        Err(Error::CallNotSecure)
+    }
+}
+
+/// [`check_sfu`], where `plain_http` says whether plain HTTP may be used.
+fn may_connect(address: &str, plain_http: bool) -> bool {
+    Url::parse(address).map_or(true, |url| may_use(&url, plain_http))
+}
+
+/// What getting into a call failed with ([`Error::Call`], in vermiculatum's words), or the
+/// refusal of plain HTTP where that lay beneath: a redirect of the token service's.
+pub(crate) fn call_error<E: std::error::Error + 'static>(error: E) -> Error {
+    if refused(&error) {
+        Error::CallNotSecure
+    } else {
+        Error::Call(error.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn usable(url: &str, plain_http: bool) -> bool {
@@ -190,6 +267,11 @@ mod tests {
             "http://127.1.2.3",
             "http://[::1]:8008",
             "http://[::ffff:127.0.0.1]:8008",
+            "wss://sfu.example.org/livekit/sfu",
+            "WSS://sfu.example.org",
+            "ws://localhost:7880",
+            "ws://127.0.0.1:7880/rtc",
+            "ws://[::1]:7880",
         ] {
             assert!(usable(released, false), "{released} is to be taken");
         }
@@ -203,6 +285,9 @@ mod tests {
             "http://localhost.example.org",
             "http://127.0.0.1.example.org",
             "http://notlocalhost",
+            "ws://sfu.example.org/livekit/sfu",
+            "WS://sfu.example.org:7880",
+            "ws://10.0.2.2:7880",
         ] {
             assert!(!usable(refused, false), "{refused} is to be refused");
             assert!(usable(refused, true), "{refused} is taken in a test build");
@@ -245,6 +330,112 @@ mod tests {
         }
     }
 
+    fn transport(json: serde_json::Value) -> Transport {
+        serde_json::from_value(json).expect("a transport")
+    }
+
+    /// A transport of a call is taken where each address in it may be used: the SFU's and
+    /// its token service's, as released only over TLS or on the device; a test build takes
+    /// them all.
+    #[test]
+    fn a_call_takes_a_transport_only_where_each_of_its_addresses_may_be_used() {
+        for taken in [
+            json!({ "type": "m.livekit", "url": "wss://sfu.example.org/livekit/sfu" }),
+            json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org" }),
+            json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org",
+                    "url": "wss://sfu.example.org" }),
+            json!({ "type": "livekit", "livekit_service_url": "http://localhost:38008/jwt",
+                    "url": "ws://localhost:38008/sfu" }),
+            json!({ "type": "m.livekit", "url": "ws://127.0.0.1:7880" }),
+            // (No address: nothing is reached through it.)
+            json!({ "type": "m.livekit", "url": "not an address" }),
+            json!({ "type": "full_mesh" }),
+        ] {
+            assert!(
+                may_use_transport(&transport(taken.clone()), false),
+                "{taken}"
+            );
+        }
+        for refused in [
+            json!({ "type": "m.livekit", "url": "ws://sfu.example.org/livekit/sfu" }),
+            json!({ "type": "livekit", "livekit_service_url": "http://jwt.example.org" }),
+            json!({ "type": "livekit", "livekit_service_url": "http://jwt.example.org",
+                    "url": "wss://sfu.example.org" }),
+            json!({ "type": "livekit", "livekit_service_url": "https://jwt.example.org",
+                    "url": "ws://sfu.example.org" }),
+            json!({ "type": "m.livekit", "url": "WS://192.168.1.10:7880" }),
+        ] {
+            assert!(
+                !may_use_transport(&transport(refused.clone()), false),
+                "{refused}"
+            );
+            assert!(
+                may_use_transport(&transport(refused.clone()), true),
+                "{refused}"
+            );
+        }
+    }
+
+    /// Of what a homeserver offers for calls, what may be used is kept, in its order; where
+    /// it offered an SFU and none of those may be used, the call is refused, and where it
+    /// offered none, that is left to the call to say.
+    #[test]
+    fn a_call_keeps_the_transports_it_may_use_and_is_refused_where_none_is_left() {
+        let plain = transport(json!({ "type": "m.livekit", "url": "ws://sfu.example.org" }));
+        let secure = transport(json!({ "type": "m.livekit", "url": "wss://sfu.example.org" }));
+        let legacy = transport(json!({ "type": "livekit",
+                                       "livekit_service_url": "https://jwt.example.org" }));
+        let other = transport(json!({ "type": "full_mesh" }));
+        let kept = |offered: &[&Transport], plain_http| {
+            transports_to_use(offered.iter().map(|&t| t.clone()).collect(), plain_http)
+        };
+        assert_eq!(
+            kept(&[&plain, &secure, &legacy], false).unwrap(),
+            [secure.clone(), legacy.clone()]
+        );
+        assert_eq!(
+            kept(&[&legacy, &plain], false).unwrap(),
+            std::slice::from_ref(&legacy)
+        );
+        assert!(matches!(kept(&[&plain], false), Err(Error::CallNotSecure)));
+        assert!(matches!(
+            kept(&[&plain, &other], false),
+            Err(Error::CallNotSecure)
+        ));
+        assert_eq!(kept(&[], false).unwrap(), Vec::<Transport>::new());
+        assert_eq!(
+            kept(&[&other], false).unwrap(),
+            std::slice::from_ref(&other)
+        );
+        assert_eq!(
+            kept(&[&plain, &secure], true).unwrap(),
+            [plain.clone(), secure]
+        );
+    }
+
+    /// The SFU that a token service or the homeserver names: as released, over TLS or on the
+    /// device; in a test build, anywhere.
+    #[test]
+    fn an_sfu_is_connected_to_only_where_it_may_be() {
+        for taken in [
+            "wss://sfu.example.org/livekit/sfu",
+            "https://sfu.example.org",
+            "ws://localhost:7880",
+            "ws://127.0.0.1:38008/sfu",
+            "not an address",
+        ] {
+            assert!(may_connect(taken, false), "{taken}");
+        }
+        for refused in [
+            "ws://sfu.example.org",
+            "http://sfu.example.org",
+            "ws://10.0.2.2:7880",
+        ] {
+            assert!(!may_connect(refused, false), "{refused}");
+            assert!(may_connect(refused, true), "{refused}");
+        }
+    }
+
     /// The refusal is found however deep it lies in what failed, and only there.
     #[test]
     fn a_refused_redirect_is_found_beneath_what_failed() {
@@ -260,11 +451,13 @@ mod tests {
                 Some(&*self.0)
             }
         }
-        let deep = Over(Box::new(Over(Box::new(PlainHttp))));
-        assert!(refused(&deep));
-        assert!(matches!(sign_in_error(deep), Error::NotSecure));
-        let other = Over(Box::new(std::io::Error::other("connection refused")));
-        assert!(!refused(&other));
-        assert!(matches!(sign_in_error(other), Error::SignIn(_)));
+        let deep = || Over(Box::new(Over(Box::new(PlainHttp))));
+        assert!(refused(&deep()));
+        assert!(matches!(sign_in_error(deep()), Error::NotSecure));
+        assert!(matches!(call_error(deep()), Error::CallNotSecure));
+        let other = || Over(Box::new(std::io::Error::other("connection refused")));
+        assert!(!refused(&other()));
+        assert!(matches!(sign_in_error(other()), Error::SignIn(_)));
+        assert!(matches!(call_error(other()), Error::Call(_)));
     }
 }

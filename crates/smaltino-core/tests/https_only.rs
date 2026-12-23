@@ -6,8 +6,13 @@
 
 use std::time::Duration;
 
-use smaltino_core::{App, Error, QrLogin, Session, StoreConfig, allow_plain_http, sign_in_ways};
-use tokio::sync::{Mutex, MutexGuard};
+use common::Proxy;
+use serde_json::json;
+use smaltino_core::{
+    App, CallHandle, CallStatus, CallUpdate, Error, Membership, QrLogin, Session, StoreConfig,
+    allow_plain_http, sign_in_ways,
+};
+use tokio::sync::{Mutex, MutexGuard, watch};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{method, path},
@@ -19,9 +24,16 @@ mod common;
 /// English).
 const NOT_SECURE: &str = "This server doesn't use a secure connection";
 
+/// What the app says of a call refused for the same: its SFU, or the token service in front
+/// of it, is on plain HTTP elsewhere.
+const CALL_NOT_SECURE: &str = "Calls on this server don't use a secure connection";
+
 /// A server elsewhere than on the device, on plain HTTP: under a name that never resolves
 /// (RFC 2606), so that nothing could have been asked of it either way.
 const ELSEWHERE: &str = "http://smaltino-lab.invalid:8008";
+
+/// An SFU elsewhere than on the device, on plain WebSocket, likewise.
+const SFU_ELSEWHERE: &str = "ws://smaltino-lab.invalid:7880/livekit/sfu";
 
 /// The tests take turns: each says which build it is.
 static TURN: Mutex<()> = Mutex::const_new(());
@@ -52,6 +64,22 @@ fn not_secure<T>(result: &Result<T, Error>) -> bool {
                 "said otherwise: {said}"
             );
             said == NOT_SECURE
+        }
+        Ok(_) => false,
+    }
+}
+
+/// Whether `result` failed with the refusal of a call's SFU on plain HTTP, said as the apps
+/// say it.
+fn call_not_secure<T>(result: &Result<T, Error>) -> bool {
+    match result {
+        Err(e) => {
+            let said = e.message();
+            assert!(
+                !matches!(e, Error::CallNotSecure) || said == CALL_NOT_SECURE,
+                "said otherwise: {said}"
+            );
+            said == CALL_NOT_SECURE
         }
         Ok(_) => false,
     }
@@ -357,4 +385,340 @@ async fn a_released_app_signs_in_at_a_server_on_this_device() {
     )))
     .await;
     assert!(not_secure(&login), "{:?}", login.err());
+}
+
+/// Where a homeserver offers its SFU for calls (MSC4143), as the proxy makes the lab server
+/// offer it.
+#[derive(Clone, Copy, Debug)]
+enum Offered {
+    /// At the route Matrix 1.20 specifies, `/_matrix/client/v1/rtc/transports`, and nowhere
+    /// else.
+    AtTheRoute,
+    /// In its well-known (`org.matrix.msc4143.rtc_foci`), as a homeserver from before there
+    /// was a route, which gives out no tokens itself either: those come from the token
+    /// service an SFU there names.
+    InTheWellKnown,
+}
+
+/// The lab server behind a proxy that has it offer `transports` for calls, `where` it says.
+/// Before anyone signs in through it: a client keeps what the well-known said.
+async fn offering(lab: &str, offered: Offered, transports: serde_json::Value) -> Proxy {
+    let proxy = Proxy::start(lab);
+    let unknown = |path: &str| {
+        json!({
+            "path": path, "action": "answer", "status": 404,
+            "json": { "errcode": "M_UNRECOGNIZED", "error": "Unrecognized request" },
+        })
+    };
+    let rules = match offered {
+        Offered::AtTheRoute => vec![
+            json!({
+                "path": r"^/_matrix/client/v1/rtc/transports", "action": "answer",
+                "json": { "transports": transports },
+            }),
+            unknown(r"^/_matrix/client/unstable/org\.matrix\.msc4143/rtc/transports"),
+            json!({
+                "path": r"^/\.well-known/matrix/client", "action": "strip",
+                "member": ["org.matrix.msc4143.rtc_foci"],
+            }),
+        ],
+        Offered::InTheWellKnown => vec![
+            unknown(r"^/_matrix/client/v1/rtc/transports"),
+            unknown(r"^/_matrix/client/unstable/org\.matrix\.msc4143/rtc/transports"),
+            unknown(r"/rtc/livekit/get_token"),
+            json!({
+                "path": r"^/\.well-known/matrix/client", "action": "answer",
+                "json": {
+                    "m.homeserver": { "base_url": proxy.url() },
+                    "org.matrix.msc4143.rtc_foci": transports,
+                },
+            }),
+        ],
+    };
+    for rule in &rules {
+        proxy.add(rule).await;
+    }
+    proxy
+}
+
+/// What a request a call makes for itself has in its path: our membership in it (in room
+/// state or a sticky event, or its leave for later), a token for an SFU from the homeserver,
+/// or the `OpenID` token a token service takes in exchange for one.
+const CALL_REQUESTS: &str =
+    r"call\.member|rtc\.member|delayed_event|/rtc/livekit/get_token|/openid/request_token";
+
+/// `app` joins the call of `room`: the handle, and what it is told of the call from then on.
+async fn join(
+    app: &App,
+    room: &str,
+) -> (Result<CallHandle, Error>, watch::Receiver<Vec<CallUpdate>>) {
+    let (on_update, heard) = common::collecting::<CallUpdate>();
+    (soon(Box::pin(app.join_call(room, on_update))).await, heard)
+}
+
+/// The call is joined, as `heard` tells it.
+async fn joined(heard: &mut watch::Receiver<Vec<CallUpdate>>, whose: &str) {
+    common::wait_for(heard, &format!("{whose} in the call"), |all| {
+        all.iter()
+            .any(|u| {
+                matches!(
+                    u,
+                    CallUpdate::Status {
+                        status: CallStatus::Joined
+                    }
+                )
+            })
+            .then_some(())
+    })
+    .await;
+}
+
+/// Leaves the call, and waits until it is over.
+async fn leave(call: &CallHandle, heard: &mut watch::Receiver<Vec<CallUpdate>>, whose: &str) {
+    call.leave();
+    common::wait_for(heard, &format!("the end of {whose} call"), |all| {
+        all.iter()
+            .any(|u| matches!(u, CallUpdate::Ended { .. }))
+            .then_some(())
+    })
+    .await;
+}
+
+/// Where the homeserver offers its SFU on plain HTTP elsewhere, at the route Matrix specifies
+/// or as a token service in its well-known, a released app refuses the call before joining
+/// it, in plain words: no membership goes out, and no token is asked for, of the homeserver or
+/// of the token service. A test build joins.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_is_refused_before_it_is_joined_where_the_sfu_offered_is_on_plain_http_elsewhere() {
+    let Some(lab) = common::lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    for (n, offered, transports) in [
+        (
+            1,
+            Offered::AtTheRoute,
+            json!([{ "type": "m.livekit", "url": SFU_ELSEWHERE }]),
+        ),
+        (
+            2,
+            Offered::InTheWellKnown,
+            json!([{ "type": "livekit", "livekit_service_url": format!("{ELSEWHERE}/livekit/jwt") }]),
+        ),
+    ] {
+        let proxy = offering(&lab, offered, transports).await;
+        let name = format!("callplain{n}{}", common::run());
+        common::register(&lab, &name, "call-secret-1").await;
+        let released = as_built(false).await;
+        // (Signed in as released: through the proxy, on this device.)
+        let (app, _rooms, _list) =
+            common::syncing(&store, proxy.url(), &name, "call-secret-1").await;
+        let room = app
+            .create_room(Some("Calls"), &[], false, None)
+            .await
+            .unwrap();
+        let (call, _heard) = join(&app, &room).await;
+        assert!(call_not_secure(&call), "{offered:?}: {:?}", call.err());
+        let asked = proxy
+            .log(&json!({ "path": CALL_REQUESTS, "token": common::token(&app) }))
+            .await;
+        assert!(
+            asked.is_empty(),
+            "{offered:?}: asked for the call: {asked:?}"
+        );
+        drop(released);
+
+        let _test_build = as_built(true).await;
+        let (call, mut heard) = join(&app, &room).await;
+        let call = call.unwrap_or_else(|e| panic!("{offered:?}, joined in a test build: {e}"));
+        joined(&mut heard, "the test build").await;
+        leave(&call, &mut heard, "the test build's").await;
+    }
+}
+
+/// A token service on this device, offered for calls beside an SFU on plain HTTP elsewhere:
+/// a released app calls through the token service, and its membership names that alone. Where
+/// the token service names an SFU on plain HTTP elsewhere, or sends the request for a token
+/// there by a redirect, the app does not take it, in plain words; an SFU on this device it
+/// takes. A test build takes them all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_takes_no_sfu_on_plain_http_elsewhere_from_its_token_service() {
+    let Some(lab) = common::lab_url() else { return };
+    let service = MockServer::start().await;
+    let proxy = offering(
+        &lab,
+        Offered::InTheWellKnown,
+        json!([
+            { "type": "m.livekit", "url": SFU_ELSEWHERE },
+            { "type": "livekit", "livekit_service_url": service.uri() },
+        ]),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    let name = format!("callservice{}", common::run());
+    common::register(&lab, &name, "call-secret-1").await;
+    let _released = as_built(false).await;
+    let (app, _rooms, _list) = common::syncing(&store, proxy.url(), &name, "call-secret-1").await;
+    let token = common::token(&app);
+    let room = app
+        .create_room(Some("Calls"), &[], false, None)
+        .await
+        .unwrap();
+    let (call, mut heard) = join(&app, &room).await;
+    let call = call.expect("in the call, through the token service");
+    joined(&mut heard, "the released app").await;
+    let membership = proxy
+        .log_settled(
+            &json!({ "method": "PUT", "path": r"call\.member|rtc\.member", "token": token }),
+        )
+        .await;
+    assert!(
+        membership.iter().any(|sent| sent.status == Some(200)),
+        "the membership: {membership:?}"
+    );
+    let service_named = service.uri().replace('.', r"\.");
+    for (said, named) in [
+        (service_named.as_str(), true),
+        (r"smaltino-lab\.invalid", false),
+    ] {
+        let naming = proxy
+            .log(&json!({ "method": "PUT", "path": r"call\.member|rtc\.member", "token": token, "body": said }))
+            .await;
+        assert_eq!(
+            !naming.is_empty(),
+            named,
+            "the membership names {said}: {naming:?}"
+        );
+    }
+
+    let answers = |sfu: &str| {
+        Mock::given(method("POST"))
+            .and(path("/sfu/get"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "url": sfu, "jwt": "a.b.c" })),
+            )
+    };
+    // An SFU elsewhere, on plain HTTP.
+    answers(SFU_ELSEWHERE).mount(&service).await;
+    let sfu = soon(call.own_sfu()).await;
+    assert!(call_not_secure(&sfu), "{:?}", sfu.as_ref().map(|s| &s.url));
+    // A redirect there.
+    service.reset().await;
+    Mock::given(method("POST"))
+        .and(path("/sfu/get"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("{ELSEWHERE}/livekit/jwt/sfu/get")),
+        )
+        .mount(&service)
+        .await;
+    let sfu = soon(call.own_sfu()).await;
+    assert!(call_not_secure(&sfu), "{:?}", sfu.as_ref().map(|s| &s.url));
+    // An SFU on this device.
+    service.reset().await;
+    answers("ws://127.0.0.1:9/livekit/sfu")
+        .mount(&service)
+        .await;
+    let sfu = soon(call.own_sfu()).await.expect("an SFU on this device");
+    assert_eq!(sfu.url, "ws://127.0.0.1:9/livekit/sfu");
+
+    // A test build takes the one elsewhere.
+    allow_plain_http(true);
+    service.reset().await;
+    answers(SFU_ELSEWHERE).mount(&service).await;
+    let sfu = soon(call.own_sfu()).await;
+    allow_plain_http(false);
+    assert_eq!(
+        sfu.expect("an SFU elsewhere, in a test build").url,
+        SFU_ELSEWHERE
+    );
+    leave(&call, &mut heard, "the").await;
+}
+
+/// Someone else in the call whose membership names an SFU on plain HTTP elsewhere (a test
+/// build of theirs took it): a released app asks no token for it, and hands it to no media
+/// library, in plain words. A test build asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_on_an_sfu_on_plain_http_elsewhere_is_not_reached() {
+    let Some(lab) = common::lab_url() else { return };
+    let service = MockServer::start().await;
+    let host_proxy = offering(
+        &lab,
+        Offered::InTheWellKnown,
+        json!([{ "type": "livekit", "livekit_service_url": service.uri() }]),
+    )
+    .await;
+    let guest_proxy = offering(
+        &lab,
+        Offered::AtTheRoute,
+        json!([{ "type": "m.livekit", "url": SFU_ELSEWHERE }]),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    let run = common::run();
+    let (host_name, guest_name) = (format!("callhost{run}"), format!("callguest{run}"));
+    common::register(&lab, &host_name, "host-secret-1").await;
+    common::register(&lab, &guest_name, "guest-secret-1").await;
+    let test_build = as_built(true).await;
+    let (host, _host_rooms, mut host_list) =
+        common::syncing(&store, host_proxy.url(), &host_name, "host-secret-1").await;
+    let (guest, _guest_rooms, mut guest_list) =
+        common::syncing(&store, guest_proxy.url(), &guest_name, "guest-secret-1").await;
+    let room = host
+        .create_room(Some("Calls"), &[guest.user_id().to_owned()], false, None)
+        .await
+        .unwrap();
+    common::wait_for(&mut guest_list, "the invitation", |rooms| {
+        common::find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    guest.join_room(&room).await.unwrap();
+    common::wait_for(&mut host_list, "the guest in the room", |rooms| {
+        common::find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    // The guest's test build takes the SFU elsewhere, and its membership names it.
+    let (guest_call, mut guest_heard) = join(&guest, &room).await;
+    let guest_call = guest_call.expect("the guest in the call, in a test build");
+    joined(&mut guest_heard, "the guest").await;
+    drop(test_build);
+
+    let _released = as_built(false).await;
+    let (host_call, mut host_heard) = join(&host, &room).await;
+    let host_call = host_call.expect("the host in the call");
+    let guests = common::wait_for(&mut host_heard, "the guest, at the host", |all| {
+        all.iter().rev().find_map(|u| match u {
+            CallUpdate::Members { members, .. } => members
+                .iter()
+                .find(|m| !m.own && m.user_id == guest.user_id())
+                .map(|m| m.member_id.clone()),
+            _ => None,
+        })
+    })
+    .await;
+    let theirs = soon(host_call.sfu_of(&guests)).await;
+    assert!(
+        call_not_secure(&theirs),
+        "{:?}",
+        theirs.as_ref().map(|s| s.as_ref().map(|s| &s.url))
+    );
+    let asked = host_proxy
+        .log(&json!({
+            "path": r"/rtc/livekit/get_token|/openid/request_token",
+            "token": common::token(&host),
+        }))
+        .await;
+    assert!(asked.is_empty(), "the host asked for a token: {asked:?}");
+    // A test build asks (and is refused by the homeserver here, which gives out none).
+    allow_plain_http(true);
+    let theirs = soon(host_call.sfu_of(&guests)).await;
+    allow_plain_http(false);
+    assert!(!call_not_secure(&theirs), "a test build");
+    leave(&host_call, &mut host_heard, "the host's").await;
+    leave(&guest_call, &mut guest_heard, "the guest's").await;
 }

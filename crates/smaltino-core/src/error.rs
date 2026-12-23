@@ -97,6 +97,9 @@ pub enum Error {
     /// A server on plain HTTP, not on this device, where the app takes only HTTPS
     /// (`transport.rs`).
     NotSecure,
+    /// The same of what a call is to go through: the SFU, or its token service
+    /// (`transport.rs`, `calls.rs`).
+    CallNotSecure,
 }
 
 /// What the error says, in the user's language (`words.rs`): each in English here, which is
@@ -257,6 +260,7 @@ impl std::fmt::Display for Error {
             Self::CannotAddEmoji => t("you cannot add emoji to this room"),
             Self::NotSignedIn => t("not signed in"),
             Self::NotSecure => t("This server doesn't use a secure connection"),
+            Self::CallNotSecure => t("Calls on this server don't use a secure connection"),
         };
         f.write_str(&said)
     }

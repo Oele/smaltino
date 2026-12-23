@@ -202,7 +202,10 @@ comes. That shows what the core does about it, not that a server does it.
   not go through it. The core holds a rule of its own, on every platform: a released build
   reaches servers over HTTPS only, but for one on the device itself, and a debug build
   (`Platform` calls `allowPlainHttp(BuildConfig.DEBUG)`) takes plain HTTP for the lab servers
-  (`crates/smaltino-core/src/transport.rs`).
+  (`crates/smaltino-core/src/transport.rs`). The same holds for a call's SFU and its token
+  service, before the core hands an SFU's address to the app's media library (LiveKit's,
+  which does go through Android's stack: in a release build that refuses plain WebSocket even
+  to the device itself).
 - The app (`android/app/src/main/kotlin`): `Account` keeps the one signed-in session
   across restarts, in files Android leaves out of backups; the screens in `ui/` are
   Compose and hold no Matrix logic. The core's listeners feed `StateFlow`s, each through
