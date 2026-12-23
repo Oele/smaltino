@@ -1,0 +1,4 @@
+platforms = ["web", "android", "ios"]
+en = "What its writer hid (a spoiler) no longer shows in the conversation list, in notifications, in quotes or among pinned messages."
+nl = "Wat de schrijver verborg (een spoiler) is niet meer te lezen in de gesprekkenlijst, in meldingen, in citaten of bij vastgezette berichten."
+es = "Lo que su autor ocultó (un spoiler) ya no se lee en la lista de conversaciones, en los avisos, en las citas ni entre los mensajes fijados."

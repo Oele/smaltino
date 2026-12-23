@@ -1,0 +1,4 @@
+platforms = ["web", "android", "ios"]
+en = "The conversation list says so when your last message there was not sent."
+nl = "De gesprekkenlijst laat het zien als je laatste bericht daar niet is verzonden."
+es = "La lista de conversaciones lo indica cuando tu último mensaje no se ha enviado."

@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "The lines between days fall at your own midnight, and “Yesterday” is right when the clocks change."
+nl = "De lijnen tussen dagen staan op middernacht in je eigen tijdzone, en “Gisteren” klopt ook als de klok wordt verzet."
+es = "Las líneas entre días caen en la medianoche de tu zona horaria, y «Ayer» es correcto también cuando cambia la hora."

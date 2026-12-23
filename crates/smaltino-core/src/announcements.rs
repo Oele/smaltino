@@ -658,6 +658,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn spoilers_stay_out_of_previews_including_after_an_edit() {
+        let event = |content| -> AnySyncTimelineEvent {
+            serde_json::from_value(json!({
+                "type": "m.room.message", "sender": "@fin:example.org", "event_id": "$fin",
+                "origin_server_ts": 1000, "content": content
+            }))
+            .unwrap()
+        };
+        for html in [
+            "The winner is <span data-mx-spoiler>Fin</span>",
+            "The winner is <span DATA-MX-SPOILER='final'>Fin</span>",
+        ] {
+            let content = json!({
+                "msgtype": "m.text", "body": "The winner is Fin",
+                "format": "org.matrix.custom.html", "formatted_body": html
+            });
+            assert_eq!(preview(&event(content.clone())), "New message");
+            let edited = event(json!({
+                "msgtype": "m.text", "body": "* The winner is Fin",
+                "m.relates_to": {"rel_type": "m.replace", "event_id": "$first"},
+                "m.new_content": content
+            }));
+            assert_eq!(correction(&edited).unwrap().1, "New message");
+        }
+        assert_eq!(
+            preview(&event(json!({
+                "msgtype": "m.text", "body": "Fin", "format": "org.matrix.custom.html",
+                "formatted_body": "<strong>Fin</strong>"
+            }))),
+            "Fin"
+        );
+    }
+
+    #[test]
     fn a_live_message_does_not_depend_on_the_device_clock() {
         let start = SessionStart {
             wall: MilliSecondsSinceUnixEpoch(uint!(120_000)),

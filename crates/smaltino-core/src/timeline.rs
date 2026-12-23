@@ -232,6 +232,20 @@ impl EventBody {
     /// One line of plain text for room list previews and notifications.
     pub fn preview(&self) -> String {
         match self {
+            // These one-line previews cannot hide spans. The plain fallback can
+            // contain the entire spoiler, even for an edit or a file caption.
+            Self::Text {
+                html: Some(html), ..
+            }
+            | Self::Notice {
+                html: Some(html), ..
+            }
+            | Self::Emote {
+                html: Some(html), ..
+            }
+            | Self::Media {
+                html: Some(html), ..
+            } if html.contains(" data-mx-spoiler=") => "New message".into(),
             Self::Text { text, .. } | Self::Notice { text, .. } => text.clone(),
             Self::Location { description, .. } => match description {
                 Some(words) => format!("[Location] {words}"),

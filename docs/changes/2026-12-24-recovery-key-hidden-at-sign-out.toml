@@ -1,0 +1,4 @@
+platforms = ["web", "android"]
+en = "The recovery key you type before signing out is hidden, with a button to show it."
+nl = "De herstelsleutel die je intypt voordat je uitlogt, is verborgen, met een knop om hem te tonen."
+es = "La clave de recuperación que escribes antes de cerrar sesión queda oculta, con un botón para mostrarla."
