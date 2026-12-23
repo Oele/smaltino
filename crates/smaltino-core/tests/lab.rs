@@ -14270,8 +14270,9 @@ async fn the_word_of_a_call_says_how_the_call_stands() {
 
     // A call told of in the room: on while the writer is in it, with a later word of the
     // same call; once he has left, over, and how long it lasted.
+    let joining = std::time::Instant::now();
     in_call_by_state(&room, writer.id.as_str()).await;
-    let begun = std::time::Instant::now();
+    let joined = std::time::Instant::now();
     let told = send("notification").await;
     wait_for(&mut items, "the call on, at the reader", |all| {
         (call_standing(all, &told) == Some(CallStanding::Ongoing)).then_some(())
@@ -14289,8 +14290,9 @@ async fn the_word_of_a_call_says_how_the_call_stands() {
     )
     .await;
     tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let leaving = std::time::Instant::now();
     out_of_call_by_state(&room, writer.id.as_str()).await;
-    let lasted = begun.elapsed();
+    let left = std::time::Instant::now();
     let ended = wait_for(
         &mut items,
         "the call over, at the reader",
@@ -14301,11 +14303,20 @@ async fn the_word_of_a_call_says_how_the_call_stands() {
     )
     .await;
     let ended = ended.expect("how long the call lasted");
-    // (By the server's clock, from his join to his leave: about what it took here.)
-    let lasted = u64::try_from(lasted.as_millis()).unwrap();
+    // By the server's clock, from his join to his leave: each stamped while its request was
+    // under way here, so between the least and the most that can have passed from one to the
+    // other here (a millisecond either way for the server's rounding). Not about what passed
+    // from one answer to the other: a homeserver slow to answer (a full check on a busy
+    // desktop, 23 December 2026) stamped a leave 1.8 s before it answered, 5 s after it was
+    // asked.
+    let lasted = Duration::from_millis(ended);
+    let ms = Duration::from_millis(1);
     assert!(
-        ended + 1_000 >= lasted && ended <= lasted + 1_000,
-        "the call lasted {ended} ms by its word, {lasted} ms here"
+        leaving.duration_since(joined) <= lasted + ms
+            && lasted <= left.duration_since(joining) + ms,
+        "the call lasted {lasted:?} by its word; between {:?} and {:?} here",
+        leaving.duration_since(joined),
+        left.duration_since(joining)
     );
     assert_eq!(
         call_standing(&items.borrow(), &told),
@@ -14395,7 +14406,8 @@ async fn the_word_of_a_call_says_how_the_call_stands() {
 
 /// Puts the device of `room`'s client in the room's call by a membership in its state, as
 /// calls did before sticky events (MSC3401), with nothing else of a call: no SFU is asked.
-async fn in_call_by_state(room: &matrix_sdk::Room, user_id: &str) {
+/// The membership's event ID.
+async fn in_call_by_state(room: &matrix_sdk::Room, user_id: &str) -> String {
     let device = room.client().device_id().unwrap().to_string();
     room.send_state_event_raw(
         "org.matrix.msc3401.call.member",
@@ -14411,11 +14423,14 @@ async fn in_call_by_state(room: &matrix_sdk::Room, user_id: &str) {
         }),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .event_id
+    .to_string()
 }
 
-/// Takes the device of `room`'s client out of the room's call ([`in_call_by_state`]).
-async fn out_of_call_by_state(room: &matrix_sdk::Room, user_id: &str) {
+/// Takes the device of `room`'s client out of the room's call ([`in_call_by_state`]). The
+/// event ID of its leave.
+async fn out_of_call_by_state(room: &matrix_sdk::Room, user_id: &str) -> String {
     let device = room.client().device_id().unwrap().to_string();
     room.send_state_event_raw(
         "org.matrix.msc3401.call.member",
@@ -14423,7 +14438,9 @@ async fn out_of_call_by_state(room: &matrix_sdk::Room, user_id: &str) {
         serde_json::json!({}),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .event_id
+    .to_string()
 }
 
 /// A membership of a call in the accepted format (`m.rtc.member`, MSC4143) puts a device in
@@ -14826,11 +14843,17 @@ async fn a_ring_whose_caller_left_while_the_app_was_away_never_rings() {
 /// What became of a ring, as a device woken for it reads it in the time it has
 /// (`ring_end`, for iOS's extension for notifications, which has some thirty seconds and no
 /// sync): the one who called gave up, the user answered on another device, or declined
-/// there; or nothing yet, when its time is up. Each is read within seconds of happening:
-/// an iPhone out of sight and locked kept the ring's notification until the ring's own time
-/// was up, half a minute and more after the one who called had hung up, because nothing of a
-/// leave is pushed (3 December 2026). In a plain room, and in an encrypted one, where the ring
-/// and the decline are encrypted. Memberships through the API: no SFU, both lab servers.
+/// there; or nothing yet, when its time is up. Each is read at the device's first look that
+/// the homeserver answers with it, and it looks every second: an iPhone out of sight and
+/// locked kept the ring's notification until the ring's own time was up, half a minute and
+/// more after the one who called had hung up, because nothing of a leave is pushed (3
+/// December 2026). In a plain room, and in an encrypted one, where the ring and the decline
+/// are encrypted. Memberships through the API: no SFU, both lab servers.
+///
+/// The device asks through a lab proxy, which shows its looks ([`read_at_its_first_look`]).
+/// That each was read within four seconds of happening, as this test said before, failed
+/// where the lab's homeserver itself was slow to answer: in full checks on a busy desktop
+/// one look's questions took 7 s and over 8 s (23 December 2026).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_woken_device_reads_what_became_of_a_ring() {
     for encrypted in [false, true] {
@@ -14873,7 +14896,10 @@ async fn what_became_of_a_ring(encrypted: bool) {
     let at_writer = writer.app.client().get_room(&room_id).unwrap();
     let at_reader = reader.client().get_room(&room_id).unwrap();
     let reader_id = reader.user_id().to_owned();
-    let session = reader.session().clone();
+    // The woken device asks through a proxy, which shows its looks.
+    let proxy = Proxy::start(&lab);
+    let mut session = reader.session().clone();
+    session.homeserver = proxy.url().to_owned();
     let what = if encrypted { "encrypted" } else { "plain" };
     let send_ring = || {
         let room = at_writer.clone();
@@ -14899,7 +14925,8 @@ async fn what_became_of_a_ring(encrypted: bool) {
             (end, began.elapsed())
         })
     };
-    // What it read, and how long after `done` it was.
+    // What it read, and how long after `done` it was (for the log: how long depends on how
+    // quickly the homeserver answers, which `read_at_its_first_look` leaves out).
     let read = |looking: tokio::task::JoinHandle<(RingEnd, Duration)>, done: std::time::Instant| async move {
         let (end, _) = looking.await.unwrap();
         (end, done.elapsed())
@@ -14908,48 +14935,49 @@ async fn what_became_of_a_ring(encrypted: bool) {
     // The one who called gives up: given up.
     in_call_by_state(&at_writer, writer.id.as_str()).await;
     let ring = send_ring().await;
+    let began = last_through(&proxy).await;
     let looking = watch(ring, 25);
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(
         !looking.is_finished(),
         "{what}: over before anything happened"
     );
-    out_of_call_by_state(&at_writer, writer.id.as_str()).await;
-    let (end, after) = read(looking, std::time::Instant::now()).await;
+    let left = out_of_call_by_state(&at_writer, writer.id.as_str()).await;
+    let done = std::time::Instant::now();
+    let (end, after) = read(looking, done).await;
     eprintln!(
         "{:>6} ms  {what}: {end:?}, after the one who called left",
         after.as_millis()
     );
     assert_eq!(end, RingEnd::GivenUp, "{what}");
-    assert!(
-        after < Duration::from_secs(4),
-        "{what}: read only after {after:?}"
-    );
+    let given_up = format!("{what}, given up");
+    read_at_its_first_look(&proxy, began, ("state", &literally(&left)), &given_up).await;
 
     // The user answers on another device: answered.
     in_call_by_state(&at_writer, writer.id.as_str()).await;
     let ring = send_ring().await;
+    let began = last_through(&proxy).await;
     let looking = watch(ring, 25);
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(
         !looking.is_finished(),
         "{what}: over before it was answered"
     );
-    in_call_by_state(&at_reader, &reader_id).await;
-    let (end, after) = read(looking, std::time::Instant::now()).await;
+    let joined = in_call_by_state(&at_reader, &reader_id).await;
+    let done = std::time::Instant::now();
+    let (end, after) = read(looking, done).await;
     eprintln!(
         "{:>6} ms  {what}: {end:?}, after the user joined",
         after.as_millis()
     );
     assert_eq!(end, RingEnd::Answered, "{what}");
-    assert!(
-        after < Duration::from_secs(4),
-        "{what}: read only after {after:?}"
-    );
+    let answered = format!("{what}, answered");
+    read_at_its_first_look(&proxy, began, ("state", &literally(&joined)), &answered).await;
     out_of_call_by_state(&at_reader, &reader_id).await;
 
     // The user declines on another device: declined.
     let ring = send_ring().await;
+    let began = last_through(&proxy).await;
     let looking = watch(ring.clone(), 25);
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(
@@ -14960,16 +14988,17 @@ async fn what_became_of_a_ring(encrypted: bool) {
         .decline_ring_event(&writer.room, &ring)
         .await
         .unwrap();
-    let (end, after) = read(looking, std::time::Instant::now()).await;
+    let done = std::time::Instant::now();
+    let (end, after) = read(looking, done).await;
     eprintln!(
         "{:>6} ms  {what}: {end:?}, after the user declined",
         after.as_millis()
     );
     assert_eq!(end, RingEnd::Declined, "{what}");
-    assert!(
-        after < Duration::from_secs(4),
-        "{what}: read only after {after:?}"
-    );
+    // (The decline relates to the ring, in the clear in an encrypted room too.)
+    let decline = format!(r#""m\.relates_to"\s*:\s*\{{[^{{}}]*"{}""#, literally(&ring));
+    let declined = format!("{what}, declined");
+    read_at_its_first_look(&proxy, began, ("messages", &decline), &declined).await;
 
     // Nothing happens: still on when the time is up, and not before.
     let ring = send_ring().await;
@@ -14980,6 +15009,147 @@ async fn what_became_of_a_ring(encrypted: bool) {
         "{what}: gave up after {took:?}"
     );
     out_of_call_by_state(&at_writer, writer.id.as_str()).await;
+}
+
+/// The number of the latest request that passed `proxy` so far: each that comes later has a
+/// higher one.
+async fn last_through(proxy: &Proxy) -> u64 {
+    let passed = proxy.log(&serde_json::json!({})).await;
+    passed.last().map_or(0, |passed| passed.id)
+}
+
+/// `text` as a regular expression that finds it (`scripts/lab-proxy.py` takes Python's).
+fn literally(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            (!c.is_ascii_alphanumeric())
+                .then_some('\\')
+                .into_iter()
+                .chain([c])
+        })
+        .collect()
+}
+
+/// That a device woken for a ring (`ring_end`, asking through `proxy` after its request
+/// numbered `began`) read what became of it at the first look that showed it: none of its
+/// looks but the last had both its questions answered, with `sign.1` (a regular expression)
+/// in the answer to the one about the room's `sign.0` (`state` or `messages`). Not the
+/// first look asked after the change: a homeserver may answer one without it for a moment
+/// (the lab's Synapse did, for a decline, with the room's latest events asked after the
+/// decline had its answer). And that each look came within seconds of the one before it
+/// being over, which is what it takes when the homeserver answers at once. The time the
+/// homeserver takes to answer is its own, and not counted against the device: a look is two
+/// questions (the room's state and its latest events), asked side by side, and the next is
+/// asked a second (`LOOK_EVERY`) after both are answered or given up on (`ONE_QUESTION`,
+/// eight seconds).
+async fn read_at_its_first_look(proxy: &Proxy, began: u64, sign: (&str, &str), what: &str) {
+    /// An answer the proxy passed on this long after the question may have come too late:
+    /// the device may have given up on it a moment before.
+    const IN_TIME_MS: u64 = 7_000;
+    /// The longest from one look being over to the next one: a second, and the rest for a
+    /// machine with much else to do.
+    const BETWEEN_MS: u64 = 4_000;
+    let (question, pattern) = sign;
+    let passed = proxy
+        .log_settled(&serde_json::json!({ "method": "GET", "since": began }))
+        .await;
+    let showing: Vec<u64> = proxy
+        .log(&serde_json::json!({
+            "method": "GET", "since": began, "response": pattern,
+            "path": format!("/{question}(\\?|$)"),
+        }))
+        .await
+        .iter()
+        .map(|p| p.id)
+        .collect();
+    let looks = looks_among(&passed, what);
+    let answered = |look: &[&Passed; 2]| {
+        look.iter().all(|p| {
+            p.state == "done"
+                && p.status.is_some_and(|status| (200..300).contains(&status))
+                && p.ms.is_some_and(|ms| ms < IN_TIME_MS)
+        })
+    };
+    let showed =
+        |look: &[&Passed; 2]| answered(look) && look.iter().any(|p| showing.contains(&p.id));
+    // (At the proxy, in its milliseconds: when the look began, and when it was over, if it is.)
+    let start = |look: &[&Passed; 2]| look.iter().map(|p| p.at).min().unwrap_or_default();
+    let over = |look: &[&Passed; 2]| {
+        look.iter()
+            .map(|p| p.ms.map(|ms| p.at + ms))
+            .collect::<Option<Vec<u64>>>()
+            .and_then(|ends| ends.into_iter().max())
+    };
+    let listed = || {
+        looks
+            .iter()
+            .map(|look| {
+                let how = if showed(look) {
+                    "showed it"
+                } else if answered(look) {
+                    "answered"
+                } else {
+                    "not answered"
+                };
+                let questions = look
+                    .iter()
+                    .map(|p| format!("{} {:?} {:?} ms", p.state, p.status, p.ms))
+                    .collect::<Vec<_>>();
+                format!("{how} at {} ms: {}", start(look), questions.join(", "))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let Some((_last, before)) = looks.split_last() else {
+        panic!("{what}: no look at all: {passed:#?}");
+    };
+    eprintln!(
+        "           {what}: {} looks, {} of them showed it",
+        looks.len(),
+        looks.iter().filter(|look| showed(look)).count()
+    );
+    assert!(
+        !before.iter().any(showed),
+        "{what}: a look that showed it did not read it:\n{}",
+        listed()
+    );
+    for pair in looks.windows(2) {
+        if let Some(over) = over(&pair[0]) {
+            let between = start(&pair[1]).saturating_sub(over);
+            assert!(
+                between <= BETWEEN_MS,
+                "{what}: {between} ms from one look to the next:\n{}",
+                listed()
+            );
+        }
+    }
+}
+
+/// The looks of a woken device at a ring among the requests `passed`, in order: each its
+/// question of the room's state and of its latest events, asked side by side.
+fn looks_among<'a>(passed: &'a [Passed], what: &str) -> Vec<[&'a Passed; 2]> {
+    let asked = |ending: &str| -> Vec<&Passed> {
+        passed
+            .iter()
+            .filter(|p| {
+                p.path
+                    .split('?')
+                    .next()
+                    .is_some_and(|path| path.ends_with(ending))
+            })
+            .collect()
+    };
+    let (states, latest) = (asked("/state"), asked("/messages"));
+    assert_eq!(
+        states.len(),
+        latest.len(),
+        "{what}: not as many questions of the room's state as of its latest events: {passed:#?}"
+    );
+    states
+        .into_iter()
+        .zip(latest)
+        .map(|(a, b)| [a, b])
+        .collect()
 }
 
 /// A call whose memberships are sticky events alone (MSC4354), as the reference client can
@@ -21546,8 +21716,8 @@ async fn send_invitation(room: &matrix_sdk::Room, content: serde_json::Value) ->
 /// Opens, or closes, the room's call slot (MSC4143) in `room`'s state, under its unstable
 /// name, as a call app that sends MSC4075's invitation does: an invitation of the newer shape
 /// is active only while its slot is open, and under the stable name only where the room has
-/// the slot at all.
-async fn room_call_slot(room: &matrix_sdk::Room, open: bool) {
+/// the slot at all. The event ID of the slot's new state.
+async fn room_call_slot(room: &matrix_sdk::Room, open: bool) -> String {
     room.send_state_event_raw(
         "org.matrix.msc4143.rtc.slot",
         "m.call#ROOM",
@@ -21557,7 +21727,9 @@ async fn room_call_slot(room: &matrix_sdk::Room, open: bool) {
         }),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .event_id
+    .to_string()
 }
 
 /// The content of MSC4075's invitation in the shape it has now under the older name, its
@@ -22321,62 +22493,64 @@ async fn woken_for_an_invitation() {
         .await;
         let woken = woken_for(&session, None, &room_id, &back, what).await;
         assert_eq!(woken, Woken::Nothing, "{what}: a withdrawal, older name");
-        // What became of a ring taken back, where that can be read.
+        // What became of a ring taken back, where that can be read: at the first look that
+        // shows it (through a proxy, which shows the looks: see `read_at_its_first_look`).
         if sticky && !encrypted {
+            let proxy = Proxy::start(&lab);
+            let mut looking_session = session.clone();
+            looking_session.homeserver = proxy.url().to_owned();
+            let look = |rung: &str| {
+                let (session, room_id) = (looking_session.clone(), room_id.clone());
+                let rung = rung.to_owned();
+                tokio::spawn(async move {
+                    ring_end(&session, &room_id, &rung, Duration::from_secs(20)).await
+                })
+            };
             in_call_by_state(&room, caller_id.as_str()).await;
             let rung = send_invitation(&room, invitation(&mentions, epoch_ms(), 60_000)).await;
-            let looking = {
-                let (session, room_id, rung) = (session.clone(), room_id.clone(), rung.clone());
-                tokio::spawn(async move {
-                    ring_end(&session, &room_id, &rung, Duration::from_secs(20)).await
-                })
-            };
+            let began = last_through(&proxy).await;
+            let looking = look(&rung);
             tokio::time::sleep(Duration::from_secs(2)).await;
             assert!(!looking.is_finished(), "over before it was taken back");
-            send_invitation(&room, serde_json::json!({ "sticky_key": "m.call#ROOM" })).await;
-            let taken = std::time::Instant::now();
+            let back =
+                send_invitation(&room, serde_json::json!({ "sticky_key": "m.call#ROOM" })).await;
             assert_eq!(looking.await.unwrap(), RingEnd::GivenUp);
-            assert!(
-                taken.elapsed() < Duration::from_secs(5),
-                "read only after {:?}",
-                taken.elapsed()
-            );
+            read_at_its_first_look(&proxy, began, ("messages", &literally(&back)), "taken back")
+                .await;
             // Redacted by the one who called: taken back as well (MSC4075).
             let rung = send_invitation(&room, invitation(&mentions, epoch_ms(), 60_000)).await;
-            let looking = {
-                let (session, room_id, rung) = (session.clone(), room_id.clone(), rung.clone());
-                tokio::spawn(async move {
-                    ring_end(&session, &room_id, &rung, Duration::from_secs(20)).await
-                })
-            };
+            let began = last_through(&proxy).await;
+            let looking = look(&rung);
             tokio::time::sleep(Duration::from_secs(2)).await;
             assert!(!looking.is_finished(), "over before it was redacted");
-            room.redact(
-                <&matrix_sdk::ruma::EventId>::try_from(rung.as_str()).unwrap(),
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-            let taken = std::time::Instant::now();
+            let redaction = room
+                .redact(
+                    <&matrix_sdk::ruma::EventId>::try_from(rung.as_str()).unwrap(),
+                    None,
+                    None,
+                )
+                .await
+                .unwrap()
+                .event_id
+                .to_string();
             assert_eq!(looking.await.unwrap(), RingEnd::GivenUp, "redacted");
-            assert!(
-                taken.elapsed() < Duration::from_secs(5),
-                "the redaction read only after {:?}",
-                taken.elapsed()
-            );
+            read_at_its_first_look(
+                &proxy,
+                began,
+                ("messages", &literally(&redaction)),
+                "redacted",
+            )
+            .await;
             // Its slot closed: no longer active.
             let rung = send_invitation(&room, invitation(&mentions, epoch_ms(), 60_000)).await;
-            let looking = {
-                let (session, room_id, rung) = (session.clone(), room_id.clone(), rung.clone());
-                tokio::spawn(async move {
-                    ring_end(&session, &room_id, &rung, Duration::from_secs(20)).await
-                })
-            };
+            let began = last_through(&proxy).await;
+            let looking = look(&rung);
             tokio::time::sleep(Duration::from_secs(2)).await;
             assert!(!looking.is_finished(), "over before its slot closed");
-            room_call_slot(&room, false).await;
+            let closed = room_call_slot(&room, false).await;
             assert_eq!(looking.await.unwrap(), RingEnd::GivenUp, "its slot closed");
+            let slot = ("state", literally(&closed));
+            read_at_its_first_look(&proxy, began, (slot.0, &slot.1), "its slot closed").await;
             // Not active while it is closed.
             let closed = send_invitation(&room, invitation(&mentions, epoch_ms(), 60_000)).await;
             let woken = woken_for(&session, None, &room_id, &closed, what).await;
