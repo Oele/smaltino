@@ -6,6 +6,15 @@
 #
 #   scripts/publish-android.sh
 #
+# The build it makes looks at the releases on GitHub first, which
+# scripts/publish-android-github.py makes from what this leaves in .lab/android, and at the
+# folder above only where GitHub has no answer. That fallback is in the build by one setting:
+#
+#   SMALTINO_SITE_FALLBACK= scripts/publish-android.sh     (set, and empty: none)
+#
+# Without it the app asks GitHub alone, and nothing in the APK names the folder, which anyone
+# can read in an APK that has it. The folder is still filled, for builds that know it.
+#
 # The first run creates .lab/android/updates-url. When moving the release checkout, copy
 # that file privately before publishing so installed clients continue to receive updates.
 # A device gets its first build by opening ADDRESS/smaltino.apk in its browser.
@@ -43,6 +52,10 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
 if [ -z "${JAVA_HOME:-}" ] && [ -x "$ANDROID_HOME/jdk/bin/java" ]; then
     export JAVA_HOME="$ANDROID_HOME/jdk"
 fi
+# Where the build looks for newer versions, the first place first (build.gradle.kts).
+places=("-Psmaltino.releases=https://github.com/Oele/smaltino/releases")
+fallback=${SMALTINO_SITE_FALLBACK-$url}
+[ -z "$fallback" ] || places+=("-Psmaltino.updates=$fallback")
 scripts/build-android.sh --only arm64-v8a
 name=$(git rev-parse --short HEAD)
 code=$(scripts/mobile-build-number.sh)
@@ -59,7 +72,7 @@ if [ -s ~/.config/smaltino/google-services.json ] && [ -s ~/.config/smaltino/pus
     push+=("-Psmaltino.firebase=$HOME/.config/smaltino/google-services.json" "-Psmaltino.push=$(tr -d '[:space:]' < ~/.config/smaltino/push-url)")
 fi
 (cd android && ./gradlew --console=plain -q -Psmaltino.abis=arm64-v8a "-Psmaltino.versionCode=$code" \
-    "-Psmaltino.versionName=$name" "-Psmaltino.updates=$url" "-Psmaltino.keystore=$key" \
+    "-Psmaltino.versionName=$name" "${places[@]}" "-Psmaltino.keystore=$key" \
     "-Psmaltino.giphy=$(tr -d '[:space:]' < ~/.config/smaltino/giphy.key 2>/dev/null || true)" "${push[@]}" assembleWebsiteRelease)
 apk=android/app/build/outputs/apk/website/release/app-website-release.apk
 sync "$apk"
@@ -83,8 +96,8 @@ scripts/changes.py version-json --code "$code" --name "$name" --file "smaltino-$
     --published "${published[@]}" > "$out/version.json"
 
 ln "$out/smaltino-$name.apk" "$out/smaltino.apk"
-# Where the app's maps take their tiles from, the web's own file (Map.kt reads it here): it
-# can be changed on the site without a new version.
+# Where the app's maps take their tiles from, the web's own file: older builds read it here,
+# newer ones where the web app has it (Map.kt).
 cp web/public/map.json "$out/map.json"
 copy=(rsync -rlt --chmod=D755,F644 "${remote[@]}")
 # The file first (rsync makes the folder the first time), then what points at it; then the
@@ -102,4 +115,6 @@ served=$(curl -fsS "$url/version.json")
 [ "$(curl -fsS "$url/smaltino-$name.apk" | sha256sum | cut -d' ' -f1)" = "$sum" ] \
     || { echo "publish-android: the site serves another file" >&2; exit 1; }
 cp "$apk" ".lab/android/smaltino-$name-arm64.apk"
+# (For scripts/publish-android-github.py, beside the APK it is about.)
+cp "$out/version.json" ".lab/android/smaltino-$name-version.json"
 echo "published $code ($name) for Android"

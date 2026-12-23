@@ -134,7 +134,8 @@ The app comes in two builds, Gradle product flavors of one dimension, `distribut
 the same application ID and signing key so that each updates the other on a device:
 
 - `website` (the default): the APK published on the project's own site by
-  `scripts/publish-android.sh`. It updates itself, saying what changed in each version
+  `scripts/publish-android.sh` and as a [GitHub release](docs/ANDROID-RELEASES.md) by
+  `scripts/publish-android-github.py`. It updates itself, saying what changed in each version
   ([docs/changes](docs/changes/README.md), written with each change), can "Stay connected"
   where there is no push, and shows the device's recent photos at the top of the attach panel.
 - `play`: the build for Google Play, published by `scripts/publish-play.sh` as an app bundle
