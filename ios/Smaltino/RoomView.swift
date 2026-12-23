@@ -726,7 +726,11 @@ struct RoomView: View {
                 MessagesEnd(end: stackEnd)
                     .id(stackEnd.turn)
             }
-            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .scrollView).maxY } action: { stackEnd.stack($0) }
+            .onGeometryChange(for: StackEnd.Told.self) { proxy in
+                // (In sight: above the foot of the scroll view's bounds, in the stack's own space.)
+                StackEnd.Told(end: proxy.frame(in: .scrollView).maxY,
+                              inSight: proxy.size.height <= (proxy.bounds(of: .scrollView)?.maxY ?? 0) + 1)
+            } action: { stackEnd.stack($0) }
             // (So that it can be told which messages are in sight: ConversationFurniture.swift.)
             .modifier(MessagesInSight())
             .padding(.leading, MessageMeasure.inset.leading)

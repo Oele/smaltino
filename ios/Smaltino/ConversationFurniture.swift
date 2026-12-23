@@ -560,28 +560,59 @@ private let awayFromEnd: CGFloat = 240
 /// the mark stands below the stack's end, the stack is laid out again, by a new identity
 /// for the mark. A moment later only, for in an ordinary change the second pass follows the
 /// first at once; and three times at most, until the two agree again.
+///
+/// Laid out again too where the stack's end is in sight and the mark was not put anywhere
+/// since that end last moved. (Put somewhere else, it is on its way: the stack is still
+/// being laid out, as a conversation opens, and laying it out anew then could only get in
+/// the way.) As a conversation opened, SwiftUI could cut its layout short ("Geometry action
+/// is cycling between duplicate values", in the log): the mark was not placed, and the rows
+/// above what is in sight kept their guessed heights (content 1676 points high instead of
+/// 1798). The rest of the layout then waited for whatever came next, which, on a screen
+/// standing still, was the accessibility tree being read (VoiceOver, or a test), 1.6
+/// seconds later: the conversation was moved past its end by 76 points and back, the rows
+/// at the top of what was laid out went and came back in that one pass, and they were
+/// missing from the tree from then on, drawn as they were, for as long as the conversation
+/// stood (cy's joining and Bo's messages, LookAlikeTests, one opening in six, 23 December
+/// 2026).
 @MainActor @Observable
 final class StackEnd {
     /// The identity of the mark at the stack's end, new for each time it is laid out again.
     private(set) var turn = 0
     @ObservationIgnored private var said: CGFloat = 0
+    @ObservationIgnored private var inSight = false
     @ObservationIgnored private var placed: CGFloat = 0
+    /// Whether the mark was put somewhere since the stack's end last moved.
+    @ObservationIgnored private var followed = true
     @ObservationIgnored private var times = 0
     @ObservationIgnored private var looking = false
 
-    /// Where the stack says it ends: its frame's foot, in the scroll view's content.
-    func stack(_ end: CGFloat) {
-        said = end
+    /// Where the stack says it ends, as `Told`.
+    struct Told: Equatable {
+        /// Its frame's foot, in the scroll view's content.
+        var end: CGFloat
+        /// Whether that foot is in sight.
+        var inSight: Bool
+    }
+
+    /// Where the stack says it ends.
+    func stack(_ told: Told) {
+        said = told.end
+        inSight = told.inSight
+        // (The mark may be told first, in the same pass.)
+        if abs(placed - said) > 1 { followed = false }
         check()
     }
 
     /// Where the stack put the mark after its rows, in the same space.
     func mark(_ end: CGFloat) {
         placed = end
+        followed = true
         check()
     }
 
-    private var short: Bool { placed > said + 1 }
+    /// Whether the mark is not where the stack ends: below it, or, where that is in sight,
+    /// not put anywhere since it moved.
+    private var short: Bool { placed > said + 1 || (inSight && !followed) }
 
     private func check() {
         guard short else {

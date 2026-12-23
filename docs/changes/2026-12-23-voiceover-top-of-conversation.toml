@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "VoiceOver reaches every message at the top of a conversation opened again; some could be skipped there before."
+nl = "VoiceOver bereikt elk bericht bovenaan een opnieuw geopend gesprek; sommige werden daar eerder overgeslagen."
+es = "VoiceOver llega a todos los mensajes de arriba de una conversación abierta de nuevo; antes podía saltarse algunos."
