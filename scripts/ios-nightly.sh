@@ -10,12 +10,19 @@
 #   .lab/ios-nightly/DATE.log          what scripts/ios.sh said
 #   .lab/ios-nightly/DATE-SERVER.log   what xcodebuild said if the final attempt reached that server
 #
+# With SMALTINO_IOS_RETRY=N (scripts/ios.sh) a test that failed is run again, up to N times: one
+# that then passed counts as passed on its server's line, and has a line of its own beneath,
+# "  flaky: Class/test(), first failure: MESSAGE (File.swift:LINE)", so that a test that fails
+# now and then does not turn the night red and is still seen.
+# SMALTINO_IOS_NIGHTLY_DIR=DIR writes all of the above to DIR instead (a trial run beside the
+# real nightly; with SMALTINO_IOS_TEST, for example).
+#
 # It prints nothing, so that cron mails nothing: a failure is in latest.txt.
 set -uo pipefail
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 cd "$(dirname "$0")/.."
 
-out=.lab/ios-nightly
+out=${SMALTINO_IOS_NIGHTLY_DIR:-.lab/ios-nightly}
 mkdir -p "$out"
 exec 9> "$out/lock"
 flock -n 9 || exit 0
@@ -49,9 +56,16 @@ ended=$(date +%H:%M)
 # One line for a server's run, from the results Xcode kept on the Mac: none when they are
 # older than this run (it stopped before that server's tests began).
 summary=$(cat <<'PY'
-import collections, json, math, re, subprocess, sys, time
+import collections, json, math, os, re, subprocess, sys, time
 server, since, log = sys.argv[1:]
 since = float(since)
+# With SMALTINO_IOS_RETRY (scripts/ios.sh) a test that failed ran again: Xcode counts one that
+# then passed as passed. It is still listed, as flaky, with what failed the first time.
+retry = os.environ.get("SMALTINO_IOS_RETRY", "") not in ("", "0")
+
+def short(text, most=300):
+    text = " ".join(str(text).split())
+    return text if len(text) <= most else text[:most - 3] + "..."
 
 def parse_summary(read):
     if read.returncode:
@@ -68,11 +82,56 @@ def parse_summary(read):
         return d, "result is unknown"
     return d, None
 
+def xcresult(what, seconds):
+    cmd = ["timeout", "-k", "2", str(seconds), "scripts/ios.sh", "mac", "xcrun", "xcresulttool",
+           "get", "test-results", what, "--path", f"ios/build/results-{server}.xcresult"]
+    return subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+
+# The tests that passed only on a retry, from the bundle's tree of tests: each with the first
+# message of its first run that failed. None when the tree cannot be read.
+def flaky_tests():
+    def below(node, kind):
+        for child in node.get("children", []):
+            if child.get("nodeType") == kind:
+                yield child
+            yield from below(child, kind)
+    def first_failure(run):
+        for message in below(run, "Failure Message"):
+            where = message.get("sourceLocation") or {}
+            place = os.path.basename(str(where.get("filePath", "")))
+            if place and where.get("lineNumber"):
+                place += ":%s" % where["lineNumber"]
+            return short(message.get("name", "")) + (" (%s)" % place if place else "")
+        return "no message recorded"
+    def cases(node):
+        if node.get("nodeType") == "Test Case":
+            yield node
+        else:
+            for child in node.get("children", []):
+                yield from cases(child)
+    for attempt in range(1, 4):
+        read = xcresult("tests", 60)
+        try:
+            if read.returncode:
+                raise ValueError("timed out after 60s" if read.returncode == 124 else f"command exited {read.returncode}")
+            tree = json.loads(read.stdout)
+            found = []
+            for node in (case for top in tree["testNodes"] for case in cases(top)):
+                failed = [run for run in below(node, "Repetition") if run.get("result") == "Failed"]
+                if node.get("result") == "Passed" and failed:
+                    found.append((node.get("nodeIdentifier") or node.get("name", "?"), first_failure(failed[0])))
+            return found
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            detail = " ".join(read.stderr.split())[:300]
+            print(f"{server} XCResult test list read {attempt}/3: {error}" + (": " + detail if detail else ""),
+                  file=sys.stderr)
+            if attempt < 3:
+                time.sleep(2)
+    return None
+
 # Give Xcode a moment to finish the bundle. A dated result from another run is final.
-cmd = ["timeout", "-k", "2", "20", "scripts/ios.sh", "mac", "xcrun", "xcresulttool",
-       "get", "test-results", "summary", "--path", f"ios/build/results-{server}.xcresult"]
 for attempt in range(1, 4):
-    read = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+    read = xcresult("summary", 20)
     d, reason = parse_summary(read)
     if reason is None:
         break
@@ -91,6 +150,15 @@ if reason is not None:
     with open(log, errors="replace") as stream:
         output = stream.read()
     cases = re.findall(r"^Test [Cc]ase '([^'\n]+)' (passed|failed|skipped)\b", output, re.M)
+    flaky = {}
+    if retry:
+        # Each run of a test has a line: the last one is what the test came to.
+        final = {}
+        for name, outcome in cases:
+            if outcome == "passed" and final.get(name) == "failed":
+                flaky[name] = True
+            final[name] = outcome
+        cases = list(final.items())
     if cases:
         counts = collections.Counter(outcome for _, outcome in cases)
         print("  test log recorded {passed} passed, {failed} failed, {skipped} skipped".format_map(counts))
@@ -98,13 +166,23 @@ if reason is not None:
         print("  no per-test outcomes recorded in this attempt's log")
     failures = [name for name, outcome in cases if outcome == "failed"]
     for block in re.findall(r"^Failing tests:\n((?:[ \t]+[^\n]+\n?)+)", output, re.M):
-        failures.extend(line.strip() for line in block.splitlines() if line.strip())
+        # (With retries this also names the runs that failed before a retry passed.)
+        failures.extend(line.strip() for line in block.splitlines() if line.strip() and line.strip() not in flaky)
     for name in dict.fromkeys(failures):
         print("  failed: " + name)
+    for name in flaky:
+        print("  flaky: %s, first failure: not in the log" % name)
     sys.exit(1)
-failed = "".join("\n  failed: " + f.get("testIdentifierString", "?") for f in d.get("testFailures", []))
+flaky = flaky_tests() if retry else []
+passed_late = {name for name, _ in flaky or []}
+failed = "".join("\n  failed: " + f.get("testIdentifierString", "?") for f in d.get("testFailures", [])
+                 if f.get("testIdentifierString") not in passed_late)
 print("%s: %d passed, %d failed, %d skipped%s" % (server, d.get("passedTests", 0),
       d.get("failedTests", 0), d.get("skippedTests", 0), failed))
+if flaky is None:
+    print("  flaky: not known (the XCResult's list of tests could not be read)")
+for name, failure in flaky or []:
+    print("  flaky: %s, first failure: %s" % (name, failure))
 if d.get("failedTests", 0):
     sys.exit(2)
 PY

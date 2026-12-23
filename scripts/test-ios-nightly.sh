@@ -40,6 +40,7 @@ case "$command" in
             exit 1
         fi ;;
     *'xcodebuild test-without-building '*)
+        case "$command" in *' -retry-tests-on-failure -test-iterations 2 '*) touch "plan/$server.retried-tests";; esac
         cat "$step/$server.log"
         passed=$(cat "$step/$server.count" 2>/dev/null || echo 1)
         failed=0
@@ -68,6 +69,10 @@ case "$command" in
         fi
         if [ -f "$step/$server.summary" ]; then sed "s/@now@/$(date +%s)/" "$step/$server.summary"
         else cat "plan/$server.result" 2>/dev/null || echo '{}'; fi ;;
+    *'xcresulttool get test-results tests '*)
+        touch "$step/$server.tests-queried"
+        if [ -f "$step/$server.tests-error" ]; then cat "$step/$server.tests-error" >&2; exit 64; fi
+        cat "$step/$server.tests" 2>/dev/null || echo '{"testNodes":[]}' ;;
 esac
 SSH
 for name in scp rsync; do printf '#!/bin/sh\nexit 0\n' > "$bin/$name"; done
@@ -75,6 +80,9 @@ chmod +x "$bin"/{date,git,ssh,scp,rsync}
 printf '#!/bin/sh\n[ "$1" != url ] || echo http://localhost:8110\n' > scripts/lab.sh
 chmod +x scripts/lab.sh
 printf 'timing_note() { :; }\n' > scripts/timing.sh
+printf '#!/bin/sh\necho 1401\n' > scripts/mobile-build-number.sh
+printf '#!/bin/sh\necho stopped\n' > scripts/lab-oauth.sh
+chmod +x scripts/mobile-build-number.sh scripts/lab-oauth.sh
 printf 'import sys\nprint("127.0.0.1:45000", flush=True)\nsys.stdin.read()\n' > scripts/lab-proxy.py
 package=ios/Smaltino.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 mkdir -p "$(dirname "$package")"
@@ -84,9 +92,10 @@ day=$out/2026-12-05
 mkdir -p .lab/ios "$out" plan/{first,retry}
 echo yesterday > "$out/2026-12-04-asaroton.log"
 
+# (Arguments: more of the environment, as NAME=VALUE.)
 run() {
-    rm -f plan/{first,retry}/*.queried
-    env -i HOME="$fixture_home" PATH=/usr/bin:/bin SMALTINO_MAC=fixture SMALTINO_IOS_TREE= \
+    rm -f plan/{first,retry}/*.queried plan/{first,retry}/*.tests-queried plan/*.retried-tests
+    env -i HOME="$fixture_home" PATH=/usr/bin:/bin SMALTINO_MAC=fixture SMALTINO_IOS_TREE= "$@" \
         scripts/ios-nightly.sh > cron-output 2>&1
     [ ! -s cron-output ]
     [ "$(cat "$out/2026-12-04-asaroton.log")" = yesterday ]
@@ -261,3 +270,116 @@ run
 cmp plan/retry/asaroton.log "$day-asaroton.log"
 cmp plan/retry/synapse.log "$day-synapse.log"
 grep -Fq ': clean' "$out/latest.txt"
+
+[ ! -e plan/asaroton.retried-tests ]
+
+# With SMALTINO_IOS_RETRY=1 a failed test runs once more. One that then passed counts as
+# passed (Xcode's counts say so already) and has a line of its own with its first failure;
+# one that failed again stays failed, and is not flaky.
+rm plan/retried plan/first/build-error
+rm -r plan/retry
+mkdir plan/retry
+echo current > plan/first/asaroton.log
+echo current > plan/first/synapse.log
+cat > plan/first/asaroton.summary <<'JSON'
+{"finishTime":@now@,"result":"Passed","totalTestCount":3,"passedTests":3,"failedTests":0,"skippedTests":0,"testFailures":[]}
+JSON
+# (As Xcode 27.3 keeps them: the runs of a test are its "Repetition" children.)
+cat > plan/first/asaroton.tests <<'JSON'
+{"testNodes":[{"nodeType":"Test Plan","name":"Smaltino","result":"Passed","children":[
+ {"nodeType":"UI test bundle","name":"SmaltinoUITests","result":"Passed","children":[
+  {"nodeType":"Test Suite","name":"ChatTests","result":"Passed","children":[
+   {"nodeType":"Test Case","name":"testSend()","nodeIdentifier":"ChatTests/testSend()","result":"Passed",
+    "details":"Passed after 1 retry","children":[
+     {"nodeType":"Repetition","name":"First Run","result":"Failed","children":[
+      {"nodeType":"Failure Message","name":"XCTAssertTrue failed - the message\nwas not sent",
+       "sourceLocation":{"filePath":"/Users/x/src/smaltino/ios/SmaltinoUITests/ChatTests.swift","lineNumber":42}},
+      {"nodeType":"Failure Message","name":"a second failure in the same run"}]},
+     {"nodeType":"Repetition","name":"Retry 1","result":"Passed"}]},
+   {"nodeType":"Test Case","name":"testPin()","nodeIdentifier":"ChatTests/testPin()","result":"Passed","children":[
+     {"nodeType":"Repetition","name":"First Run","result":"Passed"}]},
+   {"nodeType":"Test Case","name":"testQuote()","nodeIdentifier":"ChatTests/testQuote()","result":"Passed"}]}]}]}]}
+JSON
+run SMALTINO_IOS_RETRY=1
+[ -f plan/asaroton.retried-tests ]
+[ -f plan/synapse.retried-tests ]
+grep -Fq ': clean' "$out/latest.txt"
+grep -Fxq 'asaroton: 3 passed, 0 failed, 0 skipped' "$out/latest.txt"
+grep -Fxq '  flaky: ChatTests/testSend(), first failure: XCTAssertTrue failed - the message was not sent (ChatTests.swift:42)' "$out/latest.txt"
+[ "$(grep -c 'flaky' "$out/latest.txt")" -eq 1 ]
+grep -Fxq 'synapse: 1 passed, 0 failed, 0 skipped' "$out/latest.txt"
+[ -f plan/first/synapse.tests-queried ]
+
+# Without it nothing is run again, and the list of tests is not read.
+run
+[ ! -e plan/asaroton.retried-tests ]
+[ ! -e plan/first/asaroton.tests-queried ]
+grep -Fq ': clean' "$out/latest.txt"
+if grep -Fq 'flaky' "$out/latest.txt"; then exit 1; fi
+
+# A test that failed on its retry too is a failure, as before, whatever its first run. (Were
+# Xcode to list the failed first run of a flaky test among the failures, that is no failure.)
+touch plan/first/asaroton.failed
+cat > plan/first/asaroton.summary <<'JSON'
+{"finishTime":@now@,"result":"Failed","totalTestCount":3,"passedTests":2,"failedTests":1,"skippedTests":0,
+ "testFailures":[{"testIdentifierString":"ChatTests/testPin()","failureText":"failed - try 1"},
+                  {"testIdentifierString":"ChatTests/testSend()","failureText":"its first run"}]}
+JSON
+sed -i 's/"nodeIdentifier":"ChatTests\/testPin()","result":"Passed","children":\[/&\
+     {"nodeType":"Repetition","name":"Retry 1","result":"Failed"},/; s/"First Run","result":"Passed"/"First Run","result":"Failed"/' \
+    plan/first/asaroton.tests
+sed -i 's/"nodeIdentifier":"ChatTests\/testPin()","result":"Passed"/"nodeIdentifier":"ChatTests\/testPin()","result":"Failed"/' \
+    plan/first/asaroton.tests
+[ "$(grep -c '"result":"Failed"' plan/first/asaroton.tests)" -eq 4 ]
+run SMALTINO_IOS_RETRY=1
+grep -Fq 'FAILED (exit 1)' "$out/latest.txt"
+grep -Fxq 'asaroton: 2 passed, 1 failed, 0 skipped' "$out/latest.txt"
+[ "$(grep -Fxc '  failed: ChatTests/testPin()' "$out/latest.txt")" -eq 1 ]
+if grep -Fq 'failed: ChatTests/testSend()' "$out/latest.txt"; then exit 1; fi
+grep -Fxq '  flaky: ChatTests/testSend(), first failure: XCTAssertTrue failed - the message was not sent (ChatTests.swift:42)' "$out/latest.txt"
+if grep -Fq 'flaky: ChatTests/testPin()' "$out/latest.txt"; then exit 1; fi
+rm plan/first/asaroton.failed
+
+# A list of tests that cannot be read says so; the counts still decide the verdict.
+cat > plan/first/asaroton.summary <<'JSON'
+{"finishTime":@now@,"result":"Passed","totalTestCount":3,"passedTests":3,"failedTests":0,"skippedTests":0,"testFailures":[]}
+JSON
+echo 'Error: no tests' > plan/first/asaroton.tests-error
+run SMALTINO_IOS_RETRY=1
+grep -Fq ': clean' "$out/latest.txt"
+grep -Fxq '  flaky: not known (the XCResult'"'"'s list of tests could not be read)' "$out/latest.txt"
+grep -Fq 'asaroton XCResult test list read 3/3: command exited 64: Error: no tests' "$day.txt"
+rm plan/first/asaroton.tests-error
+
+# An incomplete bundle with retries: each run of a test has a line in the log, and the last
+# one is what it came to. Xcode's list of failing tests names the first run of a flaky one.
+cat > plan/first/asaroton.log <<'LOG'
+Failing tests:
+	ChatTests.testPin()
+	ChatTests.testPin()
+	ChatTests.testSend()
+
+** TEST EXECUTE FAILED **
+Test case 'ChatTests.testPin()' failed on 'Clone 1'
+Test case 'ChatTests.testPin()' failed on 'Clone 1'
+Test case 'ChatTests.testSend()' failed on 'Clone 2'
+Test case 'ChatTests.testSend()' passed on 'Clone 2'
+Test case 'ChatTests.testQuote()' passed on 'Clone 3'
+LOG
+touch plan/first/asaroton.failed
+echo '{"finishTime":@now@,"result":"unknown","totalTestCount":0}' > plan/first/asaroton.summary
+run SMALTINO_IOS_RETRY=1
+grep -Fxq 'asaroton: incomplete XCResult (unknown)' "$out/latest.txt"
+grep -Fxq '  test log recorded 2 passed, 1 failed, 0 skipped' "$out/latest.txt"
+[ "$(grep -Fxc '  failed: ChatTests.testPin()' "$out/latest.txt")" -eq 1 ]
+if grep -Fq 'failed: ChatTests.testSend()' "$out/latest.txt"; then exit 1; fi
+grep -Fxq '  flaky: ChatTests.testSend(), first failure: not in the log' "$out/latest.txt"
+rm plan/first/asaroton.failed plan/first/asaroton.summary plan/first/asaroton.tests
+
+# A retry count that makes no sense, or one beside SMALTINO_IOS_ITERATIONS, stops before the build.
+for wrong in 'SMALTINO_IOS_RETRY=x' 'SMALTINO_IOS_RETRY=1 SMALTINO_IOS_ITERATIONS=3'; do
+    # shellcheck disable=SC2086
+    if env -i HOME="$fixture_home" PATH=/usr/bin:/bin SMALTINO_MAC=fixture SMALTINO_IOS_TREE= SMALTINO_IOS_TEST=ChatTests \
+        $wrong scripts/ios.sh test > wrong-output 2>&1; then exit 1; else [ $? -eq 2 ]; fi
+    grep -q '^SMALTINO_IOS_RETRY' wrong-output
+done

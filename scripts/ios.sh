@@ -33,6 +33,12 @@
 #                                     SMALTINO_IOS_ITERATIONS=N runs what was chosen N times
 #                                     over, for a test that fails now and then; a test that
 #                                     failed is not run again.
+#                                     SMALTINO_IOS_RETRY=N runs a test that failed again, up to
+#                                     N times, until it passes (xcodebuild's
+#                                     -retry-tests-on-failure): one that passed on a retry
+#                                     counts as passed, and its failures stay in the results
+#                                     (scripts/ios-nightly.sh lists such a test as flaky). Not
+#                                     together with SMALTINO_IOS_ITERATIONS.
 #                                     SMALTINO_IOS_APPLE=ADDRESS also has Apple deliver a real
 #                                     notification (PushTests): the address, for notifications,
 #                                     of a push gateway that has Apple's key and that the lab
@@ -333,6 +339,16 @@ case "$command" in
         fi
         [ ${#servers[@]} -le ${#simulators[@]} ] \
             || { echo "${#simulators[@]} servers at most: each has a simulator to itself" >&2; exit 2; }
+        # (xcodebuild's -test-iterations and -retry-tests-on-failure: see the top.)
+        iterations=()
+        [ -z "${SMALTINO_IOS_ITERATIONS:-}" ] || iterations=(-test-iterations "$SMALTINO_IOS_ITERATIONS")
+        if [ -n "${SMALTINO_IOS_RETRY:-}" ] && [ "$SMALTINO_IOS_RETRY" != 0 ]; then
+            [[ "$SMALTINO_IOS_RETRY" =~ ^[1-9][0-9]?$ ]] \
+                || { echo "SMALTINO_IOS_RETRY: how many retries, 1 to 99" >&2; exit 2; }
+            [ -z "${SMALTINO_IOS_ITERATIONS:-}" ] \
+                || { echo "SMALTINO_IOS_RETRY or SMALTINO_IOS_ITERATIONS, not both" >&2; exit 2; }
+            iterations=(-retry-tests-on-failure -test-iterations $((SMALTINO_IOS_RETRY + 1)))
+        fi
         build
         # The tests are built once, and every run then only runs what was built: from the
         # file that says what there is to run (.xctestrun), without the project, so that two
@@ -361,9 +377,6 @@ case "$command" in
             [ -z "$tree" ] && count=3 || count=2
         fi
         workers=()
-        # (xcodebuild's -test-iterations: see the top.)
-        iterations=()
-        [ -z "${SMALTINO_IOS_ITERATIONS:-}" ] || iterations=(-test-iterations "$SMALTINO_IOS_ITERATIONS")
         [ "${count:-1}" -le 1 ] || workers=(-parallel-testing-enabled YES -parallel-testing-worker-count "$count")
         mkdir -p "$kept"
         # The lab servers first, one after the other: one that does not start stops this
