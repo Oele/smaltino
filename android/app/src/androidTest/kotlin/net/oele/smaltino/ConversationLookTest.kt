@@ -272,7 +272,7 @@ class ConversationLookTest : AppTest() {
 
         // Further up: someone types, and says more; the button down counts it.
         runBlocking { sem.setTyping(room, true) }
-        waitFor("sem typing", hasText(t("{name} is typing", "name" to "sem$run")))
+        waitFor("sem typing", hasText(t("{name} is typing…", "name" to "sem$run")))
         runBlocking {
             sems.sendText("One more thing.")
             sems.sendText("And another.")
@@ -437,7 +437,7 @@ class ConversationLookTest : AppTest() {
         val before = latestAt()
         val lowestBefore = lowest()
         runBlocking { sem.setTyping(room, true) }
-        waitFor("sem typing", hasText(t("{name} is typing", "name" to "sem$run")))
+        waitFor("sem typing", hasText(t("{name} is typing…", "name" to "sem$run")))
         app.waitForIdle()
         Thread.sleep(800)
         val typing = at(hasTestTag("typing"))
@@ -447,7 +447,7 @@ class ConversationLookTest : AppTest() {
         val now = latestAt()
         assertTrue("the latest moved as sem began to type: from $before to $now", abs(now.top - before.top) <= 1f && abs(now.bottom - before.bottom) <= 1f)
         runBlocking { sem.setTyping(room, false) }
-        waitUntil("sem's typing gone") { app.onAllNodes(hasText(t("{name} is typing", "name" to "sem$run"))).fetchSemanticsNodes().isEmpty() }
+        waitUntil("sem's typing gone") { app.onAllNodes(hasText(t("{name} is typing…", "name" to "sem$run"))).fetchSemanticsNodes().isEmpty() }
 
         // Scrolled up: the list reaches down to the box's row, with no band of its own over it.
         app.onNodeWithTag("messages").performTouchInput { swipeDown(startY = centerY, endY = centerY + height / 6f) }

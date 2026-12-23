@@ -37,7 +37,7 @@ final class ChatTests: AppTest {
         try await bo.typing(true, in: roomId)
         let typing = element("typing")
         XCTAssertTrue(typing.waitForExistence(timeout: 30), "Bo typing")
-        XCTAssertEqual(typing.label, "bo\(run) is typing")
+        XCTAssertEqual(typing.label, "bo\(run) is typing…")
         shot("typing")
         try await bo.typing(false, in: roomId)
         XCTAssertTrue(typing.waitForNonExistence(timeout: 30), "Bo no longer typing")

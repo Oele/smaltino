@@ -205,7 +205,7 @@ class SteadyTest : AppTest() {
             val before = still(asked)
             val was = around()
             runBlocking { sem.setTyping(room, true) }
-            waitFor("sem typing", hasText(t("{name} is typing", "name" to "sem$run")))
+            waitFor("sem typing", hasText(t("{name} is typing…", "name" to "sem$run")))
             app.waitForIdle()
             at(asked).let { if (!same(before, it)) moved += "$name: as sem began to type, from $before to $it (before: $was; now: ${around()})" }
             forward(first)
@@ -219,7 +219,7 @@ class SteadyTest : AppTest() {
             }.onFailure { moved += "$name: no toast ($it)" }
             shotNow("steady-$name")
             runBlocking { sem.setTyping(room, false) }
-            waitUntil("sem's typing gone") { app.onAllNodes(hasText(t("{name} is typing", "name" to "sem$run"))).fetchSemanticsNodes().isEmpty() }
+            waitUntil("sem's typing gone") { app.onAllNodes(hasText(t("{name} is typing…", "name" to "sem$run"))).fetchSemanticsNodes().isEmpty() }
             waitUntil("the toast gone") { app.onAllNodes(hasText(t("Forwarded to {room}.", "room" to "Notes"))).fetchSemanticsNodes().isEmpty() }
             app.waitForIdle()
             at(asked).let { if (!same(before, it)) moved += "$name: once both had gone, from $before to $it (before: $was; now: ${around()})" }

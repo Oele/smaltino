@@ -245,16 +245,16 @@ func inCallLine(_ people: [Person], ownId: String) -> String? {
     }
 }
 
-/// "Ann is typing", "Ann and Bob are typing", "Ann, Bob and 2 others are typing": the names in
-/// bold, as Element X has them, and no dots after it.
+/// "Ann is typing…", "Ann and Bob are typing…", "Ann, Bob and 2 others are typing…": the names in
+/// bold, as Element X has them, and the dots after it, as the owner chose (2026-12-23).
 func typingLine(_ people: [Person]) -> AttributedString {
     let names = people.map { $0.displayName ?? localpart($0.userId) }
     let line = switch names.count {
     case 0: ""
-    case 1: t("{name} is typing", ["name": names[0]])
-    case 2: t("{one} and {other} are typing", ["one": names[0], "other": names[1]])
-    case 3: t("{one}, {other} and 1 other are typing", ["one": names[0], "other": names[1]])
-    default: t("{one}, {other} and {n} others are typing", ["one": names[0], "other": names[1], "n": names.count - 2])
+    case 1: t("{name} is typing…", ["name": names[0]])
+    case 2: t("{one} and {other} are typing…", ["one": names[0], "other": names[1]])
+    case 3: t("{one}, {other} and 1 other are typing…", ["one": names[0], "other": names[1]])
+    default: t("{one}, {other} and {n} others are typing…", ["one": names[0], "other": names[1], "n": names.count - 2])
     }
     var shown = AttributedString(line)
     var from = shown.startIndex

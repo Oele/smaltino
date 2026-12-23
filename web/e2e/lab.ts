@@ -214,6 +214,12 @@ export async function inviteToRoom(token: string, roomId: string, user: User): P
   await call("POST", `/rooms/${encodeURIComponent(roomId)}/invite`, { user_id: user.userId }, token);
 }
 
+/** Tells a room, over the API, that `user` (whom `token` belongs to) is typing for a minute, or has stopped. */
+export async function setTyping(token: string, roomId: string, user: User, typing: boolean): Promise<void> {
+  const path = `/rooms/${encodeURIComponent(roomId)}/typing/${encodeURIComponent(user.userId)}`;
+  await call("PUT", path, typing ? { typing: true, timeout: 60_000 } : { typing: false }, token);
+}
+
 /** Bans `user` from a room, over the API, saying why where `reason` is given. */
 export async function banFromRoom(token: string, roomId: string, user: User, reason?: string): Promise<void> {
   await call("POST", `/rooms/${encodeURIComponent(roomId)}/ban`, { user_id: user.userId, reason }, token);

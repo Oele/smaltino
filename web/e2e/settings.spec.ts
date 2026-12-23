@@ -119,9 +119,9 @@ test("typing kept to oneself: the other sees nothing, and the choice outlasts a 
 
   // On at first, as everywhere: Ben sees Ann typing.
   await composer(a).pressSequentially("hel");
-  await expect(b.getByText(`${ann.name} is typing`)).toBeVisible();
+  await expect(b.getByText(`${ann.name} is typing…`)).toBeVisible();
   await composer(a).fill("");
-  await expect(b.getByText(`${ann.name} is typing`)).toHaveCount(0);
+  await expect(b.getByText(`${ann.name} is typing…`)).toHaveCount(0);
 
   // Off: what she types reaches nobody.
   let settings = await account(a, "Settings");
@@ -137,7 +137,7 @@ test("typing kept to oneself: the other sees nothing, and the choice outlasts a 
   await a.getByRole("button", { name: "Close" }).click();
   await composer(a).pressSequentially("hello there", { delay: 150 });
   await a.waitForTimeout(3_000);
-  await expect(b.getByText(`${ann.name} is typing`)).toHaveCount(0);
+  await expect(b.getByText(`${ann.name} is typing…`)).toHaveCount(0);
   await composer(a).fill("");
 
   // After a reload it is still off; and turned on again, Ben sees her typing.
@@ -152,7 +152,7 @@ test("typing kept to oneself: the other sees nothing, and the choice outlasts a 
   await a.getByRole("button", { name: "Close" }).click();
   await a.getByRole("navigation", { name: "Rooms" }).locator("button.room-row").filter({ hasText: "Quiet keys" }).click();
   await composer(a).pressSequentially("hel");
-  await expect(b.getByText(`${ann.name} is typing`)).toBeVisible();
+  await expect(b.getByText(`${ann.name} is typing…`)).toBeVisible();
 });
 
 test("the people one ignores are listed in the settings, by name, and let go there", async ({ browser }) => {

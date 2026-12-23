@@ -1493,8 +1493,8 @@ function TypingLine({ typing }: { typing: Person[] }) {
 const TYPING_FADES_MS = 300;
 
 /**
- * "Ann is typing", "Ann and Bob are typing", "Ann, Bob and 2 others are typing": the names
- * in bold and no dots after it, as Element X has it.
+ * "Ann is typing…", "Ann and Bob are typing…", "Ann, Bob and 2 others are typing…": the names
+ * in bold, as Element X has them, and the dots after it, as the owner chose (2026-12-23).
  */
 function typingLine(people: Person[]): ReactNode {
   const names = people.map((p) => p.display_name ?? localpart(p.user_id));
@@ -1502,12 +1502,12 @@ function typingLine(people: Person[]): ReactNode {
   const [one = "", other = ""] = names;
   const line =
     names.length === 1
-      ? t("{name} is typing", { name: one })
+      ? t("{name} is typing…", { name: one })
       : names.length === 2
-        ? t("{one} and {other} are typing", { one, other })
+        ? t("{one} and {other} are typing…", { one, other })
         : names.length === 3
-          ? t("{one}, {other} and 1 other are typing", { one, other })
-          : t("{one}, {other} and {n} others are typing", { one, other, n: names.length - 2 });
+          ? t("{one}, {other} and 1 other are typing…", { one, other })
+          : t("{one}, {other} and {n} others are typing…", { one, other, n: names.length - 2 });
   const parts: ReactNode[] = [];
   let from = 0;
   for (const name of names.slice(0, 2)) {

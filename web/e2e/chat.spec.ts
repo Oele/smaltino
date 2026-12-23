@@ -40,6 +40,7 @@ import {
   sendState,
   setAccountData,
   setRoomAddress,
+  setTyping,
   signOut,
   startNew,
   unbanFromRoom,
@@ -5227,13 +5228,13 @@ test("typing, how far the other has read, and notifications", async ({ browser }
 
   // Ben sees that Ann is writing, and that she stopped without sending.
   await composer(a).pressSequentially("hel");
-  await expect(b.getByText(`${ann.name} is typing`)).toBeVisible();
+  await expect(b.getByText(`${ann.name} is typing…`)).toBeVisible();
   // In the conversation's quiet role at full strength, as on Android and iOS: its grey, not a
   // fainter black.
   await expect(b.locator(".typing")).toHaveCSS("color", "rgb(94, 94, 94)");
   await expect(b.locator(".typing > span")).toHaveCSS("opacity", "1");
   await composer(a).fill("");
-  await expect(b.getByText(`${ann.name} is typing`)).toHaveCount(0);
+  await expect(b.getByText(`${ann.name} is typing…`)).toHaveCount(0);
 
   // Ben has the conversation in front of him: Ann sees that he has read her message.
   await say(a, "one");
@@ -5386,6 +5387,62 @@ test("typing, how far the other has read, and notifications", async ({ browser }
   await expect.poll(() => standsFor(shed)).toBe(false);
   expect(await shownNotifications(b)).toHaveLength(4);
 });
+
+// Who is typing in each of its forms (one, two, three, more) and in each language: the first
+// two names in bold and the dots after the line, as on Android and iOS. The others say over
+// the API that they type, so one page is enough; the server names them in an order of its own.
+for (const [code, locale] of [
+  ["en", "en-US"],
+  ["nl", "nl-NL"],
+  ["es", "es-ES"],
+] as const) {
+  test(`who is typing, one to five of them, with the dots after it, in ${code}`, async ({ browser }) => {
+    const words = code === "en" ? {} : (JSON.parse(readFileSync(resolve(import.meta.dirname, `../src/i18n/${code}.json`), "utf8")) as Record<string, string>);
+    const L = (english: string) => words[english] ?? english;
+    const run = runId();
+    const [ann, ...typists] = await Promise.all(["ann", "bo", "cy", "di", "ed", "fe"].map((name) => register(`${name}${run}`)));
+    if (!ann) throw new Error("no account for ann");
+    const room = await createPlainRoom(await apiToken(ann), `Kiln talk ${run}`, typists);
+    const tokens = await Promise.all(typists.map((user) => apiToken(user)));
+    await Promise.all(tokens.map((token) => joinRoom(token, room)));
+
+    const a = await openPage(browser, undefined, { locale });
+    await openSignInForm(a, L("Server"));
+    await a.getByLabel(L("Server")).fill(LAB);
+    await a.getByLabel(L("Username")).fill(ann.name);
+    await a.getByLabel(L("Password")).fill(ann.password);
+    await a.getByRole("button", { name: L("Sign in") }).click();
+    await a.getByRole("navigation", { name: L("Rooms") }).locator("button.room-row").filter({ hasText: `Kiln talk ${run}` }).click();
+    await expect(a.getByRole("textbox", { name: L("Message") })).toBeEnabled();
+
+    const line = a.locator(".typing:not(.quiet) > span");
+    for (const [count, english] of [
+      [1, "{name} is typing…"],
+      [2, "{one} and {other} are typing…"],
+      [3, "{one}, {other} and 1 other are typing…"],
+      [5, "{one}, {other} and {n} others are typing…"],
+    ] as const) {
+      const form = L(english);
+      if (code !== "en") expect(form, `${english} in ${code}`).not.toBe(english);
+      expect(form.endsWith("…"), `the dots after "${form}"`).toBe(true);
+      await Promise.all(typists.slice(0, count).map((user, i) => setTyping(tokens[i] ?? "", room, user, true)));
+      // The form with its names left open: each one of those who type, any of them.
+      const open = form
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/\\\{(name|one|other)\\\}/g, "(\\S+)")
+        .replace("\\{n\\}", String(count - 2));
+      const shape = new RegExp(`^${open}$`);
+      await expect(line, `${count} typing`).toHaveText(shape);
+      const named = shape.exec((await line.textContent()) ?? "")?.slice(1) ?? [];
+      expect(named).toHaveLength(Math.min(count, 2));
+      expect(new Set(named).size, `two names, not one twice: ${named.join(", ")}`).toBe(named.length);
+      for (const name of named) expect(typists.slice(0, count).map((user) => user.name)).toContain(name);
+      await expect(line.locator("strong")).toHaveText(named);
+    }
+    await Promise.all(typists.map((user, i) => setTyping(tokens[i] ?? "", room, user, false)));
+    await expect(line).toHaveCount(0);
+  });
+}
 
 test("light or dark as chosen in the settings, whatever the browser says", async ({ browser }) => {
   const run = runId();
@@ -14711,7 +14768,7 @@ test("the conversation stands still as typing, a word said for a moment and a li
       body: JSON.stringify({ typing: on, timeout: 30_000 }),
     });
   await typing(true);
-  await expect(a.getByText(`${bo.name} is typing`)).toBeVisible();
+  await expect(a.getByText(`${bo.name} is typing…`)).toBeVisible();
   expect(await top()).toBe(at);
   // A link to a message is copied: said for a moment, over the foot of the conversation.
   await last.locator(".text").click({ button: "right" });
@@ -14719,7 +14776,7 @@ test("the conversation stands still as typing, a word said for a moment and a li
   await expect(toast(a)).toHaveText("Link copied.");
   expect(await top()).toBe(at);
   await typing(false);
-  await expect(a.getByText(`${bo.name} is typing`)).toHaveCount(0);
+  await expect(a.getByText(`${bo.name} is typing…`)).toHaveCount(0);
   expect(await top()).toBe(at);
   await expect(toast(a)).toHaveCount(0, { timeout: 10_000 });
   expect(await top()).toBe(at);
@@ -14807,7 +14864,7 @@ test("the messages end just above the box, the line of who is typing in their pl
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${boToken}` },
     body: JSON.stringify({ typing: true, timeout: 30_000 }),
   });
-  await expect(a.getByText(`${bo.name} is typing`)).toBeVisible();
+  await expect(a.getByText(`${bo.name} is typing…`)).toBeVisible();
   const words = (await a.locator(".typing > span").boundingBox())!;
   expect(words.y, "the typing line under the latest").toBeGreaterThanOrEqual(at.y + at.height - 1);
   expect(words.y + words.height, "the typing line over the box's row").toBeLessThanOrEqual((await box()).y - 8 + 1);

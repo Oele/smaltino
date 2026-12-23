@@ -905,7 +905,7 @@ class ChatTest : AppTest() {
         // It carries the mark that the server has it, until someone has read it.
         waitFor("the mark that it was sent", hasContentDescription(t("Sent")))
         runBlocking { dee.setTyping(room, true) }
-        waitFor("dee typing", hasText(t("{name} is typing", "name" to "dee$run")))
+        waitFor("dee typing", hasText(t("{name} is typing…", "name" to "dee$run")))
         runBlocking { dee.setTyping(room, false) }
         runBlocking { dees.markAsRead() }
         waitFor("dee has read it", hasContentDescription(t("Read by {names}", "names" to "dee$run")))

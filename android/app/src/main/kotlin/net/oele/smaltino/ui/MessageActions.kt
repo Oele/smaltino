@@ -604,12 +604,12 @@ fun typingLine(people: List<Person>): AnnotatedString {
     val names = people.map { it.displayName ?: localpart(it.userId) }
     val line = when (names.size) {
         0 -> ""
-        1 -> t("{name} is typing", "name" to names[0])
-        2 -> t("{one} and {other} are typing", "one" to names[0], "other" to names[1])
-        3 -> t("{one}, {other} and 1 other are typing", "one" to names[0], "other" to names[1])
-        else -> t("{one}, {other} and {n} others are typing", "one" to names[0], "other" to names[1], "n" to names.size - 2)
+        1 -> t("{name} is typing…", "name" to names[0])
+        2 -> t("{one} and {other} are typing…", "one" to names[0], "other" to names[1])
+        3 -> t("{one}, {other} and 1 other are typing…", "one" to names[0], "other" to names[1])
+        else -> t("{one}, {other} and {n} others are typing…", "one" to names[0], "other" to names[1], "n" to names.size - 2)
     }
-    // The names in bold, as Element X has them; no dots after it.
+    // The names in bold, as Element X has them; the dots after it, as the owner chose (2026-12-23).
     return buildAnnotatedString {
         append(line)
         var from = 0
