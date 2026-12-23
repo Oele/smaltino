@@ -67,8 +67,9 @@ class AppTest: XCTestCase {
     }
 
     /// Starts the app and signs in on its form; the room list is then on screen (iOS's offer
-    /// to keep the password, kept away, answered should it come).
-    func signIn(_ lab: Lab, _ name: String, _ password: String) {
+    /// to keep the password, kept away, answered should it come). A picture of the filled-in
+    /// form is kept unless `picture` is false (a run on the phone that keeps none).
+    func signIn(_ lab: Lab, _ name: String, _ password: String, picture: Bool = true) {
         app.launch()
         let server = app.textFields["server"]
         XCTAssertTrue(server.waitForExistence(timeout: 30), "the sign-in form")
@@ -78,7 +79,7 @@ class AppTest: XCTestCase {
         app.textFields["username"].typeText(name)
         app.secureTextFields["password"].tap()
         app.secureTextFields["password"].typeText(password)
-        shot("sign-in")
+        if picture { shot("sign-in") }
         app.buttons["sign-in"].tap()
         if Phone.here {
             XCTAssertTrue(Phone.signedIn(app), "the room list")

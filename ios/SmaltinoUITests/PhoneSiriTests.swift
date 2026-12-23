@@ -201,7 +201,8 @@ final class PhoneSiriTests: AppTest {
             try await ada.join(direct)
             _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(escaped(ada.userId))/account_data/m.direct",
                                    [him.userId: [direct]], token: ada.token)
-            signIn(lab, me, "ada-secret-1")
+            // (No picture: the probe keeps words only.)
+            signIn(lab, me, "ada-secret-1", picture: false)
             XCTAssertTrue(app.buttons["room Tom Baker"].waitForExistence(timeout: 60), "the conversation with Tom, in the list")
             tom = him
         } else {
