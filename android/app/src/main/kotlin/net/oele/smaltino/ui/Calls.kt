@@ -110,17 +110,23 @@ fun rememberCallJoining(client: Client): (RoomSummary) -> Unit {
  */
 private fun leftWords(left: CallLeaver): String = t("{who} left", "who" to (left.name ?: localpart(left.userId)))
 
-/** What the bar says of where the call stands. */
-private fun standing(state: CallState, people: List<Person>, ownId: String): String {
+/**
+ * What the bar says of where the call stands. [people] are the room's people in the call, for
+ * their names; none while they are not known yet (see [CallScreen]).
+ */
+private fun standing(state: CallState, people: List<Person>?, ownId: String): String {
     if (state.over) return state.problem?.let { t("The call ended: {problem}", "problem" to it) } ?: t("You left the call.")
     return when (state.status) {
         null, CallStatus.JOINING -> t("Joining the call…")
         CallStatus.DISCONNECTED -> t("The call lost its connection, and is trying to get it back…")
         CallStatus.LEAVING, CallStatus.LEFT -> t("Leaving the call…")
         else -> {
-            val names = state.members
-                .filter { !it.own && it.userId != ownId }
-                .map { member -> people.firstOrNull { it.userId == member.userId }?.displayName ?: localpart(member.userId) }
+            val others = state.members.filter { !it.own && it.userId != ownId }
+            // Nobody named while their names are not known: not by a user ID that gives way
+            // to their name a moment later.
+            if (people == null && others.isNotEmpty()) return t("You are in the call.")
+            val names = others
+                .map { member -> people.orEmpty().firstOrNull { it.userId == member.userId }?.displayName ?: localpart(member.userId) }
                 .distinct()
             when (names.size) {
                 0 -> state.left?.let(::leftWords) ?: t("You are in the call. Nobody else is yet.")
@@ -143,7 +149,7 @@ private fun standing(state: CallState, people: List<Person>, ownId: String): Str
 fun CallBar(
     client: Client,
     state: CallState,
-    people: List<Person>,
+    people: List<Person>?,
     elsewhere: Boolean = false,
     onOpen: () -> Unit = {},
     onBack: (() -> Unit)? = null,
@@ -391,13 +397,16 @@ private val CallInk = Color(0xFFF1E8DE)
  * The call with the whole screen, as a phone shows one: the others large (their screens on
  * top, with twice the room of a camera; their camera, or who they are while they show
  * nothing), our own camera small in a corner, and the call's bar below with all its buttons.
- * [room] is the room as the list knows it, for its picture.
+ * [room] is the room as the list knows it, for its picture and who is who in the call; [known]
+ * says whether the list is there yet. Until it is (in a window made anew, a moment), nobody is
+ * named: not by their user ID, which would give way to their name a moment later.
  */
 @Composable
-fun CallScreen(client: Client, state: CallState, room: RoomSummary?, onBack: () -> Unit) {
-    val people = room?.inCall.orEmpty()
+fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Boolean, onBack: () -> Unit) {
+    val people = if (known) room?.inCall.orEmpty() else null
     fun nameOf(of: String): String {
         val member = state.members.firstOrNull { it.memberId == of } ?: return t("Someone")
+        if (people == null) return t("Someone")
         return people.firstOrNull { it.userId == member.userId }?.displayName ?: localpart(member.userId)
     }
     val theirs = state.pictures.filter { it.of != CallPicture.OWN }.sortedByDescending { it.screen }
@@ -482,16 +491,17 @@ fun CallScreen(client: Client, state: CallState, room: RoomSummary?, onBack: () 
 /**
  * The call in Android's own small window, over other apps (picture in picture): a screen the
  * others show, or their camera, or the first letter of who is called. No buttons: a touch on
- * it opens the app.
+ * it opens the app. Over the app, which stays as it was underneath (MainActivity); with no
+ * call (in the moment between its end and the window's), the call's ground alone.
  */
 @Composable
-fun CallPip(state: CallState) {
-    val theirs = state.pictures.filter { it.of != CallPicture.OWN }.maxByOrNull { it.screen }
+fun CallPip(state: CallState?) {
+    val theirs = state?.pictures?.filter { it.of != CallPicture.OWN }?.maxByOrNull { it.screen }
     Box(Modifier.fillMaxSize().background(CallGround).testTag("call-pip"), contentAlignment = Alignment.Center) {
-        if (theirs != null) {
-            key(theirs.id) { PictureView(theirs, state.roomName, caption = false) }
-        } else {
-            Text(initial(state.roomName), color = CallInk, style = MaterialTheme.typography.displayMedium)
+        when {
+            state == null -> Unit
+            theirs != null -> key(theirs.id) { PictureView(theirs, state.roomName, caption = false) }
+            else -> Text(initial(state.roomName), color = CallInk, style = MaterialTheme.typography.displayMedium)
         }
     }
 }

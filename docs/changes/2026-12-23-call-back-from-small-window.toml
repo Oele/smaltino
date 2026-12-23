@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "Back from a call's small window, its screen is there at once as it was, with the others' names."
+nl = "Terug uit het kleine venster van een gesprek staat het gespreksscherm er meteen weer zoals het was, met de namen van de anderen."
+es = "Al volver de la ventana pequeña de una llamada, su pantalla está al instante como estaba, con los nombres de los demás."

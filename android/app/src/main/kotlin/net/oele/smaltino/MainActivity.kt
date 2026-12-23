@@ -36,6 +36,9 @@ import net.oele.smaltino.ui.ParentalCodeDialog
 import net.oele.smaltino.ui.CallPip
 import net.oele.smaltino.ui.CallScreen
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.compositionLocalOf
 import android.util.Rational
 import android.os.Build
 import android.content.res.Configuration
@@ -111,6 +114,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         barsFor(Appearance.darkIn(resources.configuration))
         val account = (application as SmaltinoApplication).account
         asked(intent)
+        // A call that ends while it is in the small window (left from its notification, or
+        // ended by the others) takes the window with it: nothing of the app stays over other
+        // apps, to take touches meant for them. The app goes behind them, as it was, still
+        // among the recent apps, and opens again where it was. (The window stayed, with the
+        // conversation in it, until 23 December 2026.)
+        lifecycleScope.launch {
+            combine(Calls.state, pip) { call, small -> small && call?.over != false }
+                .distinctUntilChanged()
+                .collect { ended -> if (ended && isInPictureInPictureMode) moveTaskToBack(true) }
+        }
         setContent {
             val dark = isDark()
             LaunchedEffect(dark) { barsFor(dark) }
@@ -120,9 +133,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 val call by Calls.state.collectAsStateWithLifecycle()
                 val calling = call?.over == false
                 LaunchedEffect(calling) { runCatching { setPictureInPictureParams(inCallWindow()) } }
+                // In the small window the call alone shows (CallPip, below), over the app, which
+                // stays as it was underneath: out of it again, the screen it left is there at
+                // once, the same, with all it knew. Made anew from nothing instead, the call's
+                // screen named the others by their user IDs until the list of rooms came, and
+                // Google Play's build said "Starting…" first (23 December 2026).
                 val small by pip.collectAsStateWithLifecycle()
-                val shown = call
-                if (small && shown != null) return@SmaltinoTheme CallPip(shown)
                 // Locked: nothing of the app shows, in it or among the recent apps. Below Android
                 // 13 only a secure window keeps it from those, which keeps screenshots of the app
                 // out as well; and the picture there is taken as the app is left, before it locks,
@@ -137,13 +153,15 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     }
                 }
                 // Locked, the lock lies over the app, which stays where it was underneath, out
-                // of sight and out of reach of what reads the screen out.
+                // of sight and out of reach of what reads the screen out. (So does the small
+                // window of a call.)
                 val locked by AppLock.locked.collectAsStateWithLifecycle()
                 Box(Modifier.fillMaxSize()) {
                 Surface(
-                    Modifier.fillMaxSize().then(if (locked) Modifier.clearAndSetSemantics {} else Modifier),
+                    Modifier.fillMaxSize().then(if (locked || small) Modifier.clearAndSetSemantics {} else Modifier),
                     color = MaterialTheme.colorScheme.background,
                 ) {
+                    CompositionLocalProvider(LocalSmallWindow provides small) {
                     val stage by account.stage.collectAsStateWithLifecycle()
                     val rung by Ringing.rings.collectAsStateWithLifecycle()
                     Column(Modifier.fillMaxSize()) {
@@ -178,11 +196,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             Built.updates?.Offer(Modifier.align(Alignment.TopCenter))
                         }
                     }
+                    }
                 }
                 // (A surface takes the touches that land on it: none reaches the app.)
                 if (locked) {
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { net.oele.smaltino.ui.LockScreen() }
                 }
+                // The call in the small window, over everything: the lock too, as a phone's call is.
+                if (small) CallPip(call)
                 }
             }
         }
@@ -319,6 +340,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     }
 }
 
+/**
+ * Whether the app is in Android's small window, where the call alone shows, over the app as
+ * it was: what is open under it is out of sight then, and what comes there is announced.
+ */
+private val LocalSmallWindow = compositionLocalOf { false }
+
 /** Signed in: the room list, or the one room that is open on top of it. */
 @Composable
 private fun Chat(signedIn: Account, client: Client) {
@@ -420,8 +447,11 @@ private fun Chat(signedIn: Account, client: Client) {
         if (!searching && found?.first != open) found = null
     }
     // Also when the app comes back with that room still open: what was announced while it
-    // was away is on screen now, without a touch on the notification.
+    // was away is on screen now, without a touch on the notification. (Also out of the small
+    // window of a call, where the app is not away as far as Android goes.)
     LifecycleEventEffect(Lifecycle.Event.ON_START) { open?.let { notifier.seen(it, client.userId()) } }
+    val small = LocalSmallWindow.current
+    LaunchedEffect(small) { if (!small) open?.let { notifier.seen(it, client.userId()) } }
 
     val id = open
     val onPage = id?.let { list?.rooms?.find { room -> room.id == it } }
@@ -473,8 +503,9 @@ private fun Chat(signedIn: Account, client: Client) {
     // The conversation on screen: while the app is in front, what comes there is seen as it
     // comes, and not announced; what comes for any other room is (Notifier.kt). (On a wide
     // window, the one beside the list, unless the account's screen or a new conversation's
-    // lies over it.)
-    val onScreen = showing.room?.id?.takeIf { showing.kind == Kind.ROOM }
+    // lies over it. Not while the app is in the small window of a call, where it stays
+    // underneath, out of sight.)
+    val onScreen = showing.room?.id?.takeIf { showing.kind == Kind.ROOM && !small }
     DisposableEffect(client, onScreen) {
         val account = client.userId()
         notifier.showing(account, onScreen)
@@ -865,7 +896,7 @@ private fun Chat(signedIn: Account, client: Client) {
             go(inCall.roomId)
         }
         BackHandler(onBack = back)
-        CallScreen(client, inCall, list?.rooms?.find { it.id == inCall.roomId }, onBack = back)
+        CallScreen(client, inCall, list?.rooms?.find { it.id == inCall.roomId }, known = list != null, onBack = back)
     }
 }
 

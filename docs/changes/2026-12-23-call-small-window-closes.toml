@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "A call that ends in its small window, also when left from its notification, closes that window: nothing of Smaltino stays over other apps."
+nl = "Een gesprek dat eindigt in het kleine venster, ook als je het via de melding verlaat, sluit dat venster: niets van Smaltino blijft over andere apps staan."
+es = "Una llamada que termina en su ventana pequeña, también al salir desde su notificación, cierra esa ventana: nada de Smaltino queda sobre otras apps."

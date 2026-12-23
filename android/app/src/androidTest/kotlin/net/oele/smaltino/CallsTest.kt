@@ -20,6 +20,7 @@ import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
@@ -505,6 +506,188 @@ class CallsTest : AppTest() {
         waitUntil("the call's notification gone") { callNotification() == null }
         instrumentation.runOnMainSync { bobs.leave() }
         waitUntil("bob out of the call") { atBob.get()?.over == true }
+    }
+
+    /**
+     * Ann in a call with bob, who has a name of his own, on the call's screen: the way into the
+     * tests of the call in Android's small window. Gives bob's side of the call, and his name as
+     * the call's screen says it.
+     */
+    private fun inACallWithBobLark(room: String): Pair<CallSession, String> {
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        // The call's notification is what the user goes back and leaves by.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val ann = register("ann$run", "ann-secret-1")
+        register("bob$run", "bob-secret-1")
+        val bob = peer("bob$run", "bob-secret-1")
+        runBlocking { bob.setDisplayName("Bob Lark") }
+        val roomId = runBlocking { bob.createRoom(room, listOf(ann), true, null) }
+        signIn("ann$run", "ann-secret-1")
+        waitFor("the invitation", hasText(room))
+        app.onNodeWithText(room).performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        app.onNodeWithTag("call-start").performClick()
+        waitUntil("the SFU reached") { Calls.state.value?.connected == true }
+        val atBob = AtomicReference<CallState?>(null)
+        val bobs = CallSession(context, bob, roomId, room, true) { atBob.set(it) }
+        instrumentation.runOnMainSync { bobs.start() }
+        val named = t("In the call with {name}.", "name" to "Bob Lark")
+        waitFor("the call, with bob in it by his name", hasTestTag("call-told") and hasText(named))
+        waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 && atBob.get()?.connected == true }
+        return bobs to named
+    }
+
+    /** What the nodes [matcher] finds say, now. */
+    private fun said(matcher: SemanticsMatcher): List<String> =
+        app.onAllNodes(matcher).fetchSemanticsNodes(atLeastOneRootRequired = false)
+            .mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString("") }
+
+    /** What the call's bar says, and "Starting…" where that stands in the screen's place. */
+    private fun callSaid(): List<String> = said(hasTestTag("call-told")) + said(hasText(t("Starting…")))
+
+    /**
+     * What [look] finds on the screen after [action], frame by frame until [done]: the test's
+     * clock stands still in between, so that every step of the way is seen, however soon the
+     * next comes. (Left to itself, the clock moves on as the test looks, and a screen that comes
+     * and goes within a moment is missed.)
+     */
+    private fun saidFrameByFrame(
+        what: String,
+        action: () -> Unit,
+        look: () -> List<String> = ::callSaid,
+        done: (List<String>) -> Boolean,
+    ): List<String> {
+        val seen = mutableListOf<String>()
+        val until = android.os.SystemClock.uptimeMillis() + TIMEOUT
+        app.mainClock.autoAdvance = false
+        try {
+            action()
+            while (true) {
+                // (Nothing to see while the window is in the small one, or between two.)
+                seen += runCatching(look).getOrDefault(emptyList())
+                if (done(seen)) return seen
+                if (android.os.SystemClock.uptimeMillis() > until) throw AssertionError("timed out waiting for $what; said: ${seen.distinct()}")
+                app.mainClock.advanceTimeByFrame()
+                Thread.sleep(16)
+            }
+        } finally {
+            app.mainClock.autoAdvance = true
+        }
+    }
+
+    /**
+     * A second in the small window, as the app lives it. Under test the app's frames come from
+     * the test's clock, which moves on by itself only while the test looks at the app's screen;
+     * in the small window it does not look, so the clock is moved here, for the app to get as
+     * far as showing there what it shows.
+     */
+    private fun inTheSmallWindowAWhile() = app.mainClock.advanceTimeBy(1_000)
+
+    /** What [command] says, run as Android's shell. */
+    private fun shell(command: String): String {
+        val out = instrumentation.uiAutomation.executeShellCommand(command)
+        return android.os.ParcelFileDescriptor.AutoCloseInputStream(out).use { it.readBytes().decodeToString() }
+    }
+
+    /** Whether the app has a window in Android's small window (picture in picture), as Android says. */
+    private fun inSmallWindow(): Boolean {
+        val ours = Regex("""A=\d+:${Regex.escape(instrumentation.targetContext.packageName)}[ }]""")
+        return shell("dumpsys activity activities").lineSequence().any { "mode=pinned" in it && ours.containsMatchIn(it) }
+    }
+
+    /** Whether the task [taskId] is among the recent apps, as Android says. */
+    private fun amongRecentApps(taskId: Int): Boolean =
+        Regex("""Recent #\d+: Task\{\S+ #$taskId """).containsMatchIn(shell("dumpsys activity recents"))
+
+    /**
+     * Back from Android's small window by the call's notification, as from another app: the
+     * call's screen as it was left, the same one, saying who the call is with by name from its
+     * first moment. It was made anew from nothing (23 December 2026): Google Play's build said
+     * "Starting…" first, and the screen named bob by his user ID until the list of rooms came.
+     * And a window made anew all the same (Android does that, for one, when the user's light or
+     * dark changes) says nobody's user ID while it does not know their name yet.
+     */
+    @Test
+    fun theCallsNotificationBringsItsScreenBackAsItWas() {
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        val (bobs, named) = inACallWithBobLark("Kiln")
+        val userId = t("In the call with {name}.", "name" to "bob$run")
+        val screen = app.onNodeWithTag("call-screen").fetchSemanticsNode().id
+        val activity = app.activity
+
+        // Home: Android takes the call into its small window by itself.
+        val device = UiDevice.getInstance(instrumentation)
+        device.pressHome()
+        waitUntil("the call in the small window") { activity.pip.value && activity.isInPictureInPictureMode }
+        inTheSmallWindowAWhile()
+        // Back by the call's notification, touched where Android shows its notifications.
+        device.openNotification()
+        val title = t("Smaltino is in a call")
+        assertTrue("the call's notification:\n${hierarchy(device)}", device.wait(Until.hasObject(By.text(title)), TIMEOUT_MS))
+        val back = saidFrameByFrame("the call's screen, out of the small window", { device.findObject(By.text(title)).click() }) {
+            !activity.isInPictureInPictureMode && it.lastOrNull() == named
+        }
+        assertTrue("from its first moment back, the call's screen said: ${back.distinct()}", back.all { it == named })
+        assertTrue("the same window", app.activity === activity)
+        assertTrue("the same call's screen, not one made anew", app.onNodeWithTag("call-screen").fetchSemanticsNode().id == screen)
+
+        // The window made anew: until the rooms are known, nobody by their user ID.
+        val anew = saidFrameByFrame("the call's screen in the new window, with bob's name", { app.activityRule.scenario.recreate() }) {
+            it.lastOrNull() == named
+        }
+        assertTrue("bob named by his user ID: ${anew.distinct()}", userId !in anew)
+
+        app.onNodeWithTag("call-leave").performClick()
+        waitUntil("the call left") { Calls.state.value == null }
+        instrumentation.runOnMainSync { bobs.leave() }
+    }
+
+    /**
+     * Left from its notification while the call is in Android's small window, from another
+     * app: the call ends, and the small window goes with it, and nothing of Smaltino stays
+     * over the other apps. It stayed, with the conversation in it, and took touches meant for
+     * the apps under it (23 December 2026). Smaltino goes behind the other apps as it was,
+     * among the recent apps, and opened again it is there at once where it was: not the call's
+     * screen, nor "Starting…" as in a start from nothing.
+     */
+    @Test
+    fun aCallLeftFromItsNotificationTakesItsSmallWindowAlong() {
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        val (bobs, _) = inACallWithBobLark("Slip")
+        val activity = app.activity
+        val device = UiDevice.getInstance(instrumentation)
+        device.pressHome()
+        waitUntil("the call in the small window") { activity.pip.value && activity.isInPictureInPictureMode && inSmallWindow() }
+        inTheSmallWindowAWhile()
+        // "Leave the call" on its notification, as Android sends it when it is touched.
+        val notifications = instrumentation.targetContext.getSystemService(NotificationManager::class.java)
+        val leave = notifications.activeNotifications.firstOrNull { it.id == InCall.NOTIFICATION }?.notification?.actions.orEmpty()
+            .firstOrNull { it.title?.toString() == t("Leave the call") }
+        assertTrue("the way to leave, on the call's notification", leave != null)
+        leave!!.actionIntent.send()
+        waitUntil("the call left") { Calls.state.value == null }
+        waitUntil("the small window gone") { !inSmallWindow() }
+        val ours = instrumentation.targetContext.packageName
+        assertTrue("something of Smaltino still on the screen:\n${hierarchy(device)}", !device.hasObject(By.pkg(ours)))
+        waitUntil("Smaltino behind the other apps") { !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
+        assertTrue("Smaltino among the recent apps:\n${shell("dumpsys activity recents")}", amongRecentApps(activity.taskId))
+
+        // Opened again from its icon, as Android's home screen opens it.
+        val icon = instrumentation.targetContext.packageManager.getLaunchIntentForPackage(ours)!!.component!!.flattenToShortString()
+        val callScreen = "(the call's screen)"
+        val opened = saidFrameByFrame(
+            "the conversation, opened again",
+            { shell("am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n $icon") },
+            look = { callSaid() + listOfNotNull(callScreen.takeIf { app.onAllNodes(hasTestTag("call-screen")).fetchSemanticsNodes(false).isNotEmpty() }) },
+        ) { activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && app.onAllNodes(hasTestTag("composer")).fetchSemanticsNodes(false).isNotEmpty() }
+        assertTrue("opened again, Smaltino showed: ${opened.distinct()}", opened.isEmpty())
+        assertTrue("the same window, as it was", app.activity === activity)
+        instrumentation.runOnMainSync { bobs.leave() }
     }
 
     /**

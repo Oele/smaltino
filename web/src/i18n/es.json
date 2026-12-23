@@ -715,6 +715,7 @@
   "The call lost its connection, and is trying to get it back…": "La llamada ha perdido la conexión e intenta recuperarla…",
   "Leaving the call…": "Saliendo de la llamada…",
   "You are in the call. Nobody else is yet.": "Estás en la llamada. Aún no hay nadie más.",
+  "You are in the call.": "Estás en la llamada.",
   "In the call with {name}.": "En la llamada con {name}.",
   "In the call with {names}.": "En la llamada con {names}.",
   "Unmute the microphone": "Activar el micrófono",
