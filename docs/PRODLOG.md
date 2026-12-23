@@ -30,7 +30,8 @@ Its last successful measurement is preserved.
 | Kind | Evidence in Asaroton's request event |
 |---|---|
 | `smaltino-web` | `origin` matches a configured web app origin, such as `https://chat.cluephone.org`. |
-| `smaltino-native` | The user agent contains `smaltino`, case-insensitively. |
+| `smaltino-native` | The user agent contains `smaltino`, case-insensitively, and is not `smaltino-desktop`'s. |
+| `smaltino-desktop` | A `smaltino` user agent that says `(desktop` or ends in `; bridge)`: the core on a computer, such as the agents' Matrix bridges and the core's tools. No app says either. |
 | `sdk` | The user agent starts with `matrix-rust-sdk`. This includes older Smaltino iOS builds. |
 | `browser-noref` | A browser user agent with no usable web origin. The app is unknown. |
 | `browser-other` | A browser user agent with another origin. |

@@ -61,7 +61,7 @@ TOP_LOOPS = 40
 # Request durations (when the log has $request_time) are counted in these buckets, seconds.
 DURATION_BUCKETS = [0.05, 0.25, 1, 5, 15, 35, 60]
 
-KINDS = ["smaltino-web", "smaltino-native", "sdk", "browser-noref", "browser-other", "other", "federation"]
+KINDS = ["smaltino-web", "smaltino-native", "smaltino-desktop", "sdk", "browser-noref", "browser-other", "other", "federation"]
 
 # nginx's "combined" format; whatever the log_format adds after it is looked at in `extras`.
 LINE = re.compile(
@@ -486,7 +486,12 @@ def kind_of(path, referer, agent, origin, web_origins):
     lowered_referer = referer.lower()
     if any(lowered_referer == o or lowered_referer.startswith(o + "/") for o in web_origins):
         return "smaltino-web"
-    if "smaltino" in agent.lower():
+    lowered_agent = agent.lower()
+    if "smaltino" in lowered_agent:
+        # The core on a computer: the agents' Matrix bridges (`; bridge)`), the core's tests
+        # and tools. None of the apps says `desktop`.
+        if "(desktop" in lowered_agent or "; bridge)" in lowered_agent:
+            return "smaltino-desktop"
         return "smaltino-native"
     if path.startswith(("/_matrix/federation/", "/_matrix/key/")):
         return "federation"

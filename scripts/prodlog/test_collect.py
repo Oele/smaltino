@@ -156,12 +156,22 @@ class Collect(unittest.TestCase):
             "smaltino/1351 (Android 15)",
             "smaltino/1327 (iOS 26.1)",
             "smaltino/1327 (iOS 26.1; notifications)",
-            "smaltino/dev (desktop)",
             "Smaltino/1327 CFNetwork/3860.100.1 Darwin/25.1.0",
             "smaltino",
         ):
             self.assertEqual(collect.kind_of(sync, "-", agent, None, {WEB}), "smaltino-native", agent)
         self.assertEqual(collect.kind_of(sync, "-", "matrix-rust-sdk", None, {WEB}), "sdk")
+
+    def test_the_core_on_a_computer(self):
+        # The agents' Matrix bridges name themselves as a process of the core on a computer;
+        # the core's own tests and tools say `desktop` too. No app does.
+        sync = "/_matrix/client/v4/sync"
+        for agent in (
+            "smaltino/0.1.0+a3f40d4bf (desktop Linux 7.0; bridge)",
+            "smaltino/0.1.0+a3f40d4bf (desktop; bridge)",
+            "smaltino/dev (desktop)",
+        ):
+            self.assertEqual(collect.kind_of(sync, "-", agent, None, {WEB}), "smaltino-desktop", agent)
 
     def test_normalised_endpoints(self):
         names = {(e["kind"], e["endpoint"]) for e in self.day["endpoints"]}

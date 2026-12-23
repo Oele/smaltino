@@ -83,7 +83,8 @@ pub fn name_the_app(build: &str, system: &str, process: Option<&str>) {
 /// `smaltino/1327 (iOS 26.1; notifications)`, or, where the app said nothing (the core's
 /// tests and tools on a computer), `smaltino/dev (desktop)`. The apps send it with their
 /// own requests too. The production log collector counts anything with `smaltino` in it
-/// as the app (docs/PRODLOG.md).
+/// as the app, and one that says `desktop` or `bridge` as the core on a computer
+/// (docs/PRODLOG.md).
 pub fn user_agent() -> String {
     let named = NAMED.read().unwrap_or_else(PoisonError::into_inner);
     match named.as_ref() {

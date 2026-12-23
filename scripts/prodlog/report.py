@@ -32,7 +32,7 @@ LAB = ROOT / ".lab" / "prodlog"
 KEY = pathlib.Path("~/.config/smaltino-prodlog/id_ed25519").expanduser()
 KEEP_DAYS = 30
 # Client kinds that are, or may be, smaltino: their 4xx are compared day to day.
-SMALTINO_KINDS = ("smaltino-web", "smaltino-native", "sdk", "browser-noref")
+SMALTINO_KINDS = ("smaltino-web", "smaltino-native", "smaltino-desktop", "sdk", "browser-noref")
 # A count of this many or more that at least doubled (or is new) stands out.
 GREW_4XX = 20
 GREW_5XX = 3
