@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "With UnifiedPush, the homeserver keeps only the newest address, so notifications no longer come twice or through an old one."
+nl = "Met UnifiedPush houdt de homeserver alleen het nieuwste adres, zodat meldingen niet meer dubbel of via een oud adres komen."
+es = "Con UnifiedPush, el servidor guarda solo la dirección más reciente: las notificaciones ya no llegan dos veces ni por una antigua."
