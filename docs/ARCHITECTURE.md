@@ -204,8 +204,10 @@ comes. That shows what the core does about it, not that a server does it.
   (`Platform` calls `allowPlainHttp(BuildConfig.DEBUG)`) takes plain HTTP for the lab servers
   (`crates/smaltino-core/src/transport.rs`). The same holds for a call's SFU and its token
   service, before the core hands an SFU's address to the app's media library (LiveKit's,
-  which does go through Android's stack: in a release build that refuses plain WebSocket even
-  to the device itself).
+  which does go through Android's stack: a release build takes the library's network settings
+  with the device itself added, `localhost`, `127.0.0.1` and `::1`, made from them as it is
+  built, `NetworkOnThisDevice` in `app/build.gradle.kts`; a debug build has its own,
+  `src/debug`).
 - The app (`android/app/src/main/kotlin`): `Account` keeps the one signed-in session
   across restarts, in files Android leaves out of backups; the screens in `ui/` are
   Compose and hold no Matrix logic. The core's listeners feed `StateFlow`s, each through

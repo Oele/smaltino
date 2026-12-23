@@ -169,6 +169,49 @@ class CallsTest : AppTest() {
     }
 
     /**
+     * What a call's SFU may be reached at without TLS, as Android's own network code is told,
+     * which LiveKit's library connects through (OkHttp): the device itself, by each of its
+     * names, as the core takes such an SFU (transport.rs: `localhost`, `127.0.0.1`, `::1`), and
+     * nothing elsewhere. A released build has rustls-platform-verifier's configuration with
+     * these added (app/build.gradle.kts), a debug build its own (src/debug); this test is the
+     * same for both, and was run against a release build too (signed with the debug key, in
+     * this build's place, with this build's tests): before, Android refused the device there
+     * ("CLEARTEXT communication to localhost not permitted by network security policy").
+     */
+    @Test
+    fun anSfuOnThisDeviceIsReachedWithoutTlsAndNoneElsewhere() {
+        val policy = android.security.NetworkSecurityPolicy.getInstance()
+        // A server on the device that answers every request at once, by each of its names.
+        val server = java.net.ServerSocket(0)
+        val serving = thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                socket.use {
+                    val reader = it.getInputStream().bufferedReader()
+                    while (reader.readLine()?.isNotEmpty() == true) Unit
+                    it.getOutputStream().write("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".toByteArray())
+                }
+            }
+        }
+        val client = okhttp3.OkHttpClient()
+        fun ask(url: String) = client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { it.code }
+        try {
+            for (host in listOf("localhost", "127.0.0.1", "[::1]")) {
+                assertTrue("$host allowed", policy.isCleartextTrafficPermitted(host.trim('[', ']')))
+                val answered = ask("http://$host:${server.localPort}/livekit/sfu")
+                assertTrue("$host answered $answered", answered == 204)
+            }
+            // Elsewhere, refused before anything is sent: the machine the emulator runs on.
+            assertTrue("elsewhere refused", !policy.isCleartextTrafficPermitted("sfu.example.org"))
+            val elsewhere = runCatching { ask("http://10.0.2.2:${server.localPort}/livekit/sfu") }.exceptionOrNull()
+            assertTrue("refused elsewhere: $elsewhere", elsewhere is java.net.UnknownServiceException)
+        } finally {
+            server.close()
+            serving.join(5_000)
+        }
+    }
+
+    /**
      * The word that someone started a call says how the call stands, as it goes on: while it
      * is on, who started it, with the way into it beside it; once it is over, that it ended
      * and how long it lasted; a ring nobody answered, missed. Before, it said for ever that

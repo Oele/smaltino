@@ -18,6 +18,56 @@ val verifierVersion = providers
         lines[at + 1].substringAfter('"').substringBefore('"')
     }
 
+// The network security configuration of a released build: rustls-platform-verifier's (its
+// library brings one, which says what Android's own network code may reach without TLS:
+// nothing, but the revocation lists of certificate authorities), with the device itself added.
+// A call's SFU is reached by LiveKit's library, through Android's network code, and the core
+// takes one on the device over plain WebSocket as it takes such a homeserver (transport.rs:
+// `localhost`, `127.0.0.1`, `::1`); without this Android refused it ("CLEARTEXT
+// communication to localhost not permitted by network security policy"). Made from the
+// library's at each build, so that its list stays that of the version in Cargo.lock. Debug
+// builds have one of their own (src/debug).
+abstract class NetworkOnThisDevice : DefaultTask() {
+    /** The library's archive, with its configuration among its resources. */
+    @get:InputFiles
+    abstract val verifier: ConfigurableFileCollection
+
+    /** Resources of the build: its configuration under the library's name, in its place. */
+    @get:OutputDirectory
+    abstract val res: DirectoryProperty
+
+    @get:Inject
+    abstract val archives: ArchiveOperations
+
+    @TaskAction
+    fun write() {
+        val theirs = archives.zipTree(verifier.singleFile)
+            .matching { include("res/xml/network_security_config.xml") }
+            .singleFile.readText()
+        val end = theirs.lastIndexOf("</network-security-config>")
+        check(end >= 0 && "<base-config cleartextTrafficPermitted=\"false\"" in theirs) {
+            "rustls-platform-verifier's network security configuration is not what it was: look at it again"
+        }
+        val onThisDevice = """
+            |  <!-- Added by Smaltino's build (app/build.gradle.kts): an SFU on the device itself. -->
+            |  <domain-config cleartextTrafficPermitted="true">
+            |    <domain includeSubdomains="false">localhost</domain>
+            |    <domain includeSubdomains="false">127.0.0.1</domain>
+            |    <domain includeSubdomains="false">::1</domain>
+            |  </domain-config>
+            |
+        """.trimMargin()
+        val ours = res.file("xml/network_security_config.xml").get().asFile
+        ours.parentFile.mkdirs()
+        ours.writeText(theirs.substring(0, end) + onThisDevice + theirs.substring(end))
+    }
+}
+
+val verifierArchive by configurations.creating {
+    isCanBeConsumed = false
+    isTransitive = false
+}
+
 android {
     namespace = "net.oele.smaltino"
     // Android 17, the newest platform that Android Gradle plugin 9.5 knows.
@@ -156,6 +206,16 @@ android {
     }
 }
 
+androidComponents {
+    // A released build's network security configuration, in the place of the library's.
+    onVariants(selector().withBuildType("release")) { variant ->
+        val made = tasks.register<NetworkOnThisDevice>("${variant.name}NetworkOnThisDevice") {
+            verifier.from(verifierArchive)
+        }
+        variant.sources.res?.addGeneratedSourceDirectory(made, NetworkOnThisDevice::res)
+    }
+}
+
 dependencies {
     // What the generated bindings need: JNA to call into the library (as an Android
     // archive, which carries JNA's own native half), and coroutines for the `suspend`
@@ -166,6 +226,8 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     // Certificates checked by Android: the Kotlin half of a crate inside the core.
     implementation("org.rustls:rustls-platform-verifier:${verifierVersion.get()}")
+    // Its archive itself, for the configuration that a released build adds to (NetworkOnThisDevice).
+    verifierArchive("org.rustls:rustls-platform-verifier:${verifierVersion.get()}@aar")
 
     // The interface: Compose with Material 3. The bill of materials names the versions.
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))

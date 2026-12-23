@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "Calls through a server on the device itself also work in the published app."
+nl = "Gesprekken via een server op het apparaat zelf werken ook in de gepubliceerde app."
+es = "Las llamadas a través de un servidor en el propio dispositivo también funcionan en la app publicada."
