@@ -130,6 +130,10 @@ final class AccountsTests: AppTest {
         switchAccount(to: bea.userId, until: problem)
         XCTAssertTrue(problem.label.contains("could not be read"))
         XCTAssertEqual(app.textFields["username"].value as? String, bea.userId)
+        let server = app.textFields["server"]
+        XCTAssertTrue(server.isEnabled, "the server can be entered")
+        let value = server.value as? String ?? ""
+        XCTAssertTrue(value.isEmpty || value == server.placeholderValue, "the last server cannot be assumed for this account")
         let back = app.buttons["back-to-account"]
         XCTAssertEqual(back.label, "Back to \(ada.userId)")
         shot("accounts-undecodable")

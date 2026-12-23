@@ -145,6 +145,9 @@ final class KeptTests: AppTest {
         app.launch()
         XCTAssertTrue(unreadNotice.waitForExistence(timeout: 60), "the form, saying so")
         XCTAssertEqual(app.textFields["username"].value as? String, ivo.userId, "the account's name, given")
+        let server = app.textFields["server"].value as? String
+        let slashes = CharacterSet(charactersIn: "/")
+        XCTAssertEqual(server?.trimmingCharacters(in: slashes), lab.url.trimmingCharacters(in: slashes), "the saved server")
         let again = app.buttons["read-again"]
         XCTAssertTrue(again.exists, "a way to try again")
         XCTAssertEqual(again.label, "Try again")
@@ -187,6 +190,10 @@ final class KeptTests: AppTest {
         app.launch()
         XCTAssertTrue(unreadNotice.waitForExistence(timeout: 60), "the unreadable sign-in")
         XCTAssertEqual(app.textFields["username"].value as? String, eva.userId)
+        let server = app.textFields["server"]
+        XCTAssertTrue(server.isEnabled, "the server can be entered")
+        let value = server.value as? String ?? ""
+        XCTAssertTrue(value.isEmpty || value == server.placeholderValue, "the unknown server is left blank")
         XCTAssertTrue(element("sign-out-instead").exists, "the account is still kept")
         XCTAssertFalse(app.buttons["read-again"].exists, "the data cannot be decoded")
         XCTAssertFalse(row.exists)
@@ -212,6 +219,7 @@ final class KeptTests: AppTest {
         app.launch()
         XCTAssertTrue(app.textFields["username"].waitForExistence(timeout: 60))
         XCTAssertNotEqual(app.textFields["username"].value as? String, eva.userId)
+        XCTAssertEqual(app.textFields["server"].value as? String, lab.url, "ordinary sign-in offers the last server")
         XCTAssertFalse(element("sign-out-instead").exists)
         XCTAssertFalse(row.exists)
     }

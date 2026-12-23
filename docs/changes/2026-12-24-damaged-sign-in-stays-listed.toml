@@ -1,0 +1,4 @@
+platforms = ["web", "android", "ios"]
+en = "An account whose saved sign-in is damaged stays in the list, so you can sign in to it again."
+nl = "Een account waarvan de bewaarde aanmelding beschadigd is, blijft in de lijst staan, zodat je er opnieuw bij kunt inloggen."
+es = "Una cuenta cuyo inicio de sesión guardado está dañado sigue en la lista, para que puedas volver a entrar en ella."
