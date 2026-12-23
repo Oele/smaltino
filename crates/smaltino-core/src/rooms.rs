@@ -418,8 +418,9 @@ pub(crate) async fn membership_since(room: &Room, user: &UserId, since: u64) -> 
     Some(in_state || sticky)
 }
 
-/// The room-wide call in MSC4196 and its earlier spelling.
-pub(crate) const ROOM_CALL_SLOT_IDS: [&str; 2] = ["m.call#room", "m.call#ROOM"];
+/// The room-wide call as Element's apps and Vermiculatum spell it, and as MSC4196 does: in the
+/// order in which Vermiculatum looks for the slot's state.
+pub(crate) const ROOM_CALL_SLOT_IDS: [&str; 2] = ["m.call#ROOM", "m.call#room"];
 
 /// Read the current room-call slot, including rooms created before MSC4196.
 async fn slot_state(room: &Room, slot: &vermiculatum::Slot) -> vermiculatum::SlotState {

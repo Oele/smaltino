@@ -1,0 +1,4 @@
+platforms = ["android", "ios", "web"]
+en = "A call you start while the connection drops for a moment still rings for the others; the ring used to get lost."
+nl = "Een oproep die je begint terwijl de verbinding even wegvalt, gaat bij de anderen alsnog over; eerst ging dat verloren."
+es = "Una llamada que inicias mientras la conexión se corta un momento sigue sonando para los demás; antes ese aviso se perdía."

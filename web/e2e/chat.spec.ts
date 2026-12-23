@@ -20717,6 +20717,40 @@ for (const [n, named] of SFU_NAMED.entries()) {
   });
 }
 
+// As the homeserver goes away for a moment just as a call starts: Ann's membership got there, and
+// the request for Ben's keys, which the ring is encrypted with, did not. The ring is sent again.
+test("a call rings although the homeserver was away as the ring was sent", async ({ browser, browserName }) => {
+  const known = await (await fetch(`${LAB}/.well-known/matrix/client`)).json();
+  test.skip(!(known["org.matrix.msc4143.rtc_foci"] ?? []).length, "this homeserver offers no calls");
+  const run = runId();
+  const ann = await register(`lostringann${run}`);
+  const ben = await register(`lostringben${run}`);
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  await signIn(a, ann);
+  test.skip(browserName === "webkit" && (await keysStayInPage(a)), KEYS_STAY_IN_PAGE);
+  await signIn(b, ben);
+  await startNew(a, "Chat with someone");
+  await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
+  await a.getByRole("button", { name: ben.userId }).click();
+  await expandSection(b, "Invites");
+  await row(b, /Invitation from/).click();
+  await b.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
+
+  let lost = 0;
+  await a.context().route(/\/_matrix\/client\/[^/]+\/keys\/claim/, (route) => (lost++ === 0 ? route.abort("connectionreset") : route.continue()));
+  await a.getByRole("button", { name: "Start a call" }).click();
+  await expect(a.locator(".in-call-bar")).toContainText("Nobody else is yet", { timeout: 30_000 });
+  const ringing = b.getByRole("alert").filter({ hasText: `${ann.name} is calling` });
+  await expect(ringing).toBeVisible({ timeout: 30_000 });
+  expect(lost, "how often Ben's keys were asked for").toBeGreaterThan(1);
+  await ringing.getByRole("button", { name: "Answer" }).click();
+  await expect(b.locator(".in-call-bar")).toContainText(`In the call with ${ann.name}.`, { timeout: 30_000 });
+  await b.locator(".in-call-bar").getByRole("button", { name: "Leave the call" }).click();
+  await expect(a.locator(".in-call-bar")).toHaveCount(0, { timeout: 30_000 });
+});
+
 /**
  * How many are in the call of "people in a call": SMALTINO_CALL_PEOPLE, three to six; five by
  * default, with whom each gets more sounds and pictures than LiveKit's browser library makes

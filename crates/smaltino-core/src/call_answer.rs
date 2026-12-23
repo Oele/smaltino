@@ -21,10 +21,11 @@ use serde_json::Value;
 use vermiculatum::sticky::{self, StickyEvent};
 
 use crate::{
-    Error, Result, ring_end::sticky_event, rings::now_ms, rooms::typed_sticky_memberships,
+    Error, Result,
+    ring_end::sticky_event,
+    rings::now_ms,
+    rooms::{ROOM_CALL_SLOT_IDS, typed_sticky_memberships},
 };
-
-const ROOM_SLOT: &str = "m.call#room";
 
 /// Only an active canonical membership from the sender of this particular ring
 /// establishes that the caller can see a stable answer. Older clients also send
@@ -146,21 +147,29 @@ async fn current_power_levels(room: &Room) -> Option<RoomPowerLevels> {
 async fn stable_room(room: &Room) -> Result<bool> {
     // The local state can be partial or stale immediately after waking. Read
     // the current canonical slot before setting the stable wire format.
-    let request = get_state_event_for_key::v3::Request::new(
-        room.room_id().to_owned(),
-        StateEventType::from(vermiculatum::STABLE_SLOT_EVENT_TYPE),
-        ROOM_SLOT.to_owned(),
-    );
-    let response = match room.client().send(request).await {
-        Ok(response) => response,
-        Err(error) if matches!(error.client_api_error_kind(), Some(ErrorKind::NotFound)) => {
-            return Ok(false);
+    let mut slot = None;
+    for state_key in ROOM_CALL_SLOT_IDS {
+        let request = get_state_event_for_key::v3::Request::new(
+            room.room_id().to_owned(),
+            StateEventType::from(vermiculatum::STABLE_SLOT_EVENT_TYPE),
+            state_key.to_owned(),
+        );
+        match room.client().send(request).await {
+            Ok(response) => {
+                slot = Some(
+                    response
+                        .into_content()
+                        .deserialize_as_unchecked::<Value>()?,
+                );
+                break;
+            }
+            Err(error) if matches!(error.client_api_error_kind(), Some(ErrorKind::NotFound)) => {}
+            Err(error) => return Err(error.into()),
         }
-        Err(error) => return Err(error.into()),
+    }
+    let Some(slot) = slot else {
+        return Ok(false);
     };
-    let slot = response
-        .into_content()
-        .deserialize_as_unchecked::<Value>()?;
     let encryption = room.latest_encryption_state().await?;
     let versions = server_versions(&room.client()).await?;
     eligible_room(&slot, &encryption, has_sticky_events(&versions))
@@ -328,7 +337,8 @@ impl Join {
     }
 
     fn read(event: &StickyEvent, caller: &UserId) -> Option<Self> {
-        if event.sender != caller.as_str() || event.content["slot_id"] != ROOM_SLOT {
+        let slot_id = event.content["slot_id"].as_str()?;
+        if event.sender != caller.as_str() || !ROOM_CALL_SLOT_IDS.contains(&slot_id) {
             return None;
         }
         let key = event.sticky_key()?.to_owned();
@@ -385,7 +395,7 @@ mod tests {
             &[],
             Some("m.audio"),
         );
-        content["slot_id"] = json!(ROOM_SLOT);
+        content["slot_id"] = json!("m.call#room");
         content["sticky_key"] = json!(member);
         content
             .as_object_mut()
@@ -418,9 +428,12 @@ mod tests {
             )
             .is_none()
         );
+        // As Element's apps and Vermiculatum spell the room's call; another call is not it.
         evt.content["slot_id"] = json!("m.call#ROOM");
+        assert!(Join::read(&evt, caller()).is_some());
+        evt.content["slot_id"] = json!("m.call#other");
         assert!(Join::read(&evt, caller()).is_none());
-        evt.content["slot_id"] = json!(ROOM_SLOT);
+        evt.content["slot_id"] = json!("m.call#room");
         evt.content["member"]["membership"] = json!("leave");
         assert!(Join::read(&evt, caller()).is_none());
         evt.content = json!({});
@@ -782,6 +795,40 @@ mod tests {
                     .count(),
                 1,
                 "{features}: {asked:?}"
+            );
+        }
+    }
+
+    /// The slot of the room's call is open under one of its two state keys: as Element's apps
+    /// and Vermiculatum spell it, or as MSC4196 does. Under neither, the room has none.
+    #[tokio::test]
+    async fn the_slot_is_read_under_either_spelling() {
+        let missing = |key: &'static str| {
+            Mock::given(method("GET"))
+                .and(path_regex(format!(
+                    "/state/m\\.rtc\\.slot/m\\.call(#|%23){key}$"
+                )))
+                .respond_with(
+                    ResponseTemplate::new(404)
+                        .set_body_json(json!({"errcode": "M_NOT_FOUND", "error": "No such state"})),
+                )
+                .with_priority(1)
+        };
+        for (without, stable) in [
+            (vec![], true),
+            (vec!["ROOM"], true),
+            (vec!["room"], true),
+            (vec!["ROOM", "room"], false),
+        ] {
+            let levels = ResponseTemplate::new(200).set_body_json(json!({}));
+            let (server, room) = plain_room(CALLER, levels, stable_calls()).await;
+            for key in &without {
+                missing(key).mount(&server).await;
+            }
+            assert_eq!(
+                stable_room(&room).await.unwrap(),
+                stable,
+                "without {without:?}"
             );
         }
     }
