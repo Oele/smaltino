@@ -1107,6 +1107,122 @@ final class ConversationTests: FurnitureTest {
         shot("composer-gap-scrolled")
     }
 
+    /// At the end of a conversation the latest message stays whole above the box while the box
+    /// grows, a line at a time and with an answer's card over the words, and shrinks again: as
+    /// far above the box as before. A message of several lines, sent, ends whole above the box.
+    /// Scrolled up, the box growing does not take the reader to the end, and what is read stays
+    /// in sight, moved by no more than the box grew. As the web's and Android's tests of the
+    /// same: on the web, typed lines once hid the latest messages behind the box (a report from
+    /// the owner, December 2026).
+    func testTheLatestMessageStaysAboveTheBoxAsItGrowsAndShrinks() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "lea\(run)"
+        try await lab.register(me, "lea-secret-1")
+        let tem = try await lab.register("tem\(run)", "tem-secret-1", signedIn: true)
+        let room = "Glaze book \(run)"
+        let roomId = try await tem.createRoom(named: room, invite: ["@\(me):\(tem.server)"])
+        try await tem.send("the glaze book begins", to: roomId)
+
+        // (Joined first, so that the latest is what Tem says after, not the line that says so.)
+        signIn(lab, me, "lea-secret-1")
+        accept(room, saying: "the glaze book begins")
+        for n in 1...30 { try await tem.send("Glaze test \(n): the cobalt held at cone 6.", to: roomId) }
+        try await tem.send("The last tiles came out of the kiln this morning. The cobalt on the rims ran a little, "
+                           + "but the shelf held, and the new clay took the glaze evenly.", to: roomId)
+        let latest = message("The last tiles came out of the kiln")
+        XCTAssertTrue(latest.waitForExistence(timeout: 30), "the latest")
+        XCTAssertTrue(message("Glaze test 30:").waitForExistence(timeout: 30), "the one before it")
+        let composer = element("composer")
+        let box = element("composer-box")
+        /// How far the box's top stands under the foot of `said`: of the row of who has read it,
+        /// where that is under it.
+        func over(_ said: XCUIElement) -> CGFloat {
+            let foot = ([said.frame.maxY] + app.buttons.matching(identifier: "readers").allElementsBoundByIndex.map(\.frame.maxY)).max()!
+            return box.frame.minY - foot
+        }
+        composer.tap()
+        composer.typeText("Firing notes, line 1")
+        composerHolds("Firing notes, line 1", "one line")
+        try await Task.sleep(for: .seconds(1))
+        still(latest)
+        let start = over(latest)
+        XCTAssertGreaterThanOrEqual(start, 0, "the latest whole over the box, \(latest.frame), \(box.frame)")
+        let oneLine = box.frame
+        /// The latest whole over the box, as far over it as with one line.
+        func atEnd(_ what: String) async throws {
+            try await eventually("\(what): the latest whole over the box, as far over it as with one line (\(start))", seconds: 10) {
+                abs(over(latest) - start) <= 1 && latest.isHittable
+            }
+        }
+
+        // A line at a time, the box taller with each (up to the most it grows to), then more
+        // words on the last line.
+        for n in 2...7 {
+            composer.typeText("\nFiring notes, line \(n)")
+            try await atEnd("\(n) lines")
+        }
+        composer.typeText(" and the shelf")
+        try await atEnd("more words on the seventh line")
+        XCTAssertGreaterThanOrEqual(box.frame.height, oneLine.height + 3 * 20, "the box grew: \(box.frame), \(oneLine)")
+        shot("composer-grown-at-the-end")
+
+        // An answer's card over the words; then the box emptied to one line under it; then no answer.
+        press(message("Glaze test 30:"), until: element("action-reply"), "what can be done with the message")
+        element("action-reply").tap()
+        XCTAssertTrue(element("drafting").waitForExistence(timeout: 10), "the card of what is answered")
+        try await atEnd("answering")
+        let written = composer.value as? String ?? ""
+        composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: (written as NSString).length + 2) + "one line")
+        composerHolds("one line", "answering, one line")
+        try await atEnd("answering, one line")
+        element("draft-cancel").tap()
+        XCTAssertTrue(element("drafting").waitForNonExistence(timeout: 10), "no longer answering")
+        try await atEnd("no longer answering")
+
+        // Four lines sent: the message whole over the box, which is one line high again.
+        let now = composer.value as? String ?? ""
+        composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: (now as NSString).length + 2)
+                          + "Sent notes:\nthe kiln,\nthe cobalt,\nthe shelf.")
+        try await atEnd("four lines")
+        app.buttons["send"].tap()
+        let sent = message("Sent notes:")
+        XCTAssertTrue(sent.waitForExistence(timeout: 30), "what was sent")
+        try await eventually("sent: the message whole over the box, one line high again", seconds: 10) {
+            over(sent) >= -1 && sent.isHittable && abs(box.frame.height - oneLine.height) <= 1
+        }
+
+        // Scrolled up: a message in the middle of what is in sight stays in sight as the box
+        // grows, moved by no more than the box grew, and what was sent stays out of sight.
+        goBack(by: 0.25, times: 2)
+        composer.tap()
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertFalse(inSight(sent), "scrolled up: what was sent out of sight")
+        // (Found again by its words: an element bound by its index among the messages is
+        // another message once rows come into the list or leave it.)
+        let shown = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'message' AND label CONTAINS 'Glaze test '"))
+            .allElementsBoundByIndex.filter { $0.isHittable }.map { ($0.label, $0.frame) }
+        let middle = ((shown.map(\.1.minY).min() ?? 0) + box.frame.minY) / 2
+        guard let picked = shown.min(by: { abs($0.1.midY - middle) < abs($1.1.midY - middle) }),
+              let words = picked.0.range(of: #"Glaze test \d+:"#, options: .regularExpression).map({ String(picked.0[$0]) }) else {
+            return XCTFail("scrolled up: no message in sight")
+        }
+        let held = message(words)
+        still(held)
+        let was = held.frame
+        let boxWas = box.frame
+        composer.typeText((1...7).map { "Scrolled-up notes, line \($0)" }.joined(separator: "\n"))
+        try await Task.sleep(for: .seconds(1))
+        still(held)
+        let grown = box.frame.height - boxWas.height
+        let said = "\"\(held.label)\" at \(was), now \(held.frame); the box \(boxWas), now \(box.frame)"
+        XCTAssertGreaterThanOrEqual(grown, 3 * 20, "scrolled up: the box grew: \(said)")
+        XCTAssertTrue(held.isHittable, "scrolled up: what is read still in sight: \(said)")
+        XCTAssertLessThanOrEqual(abs(held.frame.minY - was.minY), grown + 1, "scrolled up: moved by no more than the box grew: \(said)")
+        XCTAssertFalse(inSight(sent), "scrolled up: not taken to the end: \(said)")
+        shot("composer-grown-scrolled-up")
+    }
+
     /// A message that comes in rises into its place as it fades in, and ends where it stands
     /// when the conversation is opened anew, under the one before it and as far over the box
     /// as that one stood as the latest. One's own, sent, ends in sight over the box. A
