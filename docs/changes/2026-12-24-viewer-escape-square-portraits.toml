@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "Escape closes a picture while it is still uploading, and profile pictures are no longer squashed."
+nl = "Escape sluit een foto ook tijdens het uploaden, en profielfoto's worden niet meer platgedrukt."
+es = "Escape cierra una foto aunque aún se esté subiendo, y las fotos de perfil ya no se ven aplastadas."

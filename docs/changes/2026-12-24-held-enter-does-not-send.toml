@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "Holding Enter while removing the last attachment no longer sends the message."
+nl = "Enter ingedrukt houden bij het weghalen van de laatste bijlage verstuurt het bericht niet meer."
+es = "Mantener pulsado Intro al quitar el último adjunto ya no envía el mensaje."

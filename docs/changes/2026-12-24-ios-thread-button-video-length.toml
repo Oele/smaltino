@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "The jump button no longer covers messages in a thread, and a video's length stays readable with large text."
+nl = "De knop om naar beneden te springen bedekt geen berichten in een thread meer, en de duur van een video blijft leesbaar bij grote tekst."
+es = "El botón para ir al final ya no tapa mensajes en un hilo, y la duración de un vídeo se lee bien con texto grande."

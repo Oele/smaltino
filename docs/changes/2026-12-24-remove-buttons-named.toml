@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "With several of the same files or stickers waiting, each remove button says which one it is for."
+nl = "Staan er meer dezelfde bestanden of stickers klaar, dan zegt elke verwijderknop bij welke hij hoort."
+es = "Con varios archivos o stickers iguales en espera, cada botón para quitar dice a cuál corresponde."

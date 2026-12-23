@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "On a touch screen, a second tap on a message hides its actions again."
+nl = "Op een aanraakscherm verdwijnen de knoppen bij een bericht weer als je er nog eens op tikt."
+es = "En una pantalla táctil, un segundo toque en un mensaje vuelve a ocultar sus acciones."
