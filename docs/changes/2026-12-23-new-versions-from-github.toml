@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "Smaltino now looks for new versions on GitHub, and far less often: at most every half hour while it is open."
+nl = "Smaltino kijkt nu op GitHub of er een nieuwe versie is, en veel minder vaak: hooguit elk half uur terwijl de app open is."
+es = "Smaltino busca ahora las versiones nuevas en GitHub, y con mucha menos frecuencia: como mucho cada media hora con la app abierta."

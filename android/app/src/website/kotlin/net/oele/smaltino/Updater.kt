@@ -20,9 +20,9 @@ import java.net.HttpURLConnection
 import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
-import java.net.URL
 import java.security.DigestInputStream
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
@@ -40,20 +40,22 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONException
 import net.oele.smaltino.ui.NewVersion
-import org.json.JSONObject
 
 /**
- * Newer versions of the app, from where `scripts/publish-android.sh` puts them.
+ * Newer versions of the app, from where they are published (UpdateSources.kt): the releases of
+ * the project's repository on GitHub ([BuildConfig.RELEASES]), and, where GitHub cannot be asked
+ * or has none, the project's own site ([BuildConfig.UPDATES]) for as long as versions are put
+ * there too. A build without the one or the other address goes without that place; a build
+ * without both, such as a developer's or a test's, does none of this.
  *
- * The app is not in a store. A build that was told an address ([BuildConfig.UPDATES])
- * looks there for `version.json` when it starts, whenever it comes on screen, every
- * twenty seconds while it is on screen and every five minutes while it is not: the newest
- * version's number, the name of its file and that file's SHA-256, and what changed in the
- * versions before it ([changes], WhatsNew.kt). When the number is higher than its own, the
- * user is offered it ([offer]). Asked again, the site answers "as before" (304) where the file
- * has not changed since: its changes make it some kilobytes, and it is asked for often.
+ * The app is not in a store. It asks for `version.json`: the newest version's number, the
+ * name of its file and that file's SHA-256, and what changed in the versions before it
+ * ([changes], WhatsNew.kt). When the number is higher than its own, the user is offered it
+ * ([offer]). GitHub is another's, sees the address of whoever asks, and is not to be asked
+ * often: once every half hour at most while the app is on screen, as it comes there or stays,
+ * and once every six hours while it is not ([due]). What was said last is kept, so that an
+ * offer stands again at once when the app starts, with nothing asked ([Memory]).
  *
  * The file is fetched ahead, unasked, while the device's network costs nothing (Wi-Fi,
  * Ethernet), checked against the sum and kept, so that "Install" hands it to Android at
@@ -64,12 +66,11 @@ import org.json.JSONObject
  * would put Android's question away unseen. Once pressed, the banner waits, with nothing to
  * press, until Android answers ([waitForAnswer]): one press, one installation. A question put
  * away, or an installation that failed, leaves the file and "Install now". A kept file goes
- * once a newer version is offered or this one is installed. A build without an address, such
- * as a developer's or a test's, does none of this.
+ * once a newer version is offered or this one is installed.
  */
 object Updater : Updates {
-    /** A version the site has that is newer than this one. */
-    data class Offer(val code: Int, val name: String, val file: String, val sha256: String)
+    /** A version that is published and newer than this one: the same one wherever it is found. */
+    data class Offer(val code: Int, val name: String, val sha256: String)
 
     /** How taking an offer is going. */
     sealed interface Progress {
@@ -77,7 +78,7 @@ object Updater : Updates {
 
         /**
          * Being fetched: in sight once the user [asked] for it, else quietly, ahead of being
-         * asked. [done] of [size] bytes so far ([size] -1 while the site has not said).
+         * asked. [done] of [size] bytes so far ([size] -1 while that is not known).
          */
         data class Fetching(val offer: Offer, val asked: Boolean = true, val done: Long = 0, val size: Long = -1) : Progress
 
@@ -101,7 +102,7 @@ object Updater : Updates {
     val offer = MutableStateFlow<Offer?>(null)
     val progress = MutableStateFlow<Progress>(Progress.Idle)
 
-    /** What changed in the versions the site knows of, as its version.json said last (WhatsNew.kt). */
+    /** What changed in the versions published, as version.json said last (WhatsNew.kt). */
     val changes = MutableStateFlow<List<WhatsNew.Change>>(emptyList())
 
     /** The version installed, as far as offers and what changed since are concerned. */
@@ -110,15 +111,27 @@ object Updater : Updates {
     /** For the tests: the version that counts as installed, in place of the build's own (1). */
     @VisibleForTesting @Volatile var installedForTests: Int? = null
 
-    /** The site's version.json as it was last sent, with what tells whether it changed since. */
-    private class Heard(val tag: String?, val modified: String?, val body: String)
+    /** Where this build looks, the first place first; the next is asked where that has no answer. */
+    private fun ofTheBuild(): List<UpdateSource> = listOfNotNull(
+        BuildConfig.RELEASES.takeIf { it.isNotEmpty() }?.let { GitHubReleases(it) },
+        BuildConfig.UPDATES.takeIf { it.isNotEmpty() }?.let { OwnSite(it) },
+    )
 
-    @Volatile private var heard: Heard? = null
+    @Volatile private var sources = ofTheBuild()
 
-    @Volatile private var base = BuildConfig.UPDATES.trimEnd('/')
+    /** What was said last, and the name of the place that said it: null where nothing newer was known. */
+    @Volatile private var heard: Pair<String, Published>? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private const val LOOK_EVERY = 5 * 60 * 1000L
-    private const val LOOK_EVERY_ON_SCREEN = 20 * 1000L
+
+    /** How long after the places were asked they are asked again, on screen and off it. */
+    @VisibleForTesting internal const val ON_SCREEN_EVERY = 30 * 60 * 1000L
+    @VisibleForTesting internal const val OFF_SCREEN_EVERY = 6 * 60 * 60 * 1000L
+
+    /** And where none of them could be reached, as without a network. */
+    @VisibleForTesting internal const val UNREACHED_AGAIN_AFTER = 10 * 60 * 1000L
+
+    /** How often the app sees whether it is time to ask, and whether the file can be fetched ahead now: asks nobody by itself. */
+    private const val TURN_EVERY = 5 * 60 * 1000L
 
     /** How often Android is asked whether it still has an installation, while the app is in front. */
     private const val POLL = 2 * 1000L
@@ -145,6 +158,9 @@ object Updater : Updates {
     private var fetching: Job? = null
     private var quietFailed: Pair<Int, Long>? = null
 
+    /** A file could not be fetched: the places are asked afresh, now, as there may be another version. */
+    private val afresh = AtomicBoolean()
+
     /** The last installation handed to Android: given up before another is begun. */
     private var lastSession = NO_SESSION
 
@@ -167,30 +183,106 @@ object Updater : Updates {
     /** For the tests: how long the app waits in front for Android's answer ([ASKING_AT_MOST]). */
     @VisibleForTesting @Volatile var askingAtMost = ASKING_AT_MOST
 
-    /** Whether this build looks for newer versions at all. */
-    val enabled: Boolean get() = base.isNotEmpty()
+    /** For the tests: what the clock says, in place of the device's. */
+    @VisibleForTesting @Volatile var clockForTests: Long? = null
 
-    /** For the tests: the site to look at, in place of the build's (none). */
+    internal fun clock(): Long = clockForTests ?: System.currentTimeMillis()
+
+    /** Whether this build looks for newer versions at all. */
+    val enabled: Boolean get() = sources.isNotEmpty()
+
+    /** For the tests: the places to look at, in place of the build's (none), or without any those again. */
     @VisibleForTesting
-    fun site(address: String) {
-        base = address.trimEnd('/')
+    internal fun places(vararg these: UpdateSource) {
+        sources = these.toList().ifEmpty { ofTheBuild() }
         heard = null
     }
 
-    /** Looks now and from time to time, for as long as the app runs. */
+    /**
+     * Looks when it is time to, for as long as the app runs. What was offered before is offered
+     * at once.
+     */
     override fun start(context: Context) {
         app = context.applicationContext
         if (!enabled) return
         scope.launch {
-            withContext(Dispatchers.IO) { tidyInstalled() }
-            while (true) {
-                val asked = nudges.value
-                look()
-                // Often while the app is looked at, where a new version should show at
-                // once and asking costs next to nothing; seldom while it is not, where
-                // every request wakes the device's radio. Coming back to the app asks at once.
-                withTimeoutOrNull(if (onScreen) LOOK_EVERY_ON_SCREEN else LOOK_EVERY) { nudges.first { it != asked } }
+            withContext(Dispatchers.IO) {
+                tidyInstalled()
+                remember()
             }
+            while (true) {
+                val nudged = nudges.value
+                turn()
+                // Coming back to the app is a moment to look; staying there, or away, is too, but seldom.
+                withTimeoutOrNull(TURN_EVERY) { nudges.first { it != nudged } }
+            }
+        }
+    }
+
+    /** Asks the places if it is time to; else fetches ahead what is offered, where that can be done now. */
+    @VisibleForTesting
+    internal suspend fun turn() {
+        val memory = app?.let { Memory(it) } ?: return
+        if (afresh.get() || due(clock(), memory.asked, memory.reached, onScreen)) {
+            look()
+        } else {
+            offered(offer.value?.takeIf { it.code > installed })
+        }
+    }
+
+    /** Whether it is time to ask again, asked last at [asked] (0: never) and [reached] then or not. */
+    @VisibleForTesting
+    internal fun due(now: Long, asked: Long, reached: Boolean, onScreen: Boolean): Boolean {
+        val wait = when {
+            !reached -> UNREACHED_AGAIN_AFTER
+            onScreen -> ON_SCREEN_EVERY
+            else -> OFF_SCREEN_EVERY
+        }
+        // (Asked in the time to come: the device's clock was put back.)
+        return asked == 0L || now < asked || now - asked >= wait
+    }
+
+    /** Offers again what was offered when the app ran last, with nothing asked. */
+    @VisibleForTesting
+    internal fun remember() {
+        val (from, body) = app?.let { Memory(it) }?.said ?: return
+        val said = try {
+            Published.read(body)
+        } catch (_: IOException) {
+            return
+        }
+        if (said.offer.code <= installed) return
+        heard = from to said
+        changes.value = said.changes
+        offered(said.offer)
+    }
+
+    /**
+     * What is kept of the places between two runs of the app, which a push may start at any
+     * time: when they were asked last and whether any was [reached], which of them wants to be
+     * left alone until when, and what was [said] of a version newer than this one, by which of
+     * them. No address.
+     */
+    private class Memory(context: Context) {
+        private val kept = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
+        val asked: Long get() = kept.getLong("asked", 0)
+        val reached: Boolean get() = kept.getBoolean("reached", false)
+        val said: Pair<String, String>? get() = kept.getString("from", null)?.let { from -> kept.getString("said", null)?.let { from to it } }
+
+        fun noteAsked(at: Long, reached: Boolean) = kept.edit().putLong("asked", at).putBoolean("reached", reached).apply()
+
+        fun noteSaid(heard: Pair<String, Published>?) =
+            kept.edit().putString("from", heard?.first).putString("said", heard?.second?.body).apply()
+
+        /** Whether [source] is to be left alone at [now]: for a day at most, whatever the clock did since. */
+        fun leaves(source: UpdateSource, now: Long): Boolean = kept.getLong("leave ${source.name}", 0) - now in 1..A_DAY
+
+        fun leave(source: UpdateSource, until: Long) = kept.edit().putLong("leave ${source.name}", until).apply()
+
+        fun forget() = kept.edit().clear().apply()
+
+        private companion object {
+            const val A_DAY = 24 * 60 * 60 * 1000L
         }
     }
 
@@ -212,28 +304,43 @@ object Updater : Updates {
     @Composable
     override fun Offer(modifier: Modifier) = NewVersion(modifier)
 
-    /** Asks the site what its newest version is. Returns whether it could be asked. */
+    /**
+     * Asks what the newest version is: the first place, and the next one only where that has no
+     * answer (it cannot be reached, wants to be left alone, or has no version that can be
+     * had). Returns whether one had.
+     */
     suspend fun look(): Boolean = withContext(Dispatchers.IO) {
-        if (!enabled) return@withContext false
-        try {
-            val said = JSONObject(versionJson())
-            val newest = Offer(said.getInt("code"), said.getString("name"), said.getString("file"), said.getString("sha256"))
-            // A file's name and nothing else: the site does not get to send the app elsewhere.
-            if (!Regex("[A-Za-z0-9._-]+\\.apk").matches(newest.file)) throw IOException("an odd file name")
-            changes.value = WhatsNew.read(said)
-            offered(newest.takeIf { it.code > installed })
-            true
-        } catch (e: IOException) {
-            Log.w(TAG, "could not look for a newer version: $e")
-            false
-        } catch (e: JSONException) {
-            Log.w(TAG, "could not read what the newest version is: $e")
-            false
+        val memory = app?.let { Memory(it) }
+        val again = afresh.getAndSet(false)
+        val before = heard.takeUnless { again }
+        var reached = false
+        for (source in sources) {
+            if (memory?.leaves(source, clock()) == true) continue
+            try {
+                val said = source.newest(installed, before?.takeIf { it.first == source.name }?.second)
+                heard = said?.let { source.name to it }
+                memory?.noteSaid(heard?.takeIf { it.second.offer.code > installed })
+                memory?.noteAsked(clock(), reached = true)
+                changes.value = said?.changes.orEmpty()
+                offered(said?.offer?.takeIf { it.code > installed })
+                return@withContext true
+            } catch (e: IOException) {
+                reached = reached || e is Refused
+                failed(source, "could not look for a newer version", e)
+            }
         }
+        if (enabled) memory?.noteAsked(clock(), reached)
+        false
+    }
+
+    /** Says in the log what went wrong at [source], never its address; and leaves it alone if it asks for that. */
+    private fun failed(source: UpdateSource, what: String, e: IOException) {
+        Log.w(TAG, "$what at ${source.name}: ${if (e is Refused) e.message else e.javaClass.simpleName}")
+        if (e is LeftAlone) app?.let { Memory(it).leave(source, e.until) }
     }
 
     /**
-     * What the site offers now. What belongs to an older offer goes; a file kept from before
+     * What is offered now. What belongs to an older offer goes; a file kept from before
      * stands ready; else the offered one is fetched ahead, if the network costs nothing.
      */
     private fun offered(newest: Offer?) {
@@ -258,7 +365,7 @@ object Updater : Updates {
                 return
             }
             val failed = quietFailed
-            if (failed != null && failed.first == newest.code && System.currentTimeMillis() - failed.second < QUIET_AGAIN_AFTER) return
+            if (failed != null && failed.first == newest.code && clock() - failed.second in 0..<QUIET_AGAIN_AFTER) return
             val context = app ?: return
             val forTests = unmeteredForTests
             val network = if (forTests == null) costFree(context) else null
@@ -321,7 +428,7 @@ object Updater : Updates {
             val part = File(target.path + ".part")
             try {
                 target.parentFile?.mkdirs()
-                fetchUpdate("$base/${wanted.file}", part, wanted.sha256, via) { done, size -> moved(wanted, done, size) }
+                fetch(wanted, part, via)
                 if (!part.renameTo(target)) throw IOException("could not keep the update")
             } catch (e: IOException) {
                 part.delete()
@@ -339,11 +446,12 @@ object Updater : Updates {
                         progress.value = Progress.Failed(wanted.code, why)
                     } else {
                         // Unasked, it is tried again later, not at once.
-                        quietFailed = wanted.code to System.currentTimeMillis()
+                        quietFailed = wanted.code to clock()
                         progress.value = Progress.Idle
                     }
                 }
-                // The site may have replaced this version while the download was in flight.
+                // Another version may have come in the place of this one meanwhile.
+                afresh.set(true)
                 nudges.update { it + 1 }
                 return@launch
             } finally {
@@ -357,6 +465,27 @@ object Updater : Updates {
                 progress.value = Progress.Fetched(wanted, now.asked)
             }
         }
+    }
+
+    /**
+     * Fetches the file of [wanted] into [part]: from the place that said there is one, and where
+     * that does not give it, from the next. It is the same file everywhere, or it is refused.
+     */
+    private suspend fun fetch(wanted: Offer, part: File, via: Network?) {
+        val memory = app?.let { Memory(it) }
+        var why: IOException? = null
+        for (source in sources.sortedByDescending { it.name == heard?.first }) {
+            if (memory?.leaves(source, clock()) == true) continue
+            currentCoroutineContext().ensureActive()
+            try {
+                fetchUpdate(source.apk(wanted), part, wanted.sha256, via, source::open) { done, size -> moved(wanted, done, size) }
+                return
+            } catch (e: IOException) {
+                failed(source, "could not fetch update ${wanted.code}", e)
+                if (why !is UnverifiedUpdate) why = e
+            }
+        }
+        throw why ?: Refused("nowhere to fetch it now")
     }
 
     /** How far the fetching is, said in whole percents. */
@@ -501,7 +630,7 @@ object Updater : Updates {
         return asking
     }
 
-    /** Reads [file] through [read], and fails if it is not what the site said it is. */
+    /** Reads [file] through [read], and fails if it is not what version.json said it is. */
     private fun verified(file: File, wanted: Offer, read: (java.io.InputStream) -> Unit) {
         val digest = MessageDigest.getInstance("SHA-256")
         DigestInputStream(file.inputStream(), digest).use(read)
@@ -578,8 +707,11 @@ object Updater : Updates {
             folder()?.listFiles()?.forEach { it.delete() }
             changes.value = emptyList()
             heard = null
+            afresh.set(false)
+            app?.let { Memory(it).forget() }
         }
         installedForTests = null
+        clockForTests = null
         unmeteredForTests = null
         installForTests = null
         thereForTests = null
@@ -587,48 +719,18 @@ object Updater : Updates {
         askingAtMost = ASKING_AT_MOST
     }
 
-    private fun open(address: String, via: Network? = null): HttpURLConnection =
-        ((via?.openConnection(URL(address)) ?: URL(address).openConnection()) as HttpURLConnection).apply {
-            setRequestProperty("User-Agent", Platform.userAgent)
-            connectTimeout = 20_000
-            readTimeout = 60_000
-            useCaches = false
-        }
-
-    /**
-     * The site's version.json: asked for with what it said last time ([heard]: its ETag and
-     * Last-Modified), so that, unchanged, the site answers 304 and sends nothing again.
-     */
-    private fun versionJson(): String {
-        val connection = open("$base/version.json")
-        val before = heard
-        before?.tag?.let { connection.setRequestProperty("If-None-Match", it) }
-        before?.modified?.let { connection.setRequestProperty("If-Modified-Since", it) }
-        try {
-            val answer = connection.responseCode
-            if (answer == HttpURLConnection.HTTP_NOT_MODIFIED && before != null) return before.body
-            if (answer != 200) throw IOException("the site answered $answer")
-            val body = connection.inputStream.use { it.readBytes() }.decodeToString()
-            val tag = connection.getHeaderField("ETag")
-            val modified = connection.getHeaderField("Last-Modified")
-            heard = if (tag != null || modified != null) Heard(tag, modified, body) else null
-            return body
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    private class UnverifiedUpdate : IOException()
+    private class UnverifiedUpdate : Refused("another file than version.json says")
 
     /**
      * A broken transfer starts over once, using the same offer and checksum, and the same
-     * network [via]. [moved] hears how many bytes of how many have come.
+     * network [via]. [open] opens the address, [moved] hears how many bytes of how many have come.
      */
     internal suspend fun fetchUpdate(
         address: String,
         to: File,
         sha256: String,
         via: Network? = null,
+        open: (String, Network?) -> HttpURLConnection = OwnSite(address)::open,
         moved: (Long, Long) -> Unit = { _, _ -> },
     ) {
         val job = currentCoroutineContext().job
@@ -637,7 +739,7 @@ object Updater : Updates {
             moved(done, size)
         }
         try {
-            download(address, to, sha256, via, going)
+            download(address, to, sha256, via, open, going)
         } catch (e: IOException) {
             if (e is SSLHandshakeException || e is SSLPeerUnverifiedException) throw e
             val interrupted = generateSequence<Throwable>(e) { it.cause }.any {
@@ -645,14 +747,21 @@ object Updater : Updates {
             }
             if (!interrupted) throw e
             delay(1000)
-            download(address, to, sha256, via, going)
+            download(address, to, sha256, via, open, going)
         }
     }
 
-    private fun download(address: String, to: File, sha256: String, via: Network?, moved: (Long, Long) -> Unit) {
+    private fun download(
+        address: String,
+        to: File,
+        sha256: String,
+        via: Network?,
+        open: (String, Network?) -> HttpURLConnection,
+        moved: (Long, Long) -> Unit,
+    ) {
         val connection = open(address, via)
         try {
-            if (connection.responseCode != 200) throw IOException("the site answered ${connection.responseCode}")
+            if (connection.responseCode != 200) throw refused(connection)
             val digest = MessageDigest.getInstance("SHA-256")
             val length = connection.contentLengthLong
             var copied = 0L

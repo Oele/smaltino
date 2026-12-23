@@ -1,0 +1,93 @@
+# Android's website build: releases and updates
+
+The `website` build of the Android app (`Distribution.kt`) updates itself. This says where
+its versions are published, and what an installed copy asks of whom. Google Play's build has
+none of it: Play updates it, and it is told no address to look at.
+
+## Where versions are
+
+1. **GitHub Releases of `Oele/smaltino`**, one release for each version, tagged
+   `android-<version code>`, with `smaltino.apk`, `smaltino.apk.sha256` and `version.json`
+   (`scripts/publish-android-github.py`). A first install can go by
+   `https://github.com/Oele/smaltino/releases/latest/download/smaltino.apk`.
+2. **A folder on the project's own site** (`scripts/publish-android.sh`), for builds that know
+   nothing of GitHub, and as the fallback of those that do, for as long as versions are put in
+   both places. Its address is not to be known.
+
+Both hold the same APK, byte for byte, and the same `version.json` but for the name of the
+file: the version's code and name, the APK's SHA-256, and what changed (`docs/changes`).
+
+**The repository's latest release has to be an Android one.** The app asks for the *latest*
+release, so a release of anything else there is made with `gh release create --latest=false`.
+(Where one is the latest all the same, the app finds no `version.json` in it and goes by the
+site, or by nothing, until the next Android release.)
+
+## Publishing one
+
+On the commit to publish, which is on GitHub's `main`:
+
+```sh
+scripts/publish-android.sh                      # builds, signs, publishes on the site
+scripts/publish-android-github.py --dry-run     # what would go to GitHub; sends nothing
+scripts/publish-android-github.py               # the same APK as a GitHub release
+```
+
+The second one takes the APK and the `version.json` that the first left in `.lab/android`,
+and looks at the APK: signed with Smaltino's key, this very version, the website release build,
+and one that looks at GitHub. It makes a draft, has GitHub say the size and the SHA-256 of
+each file it holds, and only then makes the release public and the latest, in one step. Cut
+off, it is run again and finishes its draft; run again after that, it changes nothing. A
+version that is out is never replaced.
+
+Two properties of the build say where it looks (`android/app/build.gradle.kts`):
+`smaltino.releases`, the releases on GitHub, and `smaltino.updates`, the folder.
+`SMALTINO_SITE_FALLBACK= scripts/publish-android.sh` (set, and empty) builds without the
+second: that is how the site's part ends. The folder is still filled then, for older builds.
+
+An APK that has the folder's address in it tells it to whoever takes the APK apart. The
+GitHub script therefore refuses such an APK, unless it is told
+`--site-address-may-be-known`.
+
+`scripts/test-publish-android.py` tries both scripts with stand-ins for all they call.
+
+## What an installed copy asks
+
+`Updater.kt` says when, `UpdateSources.kt` whom.
+
+- **When.** On screen, as it comes there or stays: at most once every 30 minutes. Off screen,
+  while Android lets the app run: at most once every 6 hours. The time is kept, so starting
+  the app again, or a push that wakes it, does not count anew. When nobody could be reached
+  (no network), again after 10 minutes. When GitHub answers `429`, or `403` or `503` with a
+  `Retry-After`, not before that has passed (a day at most; an hour for a `429` without
+  one). An APK that could not be fetched is a reason to ask once more, at once.
+- **What it asks GitHub.** `GET https://github.com/Oele/smaltino/releases/latest/download/version.json`.
+  GitHub answers with a redirect that names the latest release's tag. Where that is the version
+  installed, an older one, or the one known already, this one request, whose answer has no
+  body, is all.
+- **For a new version, once:** that release's `version.json`, and a `HEAD` for its APK, so
+  that a release without one is not offered. Then the APK itself: ahead of being asked, over a
+  network that costs nothing (Wi-Fi, Ethernet), else when the user presses "Install".
+- **Whom.** `github.com`, and the host it sends every download on to, which is
+  `release-assets.githubusercontent.com` (December 2026). The app goes along to `github.com` and
+  to hosts under `githubusercontent.com` only, over HTTPS only.
+- **What it tells them.** The device's IP address, as any request does, and
+  `User-Agent: smaltino/<version code> (Android <version>)`; beside that only what HTTP itself
+  needs (`Host`, `Connection`, `Accept-Encoding`). No account, no identifier, no cookie: those
+  GitHub sets are not kept.
+- **The project's own site** is asked, the same questions as often, only where GitHub has no
+  answer: it cannot be reached, answers with an error, wants to be left alone, or its latest
+  release is not whole. And for the APK, where GitHub does not give it whole.
+
+Not GitHub's REST API, which allows 60 requests an hour from one IP address without a sign-in,
+all devices behind that address together, and answers with far more than is needed. Nor
+conditional requests (`ETag`) there: they are answered by the file host only, two redirects
+on, where the first redirect has said already whether anything is new. The project's site is
+asked with them.
+
+What is fetched is trusted as before: the APK is kept only if its SHA-256 is the one in
+`version.json`, a version that is not newer is never offered, and Android installs it only if
+it is signed with the key of the app that is there.
+
+The map's tile settings (`map.json`) used to be read from the site's folder too, in both
+builds. They are now read where the web app has them, at the build's home
+(`smaltino.home`; `ui/Map.kt`).

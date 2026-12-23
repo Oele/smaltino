@@ -28,7 +28,7 @@ import net.oele.smaltino.Updater
 import net.oele.smaltino.WhatsNew
 
 /**
- * A newer version of the app, when the site has one: said on whatever screen is open, in
+ * A newer version of the app, once one is published: said on whatever screen is open, in
  * a banner that floats under the screen's title as a card, since the user may be anywhere
  * in the app for hours. "Later" puts it away until the app is opened again or a still newer
  * version comes. It opens out as it comes and folds away as it goes, as every band does.
@@ -39,7 +39,7 @@ import net.oele.smaltino.WhatsNew
  * nothing to press or put away, until Android answers: installed, the app is replaced;
  * the question put away, "Install now" stands again; failed, it says so shortly.
  *
- * "What's new", where the site says what changed in the versions after this one up to the
+ * "What's new", where version.json says what changed in the versions after this one up to the
  * one offered (WhatsNew.kt), lists that in a sheet ([WhatsNewSheet]): every version skipped
  * too, newest first, in the app's language, with the way to install it at its foot.
  */

@@ -21,12 +21,10 @@ import java.io.File
 import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.net.Socket
 import java.net.SocketException
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -45,7 +43,8 @@ import org.junit.runner.RunWith
  * is fetched and handed to Android, "Installing…" with nothing to press until Android has
  * answered. A version fetched ahead is handed over at the first press; one fetched after it
  * waits for "Install now", which stands again when Android's question is put away. The site
- * is a small one here, on the device; Android's installer is stood in for
+ * is a small one here, on the device ([SiteHere]); where the app looks for newer versions, and
+ * how often, is UpdaterTest's. Android's installer is stood in for
  * ([Updater.installForTests]), and so is its word on whether it still has an installation
  * ([Updater.thereForTests]).
  */
@@ -72,7 +71,7 @@ class NewVersionTest : AppTest() {
     @After
     fun noOffer() {
         Updater.forget()
-        Updater.site(BuildConfig.UPDATES)
+        Updater.places()
     }
 
     private val handed = AtomicInteger()
@@ -80,89 +79,8 @@ class NewVersionTest : AppTest() {
     /** The files kept for installing. */
     private fun kept() = File(instrumentation.targetContext.noBackupFilesDir, "updates").listFiles().orEmpty().map { it.name }.sorted()
 
-    private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-
-    /**
-     * A site as `scripts/publish-android.sh` leaves one: `version.json`, with what changed
-     * ([changes], a JSON list as scripts/changes.py writes it) where given, and the file it
-     * names, whose fetches are counted. [slow]: the file comes in pieces, over a second or two.
-     * [tagged]: version.json comes with an ETag, as the project's site sends it, and asked for
-     * with the same one again, the site answers that it is unchanged (304), which is counted.
-     */
-    private inner class Site(
-        @Volatile var code: Int,
-        @Volatile var apk: ByteArray,
-        private val slow: Boolean = false,
-        private val tagged: Boolean = false,
-    ) : AutoCloseable {
-        private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
-        val address = "http://127.0.0.1:${server.localPort}"
-        val fetched = AtomicInteger()
-        val unchanged = AtomicInteger()
-
-        @Volatile var changes: String? = null
-        val offer get() = Updater.Offer(code, "9.9.$code", "smaltino-$code.apk", sha(apk))
-
-        init {
-            thread(isDaemon = true) {
-                while (true) {
-                    val client = try {
-                        server.accept()
-                    } catch (e: SocketException) {
-                        break
-                    }
-                    thread(isDaemon = true) { client.use { runCatching { answer(it) } } }
-                }
-            }
-        }
-
-        private fun answer(socket: Socket) {
-            val request = socket.getInputStream().bufferedReader()
-            val path = request.readLine()?.split(" ")?.getOrNull(1) ?: return
-            val headers = generateSequence { request.readLine()?.takeIf { it.isNotEmpty() } }.toList()
-            val said = offer
-            val body = when (path) {
-                "/version.json" -> {
-                    val more = changes?.let { ", \"changes\": $it" }.orEmpty()
-                    val json = "{\"code\": ${said.code}, \"name\": \"${said.name}\", \"file\": \"${said.file}\", \"sha256\": \"${said.sha256}\"$more}"
-                    json.toByteArray()
-                }
-                "/${said.file}" -> apk.also { fetched.incrementAndGet() }
-                else -> null
-            }
-            val out = socket.getOutputStream()
-            if (body == null) {
-                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
-                return
-            }
-            var tag = ""
-            if (tagged && path == "/version.json") {
-                val etag = "\"${sha(body).take(16)}\""
-                val asked = headers.firstOrNull { it.startsWith("If-None-Match:", ignoreCase = true) }?.substringAfter(':')?.trim()
-                if (asked == etag) {
-                    unchanged.incrementAndGet()
-                    out.write("HTTP/1.1 304 Not Modified\r\nETag: $etag\r\nConnection: close\r\n\r\n".toByteArray())
-                    return
-                }
-                tag = "ETag: $etag\r\n"
-            }
-            out.write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\n${tag}Connection: close\r\n\r\n".toByteArray())
-            if (!slow || path == "/version.json") {
-                out.write(body)
-                return
-            }
-            for (at in body.indices step PIECE) {
-                out.write(body, at, minOf(PIECE, body.size - at))
-                out.flush()
-                Thread.sleep(50)
-            }
-        }
-
-        override fun close() = server.close()
-    }
-
-    private fun on(site: Site, unmetered: Boolean) {
-        Updater.site(site.address)
+    private fun on(site: SiteHere, unmetered: Boolean) {
+        Updater.places(OwnSite(site.address))
         Updater.unmeteredForTests = unmetered
         Updater.installForTests = { handed.incrementAndGet() }
     }
@@ -184,7 +102,7 @@ class NewVersionTest : AppTest() {
 
     @Test
     fun aVersionFetchedAheadIsHandedToAndroidAtTheFirstPress() = runBlocking {
-        Site(99_999, Random(1).nextBytes(1 shl 20)).use { site ->
+        SiteHere(99_999, Random(1).nextBytes(1 shl 20)).use { site ->
             on(site, unmetered = true)
             assertTrue("the site was asked", Updater.look())
             // Nothing pressed, over a network that costs nothing: fetched all the same.
@@ -220,7 +138,7 @@ class NewVersionTest : AppTest() {
 
     @Test
     fun aVersionFetchedAfterThePressWaitsForInstallNow() = runBlocking {
-        Site(99_999, Random(3).nextBytes(1 shl 20), slow = true).use { site ->
+        SiteHere(99_999, Random(3).nextBytes(1 shl 20), slow = true).use { site ->
             on(site, unmetered = false)
             assertTrue("the site was asked", Updater.look())
             waitFor("the offer", hasTestTag("new-version") and hasText(t("Smaltino {name} is available.", "name" to "99999 (9.9.99999)")))
@@ -248,7 +166,7 @@ class NewVersionTest : AppTest() {
 
     @Test
     fun androidsQuestionPutAwayLeavesInstallNow() = runBlocking {
-        Site(99_999, Random(4).nextBytes(1 shl 18)).use { site ->
+        SiteHere(99_999, Random(4).nextBytes(1 shl 18)).use { site ->
             on(site, unmetered = true)
             assertTrue("the site was asked", Updater.look())
             waitUntil("the new version fetched ahead") { Updater.progress.value is Updater.Progress.Fetched }
@@ -293,7 +211,7 @@ class NewVersionTest : AppTest() {
      */
     @Test
     fun onceInstallIsPressedNothingCanBePressedUntilAndroidAnswers() = runBlocking {
-        Site(99_999, Random(5).nextBytes(1 shl 18)).use { site ->
+        SiteHere(99_999, Random(5).nextBytes(1 shl 18)).use { site ->
             on(site, unmetered = true)
             val there = AtomicBoolean(true)
             Updater.thereForTests = { there.get() }
@@ -413,7 +331,7 @@ class NewVersionTest : AppTest() {
      */
     @Test
     fun whatsNewListsWhatChangedInTheVersionsSinceTheInstalledOne() = runBlocking {
-        Site(1966, Random(6).nextBytes(1 shl 18), tagged = true).use { site ->
+        SiteHere(1966, Random(6).nextBytes(1 shl 18), tagged = true).use { site ->
             site.changes = CHANGES
             on(site, unmetered = false)
             Updater.installedForTests = 1950
@@ -474,7 +392,7 @@ class NewVersionTest : AppTest() {
      */
     @Test
     fun noWhatsNewWhereNothingIsSaidOfTheVersionsBetween() = runBlocking {
-        Site(1970, Random(7).nextBytes(1 shl 16), tagged = true).use { site ->
+        SiteHere(1970, Random(7).nextBytes(1 shl 16), tagged = true).use { site ->
             on(site, unmetered = false)
             Updater.installedForTests = 1966
             site.changes = CHANGES
@@ -503,7 +421,7 @@ class NewVersionTest : AppTest() {
         try {
             fontScale(2f)
             startAgain()
-            Site(1966, Random(8).nextBytes(1 shl 16), tagged = true).use { site ->
+            SiteHere(1966, Random(8).nextBytes(1 shl 16), tagged = true).use { site ->
                 site.changes = CHANGES
                 on(site, unmetered = false)
                 Updater.installedForTests = 1950
@@ -532,7 +450,7 @@ class NewVersionTest : AppTest() {
 
     @Test
     fun theOfferHasNothingToPressWhileAndroidIsAboutToAsk() {
-        val wanted = Updater.Offer(99_999, "9.9.9", "smaltino-test.apk", "00")
+        val wanted = Updater.Offer(99_999, "9.9.9", "00")
         Updater.offer.value = wanted
         Updater.progress.value = Updater.Progress.Idle
         waitFor("the offer", hasTestTag("new-version"))
@@ -561,7 +479,7 @@ class NewVersionTest : AppTest() {
 
     @Test
     fun onlyTheCurrentInstallationCanDismissItsConfirmation() {
-        val wanted = Updater.Offer(99_999, "9.9.9", "smaltino-test.apk", "00")
+        val wanted = Updater.Offer(99_999, "9.9.9", "00")
         val asking = Updater.Progress.Asking(wanted, 21)
         Updater.progress.value = asking
         val answer = Intent().putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE_ABORTED)
@@ -626,8 +544,6 @@ class NewVersionTest : AppTest() {
     }
 
     private companion object {
-        const val PIECE = 32 * 1024
-
         const val FORGOTTEN = "A room you forget right after leaving it no longer comes back among the rooms you left."
         const val INVITED = "A message sent right after inviting someone is now encrypted for them too."
         const val TABS = "Tabs whose names do not fit scroll sideways instead of cutting a name short."

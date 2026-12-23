@@ -78,15 +78,13 @@ android {
         applicationId = "net.oele.smaltino"
         minSdk = providers.gradleProperty("smaltino.minSdk").get().toInt()
         targetSdk = 37
-        // Which version this is, and where newer ones are to be found: said by
-        // scripts/build-android.sh for a build that is meant for a phone (Updater.kt). A
-        // build for the emulator and the tests is version 1 of nothing, and looks nowhere.
+        // Which version this is: said by scripts/build-android.sh for a build that is meant
+        // for a phone. A build for the emulator and the tests is version 1 of nothing.
         val number = providers.gradleProperty("smaltino.versionCode").orNull?.toInt()
         val revision = providers.gradleProperty("smaltino.versionName").orNull
         versionCode = number ?: 1
         // Android's app info and the Version row in About both use this label.
         versionName = if (number != null && !revision.isNullOrBlank()) "$number ($revision)" else revision ?: "dev"
-        buildConfigField("String", "UPDATES", "\"${providers.gradleProperty("smaltino.updates").orNull.orEmpty()}\"")
         // A key for Giphy, where the build was given one; without it there is no GIF search.
         buildConfigField("String", "GIPHY", "\"${providers.gradleProperty("smaltino.giphy").orNull.orEmpty()}\"")
         // Being woken through Firebase (Push.kt): the project the app belongs to, read
@@ -166,6 +164,13 @@ android {
         create("website") {
             dimension = "distribution"
             isDefault = true
+            // Where newer versions are to be found (Updater.kt), as scripts/publish-android.sh
+            // says: the releases of the project's repository on GitHub
+            // (https://github.com/OWNER/NAME/releases), and the folder on the project's own site
+            // to ask where GitHub has no answer. Without the one, or the other, the app does
+            // without it; a build for the emulator and the tests has neither and looks nowhere.
+            buildConfigField("String", "RELEASES", "\"${providers.gradleProperty("smaltino.releases").orNull.orEmpty()}\"")
+            buildConfigField("String", "UPDATES", "\"${providers.gradleProperty("smaltino.updates").orNull.orEmpty()}\"")
         }
         // The app in Google Play (scripts/publish-play.sh), as Play's rules have it: Play
         // updates it, its devices have Google's push, photos are picked through Android's

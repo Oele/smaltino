@@ -61,9 +61,19 @@ class PlayBuildTest : PanelTest() {
             assertTrue("$part in the manifest", part !in parts)
         }
         // Not built in at all.
-        for (name in listOf("net.oele.smaltino.Updater", "net.oele.smaltino.StayConnected", "net.oele.smaltino.ui.RecentMedia")) {
+        for (name in listOf(
+            "net.oele.smaltino.Updater",
+            "net.oele.smaltino.UpdateSource",
+            "net.oele.smaltino.GitHubReleases",
+            "net.oele.smaltino.OwnSite",
+            "net.oele.smaltino.StayConnected",
+            "net.oele.smaltino.ui.RecentMedia",
+        )) {
             assertTrue("$name built in", runCatching { Class.forName(name) }.isFailure)
         }
+        // Nor told where newer versions are to be found.
+        val told = BuildConfig::class.java.fields.map { it.name }
+        assertEquals(emptyList<String>(), told.filter { it == "RELEASES" || it == "UPDATES" })
     }
 
     /** Nothing offers a newer version, and the settings have no "Stay connected". */

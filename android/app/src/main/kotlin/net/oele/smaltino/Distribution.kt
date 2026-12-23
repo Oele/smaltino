@@ -12,8 +12,9 @@ import kotlinx.coroutines.flow.StateFlow
  * What the two builds of the app differ in. They are one app, with one name and one key, and
  * each installs over the other (the flavors in build.gradle.kts):
  *
- * - `website`, the APK on the project's own site (scripts/publish-android.sh), fetches and
- *   offers its newer versions itself, can stay connected on a device without push, and shows
+ * - `website`, the APK on the project's own site and among its releases on GitHub
+ *   (scripts/publish-android.sh, publish-android-github.py), fetches and offers its newer
+ *   versions itself, can stay connected on a device without push, and shows
  *   the device's recent photos in the attach panel with Android's permission to read them;
  * - `play`, the app in Google Play (scripts/publish-play.sh), does as Play's rules have it:
  *   Play brings its newer versions, its devices have Google's push, photos are picked in
