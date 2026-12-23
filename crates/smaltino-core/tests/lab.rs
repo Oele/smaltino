@@ -12387,6 +12387,7 @@ async fn paginate_until(
 /// server need not leave their messages out of that answer), and what they write after.
 /// Who they are as a member stays. No longer ignored, what they wrote before is back.
 #[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
 async fn an_ignored_person_stays_out_of_the_timeline() {
     let Some(lab) = lab_url() else { return };
     let dir = tempfile::tempdir().unwrap();
@@ -12512,7 +12513,7 @@ async fn an_ignored_person_stays_out_of_the_timeline() {
     );
     assert_eq!(rika.pins(&room).await.unwrap().messages, before);
     rika.set_pinned(&room, &celadon, false).await.unwrap();
-    assert!(rika.pins(&room).await.unwrap().messages.is_empty());
+    assert_eq!(rika.pins(&room).await.unwrap().messages, []);
 }
 
 /// The people the user ignores, listed as the settings show them: by name where their
