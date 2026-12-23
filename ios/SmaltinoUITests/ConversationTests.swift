@@ -373,6 +373,42 @@ final class ConversationTests: FurnitureTest {
         XCTAssertTrue(chip.waitForNonExistence(timeout: 15), "the day gone again")
     }
 
+    /// A conversation open as the app starts anew opens at its latest message, and stays there
+    /// while the messages before it come back from what was kept, page after page. As one
+    /// opened, older messages that came in above it before it stood at its end were taken for
+    /// a place being read further up, which was gone to again half a second later, after more
+    /// pages had come in: the conversation stood a page and more above its latest
+    /// (`PlaceHeld`, `testGoingBackShowsTheDay`, 23 December 2026). Eight new starts, each
+    /// after going back a little, as there.
+    func testAConversationOpenAtANewStartStaysAtItsLatest() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "gil\(run)"
+        try await lab.register(me, "gil-secret-1")
+        let hal = try await lab.register("hal\(run)", "hal-secret-1", signedIn: true)
+        let room = "Pages \(run)"
+        let roomId = try await hal.createRoom(named: room, invite: ["@\(me):\(hal.server)"])
+        for n in 1...60 { try await hal.send("page \(n) of the book", to: roomId) }
+
+        signIn(lab, me, "gil-secret-1")
+        accept(room, saying: "page 60 of the book")
+        // Back to its start, so that every page of it is kept for the new starts.
+        let start = message("page 1 of the book")
+        for _ in 0..<15 where !start.exists { goBack(by: 0.8, times: 2) }
+        XCTAssertTrue(start.waitForExistence(timeout: 30), "the start of the conversation")
+        let latest = message("page 60 of the book")
+        for turn in 1...8 {
+            goBack(times: 1)
+            app.terminate()
+            app.launchArguments = ["--mute"]
+            app.launch()
+            XCTAssertTrue(latest.waitForExistence(timeout: 60), "\(turn): the conversation, after a new start")
+            // (What was said before comes back within a second or two of its opening.)
+            try await Task.sleep(for: .seconds(3))
+            XCTAssertTrue(inSight(latest), "\(turn): at its latest message, after a new start")
+        }
+    }
+
     /// Moved up from the end of a conversation, a button in the corner leads back down to its
     /// latest message, and counts what others say meanwhile; at the end there is none. It
     /// stands over the messages, above the box. As Android's `SearchTest` (its way down) and
