@@ -725,18 +725,11 @@ final class LookAlikeTests: FurnitureTest {
         return anyPixel(in: frame) { $0.near(wanted) }
     }
 
-    /// The conversation's messages and cards in each look: the grounds, a pill that names the
-    /// reader on the theme's error colour and one that names someone else on its primary,
-    /// reactions, a thread, code, a quote, a picture, a file and who read it; a link's preview,
-    /// a poll, a place shared that has no map yet, a voice message; and every emoji for a
-    /// reaction, a word over the conversation's foot, a thread and the room's threads.
-    func testTheConversationsMessagesAndCardsInEachLook() async throws {
-        // (Every look pictured, even where something before it was not as it should be.)
-        continueAfterFailure = true
-        let lab = try Lab()
-        let run = Lab.run
-        let (me, room, bo, roomId) = try await conversation(lab, run)
-        // A link's preview, which the lab proxy answers for (the lab's servers fetch no pages).
+    /// Bo's cards at the foot of the conversation (`conversation`): a link's preview, which the
+    /// lab proxy answers for (the lab's servers fetch no pages), a poll, a place shared that
+    /// has no map yet, a voice message, and a word to cy last. Gives the proxy, if there is
+    /// one, and its rule for the preview, to be taken away at the end.
+    private func cards(_ bo: Someone, _ run: String, in roomId: String) async throws -> (proxy: String?, rule: [String: Any]?) {
         let proxy = labProxy()
         var rule: [String: Any]?
         if let proxy {
@@ -765,6 +758,21 @@ final class LookAlikeTests: FurnitureTest {
         let cy = "@cy\(run):\(bo.server)"
         try await bo.send("cy\(run): the kiln is yours", html: "<a href=\"https://matrix.to/#/\(cy)\">cy\(run)</a>: the kiln is yours",
                           mentioning: [cy], to: roomId)
+        return (proxy, rule)
+    }
+
+    /// The conversation's messages and cards in each look: the grounds, a pill that names the
+    /// reader on the theme's error colour and one that names someone else on its primary,
+    /// reactions, a thread, code, a quote, a picture, a file and who read it; a link's preview,
+    /// a poll, a place shared that has no map yet, a voice message; and every emoji for a
+    /// reaction, a word over the conversation's foot, a thread and the room's threads.
+    func testTheConversationsMessagesAndCardsInEachLook() async throws {
+        // (Every look pictured, even where something before it was not as it should be.)
+        continueAfterFailure = true
+        let lab = try Lab()
+        let run = Lab.run
+        let (me, room, bo, roomId) = try await conversation(lab, run)
+        let (proxy, rule) = try await cards(bo, run, in: roomId)
 
         signIn(proxy.map { Lab(through: $0) } ?? lab, me, "ada-secret-1")
         // Whatever the server says of previews: the lab Synapse says it makes none.
@@ -792,6 +800,14 @@ final class LookAlikeTests: FurnitureTest {
             XCTAssertTrue(shows(look == "light" ? 0xBA1A1A : 0xFFB4AB, in: mention.frame),
                           "\(look): the pill that names the reader, on the theme's error colour")
             for _ in 0..<10 where !whole(second) { goBack(by: 0.3, times: 1) }
+            // (Drawn, it is in the accessibility tree as well, where VoiceOver reaches it:
+            // `testAConversationOpenedAgainHasEveryRowInItsTree`. Not there, the rest of the
+            // look would be about a message that cannot be pressed: on to the next look.)
+            guard second.exists else {
+                NSLog("smaltino-test: %@: Bo's second message missing from the tree", look)
+                XCTFail("\(look): Bo's second message, at the top, in the accessibility tree")
+                continue
+            }
             settle()
             shot("step9b-conversation-top-\(look)")
 
@@ -860,6 +876,52 @@ final class LookAlikeTests: FurnitureTest {
             touch(element("threads-row"), until: element("room-thread"), "\(look): the room's threads")
             settle()
             shot("step9b-threads-\(look)", showing: element("room-thread"), "\(look): the room's threads")
+        }
+        if let proxy, let id = rule?["id"] { _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
+    }
+
+    /// A conversation opened again, after the app started anew, has every row in its
+    /// accessibility tree once it has settled, where VoiceOver reaches it: up to its top,
+    /// cy's joining and Bo's two messages too. In about one opening in six its first layout
+    /// was cut short, and the rest of it came only as the tree was read, 1.6 seconds later:
+    /// the conversation went past its end and back in that one pass, and the rows at the top
+    /// of what was laid out, gone and back in it, were missing from the tree from then on,
+    /// drawn as they were, scrolled away and back or not (`StackEnd`, 23 December 2026).
+    /// Six times, twice in each look.
+    func testAConversationOpenedAgainHasEveryRowInItsTree() async throws {
+        continueAfterFailure = true
+        let lab = try Lab()
+        let run = Lab.run
+        let (me, room, bo, roomId) = try await conversation(lab, run)
+        let (proxy, rule) = try await cards(bo, run, in: roomId)
+        signIn(proxy.map { Lab(through: $0) } ?? lab, me, "ada-secret-1")
+        if let proxy { try await previewsSaid(proxy, for: me, nil) }
+        let row = app.buttons["room \(room)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room, in the list")
+        let latest = message("the kiln is yours")
+        let second = message("a second one in the same run")
+        // (Bo's first message by its own row, which begins with his name: its words are in
+        // Ada's answer to it as well.)
+        let top: [(String, XCUIElement)] = [
+            ("cy's joining", app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "cy\(run) joined")).firstMatch),
+            ("Bo's first message", app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier == 'message' AND label BEGINSWITH %@", "bo\(run), Hello from Bo")).firstMatch),
+            ("Bo's second message", second),
+        ]
+        for (turn, look) in ["light", "dark", "black", "light", "dark", "black"].enumerated() {
+            let opening = "opening \(turn + 1), \(look)"
+            relaunch(in: look)
+            tap(row, until: latest, "\(opening): the conversation")
+            // Settled: its cards there, as in `testTheConversationsMessagesAndCardsInEachLook`.
+            if proxy != nil { XCTAssertTrue(element("link-card").waitForExistence(timeout: 30), "\(opening): the link's preview") }
+            XCTAssertTrue(element("voice-bars").waitForExistence(timeout: 30), "\(opening): the voice message")
+            settle()
+            for _ in 0..<10 where !whole(second) { goBack(by: 0.3, times: 1) }
+            settle()
+            for (what, shown) in top where !shown.exists {
+                NSLog("smaltino-test: %@: %@ missing from the tree", opening, what)
+                XCTFail("\(opening): \(what), at the top, in the accessibility tree")
+            }
         }
         if let proxy, let id = rule?["id"] { _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
     }
