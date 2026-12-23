@@ -162,7 +162,10 @@ start() {
     # not done in 20 seconds, as on a busy machine it is not: so it is given more.
     local unit=smaltino-emulator-$name
     systemctl --user reset-failed "$unit" 2> /dev/null || true
+    # In smaltino.slice with the other lab units, so that a machine shared with other work can
+    # cap them all at once (`systemctl --user set-property smaltino.slice MemoryHigh=…`).
     systemd-run --user --quiet --collect --expand-environment=no --unit="$unit" -p KillMode=process \
+        --slice=smaltino.slice \
         --setenv=ANDROID_HOME="$emulator_sdk" --setenv=ANDROID_SDK_ROOT="$emulator_sdk" \
         --setenv=ANDROID_EMULATOR_WAIT_TIME_BEFORE_KILL=150 \
         ${ANDROID_AVD_HOME:+--setenv=ANDROID_AVD_HOME="$ANDROID_AVD_HOME"} \
