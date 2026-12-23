@@ -506,6 +506,89 @@ test("as published, a call through an SFU on plain HTTP elsewhere is refused in 
   }
 });
 
+// Someone in a call whose SFU the app as published may not use (on plain HTTP elsewhere: the
+// core's transport.rs) cannot be heard or seen, and the call's screen says so, by name, in
+// plain words, rather than leave them out without a word (until 23 December 2026). It says so
+// no more once their membership names an SFU that may be used, and again when it names the
+// other once more; and no more once they leave, while the call goes on. Others in it are not
+// named. Ben's and Cy's memberships are put in the room's state as a call app keeps them,
+// with no SFU behind them (Cy's names one on HTTPS, which the core asks nothing of: the lab
+// server does not vouch for it); Ann's call is a real one, which a homeserver without an SFU
+// (the lab Synapse) ends at once: there is nothing to test there.
+test("as published, someone in a call on an SFU on plain HTTP elsewhere is said to be unheard, by name", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`unheardann${run}`);
+  const ben = await register(`unheardben${run}`);
+  const cy = await register(`unheardcy${run}`);
+  const token = await apiToken(ann);
+  const made = await fetch(`${LAB}/_matrix/client/v3/createRoom`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      name: `Kiln ${run}`,
+      preset: "private_chat",
+      invite: [ben.userId, cy.userId],
+      power_level_content_override: { events: { "org.matrix.msc3401.call.member": 0 } },
+    }),
+  });
+  expect(made.ok, String(made.status)).toBe(true);
+  const room = ((await made.json()) as { room_id: string }).room_id;
+  const [benToken, cyToken] = await Promise.all([apiToken(ben), apiToken(cy)]);
+  await Promise.all([joinRoom(benToken, room), joinRoom(cyToken, room)]);
+  // A device of theirs in the call (or out of it, with no service), its SFU's token service at
+  // `service`.
+  const inCall = async (who: User, theirs: string, service?: string) => {
+    const { device_id } = (await (await fetch(`${LAB}/_matrix/client/v3/account/whoami`, { headers: { Authorization: `Bearer ${theirs}` } })).json()) as {
+      device_id: string;
+    };
+    const membership = {
+      application: "m.call",
+      call_id: "",
+      scope: "m.room",
+      device_id,
+      expires: 3_600_000,
+      focus_active: { type: "livekit", focus_selection: "oldest_membership" },
+      foci_preferred: [{ type: "livekit", livekit_service_url: service, livekit_alias: room }],
+    };
+    await sendState(theirs, room, "org.matrix.msc3401.call.member", `_${who.userId}_${device_id}`, service ? membership : {});
+  };
+  // Under a name that never resolves (RFC 2606).
+  const plain = "http://smaltino-lab.invalid:8080/livekit/jwt";
+  const secure = "https://sfu.example/livekit/jwt";
+
+  const a = await openPage(browser);
+  await a.addInitScript(() => localStorage.setItem("smaltino.https-only", "1"));
+  await signIn(a, ann);
+  await openRow(a, `Kiln ${run}`);
+  await a.locator(".room > header").getByRole("button", { name: "Start a call" }).click();
+  const bar = a.locator(".in-call-bar");
+  await expect(bar).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
+  test.skip(await bar.getByText(/The call ended/).isVisible(), "this homeserver offers no calls");
+  const screen = a.getByRole("region", { name: "The call" });
+  const said = screen.locator(".call-notices li");
+  const unheard = `${ben.name} can't be heard or seen: their call server isn't secure.`;
+
+  // Ben on an SFU on plain HTTP elsewhere, Cy on one on HTTPS: Ben is said to be unheard.
+  await inCall(ben, benToken, plain);
+  await inCall(cy, cyToken, secure);
+  await expect(bar).toContainText(cy.name, { timeout: 30_000 });
+  await expect(bar).toContainText(ben.name);
+  await expect(said).toHaveText([unheard], { timeout: 30_000 });
+  if (process.env.SHOTS) await a.screenshot({ path: "../.lab/shots/call-member-not-secure.png" });
+  // On HTTPS: not any more; elsewhere on plain HTTP again: again.
+  await inCall(ben, benToken, secure);
+  await expect(said).toHaveCount(0, { timeout: 30_000 });
+  await inCall(ben, benToken, plain);
+  await expect(said).toHaveText([unheard], { timeout: 30_000 });
+  // He leaves: not any more, and the call goes on, with Cy.
+  await inCall(ben, benToken);
+  await expect(said).toHaveCount(0, { timeout: 30_000 });
+  await expect(bar).not.toContainText(ben.name);
+  await expect(bar).toContainText(`In the call with ${cy.name}.`);
+  await bar.getByRole("button", { name: "Leave the call" }).click();
+  await inCall(cy, cyToken);
+});
+
 // A homeserver that offers no SFU (call server) to publish a call on, as the lab Synapse: the
 // call ends at once, and its bar says why in plain words, in the page's language. (In the
 // words of the library beneath, "no LiveKit transport to publish on", until 23 December 2026.)

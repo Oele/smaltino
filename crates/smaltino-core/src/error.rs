@@ -103,6 +103,12 @@ pub enum Error {
     /// A homeserver that offers no SFU to publish a call on (none at its route, none in its
     /// well-known): a call there ends at once (`calls.rs`).
     NoCallServer,
+    /// Someone in a call whose SFU this device may not use, as of [`Self::CallNotSecure`]:
+    /// on plain HTTP elsewhere, as their membership or their token service names it
+    /// (`calls.rs`, `sfu_of`). The call goes on without their sound and pictures, and the
+    /// apps say so beside it, in these words, until they leave it or can be reached. Who, by
+    /// their name in the room.
+    MemberCallNotSecure(String),
 }
 
 /// What the error says, in the user's language (`words.rs`): each in English here, which is
@@ -267,6 +273,10 @@ impl std::fmt::Display for Error {
             Self::NoCallServer => {
                 t("This homeserver has no call server, so calls can't be made here.")
             }
+            Self::MemberCallNotSecure(name) => t_with(
+                "{name} can't be heard or seen: their call server isn't secure.",
+                &[("name", name)],
+            ),
         };
         f.write_str(&said)
     }

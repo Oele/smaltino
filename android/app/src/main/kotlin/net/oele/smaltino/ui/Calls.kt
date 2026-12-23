@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -62,6 +63,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -481,6 +483,36 @@ fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Bool
                         Modifier.align(Alignment.BottomEnd).widthIn(max = 120.dp).heightIn(max = 180.dp),
                         mirrored = !state.backCamera,
                     )
+                }
+            }
+            // Who cannot be heard or seen, and why (on an SFU this device may not use), in the
+            // core's words: over the top of the call, as on the web and iOS, in the order they
+            // are in it, a person's devices once.
+            val unreachable = if (state.over) emptyList() else state.members.mapNotNull { state.unreachable[it.memberId] }.distinct()
+            if (unreachable.isNotEmpty()) {
+                Column(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .testTag("call-unreachable")
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(Space.xs),
+                ) {
+                    for (why in unreachable) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            shape = RoundedCornerShape(Radius.l),
+                        ) {
+                            Text(
+                                why,
+                                style = MaterialTheme.typography.bodyMedium,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = Space.m, vertical = Space.xs),
+                            )
+                        }
+                    }
                 }
             }
         }

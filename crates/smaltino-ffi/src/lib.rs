@@ -216,7 +216,8 @@ mod android {
 
 /// What went wrong, as a message that can be shown to the user. Of a room that was to be
 /// made with an address, what was wrong with the address is told apart, for the app to say
-/// so beside it (in its own words).
+/// so beside it (in its own words); so is someone in a call whose SFU may not be used, for
+/// the app to say beside the call.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 #[uniffi(flat_error)]
 pub enum ClientError {
@@ -238,6 +239,11 @@ pub enum ClientError {
     /// the server said in its own words, empty where it said nothing.
     #[error("{0}")]
     Refused(String),
+    /// Someone in a call is on an SFU this device may not use, on plain HTTP elsewhere
+    /// (`Call::sfu_of`): the call goes on without their sound and pictures, and the app shows
+    /// this beside it, the core's words for who and why, until they leave or can be reached.
+    #[error("{0}")]
+    MemberNotSecure(String),
 }
 
 impl From<smaltino_core::Error> for ClientError {
@@ -246,6 +252,7 @@ impl From<smaltino_core::Error> for ClientError {
         match error {
             smaltino_core::Error::RoomAddressTaken(_) => return Self::AddressTaken(message),
             smaltino_core::Error::RoomAddressInvalid(_) => return Self::AddressInvalid(message),
+            smaltino_core::Error::MemberCallNotSecure(_) => return Self::MemberNotSecure(message),
             _ => {}
         }
         // A refused certificate comes with one word for a reason. What Android itself
@@ -2850,7 +2857,8 @@ impl Call {
         in_runtime(async move { Ok(self.handle()?.own_sfu().await?) }).await
     }
 
-    /// Where the media of a member comes from, if it is on an SFU that can be got into.
+    /// Where the media of a member comes from, if it is on an SFU that can be got into. One
+    /// this device may not use (on plain HTTP elsewhere) fails as `MemberNotSecure`.
     pub async fn sfu_of(
         self: Arc<Self>,
         member_id: String,

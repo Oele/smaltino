@@ -563,6 +563,64 @@ final class CallTests: RoomTest {
         XCTAssertEqual(asked?.count, 0, "asked for the call: \(asked ?? [])")
     }
 
+    /// As released, someone in a call whose SFU the app may not use (on plain HTTP elsewhere:
+    /// the core's transport.rs) cannot be heard or seen, and the call's screen says so, by
+    /// name, in plain words (the core's), rather than leave them out without a word (until 23
+    /// December 2026). It says so no more once their membership names an SFU that may be used,
+    /// and again when it names the other once more; and no more once they leave, while the
+    /// call goes on. Others in it are not named. Ben's and Cy's memberships are put in the
+    /// room's state as a call app keeps them, with no SFU behind them (Cy's names one on HTTPS,
+    /// which the core asks nothing of: the lab server does not vouch for it); Ann's call is a
+    /// real one, so only where the lab server has an SFU. `--https-only` has the Debug build
+    /// take servers as a Release build does. As Android's and the web's test of the same.
+    func testAsReleasedSomeoneOnAnSfuOnPlainHttpElsewhereIsSaidToBeUnheardByName() async throws {
+        try needsAnSfu()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "unheardann\(run)"
+        let mine = try await lab.register(me, "ann-secret-1")
+        let ben = try await lab.register("unheardben\(run)", "ben-secret-1", signedIn: true)
+        let cy = try await lab.register("unheardcy\(run)", "cy-secret-1", signedIn: true)
+        let room = "Kiln \(run)"
+        let roomId = try await ben.createRoomForCalls(named: room, invite: [mine.userId, cy.userId])
+        try await cy.join(roomId)
+        // Under a name that never resolves (RFC 2606).
+        let plain = "http://smaltino-lab.invalid:8080/livekit/jwt"
+        let secure = "https://sfu.example/livekit/jwt"
+
+        app.launchArguments += ["--no-microphone", "--https-only"]
+        signIn(lab, me, "ann-secret-1")
+        let start = element("call-start")
+        expandSection("Invites")
+        let accept = app.buttons["accept \(room)"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        tap(accept, until: start, "the conversation, with the way into a call")
+        start.tap()
+        let told = element("call-told")
+        try await says(told, "You are in the call. Nobody else is yet.", "ann in the call")
+        let said = element("call-unreachable")
+        let unheard = "unheardben\(run) can't be heard or seen: their call server isn't secure."
+
+        // Ben on an SFU on plain HTTP elsewhere, Cy on one on HTTPS: Ben is said to be unheard.
+        try await ben.joinCall(in: roomId, through: plain)
+        try await cy.joinCall(in: roomId, through: secure)
+        try await says(said, unheard, "ben, said to be unheard")
+        shot("call-member-not-secure")
+        // On HTTPS: not any more; elsewhere on plain HTTP again: again.
+        try await ben.joinCall(in: roomId, through: secure)
+        try await eventually("not said any more, on HTTPS") { !said.exists }
+        try await ben.joinCall(in: roomId, through: plain)
+        try await says(said, unheard, "ben, said to be unheard again")
+        // He leaves: not any more, and the call goes on, with Cy.
+        try await ben.leaveCall(in: roomId)
+        try await eventually("not said any more, gone") { !said.exists }
+        try await says(told, "In the call with unheardcy\(run).", "the call, going on with cy")
+        let out = element("call-leave")
+        still(out)
+        out.tap()
+        try await cy.leaveCall(in: roomId)
+    }
+
     /// A homeserver that offers no SFU (call server) to publish a call on, as the lab Synapse:
     /// the call ends at once, and its bar says why in plain words, in the app's language (the
     /// core's words.rs). In the words of the library beneath, "no LiveKit transport to publish

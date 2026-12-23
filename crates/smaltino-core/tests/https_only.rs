@@ -85,6 +85,25 @@ fn call_not_secure<T>(result: &Result<T, Error>) -> bool {
     }
 }
 
+/// What the apps say beside a call of someone in it whose SFU this device may not use: who,
+/// by their name in the room, and why.
+fn member_not_secure(name: &str) -> String {
+    format!("{name} can't be heard or seen: their call server isn't secure.")
+}
+
+/// Whether `result` failed as the SFU of `name` that this device may not use (on plain HTTP
+/// elsewhere), told apart as the apps tell it ([`Error::MemberCallNotSecure`]), and said as
+/// they show it.
+fn refused_for<T>(result: &Result<T, Error>, name: &str) -> bool {
+    match result {
+        Err(e @ Error::MemberCallNotSecure(_)) => {
+            assert_eq!(e.message(), member_not_secure(name));
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Within a while: a server that does not answer is given up on by then. (Each call boxes
 /// what it waits on: the SDK's futures are large.)
 async fn soon<T>(work: impl Future<Output = T>) -> T {
@@ -703,7 +722,7 @@ async fn a_member_on_an_sfu_on_plain_http_elsewhere_is_not_reached() {
     .await;
     let theirs = soon(host_call.sfu_of(&guests)).await;
     assert!(
-        call_not_secure(&theirs),
+        refused_for(&theirs, &guest_name),
         "{:?}",
         theirs.as_ref().map(|s| s.as_ref().map(|s| &s.url))
     );
@@ -718,7 +737,166 @@ async fn a_member_on_an_sfu_on_plain_http_elsewhere_is_not_reached() {
     allow_plain_http(true);
     let theirs = soon(host_call.sfu_of(&guests)).await;
     allow_plain_http(false);
-    assert!(!call_not_secure(&theirs), "a test build");
+    assert!(!refused_for(&theirs, &guest_name), "a test build");
     leave(&host_call, &mut host_heard, "the host's").await;
     leave(&guest_call, &mut guest_heard, "the guest's").await;
+}
+
+/// The members of the call that `heard` told of last, but this device's own.
+fn others(all: &[CallUpdate]) -> Option<Vec<String>> {
+    all.iter().rev().find_map(|u| match u {
+        CallUpdate::Members { members, .. } => Some(
+            members
+                .iter()
+                .filter(|m| !m.own)
+                .map(|m| m.member_id.clone())
+                .collect(),
+        ),
+        _ => None,
+    })
+}
+
+/// Someone in the call whose SFU a released app may not use (on plain HTTP elsewhere) is told
+/// apart by what asking for their SFU fails with: who, by their name in the room, and why, in
+/// plain words, which the apps show beside the call rather than leave them unheard and unseen
+/// without a word. Whether their membership names that SFU, or their token service does; for
+/// as long as it does: a device of theirs whose token service names an SFU on this device is
+/// reached, and is again once it names one elsewhere no more. Who left the call is not asked
+/// for any more, and the call goes on with the others. The guest's first device, a test build
+/// of hers, takes the SFU elsewhere, and its membership names it; her second calls through the
+/// host's token service (on this device), which the test has name one SFU or the other.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_member_on_an_sfu_that_may_not_be_used_is_said_by_name_while_on_it() {
+    let Some(lab) = common::lab_url() else { return };
+    let service = MockServer::start().await;
+    let host_proxy = offering(
+        &lab,
+        Offered::InTheWellKnown,
+        json!([{ "type": "livekit", "livekit_service_url": service.uri() }]),
+    )
+    .await;
+    let plain_proxy = offering(
+        &lab,
+        Offered::AtTheRoute,
+        json!([{ "type": "m.livekit", "url": SFU_ELSEWHERE }]),
+    )
+    .await;
+    let (dir, second_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (store, second_store) = (store(&dir), store(&second_dir));
+    let run = common::run();
+    let (host_name, guest_name) = (format!("callhoster{run}"), format!("callgina{run}"));
+    common::register(&lab, &host_name, "host-secret-1").await;
+    common::register(&lab, &guest_name, "guest-secret-1").await;
+    let test_build = as_built(true).await;
+    let (host, _host_rooms, mut host_list) =
+        common::syncing(&store, host_proxy.url(), &host_name, "host-secret-1").await;
+    let (guest, _guest_rooms, mut guest_list) =
+        common::syncing(&store, plain_proxy.url(), &guest_name, "guest-secret-1").await;
+    guest.set_display_name("Gina").await.unwrap();
+    let room = host
+        .create_room(Some("Calls"), &[guest.user_id().to_owned()], false, None)
+        .await
+        .unwrap();
+    common::wait_for(&mut guest_list, "the invitation", |rooms| {
+        common::find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    guest.join_room(&room).await.unwrap();
+    common::wait_for(&mut host_list, "the guest in the room", |rooms| {
+        common::find(rooms, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    let (guest_call, mut guest_heard) = join(&guest, &room).await;
+    let guest_call = guest_call.expect("the guest in the call, in a test build");
+    joined(&mut guest_heard, "the guest").await;
+    drop(test_build);
+
+    let _released = as_built(false).await;
+    let (host_call, mut host_heard) = join(&host, &room).await;
+    let host_call = host_call.expect("the host in the call");
+    let first = common::wait_for(&mut host_heard, "the guest, at the host", |all| {
+        others(all).and_then(|ids| ids.into_iter().next())
+    })
+    .await;
+    // Her membership names the SFU elsewhere: refused before anything is asked, by her name.
+    let theirs = soon(host_call.sfu_of(&first)).await;
+    assert!(refused_for(&theirs, "Gina"), "{:?}", theirs.err());
+
+    // Her second device, through the host's token service.
+    let (second, _second_rooms, mut second_list) = common::syncing(
+        &second_store,
+        host_proxy.url(),
+        &guest_name,
+        "guest-secret-1",
+    )
+    .await;
+    common::wait_for(
+        &mut second_list,
+        "the room, on her second device",
+        |rooms| {
+            common::find(rooms, &room)
+                .filter(|r| r.membership == Membership::Joined)
+                .map(|_| ())
+        },
+    )
+    .await;
+    let (second_call, mut second_heard) = join(&second, &room).await;
+    let second_call = second_call.expect("the guest's second device in the call");
+    joined(&mut second_heard, "the guest's second device").await;
+    let other = common::wait_for(&mut host_heard, "her second device, at the host", |all| {
+        others(all).and_then(|ids| ids.into_iter().find(|id| *id != first))
+    })
+    .await;
+    let answers = |sfu: &str| {
+        Mock::given(method("POST"))
+            .and(path("/sfu/get"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "url": sfu, "jwt": "a.b.c" })),
+            )
+    };
+    let here = "ws://127.0.0.1:9/livekit/sfu";
+    answers(here).mount(&service).await;
+    let theirs = soon(host_call.sfu_of(&other))
+        .await
+        .expect("her SFU on this device")
+        .expect("one to get into");
+    assert_eq!(theirs.url, here);
+    // Its token service names an SFU elsewhere: refused, by her name; then here again.
+    service.reset().await;
+    answers(SFU_ELSEWHERE).mount(&service).await;
+    let theirs = soon(host_call.sfu_of(&other)).await;
+    assert!(refused_for(&theirs, "Gina"), "{:?}", theirs.err());
+    service.reset().await;
+    answers(here).mount(&service).await;
+    let theirs = soon(host_call.sfu_of(&other)).await;
+    assert_eq!(
+        theirs.expect("reached again").map(|s| s.url).as_deref(),
+        Some(here)
+    );
+
+    // Her first device leaves: gone from the call, which goes on with her second.
+    leave(&guest_call, &mut guest_heard, "the guest's").await;
+    common::wait_for(
+        &mut host_heard,
+        "her first device gone, at the host",
+        |all| {
+            others(all)
+                .filter(|ids| *ids == [other.clone()])
+                .map(|_| ())
+        },
+    )
+    .await;
+    let theirs = soon(host_call.sfu_of(&first)).await;
+    assert!(
+        matches!(theirs, Ok(None)),
+        "asked for one who left: {:?}",
+        theirs.map(|s| s.map(|s| s.url))
+    );
+    leave(&second_call, &mut second_heard, "the second device's").await;
+    leave(&host_call, &mut host_heard, "the host's").await;
 }

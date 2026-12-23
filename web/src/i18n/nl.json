@@ -1590,5 +1590,6 @@
   "Your server refused this. It said: {words}": "Je server weigerde dit. Hij zei: {words}",
   "This server doesn't use a secure connection": "Deze server gebruikt geen beveiligde verbinding",
   "Calls on this server don't use a secure connection": "Gesprekken op deze server gebruiken geen beveiligde verbinding",
-  "This homeserver has no call server, so calls can't be made here.": "Deze homeserver heeft geen gespreksserver, dus gesprekken zijn hier niet mogelijk."
+  "This homeserver has no call server, so calls can't be made here.": "Deze homeserver heeft geen gespreksserver, dus gesprekken zijn hier niet mogelijk.",
+  "{name} can't be heard or seen: their call server isn't secure.": "{name} gebruikt een onbeveiligde gespreksserver en is daarom niet te horen of te zien."
 }

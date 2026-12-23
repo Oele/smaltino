@@ -61,6 +61,10 @@ struct CallState {
     var heard: Set<String> = []
     /// Why it is not going as it should, if it is not.
     var problem: CallProblem?
+    /// Members whose sound and pictures cannot be had, by the id they go by: on an SFU this
+    /// device may not use (on plain HTTP elsewhere). Each with the core's words for who and
+    /// why, said beside the call until they leave it or can be reached. As Android's.
+    var unreachable: [String: String] = [:]
     /// The call is over; nothing more will come of it.
     var over = false
 }
@@ -363,12 +367,26 @@ final class CallSession {
                 $0.left = left
                 $0.heard = kept.union(through.keys)
                 $0.pictures = pictures
+                $0.unreachable = $0.unreachable.filter { id, _ in members.contains { $0.memberId == id } }
             }
             // Members of another homeserver publish on an SFU of their own: their sound is
-            // fetched there.
+            // fetched there. One this device may not use is said beside the call, by who it is
+            // (until the core answers otherwise for them), rather than leave them unheard
+            // without a word; what else asking fails with (it could not be asked now) is not.
             for member in members where !member.own {
-                guard let call = joined, !ended, !connections.isEmpty else { break }
-                guard let sfu = try? await call.sfuOf(memberId: member.memberId),
+                guard let call = joined, !ended else { break }
+                let found: CallSfu?
+                do {
+                    found = try await call.sfuOf(memberId: member.memberId)
+                    unreached(member.memberId, nil)
+                } catch ClientError.MemberNotSecure(let why) {
+                    unreached(member.memberId, why)
+                    continue
+                } catch {
+                    unreached(member.memberId, nil)
+                    continue
+                }
+                guard let sfu = found, !connections.isEmpty,
                       !connections.contains(where: { $0.url == sfu.url }) else { continue }
                 do {
                     _ = try await connect(sfu, own: false)
@@ -389,6 +407,14 @@ final class CallSession {
         case .ended(let problem):
             finish(problem)
         }
+    }
+
+    /// Notes why a member's sound and pictures cannot be had, in the core's words, or that
+    /// nothing is to be said of it (`why` nil): only while they are in the call.
+    private func unreached(_ memberId: String, _ why: String?) {
+        guard !ended, state.unreachable[memberId] != why else { return }
+        if why != nil, !state.members.contains(where: { $0.memberId == memberId }) { return }
+        change { $0.unreachable[memberId] = why }
     }
 
     private func connect(_ sfu: CallSfu, own: Bool) async throws -> CallConnection {

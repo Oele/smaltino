@@ -251,9 +251,20 @@ export function CallScreen({ client, ownId, room }: { client: Client; ownId: str
   const name = room?.name || t("Unnamed room");
   const two = (room?.member_count ?? 0) <= 2;
   const waiting = !state.over && others.length === 0;
+  // Who cannot be heard or seen, and why (on an SFU this device may not use), in the core's
+  // words: over the top of the call, as on Android and iOS, in the order they are in it, a
+  // person's devices once.
+  const unreachable = state.over ? [] : [...new Set(state.members.flatMap((m) => state.unreachable[m.member_id] ?? []))];
   return createPortal(
     <section className="call-screen" aria-label={t("The call")}>
       <div className="call-view">
+        {unreachable.length > 0 && (
+          <ul className="call-notices" role="status">
+            {unreachable.map((why) => (
+              <li key={why}>{why}</li>
+            ))}
+          </ul>
+        )}
         {theirs.length === 0 && (
           <div className="call-face">
             <Avatar client={client} id={room?.id ?? state.roomId} url={room?.avatar_url} name={name} />

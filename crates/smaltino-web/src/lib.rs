@@ -58,11 +58,13 @@ fn js_error(e: smaltino_core::Error) -> JsError {
 }
 
 /// As `js_error`, with the error's `name` telling apart what the page says in its own place:
-/// of an address a new room was to have, `AddressTaken` or `AddressInvalid`.
+/// of an address a new room was to have, `AddressTaken` or `AddressInvalid`; of someone in a
+/// call whose SFU this device may not use, `MemberNotSecure` (said beside the call).
 fn named_js_error(e: smaltino_core::Error) -> JsValue {
     let name = match &e {
         smaltino_core::Error::RoomAddressTaken(_) => Some("AddressTaken"),
         smaltino_core::Error::RoomAddressInvalid(_) => Some("AddressInvalid"),
+        smaltino_core::Error::MemberCallNotSecure(_) => Some("MemberNotSecure"),
         _ => None,
     };
     let error = JsValue::from(js_error(e));
@@ -2316,11 +2318,15 @@ impl Call {
     }
 
     /// Where the media of a member comes from, as a `CallSfu`, or null if it is on no
-    /// SFU that can be got into. `member_id` as in `CallMember`.
+    /// SFU that can be got into. `member_id` as in `CallMember`. One that this device may not
+    /// use (on plain HTTP elsewhere) fails with an error named `MemberNotSecure`, its message
+    /// who and why, for the page to show beside the call (`named_js_error`).
     #[wasm_bindgen(js_name = sfuOf)]
-    pub async fn sfu_of(&self, member_id: String) -> Result<JsValue, JsError> {
+    pub async fn sfu_of(&self, member_id: String) -> Result<JsValue, JsValue> {
         let handle = self.handle()?;
-        to_js(&handle.sfu_of(&member_id).await.map_err(js_error)?)
+        Ok(to_js(
+            &handle.sfu_of(&member_id).await.map_err(named_js_error)?,
+        )?)
     }
 
     /// Leaves the call; the listener is told when that is done.

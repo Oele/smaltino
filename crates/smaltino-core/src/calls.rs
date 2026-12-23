@@ -225,7 +225,9 @@ impl CallHandle {
 
     /// How to get into the SFU that a member's media comes from: `None` when it is on
     /// none that we can get into. Members of one homeserver usually share one, so compare
-    /// the URL with those already connected to.
+    /// the URL with those already connected to. One this device may not use (on plain HTTP
+    /// elsewhere) fails with [`Error::MemberCallNotSecure`], which says who, for the apps to
+    /// show beside the call.
     pub async fn sfu_of(&self, member_id: &str) -> Result<Option<CallSfu>> {
         let (answer, answered) = oneshot::channel();
         self.asked
@@ -419,7 +421,7 @@ impl App {
                         }
                         Some(Asked::SfuOf(member_id, answer)) => {
                             let found = match seen.members.iter().find(|m: &&Member| m.member_id == member_id) {
-                                Some(member) => sfu_of(&call, member).await,
+                                Some(member) => sfu_of(&call, member, &room).await,
                                 None => Ok(None),
                             };
                             let _ = answer.send(found);
@@ -481,8 +483,39 @@ async fn own_sfu(call: &vermiculatum_matrix_sdk::Call) -> Result<CallSfu> {
 
 /// How to get into the SFU that `member`'s media comes from, as vermiculatum gets in: not
 /// one on plain HTTP elsewhere where the app takes HTTPS only, as their membership may name
-/// one, which is refused before a token for it is asked (`transport.rs`).
-async fn sfu_of(call: &vermiculatum_matrix_sdk::Call, member: &Member) -> Result<Option<CallSfu>> {
+/// one, which is refused before a token for it is asked, or their token service may
+/// (`transport.rs`). Refused, it says who, by their name in `room`
+/// ([`Error::MemberCallNotSecure`]): the apps show that beside the call, rather than leave
+/// them unheard and unseen without a word (as they did until 23 December 2026).
+async fn sfu_of(
+    call: &vermiculatum_matrix_sdk::Call,
+    member: &Member,
+    room: &matrix_sdk::Room,
+) -> Result<Option<CallSfu>> {
+    match reach(call, member).await {
+        Err(Error::CallNotSecure) => Err(Error::MemberCallNotSecure(
+            name_in(room, &member.user_id).await,
+        )),
+        found => found,
+    }
+}
+
+/// The name `user_id` goes by in `room`: their display name there, else the first part of
+/// their user ID, as the apps name them where they have no name.
+async fn name_in(room: &matrix_sdk::Room, user_id: &str) -> String {
+    let Ok(user) = <&matrix_sdk::ruma::UserId>::try_from(user_id) else {
+        return user_id.to_owned();
+    };
+    room.get_member_no_sync(user)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|member| member.display_name().map(str::to_owned))
+        .unwrap_or_else(|| user.localpart().to_owned())
+}
+
+/// [`sfu_of`], with a refusal said of the SFU alone ([`Error::CallNotSecure`]).
+async fn reach(call: &vermiculatum_matrix_sdk::Call, member: &Member) -> Result<Option<CallSfu>> {
     let allowed = crate::transport::plain_http_allowed();
     if member
         .transport()

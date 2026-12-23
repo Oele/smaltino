@@ -25,6 +25,16 @@ struct CallScreen: View {
     }
     private var ours: CallPicture? { state.pictures.first { $0.of == CallPicture.own } }
     private var others: [CallMember] { state.members.filter { !$0.own && $0.userId != session.userId } }
+    /// Who cannot be heard or seen, and why (on an SFU this device may not use), in the core's
+    /// words: in the order they are in the call, a person's devices once.
+    private var unreachable: [String] {
+        guard !state.over else { return [] }
+        var said: [String] = []
+        for member in state.members {
+            if let why = state.unreachable[member.memberId], !said.contains(why) { said.append(why) }
+        }
+        return said
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -67,6 +77,25 @@ struct CallScreen: View {
                     CallPictureView(picture: ours, name: t("You"))
                         .frame(maxWidth: 120, maxHeight: 180)
                         .id(ours.id)
+                }
+            }
+            // Over the top of the call, as on Android and the web.
+            .overlay(alignment: .top) {
+                if !unreachable.isEmpty {
+                    VStack(spacing: Space.xs) {
+                        ForEach(unreachable, id: \.self) { why in
+                            Text(why)
+                                .font(.bodyMedium)
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(Theme.onErrorContainer)
+                                .padding(.horizontal, Space.m)
+                                .padding(.vertical, Space.xs)
+                                .background(Theme.errorContainer, in: RoundedRectangle(cornerRadius: Radius.l))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("call-unreachable")
                 }
             }
             .padding(Space.m)

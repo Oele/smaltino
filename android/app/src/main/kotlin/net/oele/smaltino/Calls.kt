@@ -92,6 +92,12 @@ data class CallState(
     val heard: Set<String> = emptySet(),
     /** Why it is not going as it should, if it is not: said to the user as it is. */
     val problem: String? = null,
+    /**
+     * Members whose sound and pictures cannot be had, by the id they go by: on an SFU this
+     * device may not use (on plain HTTP elsewhere). Each with the core's words for who and
+     * why, said beside the call until they leave it or can be reached. As the web's.
+     */
+    val unreachable: Map<String, String> = emptyMap(),
     /** The call is over; nothing more will come of it. */
     val over: Boolean = false,
 )
@@ -403,17 +409,33 @@ internal class CallSession(
                     picture.ownedBy(of)
                 }
                 if (late > 0) Log.i(TAG, "$late picture(s) named once the core told of their member")
-                change { copy(members = now, left = update.left, heard = kept + through.keys, pictures = pictures) }
+                change {
+                    copy(
+                        members = now,
+                        left = update.left,
+                        heard = kept + through.keys,
+                        pictures = pictures,
+                        unreachable = unreachable.filterKeys { id -> now.any { it.memberId == id } },
+                    )
+                }
                 // Members of another homeserver publish on an SFU of their own: their
-                // sound is fetched there.
+                // sound is fetched there. One this device may not use is said beside the
+                // call, by who it is (until the core answers otherwise for them), rather than
+                // leave them unheard without a word; what else asking fails with (it could
+                // not be asked now) is not.
                 for (member in now) {
                     val call = joined ?: break
-                    if (member.own || ended || connections.isEmpty()) continue
+                    if (member.own || ended) continue
                     val sfu = try {
-                        call.sfuOf(member.memberId)
+                        call.sfuOf(member.memberId).also { unreached(member.memberId, null) }
+                    } catch (e: ClientException.MemberNotSecure) {
+                        unreached(member.memberId, e.message)
+                        null
                     } catch (_: ClientException) {
+                        unreached(member.memberId, null)
                         null
                     } ?: continue
+                    if (connections.isEmpty()) continue
                     if (connections.any { it.url == sfu.url }) continue
                     try {
                         connect(sfu, own = false)
@@ -440,6 +462,16 @@ internal class CallSession(
             }
             is CallUpdate.Ended -> finish(update.problem)
         }
+    }
+
+    /**
+     * Notes why a member's sound and pictures cannot be had, in the core's words, or that
+     * nothing is to be said of it (`why` null): only while they are in the call.
+     */
+    private fun unreached(memberId: String, why: String?) {
+        if (ended || state.unreachable[memberId] == why) return
+        if (why != null && state.members.none { it.memberId == memberId }) return
+        change { copy(unreachable = if (why == null) unreachable - memberId else unreachable + (memberId to why)) }
     }
 
     private suspend fun connect(sfu: CallSfu, own: Boolean): Connection {

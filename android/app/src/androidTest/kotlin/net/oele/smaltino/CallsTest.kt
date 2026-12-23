@@ -228,6 +228,111 @@ class CallsTest : AppTest() {
     }
 
     /**
+     * As released, someone in a call whose SFU the app may not use (on plain HTTP elsewhere:
+     * the core's transport.rs) cannot be heard or seen, and the call's screen says so, by
+     * name, in plain words (the core's), rather than leave them out without a word (until 23
+     * December 2026). It says so no more once their membership names an SFU that may be used,
+     * and again when it names the other once more; and no more once they leave, while the call
+     * goes on. Others in it are not named. Ben's and Cy's memberships are put in the room's
+     * state as a call app keeps them, with no SFU behind them (Cy's names one on HTTPS, which
+     * the core asks nothing of: the lab server does not vouch for it); Ann's call is a real
+     * one, so only where there is an SFU. `allowPlainHttp(false)` has the debug build take
+     * servers as a release build does (the lab server and its SFU are on the device, through
+     * adb's reversed ports). As the web's test of the same (chat.spec.ts) and iOS's (CallTests).
+     */
+    @Test
+    fun asReleasedSomeoneOnAnSfuOnPlainHttpElsewhereIsSaidToBeUnheardByName() {
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val ann = register("unheardann$run", "ann-secret-1")
+        val ben = register("unheardben$run", "ben-secret-1")
+        val cy = register("unheardcy$run", "cy-secret-1")
+        // Ben and Cy over the API alone: a token and a device each.
+        fun login(name: String, password: String): Pair<String, String> {
+            val signedIn = JSONObject(
+                post(
+                    "/_matrix/client/v3/login",
+                    JSONObject()
+                        .put("type", "m.login.password")
+                        .put("identifier", JSONObject().put("type", "m.id.user").put("user", name))
+                        .put("password", password),
+                ),
+            )
+            return signedIn.getString("access_token") to signedIn.getString("device_id")
+        }
+        val (benToken, benDevice) = login("unheardben$run", "ben-secret-1")
+        val (cyToken, cyDevice) = login("unheardcy$run", "cy-secret-1")
+        // A room in which everyone may say that they are in its call.
+        val room = JSONObject(
+            send(
+                "POST",
+                "/_matrix/client/v3/createRoom",
+                JSONObject()
+                    .put("name", "Kiln").put("preset", "private_chat").put("invite", JSONArray().put(ann).put(cy))
+                    .put("power_level_content_override", JSONObject().put("events", JSONObject().put("org.matrix.msc3401.call.member", 0))),
+                benToken,
+            ),
+        ).getString("room_id")
+        send("POST", "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/join", JSONObject(), cyToken)
+        // A device of theirs in the call, its SFU's token service at `service`; out of it without one.
+        fun inCall(who: String, token: String, device: String, service: String?) {
+            val path = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/state/org.matrix.msc3401.call.member/" +
+                URLEncoder.encode("_${who}_$device", "UTF-8")
+            val membership = if (service == null) {
+                JSONObject()
+            } else {
+                JSONObject()
+                    .put("application", "m.call").put("call_id", "").put("scope", "m.room").put("device_id", device)
+                    .put("expires", 3_600_000)
+                    .put("focus_active", JSONObject().put("type", "livekit").put("focus_selection", "oldest_membership"))
+                    .put(
+                        "foci_preferred",
+                        JSONArray().put(JSONObject().put("type", "livekit").put("livekit_service_url", service).put("livekit_alias", room)),
+                    )
+            }
+            send("PUT", path, membership, token)
+        }
+        // Under a name that never resolves (RFC 2606).
+        val plain = "http://smaltino-lab.invalid:8080/livekit/jwt"
+        val secure = "https://sfu.example/livekit/jwt"
+        val unheard = t("{name} can't be heard or seen: their call server isn't secure.", "name" to "unheardben$run")
+        fun said() = app.onAllNodes(hasText(unheard), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        allowPlainHttp(false)
+        try {
+            signIn("unheardann$run", "ann-secret-1")
+            waitFor("the invitation", hasText("Kiln"))
+            app.onNodeWithText("Kiln").performClick()
+            waitFor("the offer to join", hasTestTag("accept"))
+            app.onNodeWithTag("accept").performClick()
+            waitFor("the conversation", hasTestTag("composer"))
+            app.onNodeWithTag("call-start").performClick()
+            waitFor("the call, with nobody else in it", hasTestTag("call-told") and hasText(t("You are in the call. Nobody else is yet.")))
+
+            // Ben on an SFU on plain HTTP elsewhere, Cy on one on HTTPS: Ben is said to be unheard.
+            inCall(ben, benToken, benDevice, plain)
+            inCall(cy, cyToken, cyDevice, secure)
+            waitUntil("ben, said to be unheard") { said() }
+            waitFor("on the call's screen, over the call", hasTestTag("call-unreachable"))
+            shot("call-member-not-secure")
+            // On HTTPS: not any more; elsewhere on plain HTTP again: again.
+            inCall(ben, benToken, benDevice, secure)
+            waitUntil("not said any more, on HTTPS") { !said() }
+            inCall(ben, benToken, benDevice, plain)
+            waitUntil("ben, said to be unheard again") { said() }
+            // He leaves: not any more, and the call goes on, with Cy.
+            inCall(ben, benToken, benDevice, null)
+            waitUntil("not said any more, gone") { !said() }
+            waitFor("the call, going on with cy", hasTestTag("call-told") and hasText(t("In the call with {name}.", "name" to "unheardcy$run")))
+            assertTrue("nothing said of anyone", app.onAllNodes(hasTestTag("call-unreachable")).fetchSemanticsNodes().isEmpty())
+            app.onNodeWithTag("call-leave").performClick()
+        } finally {
+            allowPlainHttp(BuildConfig.DEBUG)
+            runCatching { inCall(cy, cyToken, cyDevice, null) }
+        }
+    }
+
+    /**
      * What a call's SFU may be reached at without TLS, as Android's own network code is told,
      * which LiveKit's library connects through (OkHttp): the device itself, by each of its
      * names, as the core takes such an SFU (transport.rs: `localhost`, `127.0.0.1`, `::1`), and

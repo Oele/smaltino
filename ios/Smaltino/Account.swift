@@ -1034,7 +1034,7 @@ extension ClientError {
     /// where it said something. As Android's and the web's `errorWords`.
     var said: String {
         switch self {
-        case .Failed(let message), .AddressTaken(let message), .AddressInvalid(let message):
+        case .Failed(let message), .AddressTaken(let message), .AddressInvalid(let message), .MemberNotSecure(let message):
             return message
         case .NoConnection(let message):
             NSLog("smaltino: the server was not reached: %@", message)

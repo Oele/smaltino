@@ -24,6 +24,7 @@ import { localpart } from "./format";
 import type { CallKey } from "./core/generated/CallKey";
 import type { CallLeaver } from "./core/generated/CallLeaver";
 import type { CallMember } from "./core/generated/CallMember";
+import type { CallSfu } from "./core/generated/CallSfu";
 import type { CallStatus } from "./core/generated/CallStatus";
 import type { CallUpdate } from "./core/generated/CallUpdate";
 
@@ -52,6 +53,12 @@ export interface CallState {
   heard: string[];
   /** Why it is not going as it should, if it is not: said to the user as it is. */
   problem?: string;
+  /**
+   * Members whose sound and pictures cannot be had, by the id they go by: on an SFU this
+   * device may not use (on plain HTTP elsewhere). Each with the core's words for who and why,
+   * said beside the call until they leave it or can be reached.
+   */
+  unreachable: Record<string, string>;
   /** The call is over; nothing more will come of it. */
   over: boolean;
 }
@@ -144,7 +151,7 @@ export class Call {
     private readonly encrypted: boolean,
     private readonly onChange: (state: CallState) => void,
   ) {
-    this.state = { roomId, status: "connecting", members: [], left: null, muted: false, hearing: true, camera: false, screen: false, pictures: [], heard: [], over: false };
+    this.state = { roomId, status: "connecting", members: [], left: null, muted: false, hearing: true, camera: false, screen: false, pictures: [], heard: [], unreachable: {}, over: false };
   }
 
   private change(more: Partial<CallState>) {
@@ -204,12 +211,22 @@ export class Call {
           left: update.left,
           heard: this.state.heard.filter((id) => update.members.some((m) => m.member_id === id)),
           pictures,
+          unreachable: Object.fromEntries(Object.entries(this.state.unreachable).filter(([id]) => update.members.some((m) => m.member_id === id))),
         });
         // Members of another homeserver publish on an SFU of their own: their sound is
-        // fetched there.
+        // fetched there. One this device may not use is said beside the call, by who it is
+        // (until the core answers otherwise for them), rather than leave them unheard without
+        // a word; what else asking fails with (it could not be asked now) is not.
         for (const member of update.members) {
           if (member.own || !this.joined) continue;
-          const sfu = await this.joined.sfuOf(member.member_id).catch(() => undefined);
+          let sfu: CallSfu | undefined;
+          try {
+            sfu = await this.joined.sfuOf(member.member_id);
+            this.unreached(member.member_id, undefined);
+          } catch (e) {
+            this.unreached(member.member_id, e instanceof Error && e.name === "MemberNotSecure" ? e.message : undefined);
+            continue;
+          }
           if (!sfu || this.ended || this.connections.length === 0 || this.connections.some((c) => c.url === sfu.url)) continue;
           await this.connect(sfu, false).catch((e) => console.warn("could not reach the SFU of", member.user_id, e));
         }
@@ -231,6 +248,19 @@ export class Call {
         this.finish(update.problem ?? this.reason);
         break;
     }
+  }
+
+  /**
+   * Notes why a member's sound and pictures cannot be had, in the core's words, or that
+   * nothing is to be said of it (`why` undefined): only while they are in the call.
+   */
+  private unreached(memberId: string, why: string | undefined) {
+    if (this.ended || this.state.unreachable[memberId] === why) return;
+    const unreachable = { ...this.state.unreachable };
+    if (why === undefined) delete unreachable[memberId];
+    else if (this.state.members.some((m) => m.member_id === memberId)) unreachable[memberId] = why;
+    else return;
+    this.change({ unreachable });
   }
 
   /** Our own SFU, if it is reached: what we say and show goes there. */

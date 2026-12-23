@@ -2620,6 +2620,17 @@ body { letter-spacing: var(--interface-spacing, normal); }
   position: absolute; right: 1rem; bottom: 1rem; flex: none; max-width: none;
   width: min(30cqw, calc(28cqh * var(--shape, 1.7778)), 14rem); box-shadow: var(--md-sys-elevation-3);
 }
+/* Who in the call cannot be heard or seen, and why (CallScreen, call.ts `unreachable`): over
+   the top of the call, each in a pill of the error container, until they leave or can be
+   reached; over the pictures, which it lets clicks through to. */
+.call-notices {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 1; display: grid; justify-items: center; gap: var(--space-xs);
+  margin: 0; padding: var(--space-m); list-style: none; pointer-events: none;
+}
+.call-notices li {
+  max-width: 40rem; padding: var(--space-xs) var(--space-m); border-radius: var(--radius-l);
+  background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); font: var(--md-sys-typescale-body-medium); text-align: center;
+}
 /* On the call's screen, as on Android: what it is above, the buttons in a row under it, in the middle. */
 .call-screen .in-call-bar { justify-content: center; flex-wrap: wrap; }
 .call-screen .in-call-bar > .icon:first-child { display: none; }
