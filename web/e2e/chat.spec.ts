@@ -18861,12 +18861,12 @@ test("a message that comes while older ones load leaves what is read where it is
   const annToken = await apiToken(ann);
   const roomId = await createPlainRoom(annToken, `Held ${run}`, [ben]);
   await joinRoom(await apiToken(ben), roomId);
-  // (Enough that the room's start is not among what is loaded at first, on either server. A
-  // room just opened asks for older messages a few times over before it stands still: an
-  // answer can come before what it brings is drawn, and the view then still stands near the
-  // top of what is. Two to four loads of 30 in 20 runs here; against the lab asaroton, five
-  // reached the start of the hundred messages this room had until 22 December 2026, in about
-  // one run in seven, alike on origin/main.)
+  // (Enough that the room's start is not among what is loaded at first, on either server. As
+  // Ben signs in, the core itself pages back up to four times 30 events to count what is
+  // unread (unread_gaps.rs), and the room just opened asks for more of its own: two to four
+  // loads of 30 in 20 runs here; against the lab asaroton, five reached the start of the
+  // hundred messages this room had until 22 December 2026, in about one run in seven, alike
+  // on origin/main.)
   const count = 250;
   for (let n = 1; n <= count; n++) await sendRaw(annToken, roomId, { msgtype: "m.text", body: `held ${n}` });
   const b = await openPage(browser);
@@ -18947,6 +18947,154 @@ test("a message that comes while older ones load leaves what is read where it is
   await expect.poll(() => drawnRows(b)).toBeGreaterThan(drawn);
   expect(Math.abs((await standsAt(read.item!)) - read.foot)).toBeLessThan(1);
   expect(await scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+});
+
+/**
+ * Lets the core's answers to loads of older messages reach the page before what they brought,
+ * as a busy core now and then sends them (the SDK takes what a load brought into the timeline
+ * in a task of its own): what changes in an open conversation while a load is on its way, or
+ * within `late` milliseconds after its answer, is handed on that long after the answer, all at
+ * once. Counts the loads asked for in `window.olderAsked`, and the changes held back in
+ * `window.olderHeld`. (The core's is the page's first worker.)
+ */
+async function answersBeforeTheirMessages(page: Page, late: number) {
+  await page.addInitScript((late) => {
+    const counted = window as unknown as { olderAsked: number; olderHeld: number };
+    counted.olderAsked = 0;
+    counted.olderHeld = 0;
+    const timelines = new Set<number>();
+    const loads = new Set<number>();
+    let core: Worker | undefined;
+    const Original = window.Worker;
+    window.Worker = class extends Original {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (core) return;
+        core = this;
+        const held: MessageEvent[] = [];
+        let handOn: ReturnType<typeof setTimeout> | undefined;
+        let handler: ((event: MessageEvent) => void) | null = null;
+        // The page's own handler is kept here, and given each message in turn below.
+        Object.defineProperty(this, "onmessage", { get: () => handler, set: (given: (event: MessageEvent) => void) => (handler = given) });
+        super.addEventListener("message", (event: MessageEvent<{ id?: number; event?: number }>) => {
+          const { id, event: listener } = event.data;
+          if (listener !== undefined && timelines.has(listener) && (loads.size > 0 || handOn !== undefined)) {
+            held.push(event);
+            counted.olderHeld += 1;
+            return;
+          }
+          handler?.(event);
+          if (id !== undefined && loads.delete(id) && handOn === undefined) {
+            handOn = setTimeout(() => {
+              handOn = undefined;
+              for (const one of held.splice(0)) handler?.(one);
+            }, late);
+          }
+        });
+      }
+      override postMessage(message: unknown, transfer?: Transferable[] | StructuredSerializeOptions): void {
+        const asked = message as { id?: number; op?: string; method?: string; listener?: number };
+        if (this === core && asked.op === "openTimeline" && asked.listener !== undefined) timelines.add(asked.listener);
+        if (this === core && asked.op === "timeline" && asked.method === "paginateBackwards" && asked.id !== undefined) {
+          loads.add(asked.id);
+          counted.olderAsked += 1;
+        }
+        super.postMessage(message, transfer as StructuredSerializeOptions);
+      }
+    };
+  }, late);
+}
+
+// A room just opened asks for older messages until its view is filled, one load after the
+// other: the next once what the last brought is drawn. An answer can come before what it
+// brings is drawn, and the view then still stood near the top of what had been drawn before:
+// the next load began at once, and the one after it, six or seven loads of 30 here where one
+// filled the view (23 December 2026; as a room opened on a busy machine, now and then two).
+// Here every answer comes a quarter of a second before what its load brought. A short room
+// still loads until its start, and a tall window until it is filled.
+test("a room just opened asks for older messages once what the last load brought is drawn", async ({ browser }) => {
+  test.setTimeout(240_000);
+  const run = runId();
+  const ann = await register(`ann${run}`);
+  const ben = await register(`ben${run}`);
+  const annToken = await apiToken(ann);
+  const benToken = await apiToken(ben);
+  const long = await createPlainRoom(annToken, `Busy ${run}`, [ben]);
+  const short = await createPlainRoom(annToken, `Quiet ${run}`, [ben]);
+  await joinRoom(benToken, long);
+  await joinRoom(benToken, short);
+  for (let n = 1; n <= 250; n++) await sendRaw(annToken, long, { msgtype: "m.text", body: `busy ${n}` });
+  for (let n = 1; n <= 8; n++) await sendRaw(annToken, short, { msgtype: "m.text", body: `quiet ${n}` });
+  const ours = [long, short].map((roomId) => roomId.split(":")[0]!.slice(1));
+
+  /**
+   * Ben, signed in on a page of its own, `height` high, once the core has done with what it
+   * asks of these rooms by itself as he signs in (it pages back to count what is unread).
+   */
+  const signedIn = async (height: number) => {
+    const page = await openPage(browser, undefined, { viewport: { width: 1280, height } });
+    await answersBeforeTheirMessages(page, 250);
+    let onTheirWay = 0;
+    let lastAsked = Date.now();
+    const loadOfOurs = (address: string) => address.includes("/messages?") && ours.some((room) => address.includes(room));
+    page.on("request", (request) => {
+      if (!loadOfOurs(request.url())) return;
+      onTheirWay += 1;
+      lastAsked = Date.now();
+    });
+    const answered = (request: { url(): string }) => {
+      if (loadOfOurs(request.url())) onTheirWay -= 1;
+    };
+    page.on("requestfinished", answered);
+    page.on("requestfailed", answered);
+    await signIn(page, ben);
+    await expect(row(page, `Busy ${run}`)).toBeVisible();
+    await expect(row(page, `Quiet ${run}`)).toBeVisible();
+    await expect.poll(() => onTheirWay === 0 && Date.now() - lastAsked > 1500, { intervals: [250] }).toBe(true);
+    return page;
+  };
+  const asked = (page: Page) => page.evaluate(() => (window as unknown as { olderAsked: number }).olderAsked);
+  /** How many loads of older messages opening the room `name` asked for, once they stand still. */
+  const loadsOpening = async (page: Page, name: string, last: string) => {
+    const before = await asked(page);
+    await row(page, name).click();
+    await expect(messages(page).getByText(last, { exact: true })).toBeVisible();
+    // (Still for a second and a half: well over the moment the next load waits for, and the
+    // quarter second the messages come after their answer.)
+    const seen: number[] = [];
+    await expect
+      .poll(
+        async () => {
+          seen.push(await asked(page));
+          return seen.length >= 7 && seen.slice(-7).every((one) => one === seen.at(-1));
+        },
+        { intervals: [250], timeout: 60_000 },
+      )
+      .toBe(true);
+    return seen.at(-1)! - before;
+  };
+  const scroller = (page: Page) => page.locator(".messages").first();
+  /** How far the conversation reaches above the view. */
+  const above = (page: Page) => scroller(page).evaluate((el) => el.scrollHeight - el.clientHeight);
+
+  // A view of ordinary height: the messages the room opens with, and one load (two at most,
+  // where the sync brings the room anew meanwhile), not a few in a row.
+  const b = await signedIn(720);
+  const opening = await loadsOpening(b, `Busy ${run}`, "busy 250");
+  expect(opening).toBeGreaterThanOrEqual(1);
+  expect(opening).toBeLessThanOrEqual(2);
+  expect(await b.evaluate(() => (window as unknown as { olderHeld: number }).olderHeld)).toBeGreaterThan(0);
+  expect(await above(b)).toBeGreaterThan(300);
+  await expect(b.getByText("This is the beginning of the conversation.")).toHaveCount(0);
+  // A short room loads until its start.
+  expect(await loadsOpening(b, `Quiet ${run}`, "quiet 8")).toBeLessThanOrEqual(2);
+  await expect(b.getByText("This is the beginning of the conversation.")).toBeVisible();
+
+  // A tall window loads until it is filled: one load more, not a burst.
+  const tall = await signedIn(2400);
+  expect(await loadsOpening(tall, `Busy ${run}`, "busy 250")).toBeLessThanOrEqual(3);
+  expect(await above(tall)).toBeGreaterThan(300);
+  await expect(tall.getByText("This is the beginning of the conversation.")).toHaveCount(0);
 });
 
 // The tail window (WINDOW in RoomView.tsx): of a long conversation only its last rows are

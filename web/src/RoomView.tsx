@@ -91,6 +91,13 @@ const OLDER_AGAIN_AT_MOST = 15_000;
  */
 const OLDER_SHOWS_WITHIN = 1000;
 /**
+ * How long after a load of older messages is answered the next may begin though nothing new
+ * has been drawn at the top since (see `unseen` in Messages): a stretch of history can hold
+ * nothing that is shown, and what a load brought can have been drawn before its answer came.
+ * (As long as Android waits after every load.)
+ */
+const OLDER_DRAWN_WITHIN = 300;
+/**
  * The most messages that come in at once and still come in one by one, rising into place:
  * more than that is a backlog (back after a while away), and is simply there.
  */
@@ -1985,6 +1992,14 @@ function Messages({
     };
   }, []);
   const loading = useRef<Promise<boolean>>(undefined);
+  // A load of older messages that was answered, until what it brought is drawn: what stood at
+  // the top of the conversation as drawn when its answer came (`drawnTop`: the room's start if
+  // it was there, and its first message), and the moment after which the next load may begin
+  // all the same (OLDER_DRAWN_WITHIN). Until then none does (`loadOlder`).
+  const unseen = useRef<{ top: string; timer: ReturnType<typeof setTimeout> }>(undefined);
+  const drawnTop = useRef("");
+  // (Has the conversation drawn anew, which asks for more where the view is near its top.)
+  const [, lookAgain] = useState(0);
   const historyStatus = useRef<((phase: HistoryPhase) => void) | undefined>(undefined);
   const historyRow = useRef<HTMLDivElement>(null);
   /**
@@ -2115,11 +2130,13 @@ function Messages({
     loading.current = undefined;
     clearTimeout(again.current);
     clearTimeout(letGo.current);
+    clearTimeout(unseen.current?.timer);
+    unseen.current = undefined;
   }, []);
 
   function loadOlder() {
     const el = scroller.current;
-    if (!el || !timeline || loading.current || atStart || again.current !== undefined) return;
+    if (!el || !timeline || loading.current || unseen.current || atStart || again.current !== undefined) return;
     clearTimeout(letGo.current);
     anchor.current = placeHeld(el);
     const page = timeline.paginateBackwards();
@@ -2164,15 +2181,30 @@ function Messages({
         // "The beginning", once in 19 against Synapse on 26 November 2026, where the load
         // of the part left behind answered after the latest had opened.
         setSeeking((now) => now && { ...now });
-        // A stretch of history can hold nothing that is shown (changes to the room that
-        // are no one's words): then nothing moved, the reader is still at the top, and
-        // there is no scrolling left to ask for the next stretch with. So it is asked
-        // for here, until something appears above or the room begins.
-        if (reachedStart === false) {
-          requestAnimationFrame(() => {
-            const now = scroller.current;
-            if (now && now.scrollTop < 300) older.current();
-          });
+        // The next load waits until what this one brought is drawn (`unseen`): its answer and
+        // its messages come by separate ways, and the answer can come first. The next was
+        // asked for at once, while the view still stood near the top of what had been drawn
+        // before: as a room was opened, now and then a second load of 30 began before what
+        // the first brought was drawn, which alone filled the view; and where what a load
+        // brought came a quarter of a second after its answer, six or seven began in a row
+        // (a browser test, 23 December 2026). Once something new stands at the top, the
+        // drawing that has it asks for more where the view is still near it (below). Where
+        // nothing new comes, as from a stretch of history that holds nothing that is shown
+        // (changes to the room that are no one's words), it is asked a moment later, drawn
+        // anew: the reader is still at the top, with no scrolling left to ask for the next
+        // stretch with; and so on until something appears above or the room begins. (Not
+        // after a load that failed: that is tried again by itself, `again`.)
+        if (reachedStart !== undefined) {
+          clearTimeout(unseen.current?.timer);
+          unseen.current = {
+            top: drawnTop.current,
+            timer: setTimeout(() => {
+              unseen.current = undefined;
+              lookAgain((n) => n + 1);
+              // (A message that is being looked for takes its next step as well.)
+              setSeeking((now) => now && { ...now });
+            }, OLDER_DRAWN_WITHIN),
+          };
         }
       });
     return true;
@@ -2187,6 +2219,14 @@ function Messages({
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
+    // What the last load of older messages brought is drawn once something new stands at the
+    // top: the next may begin (`unseen`).
+    const top = `${atStart} ${items.find((i) => i.kind === "event")?.id ?? ""}`;
+    if (unseen.current && unseen.current.top !== top) {
+      clearTimeout(unseen.current.timer);
+      unseen.current = undefined;
+    }
+    drawnTop.current = top;
     // Where the reader is, read off the view itself: its place now, against the height
     // it had before this update. Not what the last scroll event said: an update can
     // come between a scroll and the word of it, and would then undo the scroll.
@@ -2260,6 +2300,7 @@ function Messages({
     // step, which would then never come to its last. (And the first turn of a part of the
     // room just opened still shows the part before it, whose loads lead nowhere.)
     // (More of what is loaded is drawn first, where not all of it is.)
+    // (And each load once what the one before it brought is drawn: see `unseen`.)
     // And near the top of what is drawn, as a scroll there does: an update can leave the view
     // there without a scroll. In a room just opened, the latest 21 messages stood drawn with
     // the view 235 pixels from their top, though four loads of older ones had been answered,
