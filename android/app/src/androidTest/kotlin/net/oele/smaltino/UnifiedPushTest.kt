@@ -17,6 +17,7 @@ import com.google.android.gms.tasks.Tasks
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -136,6 +137,8 @@ class UnifiedPushTest : AppTest() {
 
     @After
     fun asItComes() {
+        // (The proxy serves the run's other tests too: a server left failing would fail them.)
+        for (id in rules.toList()) ruleOut(id)
         UnifiedPushing.forTests = null
         Push.forTests = null
         notifier.allowedForTests = null
@@ -161,12 +164,76 @@ class UnifiedPushTest : AppTest() {
     }
 
     /** Waits until what the homeserver holds for `client` is as wanted: asked four times a second. */
-    private fun waitForPushers(what: String, client: Client, wanted: (List<Pair<String, String>>) -> Boolean) =
-        waitUntil(what) { wanted(pushers(client)).also { if (!it) Thread.sleep(250) } }
+    private fun waitForPushers(what: String, client: Client, wanted: (List<Pair<String, String>>) -> Boolean) {
+        var seen = emptyList<Pair<String, String>>()
+        try {
+            waitUntil(what) { wanted(pushers(client).also { seen = it }).also { if (!it) Thread.sleep(250) } }
+        } catch (e: AssertionError) {
+            throw AssertionError("${e.message}; the homeserver holds $seen", e)
+        }
+    }
 
     /** The distributor's pusher, with the endpoint it gave last, and no other of this device. */
     private fun distributorsOnly(pushers: List<Pair<String, String>>) =
         distributor.endpoint != null && pushers == listOf(UnifiedPushing.APP_ID to distributor.endpoint)
+
+    /** The rules this test gave the lab proxy and has not taken out yet. */
+    private val rules = mutableListOf<Int>()
+
+    /** Gives the lab proxy a rule (scripts/lab-proxy.py); returns its number. */
+    private fun rule(rule: JSONObject): Int = JSONObject(post("/_proxy/rules", rule)).getInt("id").also { rules += it }
+
+    private fun ruleOut(id: Int) {
+        send("DELETE", "/_proxy/rules/$id", JSONObject(), null)
+        rules -= id
+    }
+
+    /** How many requests the proxy's rule `id` has been applied to. */
+    private fun hits(id: Int): Int {
+        val all = JSONArray(send("GET", "/_proxy/rules", JSONObject(), null))
+        return (0 until all.length()).map(all::getJSONObject).single { it.getInt("id") == id }.getInt("hits")
+    }
+
+    /** A change of pushers the app asked the homeserver for: the endpoint, told (`told`) or taken away. */
+    private data class Change(val id: Int, val pushkey: String, val told: Boolean)
+
+    /** Every change of pushers that went through the proxy after the one numbered `since`, oldest first. */
+    private fun changes(since: Int = 0): List<Change> {
+        val query = JSONObject().put("method", "POST").put("path", "/pushers/set$").put("since", since).put("bodies", true)
+        val all = JSONArray(post("/_proxy/log", query))
+        return (0 until all.length()).map(all::getJSONObject).map { entry ->
+            val body = JSONObject(entry.getString("body"))
+            Change(entry.getInt("id"), body.getString("pushkey"), !body.isNull("kind"))
+        }
+    }
+
+    /**
+     * What the distributor gives one after another, a new endpoint each time, the next only
+     * when the homeserver has been asked about the one before, as when its server moves the
+     * app to a new address twice in a row. Returns them.
+     */
+    private fun givenInARow(count: Int): List<String> = (1..count).map {
+        distributor.register(context)
+        Thread.sleep(400)
+        distributor.endpoint!!
+    }
+
+    /**
+     * After several endpoints in a row, the server back: what the app asked of it from
+     * then on (`changes`). The last endpoint told once, no other told, and none taken away
+     * twice.
+     */
+    private fun onlyTheLastTold(changes: List<Change>, before: List<String>, last: String) {
+        assertEquals(
+            "endpoints told once the server was back, though a newer one had been given",
+            emptyList<String>(),
+            changes.filter { it.told && it.pushkey != last }.map { it.pushkey },
+        )
+        assertEquals("times the last endpoint was told once the server was back", 1, changes.count { it.told && it.pushkey == last })
+        for (old in before) {
+            assertTrue("$old taken away more than once", changes.count { !it.told && it.pushkey == old } <= 1)
+        }
+    }
 
     /** Time for what an account's start sets going. */
     private fun settled() {
@@ -285,6 +352,73 @@ class UnifiedPushTest : AppTest() {
         notifier.allowedForTests = true
         notifier.changes.value += 1
         waitForPushers("the distributor's pusher again", client) { distributor.registrations.get() == 2 && distributorsOnly(it) }
+    }
+
+    /**
+     * New endpoints, one after another, while the homeserver answers every change of pushers
+     * with an error that the core asks again after, and again. Once the server is back, the
+     * last endpoint is told, once, and those before it are taken away; none of the others is
+     * told: a change under way, or waiting its turn, that a newer endpoint has overtaken is
+     * not made anymore. (Each made in turn, the last would still be told last; but the
+     * homeserver would hear of every endpoint in between, and one that overtook another on
+     * its way would leave that one told last.)
+     */
+    @Test
+    fun endpointsGivenWhileTheServerFailsOnlyTheLastIsToldOnceItIsBack() {
+        assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
+        register("nia$run", "nia-secret-1")
+        signIn("nia$run", "nia-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val client = account.everyone().single()
+        UnifiedPushing.use(context, DISTRIBUTOR)
+        waitForPushers("the distributor's pusher", client, ::distributorsOnly)
+        val first = distributor.endpoint!!
+
+        // Every change of pushers answered with "try again later".
+        val down = rule(JSONObject().put("action", "fail").put("status", 503).put("method", "POST").put("path", "/pushers/set$"))
+        val given = givenInARow(3)
+        waitUntil("the server asked again while it fails") { hits(down) >= 5 }
+        val since = changes().maxOf { it.id }
+        ruleOut(down)
+
+        val last = given.last()
+        waitForPushers("the last endpoint alone", client) { it == listOf(UnifiedPushing.APP_ID to last) }
+        settled()
+        onlyTheLastTold(changes(since), listOf(first) + given.dropLast(1), last)
+    }
+
+    /**
+     * New endpoints, one after another, while the homeserver cannot be reached (every change
+     * of pushers cut off, which the core does not ask again). Every endpoint before the last
+     * is kept to be taken away, not only the one just before it; at the account's next start,
+     * with the server back, the last is told and all of those are taken away, each once, and
+     * nothing is left to be asked again after that.
+     */
+    @Test
+    fun endpointsLeftBehindWhileTheServerIsOutOfReachAreAllTakenAwayAtTheNextStart() {
+        assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
+        register("oda$run", "oda-secret-1")
+        signIn("oda$run", "oda-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val client = account.everyone().single()
+        UnifiedPushing.use(context, DISTRIBUTOR)
+        waitForPushers("the distributor's pusher", client, ::distributorsOnly)
+        val first = distributor.endpoint!!
+
+        val down = rule(JSONObject().put("action", "fail").put("method", "POST").put("path", "/pushers/set$"))
+        val given = givenInARow(3)
+        val last = given.last()
+        waitUntil("the last endpoint tried while out of reach") { changes().any { it.told && it.pushkey == last } }
+        settled()
+        val since = changes().maxOf { it.id }
+        ruleOut(down)
+
+        // The account's next start, with the server back.
+        Push.register(context, client, account.deviceName())
+        waitForPushers("the last endpoint alone", client) { it == listOf(UnifiedPushing.APP_ID to last) }
+        settled()
+        onlyTheLastTold(changes(since), listOf(first) + given.dropLast(1), last)
+        assertEquals("endpoints still to be taken away", null, settings.getString("up-endpoint-left", null))
     }
 
     private companion object {

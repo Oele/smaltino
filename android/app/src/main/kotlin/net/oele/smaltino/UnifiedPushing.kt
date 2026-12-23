@@ -97,8 +97,10 @@ object UnifiedPushing {
     private const val DISTRIBUTOR = "up-distributor"
 
     /**
-     * An endpoint the homeservers were told to forget when notifications went off, and not
-     * every one could be: told again at the next start.
+     * The endpoints a homeserver may still know besides the one given last: each one given
+     * before it, and the one given last as notifications went off. Every homeserver is told
+     * to forget them, and asked again until each one has ([forgetLeft]): all of them, not
+     * only the newest. One to a line.
      */
     private const val LEFT = "up-endpoint-left"
 
@@ -114,6 +116,18 @@ object UnifiedPushing {
 
     /** How often the distributor has passed on a push since the app started: for the tests. */
     internal val pushes = AtomicInteger()
+
+    /** The endpoint the distributor gave last, as it gave it ([given]). */
+    @Volatile private var newest: String? = null
+
+    /** The homeservers being told of the newest endpoint ([given]): one such job at a time. */
+    private var telling: Job? = null
+
+    /**
+     * Which accounts' homeservers have forgotten which of the endpoints left ([LEFT]), since
+     * the app started: one is no longer left once all have. Only with [turns] held.
+     */
+    private val forgotten = HashMap<String, MutableSet<Client>>()
 
     /** The distributors installed on this phone, by package name. */
     fun distributors(context: Context): List<String> = calls.installed(context).filter { it != context.packageName }
@@ -140,7 +154,9 @@ object UnifiedPushing {
      * Reads what was kept, and from then on follows notifications as they are turned off and
      * on ([follow]). At every start where they are on, asks the chosen distributor again, as
      * UnifiedPush asks of apps; where they are off, and the app was registered with it, has
-     * it let go, and every homeserver forget the endpoint, once the accounts are back.
+     * it let go, and every homeserver forget the endpoint, once the accounts are back. With no
+     * distributor chosen any more, an endpoint of one before that a homeserver may still know
+     * is taken away then.
      */
     fun start(context: Context) {
         val app = context.applicationContext as SmaltinoApplication
@@ -149,7 +165,11 @@ object UnifiedPushing {
             calls.saved(context)?.let { settings(context).edit().putString(DISTRIBUTOR, it).apply() }
         }
         val distributor = chosen(context)
-        if (distributor != null && app.notifier.enabled()) ask(context, distributor) else withdrawLater(app)
+        when {
+            !app.notifier.enabled() -> withdrawLater(app)
+            distributor != null -> ask(context, distributor)
+            left(context).isNotEmpty() -> scope.launch { forgetLeftLater(app) }
+        }
         scope.launch(Dispatchers.Main) {
             app.notifier.changes.map { app.notifier.enabled() }.distinctUntilChanged().drop(1)
                 .collectLatest { on -> follow(app, on) }
@@ -191,25 +211,90 @@ object UnifiedPushing {
         if (app.notifier.enabled()) ask(context, distributor)
     }
 
-    /** Lets go of the distributor; Google's push wakes the phone again, where it has it. */
+    /**
+     * Lets go of the distributor; Google's push wakes the phone again, where it has it. Every
+     * homeserver is told to forget the distributor's endpoints, and asked again at the next
+     * start where one could not be.
+     */
     fun stop(context: Context) {
         val app = context.applicationContext as SmaltinoApplication
-        val endpoints = endpoints(context)
+        givenUp()
         runCatching { calls.unregister(context) }
         calls.remove(context)
-        settings(context).edit().remove(ENDPOINT).remove(GATEWAY).remove(LEFT).remove(DISTRIBUTOR).apply()
+        leave(context)
+        settings(context).edit().remove(DISTRIBUTOR).apply()
         registered.value = false
         scope.launch {
-            for (client in app.account.everyone()) {
-                for (endpoint in endpoints) runCatching { client.removePusher(APP_ID, endpoint) }
-                Push.register(context, client, app.account.deviceName())
+            forgetLeftLater(app)
+            for (client in backOnMain { app.account.everyone() }) Push.register(context, client, app.account.deviceName())
+        }
+    }
+
+    /** The endpoints the homeservers may know of this device: the one given last, and those left ([LEFT]). */
+    private fun endpoints(context: Context): Set<String> =
+        left(context) + setOfNotNull(settings(context).getString(ENDPOINT, null))
+
+    /** The endpoints left for the homeservers to forget ([LEFT]). */
+    private fun left(context: Context): Set<String> =
+        settings(context).getString(LEFT, null)?.split('\n')?.filter(String::isNotEmpty)?.toSet().orEmpty()
+
+    /** Keeps these as the endpoints left; what is known of others that were is let go of. */
+    private fun keepLeft(context: Context, endpoints: Set<String>) {
+        settings(context).edit().apply {
+            if (endpoints.isEmpty()) remove(LEFT) else putString(LEFT, endpoints.joinToString("\n"))
+        }.apply()
+        forgotten.keys.retainAll(endpoints)
+    }
+
+    /**
+     * The endpoint given last is no longer the one to be woken at: it is left among those for
+     * the homeservers to forget, until each has. (Kept before the homeservers are asked: if
+     * they cannot all be, it is asked again at the next start.)
+     */
+    private fun leave(context: Context) {
+        val settings = settings(context)
+        val endpoint = settings.getString(ENDPOINT, null) ?: return
+        val left = left(context) + endpoint
+        settings.edit().remove(ENDPOINT).remove(GATEWAY).putString(LEFT, left.joinToString("\n")).apply()
+    }
+
+    /**
+     * Has `client`'s homeserver forget every endpoint left. Each one it did forget is noted
+     * ([forgotten]); one it could not, it is asked again the next time.
+     */
+    private suspend fun forgetLeft(context: Context, client: Client) {
+        for (endpoint in left(context)) {
+            if (runCatching { client.removePusher(APP_ID, endpoint) }.isSuccess) {
+                forgotten.getOrPut(endpoint) { HashSet() } += client
             }
         }
     }
 
-    /** The endpoints the homeservers may know of this device: the one given last, and one left when notifications went off. */
-    private fun endpoints(context: Context): Set<String> =
-        settings(context).run { setOfNotNull(getString(ENDPOINT, null), getString(LEFT, null)) }
+    /**
+     * An endpoint left that every account's homeserver has forgotten is left no longer: no
+     * homeserver is asked of it again. Only once every account that was kept is back (else
+     * one not yet back would never be asked).
+     */
+    private suspend fun clearLeft(app: SmaltinoApplication) {
+        if (app.account.stage.value is Stage.Starting) return
+        val everyone = backOnMain { app.account.everyone() }
+        val left = left(app)
+        val gone = left.filter { forgotten[it].orEmpty().containsAll(everyone) }
+        if (gone.isNotEmpty()) keepLeft(app, left - gone.toSet())
+    }
+
+    /**
+     * Once every account that was kept is back, every homeserver is told to forget the
+     * endpoints left: as nothing else is told it any more (no distributor chosen, or it let
+     * go of the app).
+     */
+    private suspend fun forgetLeftLater(app: SmaltinoApplication) {
+        app.account.stage.first { it !is Stage.Starting }
+        turns.withLock {
+            for (client in backOnMain { app.account.everyone() }) forgetLeft(app, client)
+            clearLeft(app)
+        }
+    }
 
     private var withdrawing: Job? = null
 
@@ -233,24 +318,17 @@ object UnifiedPushing {
      * the distributor lets go of the app, so that nothing for this device goes through it
      * until they are on again. Which distributor was chosen is kept. Not cut short when they
      * are turned on meanwhile: that asks the distributor once this is done ([follow] waits
-     * for it).
+     * for it). An endpoint still being told of is given up: it is taken away instead.
      */
     private suspend fun withdraw(app: SmaltinoApplication): Unit = withContext(NonCancellable) {
+        givenUp()
         turns.withLock {
             // On again meanwhile: what is registered stays.
             if (app.notifier.enabled()) return@withContext
-            val settings = settings(app)
-            val endpoints = endpoints(app)
-            if (endpoints.isNotEmpty()) {
-                // (Kept as left until every homeserver has been told: else told again at the next start.)
-                settings.edit().remove(ENDPOINT).remove(GATEWAY).putString(LEFT, endpoints.first()).apply()
-                registered.value = false
-                var told = true
-                for (client in backOnMain { app.account.everyone() }) {
-                    for (endpoint in endpoints) told = runCatching { client.removePusher(APP_ID, endpoint) }.isSuccess && told
-                }
-                if (told) settings.edit().remove(LEFT).apply()
-            }
+            leave(app)
+            registered.value = false
+            for (client in backOnMain { app.account.everyone() }) forgetLeft(app, client)
+            clearLeft(app)
             // (The connector forgets which distributor it was, and the app keeps it: DISTRIBUTOR.)
             if (calls.saved(app) != null) runCatching { calls.unregister(app) }
         }
@@ -281,30 +359,65 @@ object UnifiedPushing {
     }
 
     /**
-     * The distributor gave a (new) endpoint: every account's homeserver is told of it, while
-     * notifications are on. (Not one that answers a registration from before they went off.)
+     * The distributor gave a (new) endpoint ([Service.onNewEndpoint]): every account's
+     * homeserver is told of it, while notifications are on, and told to forget each one given
+     * before it. Only ever of the newest: the homeservers being told of one given before,
+     * which may be waiting for a server that answers with errors (the core asks it again, for
+     * minutes), are not asked of that one any more; nor is one that waits for its turn. So
+     * the last endpoint is what a homeserver knows in the end, whatever came in between, and
+     * it does not hear of every one on the way. Returns the work of telling them.
      */
-    suspend fun endpointArrived(context: Context, endpoint: String) {
+    @Synchronized
+    fun given(context: Context, endpoint: String): Job {
+        newest = endpoint
+        telling?.cancel()
         val app = context.applicationContext as SmaltinoApplication
+        return scope.launch { tellNewest(app, endpoint) }.also { telling = it }
+    }
+
+    /** [given], and back once the homeservers have been told, or a newer endpoint took its place. */
+    suspend fun endpointArrived(context: Context, endpoint: String) = given(context, endpoint).join()
+
+    /** What the homeservers were being told of an endpoint ([given]) is not asked any more. */
+    @Synchronized
+    private fun givenUp() {
+        telling?.cancel()
+        newest = null
+    }
+
+    private suspend fun tellNewest(app: SmaltinoApplication, endpoint: String) {
+        // (Once every account that was kept is back: else not every one would be told.)
+        app.account.stage.first { it !is Stage.Starting }
         turns.withLock {
-            if (!app.notifier.enabled()) return
-            val before = endpoints(context) - endpoint
-            val gateway = gatewayFor(endpoint)
-            settings(context).edit().putString(ENDPOINT, endpoint).putString(GATEWAY, gateway).remove(LEFT).apply()
-            for (client in backOnMain { app.account.everyone() }) {
-                for (old in before) runCatching { client.removePusher(APP_ID, old) }
-                told(context, client, app.account.deviceName())
+            // (Not one that answers a registration from before notifications went off.)
+            if (!app.notifier.enabled() || endpoint != newest) return
+            val settings = settings(app)
+            if (settings.getString(ENDPOINT, null) != endpoint) {
+                leave(app)
+                keepLeft(app, left(app) - endpoint)
+                settings.edit().putString(ENDPOINT, endpoint).apply()
             }
+            settings.edit().putString(GATEWAY, gatewayFor(endpoint)).apply()
+            for (client in backOnMain { app.account.everyone() }) {
+                told(app, client, app.account.deviceName())
+                forgetLeft(app, client)
+            }
+            clearLeft(app)
         }
     }
 
     /**
      * Tells one account's homeserver how to wake this phone, if a distributor gave an
      * endpoint and notifications are on; and has it forget Google's way, which would
-     * announce everything twice. Returns whether it could.
+     * announce everything twice, and the endpoints left ([forgetLeft]). Returns whether it
+     * could.
      */
-    suspend fun tell(context: Context, client: Client, deviceName: String): Boolean =
-        turns.withLock { told(context, client, deviceName) }
+    suspend fun tell(context: Context, client: Client, deviceName: String): Boolean = turns.withLock {
+        told(context, client, deviceName).also {
+            forgetLeft(context, client)
+            clearLeft(context.applicationContext as SmaltinoApplication)
+        }
+    }
 
     private suspend fun told(context: Context, client: Client, deviceName: String): Boolean {
         if (!(context.applicationContext as SmaltinoApplication).notifier.enabled()) return false
@@ -358,7 +471,7 @@ object UnifiedPushing {
     /** What the distributor calls, through the UnifiedPush connector. */
     class Service : PushService() {
         override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) {
-            scope.launch { endpointArrived(this@Service, endpoint.url) }
+            given(this, endpoint.url)
         }
 
         override fun onMessage(message: PushMessage, instance: String) {
@@ -373,18 +486,14 @@ object UnifiedPushing {
         override fun onUnregistered(instance: String) {
             Log.i(TAG, "the distributor let go of smaltino")
             val app = applicationContext as SmaltinoApplication
-            val endpoints = endpoints(this)
-            settings(this).edit().remove(ENDPOINT).remove(GATEWAY).remove(LEFT).apply()
+            givenUp()
+            leave(this)
             // (The app's own letting go is not heard here: the connector no longer knows of
             // that registration. This is the distributor's, or its removal: chosen is then
             // what the connector still says, as before the app kept it as well.)
             if (calls.saved(this) == null) settings(this).edit().remove(DISTRIBUTOR).apply()
             registered.value = false
-            scope.launch {
-                for (client in app.account.everyone()) {
-                    for (endpoint in endpoints) runCatching { client.removePusher(APP_ID, endpoint) }
-                }
-            }
+            scope.launch { forgetLeftLater(app) }
         }
     }
 }
