@@ -101,6 +101,73 @@ class CallsTest : AppTest() {
     }
 
     /**
+     * As released, a call whose SFU the homeserver offers on plain HTTP elsewhere is refused
+     * before it is joined, in plain words in the call's bar (the core's transport.rs, decided
+     * 22 December 2026 for servers and 23 December for calls): no membership goes out, and no
+     * token is asked for. The debug build, as the tests run, takes plain HTTP from anywhere:
+     * `allowPlainHttp(false)` has it take them as a release build does. The lab proxy offers
+     * the SFU at the route Matrix specifies, under a name that never resolves (RFC 2606). As
+     * the web's test of the same (chat.spec.ts) and iOS's (CallTests).
+     */
+    @Test
+    fun asReleasedACallThroughAnSfuOnPlainHttpElsewhereIsRefusedInPlainWords() {
+        val proxy = InstrumentationRegistry.getArguments().getString("smaltinoProxy")
+        assumeTrue("through the lab proxy, named in smaltinoProxy", proxy != null)
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        register("callplain$run", "call-secret-1")
+        val token = JSONObject(
+            post(
+                "/_matrix/client/v3/login",
+                JSONObject()
+                    .put("type", "m.login.password")
+                    .put("identifier", JSONObject().put("type", "m.id.user").put("user", "callplain$run"))
+                    .put("password", "call-secret-1"),
+            ),
+        ).getString("access_token")
+        send("POST", "/_matrix/client/v3/createRoom", JSONObject().put("name", "Kiln"), token)
+        allowPlainHttp(false)
+        var rule: Int? = null
+        try {
+            // (Through the proxy, on this device: taken as released too.)
+            signIn("callplain$run", "call-secret-1", server = proxy!!)
+            // (Signed in once the room list is there: the session's token is the app's then.)
+            waitFor("the room", hasText("Kiln"))
+            val mine = JSONObject(account.everyone().single().session()).getString("access_token")
+            val sfu = JSONObject().put("type", "m.livekit").put("url", "ws://smaltino-lab.invalid:7880/livekit/sfu")
+            rule = JSONObject(
+                send(
+                    "POST",
+                    "/_proxy/rules",
+                    JSONObject()
+                        .put("action", "answer").put("path", "^/_matrix/client/v1/rtc/transports").put("token", mine)
+                        .put("json", JSONObject().put("transports", JSONArray().put(sfu))),
+                    null,
+                    to = proxy,
+                ),
+            ).getInt("id")
+            app.onNodeWithText("Kiln").performClick()
+            waitFor("the way into a call", hasTestTag("call-start"))
+            app.onNodeWithTag("call-start").performClick()
+            val refused = t("The call ended: {problem}", "problem" to t("Calls on this server don't use a secure connection"))
+            waitFor("the refusal", hasTestTag("call-told") and hasText(refused))
+            val asked = JSONArray(
+                send(
+                    "POST",
+                    "/_proxy/log",
+                    JSONObject().put("token", mine).put("path", "call\\.member|rtc\\.member|delayed_event|get_token|openid"),
+                    null,
+                    to = proxy,
+                ),
+            )
+            assertTrue("asked for the call: $asked", asked.length() == 0)
+        } finally {
+            rule?.let { runCatching { send("DELETE", "/_proxy/rules/$it", "", null, to = proxy!!) } }
+            allowPlainHttp(BuildConfig.DEBUG)
+        }
+    }
+
+    /**
      * The word that someone started a call says how the call stands, as it goes on: while it
      * is on, who started it, with the way into it beside it; once it is over, that it ended
      * and how long it lasted; a ring nobody answered, missed. Before, it said for ever that

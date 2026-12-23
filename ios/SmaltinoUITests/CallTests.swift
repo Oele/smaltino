@@ -511,6 +511,58 @@ final class CallTests: RoomTest {
         try await atBob.eventually("bob out of the call", in: self) { atBob.state?.over == true }
     }
 
+    /// As released, a call whose SFU the homeserver offers on plain HTTP elsewhere is refused
+    /// before it is joined, in plain words in the call's bar (the core's transport.rs, decided
+    /// 22 December 2026 for servers and 23 December for calls): no membership goes out, and no
+    /// token is asked for. A Debug build, as the tests run, takes plain HTTP from anywhere:
+    /// `--https-only` has it take them as a Release build does. The lab proxy offers the SFU at
+    /// the route Matrix specifies, under a name that never resolves (RFC 2606). As Android's
+    /// and the web's test of the same.
+    func testAsReleasedACallThroughAnSfuOnPlainHttpElsewhereIsRefusedInPlainWords() async throws {
+        guard let proxy = labProxy() else { throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test") }
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "callplain\(run)"
+        let mine = try await lab.register(me, "call-secret-1")
+        let cas = try await lab.register("callcas\(run)", "cas-secret-1", signedIn: true)
+        let room = "Kiln \(run)"
+        let roomId = try await cas.createRoomForCalls(named: room, invite: [mine.userId])
+
+        app.launchArguments += ["--no-microphone", "--https-only"]
+        // (Through the proxy, on this device: taken as released too.)
+        signIn(Lab(through: proxy), me, "call-secret-1")
+        let start = element("call-start")
+        expandSection("Invites")
+        let accept = app.buttons["accept \(room)"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        tap(accept, until: start, "the conversation, with the way into a call")
+
+        // The app's session is the one that joined this room through the proxy; the join's
+        // answer names the room. Its homeserver offers the SFU elsewhere, on plain WebSocket.
+        let joins = try await askProxy(proxy, "POST", "/_proxy/log", [
+            "method": "POST", "path": #"/(?:rooms/[^/?]+/join|join/[^/?]+)(?:\?.*)?$"#,
+            "response": #""room_id"\s*:\s*"# + NSRegularExpression.escapedPattern(for: "\"\(roomId)\""),
+        ]) as? [[String: Any]]
+        let tokens = Set((joins ?? []).compactMap { $0["token"] as? String }.filter { !$0.isEmpty })
+        let token = try XCTUnwrap(tokens.count == 1 ? tokens.first : nil, "the app's session, which joined the room")
+        let sfu: [String: Any] = ["type": "m.livekit", "url": "ws://smaltino-lab.invalid:7880/livekit/sfu"]
+        let created = try await askProxy(proxy, "POST", "/_proxy/rules", [
+            "action": "answer", "token": token, "path": "^/_matrix/client/v1/rtc/transports",
+            "json": ["transports": [sfu]],
+        ]) as? [String: Any]
+        let id = try XCTUnwrap(created?["id"] as? Int, "the proxy's rule")
+        addTeardownBlock { Self.removeRule(proxy, id) }
+
+        start.tap()
+        let told = element("call-told")
+        try await says(told, "The call ended: Calls on this server don't use a secure connection", "the refusal")
+        shot("call-plain-http-refused")
+        let asked = try await askProxy(proxy, "POST", "/_proxy/log", [
+            "token": token, "path": #"call\.member|rtc\.member|delayed_event|get_token|openid"#,
+        ]) as? [[String: Any]]
+        XCTAssertEqual(asked?.count, 0, "asked for the call: \(asked ?? [])")
+    }
+
     /// Takes a rule of the lab proxy away again, and lets go of what it holds. (Waited for
     /// without the main actor: also in a teardown block, which XCTest runs on the main thread
     /// after a failed assertion, where waiting for the main actor waits for ever.)

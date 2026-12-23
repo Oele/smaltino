@@ -466,6 +466,45 @@ test("as published, a server on plain HTTP elsewhere is refused in plain words, 
   await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
 });
 
+// The same of what a call goes through (the core's transport.rs): where the homeserver offers
+// its SFU on plain HTTP elsewhere, the app as published refuses the call before joining it, in
+// plain words in the call's bar. Nothing is asked of that SFU, nor of the homeserver for a
+// token, and no membership goes out. (In a development build, as the tests run, the same SFU
+// is taken: there the call is joined, and ends as one whose SFU is not there.)
+test("as published, a call through an SFU on plain HTTP elsewhere is refused in plain words", async ({ browser }) => {
+  const run = runId();
+  const user = await register(`callplain${run}`);
+  await createPlainRoom(await apiToken(user), `Kiln ${run}`);
+  for (const published of [true, false]) {
+    const page = await openPage(browser);
+    if (published) await page.addInitScript(() => localStorage.setItem("smaltino.https-only", "1"));
+    const cors = { "access-control-allow-origin": "*" };
+    // The SFU at the route Matrix specifies, under a name that never resolves (RFC 2606); the
+    // proposal's route, where the core would look next, not there.
+    await page.context().route(/\/_matrix\/client\/v1\/rtc\/transports/, (route) =>
+      route.fulfill({ headers: cors, json: { transports: [{ type: "m.livekit", url: "ws://smaltino-lab.invalid:7880/livekit/sfu" }] } }),
+    );
+    await page.context().route(/\/_matrix\/client\/unstable\/org\.matrix\.msc4143\/rtc\/transports/, (route) =>
+      route.fulfill({ status: 404, headers: cors, json: { errcode: "M_UNRECOGNIZED", error: "Unrecognized request" } }),
+    );
+    const asked: string[] = [];
+    page.context().on("request", (request) => asked.push(`${request.method()} ${request.url()}`));
+    await signIn(page, user);
+    await openRow(page, `Kiln ${run}`);
+    await page.locator(".room > header").getByRole("button", { name: "Start a call" }).click();
+    const bar = page.locator(".in-call-bar");
+    if (published) {
+      await expect(bar).toContainText("The call ended: Calls on this server don't use a secure connection", { timeout: 30_000 });
+      expect(asked.filter((what) => /smaltino-lab\.invalid|call\.member|rtc\.member|delayed_event|get_token|openid/.test(what))).toEqual([]);
+    } else {
+      // (Joined: our membership went out, naming that SFU.)
+      await expect.poll(() => asked.some((what) => /^PUT .*(call\.member|rtc\.member)/.test(what)), { timeout: 30_000 }).toBe(true);
+      await expect(bar).not.toContainText("Calls on this server don't use a secure connection");
+    }
+    await page.close();
+  }
+});
+
 /**
  * Serves the site's config.json to the profile of `page`: what `says()` gives when it is asked,
  * once `held` lets the answer go, as from a slow server (undefined: as a site that has none).
