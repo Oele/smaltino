@@ -3,7 +3,7 @@
 Smaltino is a Matrix chat app for the web, Android and iOS. Use an existing Matrix
 account to send messages, share photos and make calls across homeservers.
 A *smaltino* is a piece of coloured glass used in a mosaic.
-[Project website](https://smaltino.org/) · [Open the web app](https://chat.cluephone.org/)
+[Project website](https://smaltino.org/) · [Open the web app](https://app.smaltino.org/)
 
 | Component | Implementation |
 |---|---|
