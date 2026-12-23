@@ -161,6 +161,13 @@ final class PhoneSiriTests: AppTest {
     /// each which of Smaltino and those came to the front. Of Apple's apps only that is looked
     /// at (`state`): where one comes, the home button sends it away at once and it is closed,
     /// nothing in it read, touched or pictured. No retry. Kept, not asserted.
+    /// SMALTINO_SIRI_OPEN_PHRASES="A;B;…" asks those instead of `Phrases.control`.
+    /// With SMALTINO_SIRI_OPEN_READ=1 the app is signed in to the lab first, with one new
+    /// message from a made-up Tom Baker, and after the control Siri is asked once to read out
+    /// the new messages in Smaltino (`Phrases.read`'s first, `siri-read`): whether Siri asked
+    /// the app's handler at all is in `siri-heard`. (The control runs best with the UI tests'
+    /// runner called something without "Smaltino": scripts/ios-device.sh,
+    /// SMALTINO_IOS_UITESTS_NAME.)
     /// Either way the app says Siri's status once more at the end (`siri-status-end`).
     func testSiriOpensTheAppByNameAWhileAfterItsInstall() async throws {
         try Phone.needed()
@@ -169,31 +176,71 @@ final class PhoneSiriTests: AppTest {
         guard let first = wait.first else {
             throw XCTSkip("a probe that waits: only with SMALTINO_SIRI_OPEN_WAIT=MINUTES[,MINUTES AGAIN]")
         }
-        let control = ProcessInfo.processInfo.environment["SMALTINO_SIRI_OPEN_CONTROL"] == "1"
+        let environment = ProcessInfo.processInfo.environment
+        let control = environment["SMALTINO_SIRI_OPEN_CONTROL"] == "1"
+        let reading = control && environment["SMALTINO_SIRI_OPEN_READ"] == "1"
+        let chosen = (environment["SMALTINO_SIRI_OPEN_PHRASES"] ?? "").split(separator: ";")
+            .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let began = Date()
         let clock = Date.FormatStyle(date: .omitted, time: .standard).locale(Locale(identifier: "en_GB"))
         func when() -> String {
             "at \(Date().formatted(clock)), \(Int(Date().timeIntervalSince(began) / 60)) min after the test began"
         }
         app.launchArguments += ["--car-lab"]
-        app.launch()
+        // (To be read out: one new message, from Tom to Ada, in a conversation of the two.)
+        var tom: Someone?
+        var direct = ""
+        if reading {
+            let lab = try Lab()
+            let me = "ada\(Lab.run)"
+            let ada = try await lab.register(me, "ada-secret-1", signedIn: true)
+            let him = try await lab.register("tom\(Lab.run)", "tom-secret-1", signedIn: true)
+            _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(escaped(him.userId))/displayname",
+                                   ["displayname": "Tom Baker"], token: him.token)
+            direct = try await him.createConversationForCalls(with: ada.userId, encrypted: false)
+            try await ada.join(direct)
+            _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(escaped(ada.userId))/account_data/m.direct",
+                                   [him.userId: [direct]], token: ada.token)
+            signIn(lab, me, "ada-secret-1")
+            XCTAssertTrue(app.buttons["room Tom Baker"].waitForExistence(timeout: 60), "the conversation with Tom, in the list")
+            tom = him
+        } else {
+            app.launch()
+        }
         XCTAssertTrue(element("siri-heard").waitForExistence(timeout: 60), "the car lab")
         Phone.keep("siri-open-wait", "began \(began.formatted(clock)); waits \(first) min, then "
-                   + (control ? "the control (no retry)" : "\(wait.dropFirst().first ?? 0) min"))
+                   + (control ? "the control (no retry)" + (reading ? ", then the read-out" : "")
+                      : "\(wait.dropFirst().first ?? 0) min"))
         let status = try await ask("siri status")
         Phone.keep("siri-status", status)
         let say = Phrases.of(Self.language(status))
         let shortcut = say?.shortcut ?? []
+        if let tom, let say {
+            _ = try await tom.send(say.written, to: direct)
+            XCTAssertTrue(showing(say.written).waitForExistence(timeout: 60), "Tom's message, in the list")
+        }
 
         try await Task.sleep(for: .seconds(first * 60))
         if control {
-            let phrases = say?.control ?? []
+            let phrases = chosen.isEmpty ? say?.control ?? [] : chosen
             if phrases.isEmpty { Phone.keep("siri-control-1", "no control phrases in Siri's language: \(status)") }
             for (n, phrase) in phrases.enumerated() {
                 if n > 0 { try await Task.sleep(for: .seconds(60)) }
                 if app.state != .runningForeground { Phone.wake(); app.activate() }
                 let asked = when()
                 Phone.keep("siri-control-\(n + 1)", "asked \(asked)\n\(opened([phrase], watching: Self.others))")
+            }
+            if reading, let say {
+                try await Task.sleep(for: .seconds(60))
+                if app.state != .runningForeground { Phone.wake(); app.activate() }
+                let asked = when()
+                let before = steps().count
+                let (heard, _) = await siri([say.read[0]], note: "siri-read") { steps in steps.contains { $0.hasPrefix("search ") } }
+                let new = Array(steps().dropFirst(before))
+                Phone.keep("siri-read-asked", "asked \(asked): \(say.read[0])\n"
+                           + "the app's handlers were asked: \(heard.steps.isEmpty && new.isEmpty ? "no (no step within 20 s)" : "yes")\n"
+                           + new.map { "step: \($0)" }.joined(separator: "\n"))
+                Phone.keep("siri-heard", steps().joined(separator: "\n"))
             }
             if app.state != .runningForeground { Phone.wake(); app.activate() }
             let asked = when()

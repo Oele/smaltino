@@ -55,6 +55,13 @@
 # open the app by its name that long after the install (skipped without it: it waits).
 # SMALTINO_SIRI_OPEN_CONTROL=1 with it makes that probe a control: it first asks Siri to open
 # two of Apple's apps (Settings, Clock), only noting whether each came to the front.
+# SMALTINO_SIRI_OPEN_PHRASES="A;B;…" gives the control other phrases, and
+# SMALTINO_SIRI_OPEN_READ=1 signs in first and asks Siri to read out a new message at the end.
+#
+# SMALTINO_IOS_UITESTS_NAME=NAME builds the UI tests as NAME (letters and digits), so that the
+# runner XCTest puts on the phone is called NAME-Runner rather than SmaltinoUITests-Runner: no
+# second app with "Smaltino" in its name for Siri to weigh (PhoneSiriTests' probe). The app
+# itself is built as always.
 #
 # SMALTINO_IPHONE=NAME is the phone's name, as `xcrun devicectl list devices` shows it
 # (set this to select a dedicated test device). The Mac is shared: a run waits, as the helpers' rules for
@@ -163,6 +170,8 @@ MAC
 build_steps() {
     local id=$1 config team key_id issuer home packages attempt status build_number domains signed siri
     local links=${SMALTINO_IOS_APP_LINKS:-1}
+    local runner=${SMALTINO_IOS_UITESTS_NAME:-}
+    [[ "$runner" =~ ^[A-Za-z0-9]*$ ]] || { echo "ios-device: SMALTINO_IOS_UITESTS_NAME: letters and digits only"; return 2; }
     local filtering=${SMALTINO_IOS_NSE_FILTERING:-1}
     build_number=$(scripts/mobile-build-number.sh) || return
     config=$HOME/.config/smaltino/app-store-connect
@@ -194,7 +203,7 @@ build_steps() {
             && xcodebuild build-for-testing -project ios/Smaltino.xcodeproj -scheme Smaltino \
             -configuration Debug -destination 'platform=iOS,id=$id' -derivedDataPath ios/build/device \
             -clonedSourcePackagesDirPath $packages -disableAutomaticPackageResolution \
-            DEVELOPMENT_TEAM=$team CURRENT_PROJECT_VERSION=$build_number -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+            DEVELOPMENT_TEAM=$team CURRENT_PROJECT_VERSION=$build_number ${runner:+SMALTINO_UITESTS_NAME=$runner} -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
             -authenticationKeyPath \$HOME/.appstoreconnect/private_keys/AuthKey_$key_id.p8 \
             -authenticationKeyID $key_id -authenticationKeyIssuerID $issuer -quiet" || status=$?
         # Once more from nothing where a module of an earlier build stands in the way.
@@ -225,6 +234,9 @@ build_steps() {
         | python3 -c 'import plistlib, sys; print(int(plistlib.loads(sys.stdin.buffer.read()).get("com.apple.developer.siri", False)))') \
         || siri=unreadable
     echo "ios-device: the app is signed with Siri: $([ "$siri" = 1 ] && echo yes || echo "no ($siri)")"
+    # And what the UI tests' runner is called on the phone.
+    echo "ios-device: the UI tests' runner is called: $(on_mac plutil -extract CFBundleName raw \
+        "ios/build/device/Build/Products/Debug-iphoneos/${runner:-SmaltinoUITests}-Runner.app/Info.plist" || echo unreadable)"
 }
 
 # Builds the app and its tests for the phone (whose identifier is $1), signed for it.
@@ -271,10 +283,9 @@ case "$command" in
         [ "$command" = test ] || { echo "built for $phone"; exit 0; }
 
         # What the tests run: the names given, or SMALTINO_IOS_TEST's.
-        only=()
+        # (Named for the UI tests' target in the build's .xctestrun, below.)
         wanted=("$@")
         [ $# -gt 0 ] || IFS=, read -ra wanted <<< "${SMALTINO_IOS_TEST:-}"
-        for test in "${wanted[@]}"; do only+=(-only-testing:"SmaltinoUITests/$test"); done
 
         # The lab server, and the way to it from the phone: this desktop's address on the
         # network the Mac (and the phone, on the same Wi-Fi) is on.
@@ -322,6 +333,12 @@ case "$command" in
         echo "ios-$server on $phone, the lab at http://$address:$port"
         echo "what xcodebuild says: $log"
         xctestrun=$(on_mac sh -c 'ls ios/build/device/Build/Products/*iphoneos*.xctestrun')
+        # The UI tests' name there: SmaltinoUITests, or SMALTINO_IOS_UITESTS_NAME's.
+        suite=$(on_mac plutil -convert json -o - "$xctestrun" | python3 -c 'import json, sys
+print(next(k for k, v in json.load(sys.stdin).items() if isinstance(v, dict) and v.get("IsUITestBundle")))') \
+            || { echo "ios-device: no UI tests in $xctestrun" >&2; exit 1; }
+        only=()
+        for test in "${wanted[@]}"; do only+=(-only-testing:"$suite/$test"); done
         # Nothing of the phone's screen is kept by XCTest itself (docs/IOS-DEVICE.md,
         # "Privacy"): the screen shows whatever comes to it, other apps' notifications and the
         # lock screen among it. No film of each test (Xcode 27's screenRecording: pictures in
@@ -331,9 +348,9 @@ case "$command" in
         # failure whatever these say ("App UI hierarchy" of springboard among it) the tests
         # take off themselves (AppTest.record), and the tests' own pictures are of smaltino
         # alone (AppTest.shot). What is left goes no further than the Mac (below).
-        on_mac plutil -replace SmaltinoUITests.SystemAttachmentLifetime -string keepNever "$xctestrun"
-        on_mac plutil -replace SmaltinoUITests.UserAttachmentLifetime -string keepNever "$xctestrun"
-        on_mac plutil -replace SmaltinoUITests.PreferredScreenCaptureFormat -string screenshots "$xctestrun"
+        on_mac plutil -replace "$suite".SystemAttachmentLifetime -string keepNever "$xctestrun"
+        on_mac plutil -replace "$suite".UserAttachmentLifetime -string keepNever "$xctestrun"
+        on_mac plutil -replace "$suite".PreferredScreenCaptureFormat -string screenshots "$xctestrun"
         on_mac rm -rf "ios/build/device-results-$server.xcresult" ios/build/device-shots ios/build/device-run/Logs
         status=0
         # TEST_RUNNER_X reaches the tests as X. (No folder for pictures: the runner is on the
@@ -344,6 +361,8 @@ case "$command" in
             TEST_RUNNER_SMALTINO_PROXY="http://$address:${proxy##*:}" \
             TEST_RUNNER_SMALTINO_SIRI_OPEN_WAIT="${SMALTINO_SIRI_OPEN_WAIT:-}" \
             TEST_RUNNER_SMALTINO_SIRI_OPEN_CONTROL="${SMALTINO_SIRI_OPEN_CONTROL:-}" \
+            TEST_RUNNER_SMALTINO_SIRI_OPEN_PHRASES="${SMALTINO_SIRI_OPEN_PHRASES:-}" \
+            TEST_RUNNER_SMALTINO_SIRI_OPEN_READ="${SMALTINO_SIRI_OPEN_READ:-}" \
             xcodebuild test-without-building -xctestrun "$xctestrun" -destination "platform=iOS,id=$id" \
             -derivedDataPath ios/build/device-run -resultBundlePath "ios/build/device-results-$server.xcresult" \
             -collect-test-diagnostics never -quiet "${only[@]}" > "$log" 2>&1 || status=1

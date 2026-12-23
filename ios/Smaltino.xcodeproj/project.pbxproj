@@ -659,7 +659,8 @@
 					SystemConfiguration,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = net.oele.smaltino.uitests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = "$(SMALTINO_UITESTS_NAME)";
+				SMALTINO_UITESTS_NAME = "$(TARGET_NAME)";
 				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/generated/include";
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = Smaltino;
@@ -682,7 +683,8 @@
 					SystemConfiguration,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = net.oele.smaltino.uitests;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = "$(SMALTINO_UITESTS_NAME)";
+				SMALTINO_UITESTS_NAME = "$(TARGET_NAME)";
 				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/generated/include";
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_TARGET_NAME = Smaltino;
