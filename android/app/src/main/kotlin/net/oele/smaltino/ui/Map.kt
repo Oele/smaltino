@@ -76,6 +76,7 @@ import net.oele.smaltino.BuildConfig
 import net.oele.smaltino.Platform
 import net.oele.smaltino.t
 import okhttp3.Cache
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -89,8 +90,8 @@ import org.json.JSONObject
  *   when those say so, conditionally (OkHttp's cache);
  * - every request names the app, the same way every time (`Platform.userAgent`);
  * - "© OpenStreetMap contributors" stands on every map, leading to their copyright page;
- * - where the tiles come from is said in `map.json` beside the app's updates (the web's
- *   own `map.json`, published there too), so that it can be changed without a new version.
+ * - where the tiles come from is said in the web app's own `map.json`, at this build's home
+ *   ([settings]), so that it can be changed without a new version.
  *
  * OpenStreetMap learns which part of the map is looked at. For a place sent in an
  * encrypted room only its people should know that, so there a map is drawn only where the
@@ -130,15 +131,21 @@ object MapTiles {
             .also { http = it }
     }
 
-    /** Asks once, where the app was told of its updates, whether tiles come from elsewhere now. */
+    /**
+     * Where `map.json` is: beside the web app at [home], the address this build is at home at
+     * (`smaltino.home`). Null for a build that was given none, whose home is a host that cannot be.
+     */
+    internal fun settings(home: String = BuildConfig.HOME): String? =
+        if (home.toHttpUrlOrNull()?.host?.endsWith(".invalid") != false) null else "${home.trimEnd('/')}/map.json"
+
+    /** Asks once, where the app has a home, whether tiles come from elsewhere now. */
     suspend fun ask(context: Context) {
         if (asked) return
         asked = true
-        val base = BuildConfig.UPDATES.trimEnd('/')
-        if (base.isEmpty()) return
+        val address = settings() ?: return
         withContext(Dispatchers.IO) {
             try {
-                http(context).newCall(Request.Builder().url("$base/map.json").build()).execute().use { answer ->
+                http(context).newCall(Request.Builder().url(address).build()).execute().use { answer ->
                     if (!answer.isSuccessful) return@use
                     val said = JSONObject(answer.body?.string() ?: return@use)
                     val tiles = said.optString("tiles")

@@ -68,10 +68,8 @@ abis=$(sed -n 's/^smaltino.abis=//p' android/gradle.properties)
 name=$(git rev-parse --short HEAD)
 code=$(scripts/mobile-build-number.sh)
 # As scripts/publish-android.sh builds the site's APK, less what only that one has: no
-# address to look for newer versions at (Play brings them). The site's folder still serves
-# where the maps take their tiles from (Map.kt), where there is one.
+# address to look for newer versions at (Play brings them).
 more=()
-[ ! -s .lab/android/updates-url ] || more+=("-Psmaltino.updates=$(cat .lab/android/updates-url)")
 [ ! -s ~/.config/smaltino/home-url ] || more+=("-Psmaltino.home=$(tr -d '[:space:]' < ~/.config/smaltino/home-url)")
 if [ -s ~/.config/smaltino/google-services.json ] && [ -s ~/.config/smaltino/push-url ]; then
     more+=("-Psmaltino.firebase=$HOME/.config/smaltino/google-services.json" "-Psmaltino.push=$(tr -d '[:space:]' < ~/.config/smaltino/push-url)")
