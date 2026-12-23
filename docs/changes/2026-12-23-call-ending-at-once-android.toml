@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "A call that ends at once, as one that cannot begin, no longer closes Smaltino."
+nl = "Een gesprek dat meteen eindigt, zoals een dat niet kan beginnen, sluit Smaltino niet meer af."
+es = "Una llamada que termina enseguida, como una que no puede empezar, ya no cierra Smaltino."

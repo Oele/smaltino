@@ -43,13 +43,22 @@ class InCall : Service() {
         }
         try {
             ServiceCompat.startForeground(this, NOTIFICATION, notification(this, Calls.state.value?.screen == true), uses(this))
+            foreground = true
         } catch (e: Exception) {
             // Refused (the app was not on screen when the call began, say): the call goes
             // on for as long as Android lets the app be.
             Log.w("smaltino-call", "no foreground service for the call: $e")
             stopSelf()
         }
+        // A call that was over before the service came this far (refused at once, say)
+        // stops it only now: see [want].
+        if (running == null) stopSelf()
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        foreground = false
+        super.onDestroy()
     }
 
     companion object {
@@ -104,7 +113,10 @@ class InCall : Service() {
          * What the service was last started as using, and whether the screen was shown then:
          * none while it does not run.
          */
-        private var running: Pair<Int, Boolean>? = null
+        @Volatile private var running: Pair<Int, Boolean>? = null
+
+        /** Whether the service, once started, has gone into the foreground as Android asks. */
+        @Volatile private var foreground = false
 
         /**
          * What a call uses that Android wants named: the microphone and the camera, each if
@@ -123,8 +135,13 @@ class InCall : Service() {
         /** Has the service run while a call lasts, and not after; asked as often as anything changes. */
         fun want(context: Context, inCall: Boolean) {
             if (!inCall) {
-                if (running != null) context.stopService(Intent(context, InCall::class.java))
+                val was = running
                 running = null
+                // Not before the service has gone into the foreground: Android stops the
+                // whole app where a service started for that is stopped before it did
+                // (ForegroundServiceDidNotStartInTimeException), as a call that is refused at
+                // once ends in milliseconds. The service stops itself then (onStartCommand).
+                if (was != null && foreground) context.stopService(Intent(context, InCall::class.java))
                 return
             }
             // Started once, and again when the call comes to use more (the camera, once allowed),
