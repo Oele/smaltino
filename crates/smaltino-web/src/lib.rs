@@ -2070,6 +2070,12 @@ impl Client {
         to_js(&self.app.hearing().await.map_err(js_error)?)
     }
 
+    /// Refresh pinned previews now and after changes to the ignore list.
+    #[wasm_bindgen(js_name = subscribePinVisibility)]
+    pub fn subscribe_pin_visibility(&self, on_update: Function) -> Subscription {
+        Subscription::new(self.app.subscribe_pin_visibility(callback(on_update)))
+    }
+
     /// `on_update` receives what the user hears of across the account (`Hearing`), now and
     /// on every change.
     #[wasm_bindgen(js_name = subscribeHearing)]

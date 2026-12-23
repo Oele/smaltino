@@ -139,6 +139,55 @@ final class MessageActionTests: RoomTest {
         XCTAssertFalse(element("action-report").exists, "one's own message is not reported")
     }
 
+    /// An ignore change on another device must reach the open list without a new
+    /// message in the room. The room still keeps the pin until someone unpins it.
+    func testIgnoringSomeoneHidesTheirOpenPinAndStillAllowsUnpinning() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("eve\(run)", "eve-secret-1", signedIn: true)
+        let fay = try await lab.register("fay\(run)", "fay-secret-1", signedIn: true)
+        let name = "Shelf \(run)"
+        let roomId = try await me.createRoom(named: name, invite: [fay.userId])
+        try await fay.join(roomId)
+        let pin = try await fay.send("glaze the blue ones", to: roomId)
+        try await fay.correct(pin, to: "glaze the green ones", in: roomId)
+        try await me.setState("m.room.pinned_events", ["pinned": [pin]], in: roomId)
+        try await me.send("the kiln is cooling", to: roomId)
+        signIn(lab, "eve\(run)", "eve-secret-1")
+        touch(app.buttons["room \(name)"], until: message("the kiln is cooling"), "the conversation")
+        let bar = app.buttons["pinned-open"]
+        let listed = app.buttons["pinned-message"]
+        func visible() -> Bool {
+            guard listed.exists else { return false }
+            let label = listed.label
+            return label.contains("fay\(run)") && label.contains("glaze the green ones") && label.contains("(edited)")
+        }
+        func hidden() -> Bool {
+            guard listed.exists else { return false }
+            let label = listed.label
+            return label.contains("A message that cannot be fetched") && !label.contains("fay\(run)") &&
+                !label.contains("glaze") && !label.contains("(edited)")
+        }
+        touch(bar, until: listed, "the list of pinned messages")
+        try await eventually("the sender and the edited message") { visible() }
+        let ignoring = ["ignored_users": [fay.userId: [String: Any]()]]
+        try await me.setAccountData("m.ignored_user_list", ignoring)
+        try await eventually("the sender and words gone from the open list") { hidden() }
+        try await me.setAccountData("m.ignored_user_list", ["ignored_users": [String: Any]()])
+        try await eventually("the preview back when the sender is no longer ignored") { visible() }
+        try await me.setAccountData("m.ignored_user_list", ignoring)
+        try await eventually("hidden again") { hidden() }
+        app.buttons["pinned-close"].tap()
+        XCTAssertTrue(listed.waitForNonExistence(timeout: 15))
+        try await eventually("the room still has one pin") { bar.exists && bar.label == "1 pinned message" }
+        touch(bar, until: listed, "the list again")
+        try await eventually("only a placeholder after reopening") { hidden() }
+        shot("pinned-ignored")
+        app.buttons["pinned-unpin"].tap()
+        XCTAssertTrue(showing("Nothing is pinned here any more.").waitForExistence(timeout: 30))
+        try await eventually("the room keeps nothing pinned") { try await me.pinnedEvents(in: roomId).isEmpty }
+    }
+
     /// What a room keeps pinned is listed for everyone, and gone to from the list, however
     /// far back; who may pins and unpins, from a message and from the list.
     func testPinnedMessagesAreListedGoneToPinnedAndUnpinned() async throws {

@@ -1,0 +1,4 @@
+platforms = ["web", "android", "ios"]
+en = "Pinned messages of someone you ignore no longer show their words, also while the list is open."
+nl = "Vastgezette berichten van iemand die je negeert, tonen hun tekst niet meer, ook niet als de lijst al open staat."
+es = "Los mensajes fijados de alguien a quien ignoras ya no muestran su texto, tampoco con la lista abierta."

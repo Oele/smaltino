@@ -10,11 +10,7 @@
 //! reactions and the like, never their state events, which the specification keeps
 //! visible (a room's name does not change for having ignored who set it).
 
-use std::{
-    collections::HashSet,
-    sync::{Arc, PoisonError, RwLock},
-    time::Duration,
-};
+use std::{collections::HashSet, time::Duration};
 
 use matrix_sdk::{
     Client,
@@ -25,14 +21,22 @@ use matrix_sdk::{
     sleep::sleep,
 };
 
-use crate::{App, Person, Result, Subscription};
+use tokio::sync::watch;
+
+use crate::{App, Callback, Person, Result, Subscription};
 
 /// How long a change of the list waits at most to come back from the server.
 const COMES_BACK: Duration = Duration::from_secs(10);
 
 /// The list, as the last sync brought it.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Ignored(Arc<RwLock<HashSet<OwnedUserId>>>);
+#[derive(Clone, Debug)]
+pub(crate) struct Ignored(watch::Sender<(u32, HashSet<OwnedUserId>)>);
+
+impl Default for Ignored {
+    fn default() -> Self {
+        Self(watch::Sender::new((0, HashSet::new())))
+    }
+}
 
 impl Ignored {
     /// The list as this device holds it, kept up to date for as long as the subscription
@@ -67,14 +71,19 @@ impl Ignored {
     }
 
     fn set(&self, people: impl IntoIterator<Item = OwnedUserId>) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = people.into_iter().collect();
+        let next = people.into_iter().collect();
+        self.0.send_if_modified(|(revision, held)| {
+            if *held == next {
+                return false;
+            }
+            *held = next;
+            *revision = revision.wrapping_add(1);
+            true
+        });
     }
 
     fn has(&self, user: &UserId) -> bool {
-        self.0
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(user)
+        self.0.borrow().1.contains(user)
     }
 
     /// Whether a timeline shows `event`: not when an ignored person sent it, unless it is
@@ -85,6 +94,20 @@ impl Ignored {
 }
 
 impl App {
+    /// Ask for pinned previews again on every change of the ignore list, even if the
+    /// room's latest message is unchanged. The first call covers changes during setup.
+    pub fn subscribe_pin_visibility(&self, on_update: Callback<u32>) -> Subscription {
+        let mut changes = self.ignored.0.subscribe();
+        let current = changes.borrow_and_update().0;
+        on_update(current);
+        Subscription::spawn(async move {
+            while changes.changed().await.is_ok() {
+                let revision = changes.borrow_and_update().0;
+                on_update(revision);
+            }
+        })
+    }
+
     /// The people the user ignores (`m.ignored_user_list`), as this device holds the list:
     /// with the name and picture each one's server gives, where it gives one, in the order
     /// of their names. To be asked again after `set_ignored`, which waits for the change to

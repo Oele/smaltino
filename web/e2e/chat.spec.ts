@@ -11982,6 +11982,57 @@ test("a message's time and writer say more under the pointer, and going back the
   await expect(chip).toBeHidden();
 });
 
+// Ignoring someone takes their words out of the list of what is pinned too, also while it is
+// open and with nothing said in the room; the pin itself stays, to be taken off.
+test("ignoring a sender hides their pin in the open list without losing Unpin", async ({ browser }) => {
+  const run = runId();
+  const ida = await register(`ida${run}`);
+  const ben = await register(`ben${run}`);
+  const token = await apiToken(ida);
+  const other = await apiToken(ben);
+  const name = `Kiln shelf ${run}`;
+  const room = await createPlainRoom(token, name, [ben]);
+  await joinRoom(other, room);
+  const words = "A shelf of bowls";
+  const pin = await sendRaw(other, room, { msgtype: "m.text", body: words });
+  await sendState(token, room, "m.room.pinned_events", "", { pinned: [pin] });
+  // The latest message is another's: ignoring Ben leaves it alone, and no new one nor opening
+  // the list again should be needed.
+  await sendRaw(token, room, { msgtype: "m.text", body: "The kiln is cold" });
+  const ignore = (yes: boolean) =>
+    setAccountData(token, ida.userId, "m.ignored_user_list", { ignored_users: yes ? { [ben.userId]: {} } : {} });
+  const list = (page: Page) => page.getByRole("complementary", { name: "Pinned messages" });
+  const open = async (page: Page) => {
+    await signIn(page, ida);
+    await openRow(page, name);
+    await expect(messages(page).getByText("The kiln is cold")).toBeVisible();
+    await page.locator(".room > header").getByRole("button", { name: "1 pinned message" }).click();
+  };
+  const shown = async (page: Page) => {
+    await expect(list(page)).toContainText(ben.name);
+    await expect(list(page)).toContainText(words);
+  };
+  const hidden = async (page: Page) => {
+    await expect(list(page)).toContainText("A message that cannot be fetched");
+    await expect(list(page)).not.toContainText(ben.name);
+    await expect(list(page)).not.toContainText(words);
+  };
+  const page = await openPage(browser);
+  await open(page);
+  await shown(page);
+  await ignore(true);
+  await hidden(page);
+  const fresh = await openPage(browser);
+  await open(fresh);
+  await hidden(fresh);
+  await ignore(false);
+  await shown(page);
+  await ignore(true);
+  await hidden(page);
+  await list(page).getByRole("button", { name: "Unpin" }).click();
+  await expect(list(page).getByText("Nothing is pinned here any more.")).toBeVisible();
+});
+
 // A room keeps messages pinned: pinned from what can be done with a message, listed
 // from the room's header as they read now, and gone to with a click.
 test("a message is pinned, found among the pinned ones, gone to and unpinned", async ({ browser }) => {

@@ -1241,6 +1241,11 @@ export class Client {
     return this.call("pins", [roomId]);
   }
 
+  /** Tells when to ask for the pins again, initially and when the list of ignored people changes. */
+  onPinVisibility(listener: (revision: number) => void): () => void {
+    return listen("subscribePinVisibility", listener);
+  }
+
   /**
    * Has the homeserver wake this device through a push gateway; `account`, a tag of the app's
    * own for this account, comes back with every push through it. (A browser uses `setWebPusher`.)

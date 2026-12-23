@@ -35,8 +35,25 @@ class Pinning(private val client: Client, private val roomId: String, private va
     /** Says why a change was refused, in the app's words ([pinFailure]): where the user is when it comes. */
     var refused: (String) -> Unit = {}
 
-    /** How many changes made here were answered. */
+    /** Which list of ignored people the pins are shown by, as the core counts them ([see]). */
+    var visibility by mutableStateOf<UInt?>(null)
+        private set
+
+    /** How many changes made here were answered, and how often [see] took the list away. */
     private var changes = 0
+
+    /**
+     * Someone was ignored, or is no more: what was shown goes at once, also where the list
+     * cannot be asked anew, and an answer still on its way is too old to be shown. (The first
+     * word of it only says that the list may be asked.)
+     */
+    fun see(revision: UInt) {
+        if (visibility != null && visibility != revision) {
+            changes += 1
+            pins = null
+        }
+        visibility = revision
+    }
 
     /** Asks what the room keeps pinned now; what was known stays where that cannot be asked. */
     suspend fun read() {

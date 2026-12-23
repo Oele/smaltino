@@ -199,6 +199,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
@@ -227,6 +228,7 @@ import kotlinx.coroutines.withContext
 import androidx.lifecycle.compose.LifecycleEventEffect
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.PinVisibilityListener
 import net.oele.smaltino.RoomDetailsListener
 import net.oele.smaltino.Timeline
 import net.oele.smaltino.core.Attachment
@@ -378,8 +380,24 @@ fun RoomScreen(
         selectedEvent = eventId
         roomSeeks++
     }
-    LaunchedEffect(pinning, room.latest?.timestamp, showPinned, room.membership) {
-        if (room.membership == Membership.JOINED) pinning.read()
+    // Ignoring someone changes the pins too, also those too far back to be in the conversation,
+    // and nothing need happen in the room for it. They are first asked once this is followed.
+    LaunchedEffect(pinning) {
+        val subscription = client.subscribePinVisibility(
+            object : PinVisibilityListener {
+                override fun onUpdate(revision: UInt) = onMain {
+                    if (isActive) pinning.see(revision)
+                }
+            },
+        )
+        try {
+            awaitCancellation()
+        } finally {
+            subscription.cancel()
+        }
+    }
+    LaunchedEffect(pinning, pinning.visibility, room.latest?.timestamp, showPinned, room.membership) {
+        if (pinning.visibility != null && room.membership == Membership.JOINED) pinning.read()
     }
     // A refusal to change the pins is said where the user is when it comes: over their list
     // while it is open (the conversation's toast is behind it), and it goes with the list;

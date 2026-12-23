@@ -241,7 +241,11 @@ export function RoomView({
   // How many changes of the pins made here were answered: a list asked for before one of
   // them is older than it, and is not shown (it would bring back what was just unpinned).
   const pinChanges = useRef(0);
+  // Whether the core tells of the people ignored: before that nothing is asked, so that no
+  // list from before someone was ignored can bring their words here.
+  const watchingPins = useRef(false);
   const reloadPins = useCallback(() => {
+    if (!watchingPins.current) return Promise.resolve();
     const change = pinChanges.current;
     return client.pins(room.id).then(
       (now) => {
@@ -250,6 +254,23 @@ export function RoomView({
       () => undefined,
     );
   }, [client, room.id]);
+  // Ignoring someone changes the pins too, also those far above what the conversation holds,
+  // and nothing need happen in the room for it: what was shown goes at once, and is asked anew.
+  // The first word of it, which comes right away, is what the pins are first asked on.
+  useEffect(() => {
+    if (room.membership !== "joined") return;
+    const stop = client.onPinVisibility(() => {
+      watchingPins.current = true;
+      pinChanges.current += 1;
+      setPins(undefined);
+      void reloadPins();
+    });
+    return () => {
+      watchingPins.current = false;
+      pinChanges.current += 1;
+      stop();
+    };
+  }, [client, room.membership, reloadPins]);
   useEffect(() => {
     if (room.membership === "joined") void reloadPins();
   }, [reloadPins, room.membership, happened, pinnedOpen]);

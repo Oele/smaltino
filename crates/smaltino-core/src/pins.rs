@@ -23,6 +23,7 @@ use serde::Serialize;
 use crate::{
     App, Result,
     announcements::{correction, correction_in, preview},
+    ignored::Ignored,
 };
 
 /// How many pinned messages are fetched to be listed: the latest pinned ones.
@@ -147,7 +148,7 @@ impl App {
         // Where the server cannot be asked, as far as this device knows nothing is pinned.
         let pinned = self.pinned_ids(room_id).await.unwrap_or_default();
         let messages = stream::iter(pinned.into_iter().rev().take(LISTED))
-            .map(|id| listed(&room, id, &on_their_way))
+            .map(|id| listed(&room, id, &on_their_way, &self.ignored))
             .buffered(AT_ONCE)
             .collect()
             .await;
@@ -205,14 +206,21 @@ impl App {
 /// and its corrections are those this device holds, or else the server's; a correction of
 /// the user's own that is still `on_their_way` goes before those, as it does in the
 /// conversation.
-async fn listed(room: &Room, id: OwnedEventId, on_their_way: &Corrections) -> Pinned {
+async fn listed(
+    room: &Room,
+    id: OwnedEventId,
+    on_their_way: &Corrections,
+    ignored: &Ignored,
+) -> Pinned {
     let fetched = room
         .load_or_fetch_event_with_relations(&id, Some(vec![RelationType::Replacement]), None)
         .await
         .ok();
     let Some((event, corrections)) = fetched.and_then(|(event, corrections)| {
         let event: AnySyncTimelineEvent = event.raw().deserialize().ok()?;
-        Some((event, corrections))
+        // The event endpoint can return a message the timeline hides. Keep only the
+        // pin itself, so someone allowed to remove it can still do so.
+        ignored.shows(&event).then_some((event, corrections))
     }) else {
         return Pinned {
             event_id: id.to_string(),

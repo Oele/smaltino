@@ -91,6 +91,74 @@ class LinkedMessageTest : AppTest() {
         waitFor("the marked original in the thread", hasText("Start the kiln at nine") and linked)
     }
 
+    /**
+     * Ignoring someone from another device takes their words out of the open list of pinned
+     * messages too, with nothing said in the room; the pin itself stays, to be taken off.
+     */
+    @Test
+    fun ignoringTheSenderElsewhereHidesAnOldPinInTheOpenList() {
+        val lia = register("lia$run", "lia-secret-1")
+        val max = register("max$run", "max-secret-1")
+        val owner = token("lia$run", "lia-secret-1")
+        val other = token("max$run", "max-secret-1")
+        val title = "Timetable $run"
+        val room = JSONObject(
+            send(
+                "POST",
+                "/_matrix/client/v3/createRoom",
+                JSONObject().put("name", title).put("preset", "private_chat").put("invite", JSONArray().put(max)),
+                owner,
+            ),
+        ).getString("room_id")
+        send("POST", "/_matrix/client/v3/join/${path(room)}", JSONObject(), other)
+        val base = "/_matrix/client/v3/rooms/${path(room)}"
+        fun say(who: String, words: String) = JSONObject(
+            send(
+                "PUT",
+                "$base/send/m.room.message/${UUID.randomUUID()}",
+                JSONObject().put("msgtype", "m.text").put("body", words),
+                who,
+            ),
+        ).getString("event_id")
+        val words = "Kiln booking after lunch"
+        val event = say(other, words)
+        send("PUT", "$base/state/m.room.pinned_events/", JSONObject().put("pinned", JSONArray().put(event)), owner)
+        // The pin is far back. Changing the ignore list leaves the latest message alone.
+        repeat(70) { say(owner, "Booking $it") }
+        fun ignore(yes: Boolean) {
+            val people = JSONObject()
+            if (yes) people.put(max, JSONObject())
+            send(
+                "PUT",
+                "/_matrix/client/v3/user/${path(lia)}/account_data/m.ignored_user_list",
+                JSONObject().put("ignored_users", people),
+                owner,
+            )
+        }
+
+        signIn("lia$run", "lia-secret-1")
+        waitFor("the timetable", hasText(title))
+        app.onNodeWithText(title).performClick()
+        val bar = hasContentDescription(t("1 pinned message"))
+        val row = hasTestTag("pinned-message")
+        val hidden = row and hasText(t("Someone")) and hasText(t("A message that cannot be fetched"))
+        waitFor("what is pinned, in the bar", bar)
+        app.onNode(bar).performClick()
+        waitFor("the old message in the list", row and hasText(words))
+        ignore(true)
+        waitFor("neither name nor words in the open list", hidden)
+        ignore(false)
+        waitFor("the message back in the open list", row and hasText(words))
+        ignore(true)
+        waitFor("hidden again", hidden)
+        back()
+        waitUntil("the sheet put away") { app.onAllNodes(hasTestTag("pinned-list")).fetchSemanticsNodes().isEmpty() }
+        app.onNode(bar).performClick()
+        waitFor("still hidden on reopening", hidden)
+        app.onNodeWithTag("pinned-unpin").performClick()
+        waitFor("the hidden pin taken off", hasText(t("Nothing is pinned here any more.")))
+    }
+
     @Test
     fun aMessageALinkLedToIsMarkedUntilTheReaderMovesOn() {
         val lia = register("lia$run", "lia-secret-1")

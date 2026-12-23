@@ -30,6 +30,9 @@ final class MessageWork {
     @ObservationIgnored private var pinWrites = 0
     /// How many times something was pinned or unpinned from here: asked again after each.
     private(set) var pinChanges = 0
+    /// Which list of ignored people the pins are shown by, as the core counts them: they are
+    /// asked once it is known, and again for every change of it.
+    private(set) var pinVisibility: UInt32?
     /// Who has read a message, while they are listed (ReadersView.swift); and the one of
     /// them that was touched, shown once the list is gone.
     var readers: [Reader]?
@@ -241,6 +244,17 @@ final class MessageWork {
 
     // MARK: Pinned messages
 
+    /// Someone was ignored, or is no more: what was shown goes at once, also where the list
+    /// cannot be asked anew, and an answer still on its way is too old to be shown.
+    func updatePinVisibility(_ revision: UInt32) {
+        guard pinVisibility != revision else { return }
+        if pinVisibility != nil {
+            pinChanges += 1
+            pins = nil
+        }
+        pinVisibility = revision
+    }
+
     /// Asks what the room keeps pinned now; what was known stays where that cannot be asked.
     /// (An answer asked for before a change of the pins came in is older than that change.)
     @discardableResult
@@ -339,9 +353,16 @@ final class MessageWork {
 /// looked for in it: until it is open, nothing is at hand.
 private let openingWait = 100
 
+private final class PinVisibilityHeard: PinVisibilityListener, Sendable {
+    private let changes: AsyncStream<UInt32>.Continuation
+    init(_ changes: AsyncStream<UInt32>.Continuation) { self.changes = changes }
+    func onUpdate(revision: UInt32) { changes.yield(revision) }
+}
+
 /// The pinned messages of a conversation (`MessageWork.pins`), asked for as it opens, and asked
 /// again for whatever may have changed them: something said in the room, the list of them
-/// shown, one pinned or unpinned from here. A modifier of its own, apart from `MessageWorking`:
+/// shown, one pinned or unpinned from here, someone ignored or heard again.
+/// A modifier of its own, apart from `MessageWorking`:
 /// what it waits on changes with every message in the room, and that one's evaluation again
 /// hands the messages new ways to follow a link, which has every message evaluated again too.
 private struct PinsAsked: ViewModifier {
@@ -354,14 +375,24 @@ private struct PinsAsked: ViewModifier {
 
     /// What the pinned messages are asked again for.
     private var pinsKey: [String] {
-        ["\(watch.latestAt)", "\(work.showingPinned)", "\(work.pinChanges)", "\(watch.room?.membership == .joined)"]
+        ["\(watch.latestAt)", "\(work.showingPinned)", "\(work.pinChanges)", "\(watch.room?.membership == .joined)",
+         work.pinVisibility.map { String($0) } ?? ""]
     }
 
     func body(content: Content) -> some View {
         content
+            .task(id: ObjectIdentifier(session)) {
+                let (updates, changes) = AsyncStream.makeStream(of: UInt32.self, bufferingPolicy: .bufferingNewest(1))
+                let subscription = await session.client.subscribePinVisibility(listener: PinVisibilityHeard(changes))
+                defer { subscription.cancel() }
+                for await revision in updates {
+                    guard !Task.isCancelled else { return }
+                    work.updatePinVisibility(revision)
+                }
+            }
             .task(id: pinsKey) {
                 work.open(session, roomId: roomId, conversation: conversation)
-                guard watch.room?.membership == .joined else { return }
+                guard work.pinVisibility != nil, watch.room?.membership == .joined else { return }
                 await work.askPins()
                 // Which messages are pinned is part of the room's state, which the room
                 // list's sync does not bring: it comes with the room's own subscription, a

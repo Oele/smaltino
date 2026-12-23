@@ -12424,16 +12424,35 @@ async fn an_ignored_person_stays_out_of_the_timeline() {
         .send_text("the shelf is shared")
         .await
         .unwrap();
-    wait_for(&mut rika_items, "both messages at rika", |items| {
-        has_text(items, "the celadon is mine")?;
-        has_text(items, "the shelf is shared")
+    let celadon = wait_for(&mut rika_items, "both messages at rika", |items| {
+        has_text(items, "the shelf is shared")?;
+        Some(message_and_thread(items, "the celadon is mine")?.0)
     })
     .await;
+    rika.set_pinned(&room, &celadon, true).await.unwrap();
+    let (on_change, mut updates) = collecting::<u32>();
+    let _visibility = rika.subscribe_pin_visibility(on_change);
+    let initial = wait_for(&mut updates, "initial pin visibility", |v| {
+        v.first().copied()
+    })
+    .await;
+    let before = rika.pins(&room).await.unwrap().messages;
+    assert_eq!(before[0].text.as_deref(), Some("the celadon is mine"));
 
     // Ignored: told so at once, and their message gone, also once the timeline is filled
     // again. The SDK empties it first, and a view fills it by asking for what came before,
     // as this does: rika's own message back means it was.
     rika.set_ignored(teun_id.as_str(), true).await.unwrap();
+    let hidden = wait_for(&mut updates, "pins after ignoring", |v| {
+        v.last().copied().filter(|n| *n != initial)
+    })
+    .await;
+    let pinned = rika.pins(&room).await.unwrap();
+    assert!(pinned.may_change);
+    assert_eq!(pinned.messages.len(), 1);
+    let pin = &pinned.messages[0];
+    assert_eq!(pin.event_id, celadon);
+    assert!(pin.text.is_none() && pin.sender.is_none() && pin.timestamp.is_none() && !pin.edited);
     assert!(
         rika.standing(&room, teun_id.as_str())
             .await
@@ -12471,6 +12490,10 @@ async fn an_ignored_person_stays_out_of_the_timeline() {
 
     // No longer ignored: what they wrote before is there again.
     rika.set_ignored(teun_id.as_str(), false).await.unwrap();
+    wait_for(&mut updates, "pins after unignoring", |v| {
+        v.last().copied().filter(|n| *n != hidden)
+    })
+    .await;
     assert!(
         !rika
             .standing(&room, teun_id.as_str())
@@ -12487,6 +12510,9 @@ async fn an_ignored_person_stays_out_of_the_timeline() {
         "teun's first message back: {:?}",
         texts(&rika_items.borrow())
     );
+    assert_eq!(rika.pins(&room).await.unwrap().messages, before);
+    rika.set_pinned(&room, &celadon, false).await.unwrap();
+    assert!(rika.pins(&room).await.unwrap().messages.is_empty());
 }
 
 /// The people the user ignores, listed as the settings show them: by name where their

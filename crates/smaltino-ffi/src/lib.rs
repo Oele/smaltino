@@ -674,6 +674,12 @@ pub trait JoinRequestsListener: Send + Sync {
     fn on_update(&self, requests: Vec<JoinRequest>);
 }
 
+/// Receives a new revision whenever pinned previews need checking against the ignore list.
+#[uniffi::export(with_foreign)]
+pub trait PinVisibilityListener: Send + Sync {
+    fn on_update(&self, revision: u32);
+}
+
 /// Receives what the user hears of across the account, now and on every change.
 #[uniffi::export(with_foreign)]
 pub trait HearingListener: Send + Sync {
@@ -2613,6 +2619,21 @@ impl Client {
     /// What the user hears of across the account.
     pub async fn hearing(self: Arc<Self>) -> Result<Hearing, ClientError> {
         in_runtime(async move { Ok(self.app.hearing().await?) }).await
+    }
+
+    /// Refresh pinned previews now and after changes to the ignore list.
+    pub async fn subscribe_pin_visibility(
+        &self,
+        listener: Arc<dyn PinVisibilityListener>,
+    ) -> Arc<Subscription> {
+        in_runtime(async {
+            Subscription::new(
+                self.app.subscribe_pin_visibility(Box::new(move |revision| {
+                    listener.on_update(revision)
+                })),
+            )
+        })
+        .await
     }
 
     /// Tells `listener` what the user hears of across the account, now and on every change.
