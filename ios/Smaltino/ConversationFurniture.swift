@@ -718,10 +718,15 @@ private struct PlaceHeld: ViewModifier {
                     letGo()
                 }
                 // Only for what came above just now (older messages), and not at the end,
-                // which iOS keeps to.
+                // which iOS keeps to: nor where iOS kept to it in the pass in which they came,
+                // as a conversation opens, not yet at its end in the pass before. (There the
+                // place was held all the same, and gone to again half a second later, after
+                // the pages before had come in above it: a conversation open at a new start
+                // then stood a page and more above its latest, and its latest went out of
+                // the accessibility tree, ConversationTests, 23 December 2026.)
                 guard let grew = conversation.grewAbove, Date().timeIntervalSince(grew) < 1 else { return }
                 let grown = now.high - was.high
-                guard grown > 0, was.toEnd > 1 else { return }
+                guard grown > 0, was.toEnd > 1, now.toEnd > 1 else { return }
                 conversation.grewAbove = nil
                 let to = now.down + grown
                 position.scrollTo(y: to)

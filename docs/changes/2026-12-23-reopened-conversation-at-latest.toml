@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "A conversation that was open when Smaltino started anew opens at its latest message, no longer a page or more above it."
+nl = "Een gesprek dat open was toen Smaltino opnieuw startte, opent bij het nieuwste bericht en niet meer een pagina of meer daarboven."
+es = "Una conversación abierta cuando Smaltino volvió a empezar se abre en su último mensaje, ya no una página o más por encima."
