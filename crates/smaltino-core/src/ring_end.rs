@@ -85,8 +85,12 @@ type Failed = Box<dyn std::error::Error + Send + Sync>;
 /// What became of the ring `event_id` in `room_id`, for the user of `session`, by the
 /// homeserver's word: asked every [`LOOK_EVERY`] until one of [`RingEnd::GivenUp`],
 /// [`RingEnd::Answered`] or [`RingEnd::Declined`] holds, or `deadline` is up, which is
-/// [`RingEnd::Unknown`]. So is anything that fails (a token that ran out, a ring that cannot
-/// be found). Whoever asks stops looking by dropping the future.
+/// [`RingEnd::Unknown`]. A question that fails for a moment (no connection, no answer in
+/// time, a homeserver in trouble) is asked again at the next look, the first one, for the
+/// ring itself, as well: a device woken on a poor network ended at once as `Unknown` when
+/// that one failed (23 December 2026). What the homeserver refuses, as it would every time (a
+/// ring not there or not to be read, a token that ran out), is `Unknown` at once. Whoever
+/// asks stops looking by dropping the future.
 pub async fn ring_end(
     session: &Session,
     room_id: &str,
@@ -121,10 +125,23 @@ async fn look_until_over(
     let server = Server::new(session)?;
     let own = session.matrix.meta.user_id.as_str();
     // Who rang, and when by the homeserver's clock: what is said since then counts. (Both
-    // are outside what an encrypted ring hides.)
-    let ring = server
-        .get(&["rooms", room_id, "event", event_id], &[])
-        .await?;
+    // are outside what an encrypted ring hides.) Asked again at each look while it cannot be
+    // had for a moment's trouble.
+    let ring = loop {
+        match server
+            .get(&["rooms", room_id, "event", event_id], &[])
+            .await
+        {
+            Ok(ring) => break ring,
+            Err(e) if e.again => {
+                tracing::debug!(room_id, event_id, "the ring could not be had: {e}");
+            }
+            Err(e) => return Err(e.into()),
+        }
+        if !next_look(until).await {
+            return Ok(RingEnd::Unknown);
+        }
+    };
     let caller = ring["sender"]
         .as_str()
         .ok_or("the ring names nobody")?
@@ -160,12 +177,21 @@ async fn look_until_over(
             // (Asked again at the next look: one question can fail on a moment's trouble.)
             Err(e) => tracing::debug!(room_id, event_id, "a look at a ring failed: {e}"),
         }
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if !next_look(until).await {
             return Ok(RingEnd::Unknown);
         }
-        sleep(LOOK_EVERY.min(left)).await;
     }
+}
+
+/// Waits for the next look, [`LOOK_EVERY`] from now, or less where `until` comes first;
+/// whether there is time left for one.
+async fn next_look(until: Instant) -> bool {
+    let left = until.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return false;
+    }
+    sleep(LOOK_EVERY.min(left)).await;
+    true
 }
 
 /// The ring looked at: its event, who sent it and when, and the slot it names where it can be
@@ -367,28 +393,74 @@ impl Server {
 
     /// What the client API answers at `path` (below `/_matrix/client/v3`, each part encoded
     /// as one segment) with `query`.
-    async fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Value, Failed> {
+    async fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Value, Unanswered> {
         let mut url = self.base.clone();
         url.path_segments_mut()
-            .map_err(|()| "the homeserver's address cannot take a path")?
+            .map_err(|()| Unanswered::refused("the homeserver's address cannot take a path"))?
             .pop_if_empty()
             .extend(["_matrix", "client", "v3"])
             .extend(path);
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        let asked = self.http.get(url).bearer_auth(&self.token).send();
-        let answer = timeout(asked, ONE_QUESTION)
+        let asked = async {
+            let answer = self.http.get(url).bearer_auth(&self.token).send().await?;
+            let status = answer.status();
+            Ok::<_, matrix_sdk::reqwest::Error>((status, answer.bytes().await?))
+        };
+        let (status, body) = timeout(asked, ONE_QUESTION)
             .await
-            .map_err(|_| "the homeserver did not answer in time")??;
-        let status = answer.status();
-        let body = answer.bytes().await?;
+            .map_err(|_| Unanswered::trouble(&"the homeserver did not answer in time"))?
+            .map_err(|e| Unanswered {
+                // (Not one that could not be made, or a redirect refused: the same again.)
+                again: !(e.is_builder() || e.is_redirect()),
+                why: e.to_string(),
+            })?;
         if !status.is_success() {
-            return Err(format!("{status}: {}", String::from_utf8_lossy(&body)).into());
+            return Err(Unanswered {
+                // Refused as it would be every time (4xx), but for one that took too long
+                // (408) or came too soon (429); a homeserver in trouble (5xx) is a moment's.
+                again: !status.is_client_error() || matches!(status.as_u16(), 408 | 429),
+                why: format!("{status}: {}", String::from_utf8_lossy(&body)),
+            });
         }
-        Ok(serde_json::from_slice(&body)?)
+        serde_json::from_slice(&body).map_err(|e| Unanswered::trouble(&e))
     }
 }
+
+/// A question that the homeserver did not answer with what was asked for, and why.
+#[derive(Debug)]
+struct Unanswered {
+    why: String,
+    /// Whether to ask again: for a moment's trouble (no connection, no answer in time, a
+    /// homeserver in trouble), not where it refused, as it would every time (a ring not there
+    /// or not to be read, a token that ran out).
+    again: bool,
+}
+
+impl Unanswered {
+    fn trouble(why: &dyn std::fmt::Display) -> Self {
+        Self {
+            why: why.to_string(),
+            again: true,
+        }
+    }
+
+    fn refused(why: &str) -> Self {
+        Self {
+            why: why.to_owned(),
+            again: false,
+        }
+    }
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+impl std::error::Error for Unanswered {}
 
 #[cfg(test)]
 mod tests {

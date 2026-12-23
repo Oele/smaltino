@@ -1,0 +1,4 @@
+platforms = ["ios", "web"]
+en = "On a poor connection, the notification of an incoming call still changes once the call is given up, answered or declined, instead of waiting until it runs out."
+nl = "Bij een slechte verbinding verandert de melding van een inkomende oproep toch zodra die is opgegeven, beantwoord of afgeslagen, niet pas als die afloopt."
+es = "Con mala conexión, el aviso de una llamada entrante cambia igualmente en cuanto se abandona, se contesta o se rechaza, en vez de esperar a que se agote."

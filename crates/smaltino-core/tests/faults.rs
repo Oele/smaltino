@@ -10297,3 +10297,189 @@ async fn an_account_change_cut_off_or_refused_is_told_apart_and_goes_through_aga
         "nobody signs in to it again"
     );
 }
+
+/// A device woken for a ring (`ring_end`: iOS's extension for notifications, the web's service
+/// worker) on a poor network. Its first question, for the ring itself, fails for a moment:
+/// once a server in trouble (502), once a connection that breaks. It asks again a second
+/// later, as it asks again at each look after that, and reads what became of the ring: given
+/// up, once the one who called has left. It ended at once as "Unknown" instead, and the ring's
+/// notification stood until the ring's own time was up (23 December 2026). What the
+/// homeserver refuses, as it would every time, still ends it at once, asked once: a ring that
+/// is not there (404), one not to be read (403).
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_woken_device_asks_again_for_a_ring_it_could_not_get() {
+    use smaltino_core::{RingEnd, ring_end};
+    let Some(lab) = lab_url() else { return };
+    let run = common::run();
+    let (caller_name, reader_name) = (format!("woecall{run}"), format!("woeread{run}"));
+    let caller_id = register(&lab, &caller_name, "caller-secret-1").await;
+    let reader_id = register(&lab, &reader_name, "reader-secret-1").await;
+    let caller = api_login(&lab, &caller_name, "caller-secret-1").await;
+    let dir = tempfile::tempdir().unwrap();
+    let reader = common::sign_in(&store_in(&dir), &lab, &reader_name, "reader-secret-1").await;
+    let made = json!({ "name": "Dial tone", "preset": "private_chat", "invite": [reader_id] });
+    let room = api(&lab, &caller, reqwest::Method::POST, "createRoom", made).await["room_id"]
+        .as_str()
+        .expect("a room ID")
+        .to_owned();
+    let joining = format!("rooms/{room}/join");
+    api(
+        &lab,
+        &token(&reader),
+        reqwest::Method::POST,
+        &joining,
+        json!({}),
+    )
+    .await;
+    // The one who calls in the room's call by a membership in its state (MSC3401), and out
+    // of it again: no SFU, so on any homeserver.
+    let membership = format!("rooms/{room}/state/org.matrix.msc3401.call.member/_{caller_id}_WOE");
+    let in_call = json!({
+        "application": "m.call", "call_id": "", "scope": "m.room", "device_id": "WOE",
+        "expires": 3_600_000,
+        "focus_active": { "type": "livekit", "focus_selection": "oldest_membership" },
+        "foci_preferred": [{
+            "type": "livekit", "livekit_service_url": "https://sfu.example", "livekit_alias": room,
+        }],
+    });
+    api(&lab, &caller, reqwest::Method::PUT, &membership, in_call).await;
+    let sent = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let word = json!({
+        "m.mentions": { "room": true }, "notification_type": "ring", "m.call.intent": "audio",
+        "sender_ts": sent, "lifetime": 90_000,
+    });
+    let path = format!("rooms/{room}/send/org.matrix.msc4075.rtc.notification/woering");
+    let rung = api(&lab, &caller, reqwest::Method::PUT, &path, word).await["event_id"]
+        .as_str()
+        .expect("the ring's event ID")
+        .to_owned();
+
+    // The woken device asks through the proxy.
+    let proxy = Proxy::start(&lab);
+    let mut session = reader.session().clone();
+    session.homeserver = proxy.url().to_owned();
+    let look = |event_id: &str, seconds: u64| {
+        let (session, room, event_id) = (session.clone(), room.clone(), event_id.to_owned());
+        tokio::spawn(async move {
+            let began = std::time::Instant::now();
+            let end = ring_end(&session, &room, &event_id, Duration::from_secs(seconds)).await;
+            (end, began.elapsed())
+        })
+    };
+    let the_ring = json!({ "method": "GET", "path": "/event/" });
+    let the_room = json!({ "method": "GET", "path": "/state$" });
+
+    // Its first question fails twice for a moment, then is answered.
+    proxy
+        .add(&with(
+            &the_ring,
+            json!({ "action": "fail", "status": 502, "times": 1 }),
+        ))
+        .await;
+    proxy
+        .add(&with(&the_ring, json!({ "action": "fail", "times": 1 })))
+        .await;
+    let looking = look(&rung, 30);
+    proxy
+        .wait_for("the ring had, or the look over", &the_ring, |asked| {
+            (looking.is_finished() || asked.iter().any(|p| p.status == Some(200))).then_some(())
+        })
+        .await;
+    if looking.is_finished() {
+        let (end, took) = looking.await.unwrap();
+        panic!(
+            "over as {end:?} after {took:?}, its first question having failed: {:#?}",
+            proxy.log_settled(&the_ring).await
+        );
+    }
+    let asked = proxy.log_settled(&the_ring).await;
+    let faults: Vec<_> = asked
+        .iter()
+        .map(|p| (p.fault.as_deref(), p.status))
+        .collect();
+    assert_eq!(
+        faults,
+        [
+            (Some("fail"), Some(502)),
+            (Some("fail"), Some(0)),
+            (None, Some(200))
+        ],
+        "the ring asked for three times: {asked:#?}"
+    );
+    // Asked again as each look is: a second after the question before it failed.
+    for pair in asked.windows(2) {
+        let failed = pair[0].at + pair[0].ms.expect("the failed question over");
+        assert!(
+            pair[1].at >= failed + 900,
+            "asked again {} ms after it failed: {asked:#?}",
+            pair[1].at.saturating_sub(failed)
+        );
+    }
+    api(&lab, &caller, reqwest::Method::PUT, &membership, json!({})).await;
+    let (end, took) = looking.await.unwrap();
+    eprintln!(
+        "{:>6} ms  given up, read after the ring was had",
+        took.as_millis()
+    );
+    assert_eq!(end, RingEnd::GivenUp, "the ring, once had");
+
+    // A ring that is not there: the homeserver says so, and it is not asked again.
+    let since = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
+    let missing = format!("$woenothere{run}");
+    let (end, took) = look(&missing, 30).await.unwrap();
+    let asked = proxy
+        .log_settled(&with(&the_ring, json!({ "since": since })))
+        .await;
+    eprintln!("{:>6} ms  {end:?}, for a ring not there", took.as_millis());
+    assert_eq!(end, RingEnd::Unknown, "a ring not there");
+    assert_eq!(
+        asked.iter().map(|p| p.status).collect::<Vec<_>>(),
+        [Some(404)],
+        "a ring not there, asked for once: {asked:#?}"
+    );
+    assert!(took < Duration::from_secs(15), "over only after {took:?}");
+    let looks = proxy.log(&with(&the_room, json!({ "since": since }))).await;
+    assert!(
+        looks.is_empty(),
+        "looked at the room all the same: {looks:#?}"
+    );
+
+    // One not to be read: the same.
+    proxy
+        .add(&with(
+            &the_ring,
+            json!({
+                "action": "answer", "status": 403, "times": 1,
+                "json": { "errcode": "M_FORBIDDEN", "error": "not to be read" },
+            }),
+        ))
+        .await;
+    let since = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
+    let (end, took) = look(&rung, 30).await.unwrap();
+    let asked = proxy
+        .log_settled(&with(&the_ring, json!({ "since": since })))
+        .await;
+    eprintln!(
+        "{:>6} ms  {end:?}, for a ring not to be read",
+        took.as_millis()
+    );
+    assert_eq!(end, RingEnd::Unknown, "a ring not to be read");
+    assert_eq!(
+        asked.iter().map(|p| p.status).collect::<Vec<_>>(),
+        [Some(403)],
+        "a ring not to be read, asked for once: {asked:#?}"
+    );
+    assert!(took < Duration::from_secs(15), "over only after {took:?}");
+    let looks = proxy.log(&with(&the_room, json!({ "since": since }))).await;
+    assert!(
+        looks.is_empty(),
+        "looked at the room all the same: {looks:#?}"
+    );
+}
