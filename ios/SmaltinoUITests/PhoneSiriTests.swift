@@ -32,10 +32,13 @@ final class PhoneSiriTests: AppTest {
     /// takes for another language), and a word of the answer as it arrives. And the phrases of
     /// the app's App Shortcut (Shortcuts.swift) that are none of Siri's own commands for opening
     /// an app ("Open …", "Start …"), which may come before an App Shortcut: whether Siri knows
-    /// the app's App Shortcuts at all (only the probe below asks them).
+    /// the app's App Shortcuts at all (only the probe below asks them). And the control's
+    /// (`control`, only where asked): two of Apple's apps by name (`others`, in that order),
+    /// then Smaltino in a few ways.
     private struct Phrases {
         let open: [String]
         let shortcut: [String]
+        let control: [String]
         let read: [String]
         let send: [String]
         let yes: [String]
@@ -48,6 +51,7 @@ final class PhoneSiriTests: AppTest {
             case "en":
                 Phrases(open: ["Open Smaltino", "Start Smaltino"],
                         shortcut: ["Chat with Smaltino", "Messages in Smaltino"],
+                        control: ["Open Settings", "Open Clock", "Open Smaltino", "Open the app Smaltino", "Launch Smaltino"],
                         read: ["Read my new messages in Smaltino", "Read my Smaltino messages"],
                         send: ["Tell Tom Baker on Smaltino that I am on my way",
                                "Send a message to Tom Baker with Smaltino saying I am on my way"],
@@ -56,6 +60,7 @@ final class PhoneSiriTests: AppTest {
             case "nl":
                 Phrases(open: ["Open Smaltino", "Start Smaltino"],
                         shortcut: ["Chat met Smaltino", "Berichten in Smaltino"],
+                        control: ["Open Instellingen", "Open Klok", "Open Smaltino", "Open de app Smaltino", "Smaltino openen"],
                         read: ["Lees mijn nieuwe berichten in Smaltino voor", "Lees mijn Smaltino-berichten voor"],
                         send: ["Zeg tegen Tom Baker via Smaltino dat ik eraan kom",
                                "Stuur een bericht naar Tom Baker met Smaltino: ik kom eraan",
@@ -148,6 +153,15 @@ final class PhoneSiriTests: AppTest {
     /// in English and Dutch alike): each note says whether that ran. It takes half an hour or
     /// more, so it runs only where asked: SMALTINO_SIRI_OPEN_WAIT=MINUTES[,MINUTES AGAIN] for
     /// scripts/ios-device.sh.
+    ///
+    /// With SMALTINO_SIRI_OPEN_CONTROL=1 as well, a control in its place: whether Siri, asked
+    /// this way (the words injected), opens any app by its name on this phone. After the same
+    /// wait it asks `Phrases.control` once each, a minute apart (`siri-control-1`…): two of
+    /// Apple's apps (`others`: Settings, Clock), then Smaltino in a few ways; and says after
+    /// each which of Smaltino and those came to the front. Of Apple's apps only that is looked
+    /// at (`state`): where one comes, the home button sends it away at once and it is closed,
+    /// nothing in it read, touched or pictured. No retry. Kept, not asserted.
+    /// Either way the app says Siri's status once more at the end (`siri-status-end`).
     func testSiriOpensTheAppByNameAWhileAfterItsInstall() async throws {
         try Phone.needed()
         let wait = (ProcessInfo.processInfo.environment["SMALTINO_SIRI_OPEN_WAIT"] ?? "")
@@ -155,6 +169,7 @@ final class PhoneSiriTests: AppTest {
         guard let first = wait.first else {
             throw XCTSkip("a probe that waits: only with SMALTINO_SIRI_OPEN_WAIT=MINUTES[,MINUTES AGAIN]")
         }
+        let control = ProcessInfo.processInfo.environment["SMALTINO_SIRI_OPEN_CONTROL"] == "1"
         let began = Date()
         let clock = Date.FormatStyle(date: .omitted, time: .standard).locale(Locale(identifier: "en_GB"))
         func when() -> String {
@@ -163,12 +178,29 @@ final class PhoneSiriTests: AppTest {
         app.launchArguments += ["--car-lab"]
         app.launch()
         XCTAssertTrue(element("siri-heard").waitForExistence(timeout: 60), "the car lab")
-        Phone.keep("siri-open-wait", "began \(began.formatted(clock)); waits \(first) min, then \(wait.dropFirst().first ?? 0) min")
+        Phone.keep("siri-open-wait", "began \(began.formatted(clock)); waits \(first) min, then "
+                   + (control ? "the control (no retry)" : "\(wait.dropFirst().first ?? 0) min"))
         let status = try await ask("siri status")
         Phone.keep("siri-status", status)
-        let shortcut = Phrases.of(Self.language(status))?.shortcut ?? []
+        let say = Phrases.of(Self.language(status))
+        let shortcut = say?.shortcut ?? []
 
         try await Task.sleep(for: .seconds(first * 60))
+        if control {
+            let phrases = say?.control ?? []
+            if phrases.isEmpty { Phone.keep("siri-control-1", "no control phrases in Siri's language: \(status)") }
+            for (n, phrase) in phrases.enumerated() {
+                if n > 0 { try await Task.sleep(for: .seconds(60)) }
+                if app.state != .runningForeground { Phone.wake(); app.activate() }
+                let asked = when()
+                Phone.keep("siri-control-\(n + 1)", "asked \(asked)\n\(opened([phrase], watching: Self.others))")
+            }
+            if app.state != .runningForeground { Phone.wake(); app.activate() }
+            let asked = when()
+            let end = try await ask("siri status")
+            Phone.keep("siri-status-end", "asked \(asked)\n\(end)")
+            return
+        }
         var came = false
         for (n, phrase) in (["Open Smaltino", "Start Smaltino", "Open Smaltino app"] + shortcut).enumerated() {
             if n > 0 { try await Task.sleep(for: .seconds(60)) }
@@ -184,6 +216,10 @@ final class PhoneSiriTests: AppTest {
             let asked = when()
             Phone.keep("siri-open-again", "asked \(asked)\n\(opened(["Open Smaltino"] + shortcut))")
         }
+        if app.state != .runningForeground { Phone.wake(); app.activate() }
+        let asked = when()
+        let end = try await ask("siri status")
+        Phone.keep("siri-status-end", "asked \(asked)\n\(end)")
     }
 
     /// The language Siri speaks, as the car lab's `siri status` gives it ("nl-NL").
@@ -270,11 +306,21 @@ final class PhoneSiriTests: AppTest {
         return Heard(steps: got, shown: shown, other: other, web: web)
     }
 
+    /// Apple's own apps the control asks Siri to open (SMALTINO_SIRI_OPEN_CONTROL), as iOS knows
+    /// them. Of each only whether it is in front is asked (`state`): nothing in it is read,
+    /// touched or pictured.
+    private static let others: [(name: String, bundle: String)] = [
+        (name: "Settings", bundle: "com.apple.Preferences"), (name: "Clock", bundle: "com.apple.mobiletimer"),
+    ]
+
     /// Asks Siri to open the app, out of sight (the home screen in front), in each of
     /// `phrases`: whether the app came to the front within 15 s, whether the app's App Shortcut
     /// for it ran (Shortcuts.swift, its step in `siri-heard`) or iOS opened it in a way of its
     /// own, and what Siri's screen showed about it. The app is in front again after each.
-    private func opened(_ phrases: [String]) -> String {
+    /// Whether one of `others` (the control's) came to the front instead is said as well: that
+    /// one is sent away at once (the home button), before anything else is looked at, and closed.
+    private func opened(_ phrases: [String], watching others: [(name: String, bundle: String)] = []) -> String {
+        let watched = others.map { (name: $0.name, app: XCUIApplication(bundleIdentifier: $0.bundle)) }
         var tries: [String] = []
         for phrase in phrases {
             // (The steps are read with the app in front: after the try before, it is again.)
@@ -297,7 +343,13 @@ final class PhoneSiriTests: AppTest {
             var other = 0
             var web = 0
             var front: TimeInterval?
+            var instead: (name: String, app: XCUIApplication, after: TimeInterval)?
             while Date().timeIntervalSince(asked) < 15 {
+                if let one = watched.first(where: { $0.app.state == .runningForeground }) {
+                    instead = (name: one.name, app: one.app, after: Date().timeIntervalSince(asked))
+                    XCUIDevice.shared.press(.home)
+                    break
+                }
                 let seen = siriWords()
                 for text in seen.kept where !shown.contains(text) { shown.append(text) }
                 other = max(other, seen.other)
@@ -308,8 +360,17 @@ final class PhoneSiriTests: AppTest {
                 }
                 Thread.sleep(forTimeInterval: 0.5)
             }
-            let came = front.map { "Smaltino came to the front: yes, after \(Int($0.rounded())) s" }
-                ?? "Smaltino came to the front: no (within 15 s)"
+            var came = [front.map { "Smaltino came to the front: yes, after \(Int($0.rounded())) s" }
+                ?? "Smaltino came to the front: no (within 15 s)"]
+            for one in watched {
+                if let instead, instead.name == one.name {
+                    Thread.sleep(forTimeInterval: 1)
+                    came.append("\(one.name) came to the front: yes, after \(Int(instead.after.rounded())) s;"
+                                + " sent away at once (home button), \(close(one.app))")
+                } else {
+                    came.append("\(one.name) came to the front: no (within 15 s)")
+                }
+            }
             done()
             // (The car's lab shows the steps anew each second.)
             var shortcut: [String] = []
@@ -320,10 +381,24 @@ final class PhoneSiriTests: AppTest {
             } while shortcut.isEmpty && Date() < until
             let ran = shortcut.isEmpty ? "the App Shortcut ran: no"
                 : "the App Shortcut ran: yes (\(shortcut.joined(separator: "; ")))"
-            tries.append((shown.map { "siri showed: \($0)" } + [came, ran] + Heard.untold(other, web))
+            tries.append((shown.map { "siri showed: \($0)" } + came + [ran] + Heard.untold(other, web))
                 .joined(separator: "\n"))
         }
         return tries.joined(separator: "\n--\n")
+    }
+
+    /// Closes one of Apple's apps that the control had Siri open, already sent away, and says
+    /// whether it is. Where iOS does not let the tests close it, it is only sent away, and the
+    /// test goes on.
+    private func close(_ other: XCUIApplication) -> String {
+        continueAfterFailure = true
+        defer { continueAfterFailure = false }
+        let options = XCTExpectedFailure.Options()
+        options.isStrict = false
+        XCTExpectFailure("closing one of Apple's apps may not be allowed: then it is only sent away", options: options) {
+            other.terminate()
+        }
+        return other.state == .notRunning ? "closed" : "not closed (state \(other.state.rawValue))"
     }
 
     /// Siri sent away (the home button) and the app in front again.

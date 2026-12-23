@@ -53,6 +53,8 @@
 #
 # SMALTINO_SIRI_OPEN_WAIT=MINUTES[,MINUTES AGAIN] runs PhoneSiriTests' probe that asks Siri to
 # open the app by its name that long after the install (skipped without it: it waits).
+# SMALTINO_SIRI_OPEN_CONTROL=1 with it makes that probe a control: it first asks Siri to open
+# two of Apple's apps (Settings, Clock), only noting whether each came to the front.
 #
 # SMALTINO_IPHONE=NAME is the phone's name, as `xcrun devicectl list devices` shows it
 # (set this to select a dedicated test device). The Mac is shared: a run waits, as the helpers' rules for
@@ -341,6 +343,7 @@ case "$command" in
             TEST_RUNNER_SMALTINO_RESTARTS="$([ "$server" != restarts ] || echo 1)" \
             TEST_RUNNER_SMALTINO_PROXY="http://$address:${proxy##*:}" \
             TEST_RUNNER_SMALTINO_SIRI_OPEN_WAIT="${SMALTINO_SIRI_OPEN_WAIT:-}" \
+            TEST_RUNNER_SMALTINO_SIRI_OPEN_CONTROL="${SMALTINO_SIRI_OPEN_CONTROL:-}" \
             xcodebuild test-without-building -xctestrun "$xctestrun" -destination "platform=iOS,id=$id" \
             -derivedDataPath ios/build/device-run -resultBundlePath "ios/build/device-results-$server.xcresult" \
             -collect-test-diagnostics never -quiet "${only[@]}" > "$log" 2>&1 || status=1
