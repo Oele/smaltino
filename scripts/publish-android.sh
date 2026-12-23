@@ -97,7 +97,7 @@ scripts/changes.py version-json --code "$code" --name "$name" --file "smaltino-$
 
 ln "$out/smaltino-$name.apk" "$out/smaltino.apk"
 # Where the app's maps take their tiles from, the web's own file: older builds read it here,
-# newer ones where the web app has it (Map.kt).
+# newer ones ask links.smaltino.org (Map.kt).
 cp web/public/map.json "$out/map.json"
 copy=(rsync -rlt --chmod=D755,F644 "${remote[@]}")
 # The file first (rsync makes the folder the first time), then what points at it; then the

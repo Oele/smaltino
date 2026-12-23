@@ -90,8 +90,9 @@ import org.json.JSONObject
  *   when those say so, conditionally (OkHttp's cache);
  * - every request names the app, the same way every time (`Platform.userAgent`);
  * - "© OpenStreetMap contributors" stands on every map, leading to their copyright page;
- * - where the tiles come from is said in the web app's own `map.json`, at this build's home
- *   ([settings]), so that it can be changed without a new version.
+ * - where the tiles come from can be said in a `map.json` at the project's own host
+ *   ([settings]), so that it can be changed without a new version; without one they are
+ *   OpenStreetMap's.
  *
  * OpenStreetMap learns which part of the map is looked at. For a place sent in an
  * encrypted room only its people should know that, so there a map is drawn only where the
@@ -132,13 +133,15 @@ object MapTiles {
     }
 
     /**
-     * Where `map.json` is: beside the web app at [home], the address this build is at home at
-     * (`smaltino.home`). Null for a build that was given none, whose home is a host that cannot be.
+     * Where `map.json` is, if there is one: at the host of the project's links, which is
+     * Smaltino's own and keeps no logs (deploy/links.smaltino.org.conf), and not at the web app's
+     * address at [home], which is one server's. Null for a build that was given no home
+     * (`smaltino.home`), such as a test's: it asks nowhere.
      */
     internal fun settings(home: String = BuildConfig.HOME): String? =
-        if (home.toHttpUrlOrNull()?.host?.endsWith(".invalid") != false) null else "${home.trimEnd('/')}/map.json"
+        if (home.toHttpUrlOrNull()?.host?.endsWith(".invalid") != false) null else "https://links.smaltino.org/map.json"
 
-    /** Asks once, where the app has a home, whether tiles come from elsewhere now. */
+    /** Asks once, where the build has a home, whether tiles come from elsewhere now. */
     suspend fun ask(context: Context) {
         if (asked) return
         asked = true

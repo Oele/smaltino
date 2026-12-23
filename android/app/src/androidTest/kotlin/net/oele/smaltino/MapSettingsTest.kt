@@ -8,16 +8,16 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Where the app reads where its map tiles come from (ui/Map.kt): in the web app's `map.json`, at
- * the address the build is at home at, in both of the app's builds. A build without a home, such
- * as this one, asks nowhere.
+ * Where the app reads where its map tiles come from (ui/Map.kt): at the project's own host,
+ * whichever web app the build is at home at, in both of the app's builds. A build without a
+ * home, such as this one, asks nowhere.
  */
 @RunWith(AndroidJUnit4::class)
 class MapSettingsTest {
     @Test
-    fun theTilesAreSaidByTheWebAppAtTheBuildsHome() {
-        assertEquals("https://chat.example.org/map.json", MapTiles.settings("https://chat.example.org/"))
-        assertEquals("https://example.org/chat/map.json", MapTiles.settings("https://example.org/chat"))
+    fun theTilesAreSaidAtTheProjectsOwnHost() {
+        assertEquals("https://links.smaltino.org/map.json", MapTiles.settings("https://chat.example.org/"))
+        assertEquals("https://links.smaltino.org/map.json", MapTiles.settings("https://example.org/chat"))
         assertNull("a build without a home", MapTiles.settings("https://smaltino.invalid/"))
         assertNull("this build", MapTiles.settings())
         assertNull(MapTiles.settings(""))

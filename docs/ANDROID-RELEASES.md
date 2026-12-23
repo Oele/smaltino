@@ -91,5 +91,6 @@ What is fetched is trusted as before: the APK is kept only if its SHA-256 is the
 it is signed with the key of the app that is there.
 
 The map's tile settings (`map.json`) used to be read from the site's folder too, in both
-builds. They are now read where the web app has them, at the build's home
-(`smaltino.home`; `ui/Map.kt`).
+builds. They are now asked for at `https://links.smaltino.org/map.json` (`ui/Map.kt`), once
+in a run of the app, as it draws its first map. While there is no such file, the answer is a 404 and the
+tiles are OpenStreetMap's.
