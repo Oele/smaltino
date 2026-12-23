@@ -92,17 +92,25 @@ final class CatchingUpTests: AppTest {
         return (pim, roomId, token)
     }
 
-    /// The app leaves the screen and pauses; Pim writes five lines meanwhile, and the room is
-    /// announced. Gives the notification.
+    /// The app leaves the screen and pauses, and the room is announced; Pim writes five lines
+    /// meanwhile. Gives the notification.
+    ///
+    /// (The notification is looked for before Pim writes, while it is a banner: the app asks
+    /// for it 2 seconds after it leaves the screen, and the banner stays some 7 seconds. Looked
+    /// for after the five lines, it was gone where they took long: on the lab Synapse, in a
+    /// whole suite with three classes at a time, they took some 8 seconds, and the banner,
+    /// shown from 3.5 to 10.8 seconds after the app left, was gone by the 13th, when the test
+    /// began to look for it on the home screen, which has no notification on it (23 December
+    /// 2026). Gone by the time it is opened, `open` finds it among the others.)
     private func awayWhilePimWrites(_ pim: Someone, in roomId: String) async throws -> XCUIElement {
         XCUIDevice.shared.press(.home)
         let away = app.wait(for: .runningBackground, timeout: 30) || app.state == .runningBackgroundSuspended
         XCTAssertTrue(away, "the app, off the screen")
         try await Task.sleep(for: .seconds(4))
-        for line in 1...5 { try await pim.send("while away \(line)", to: roomId) }
         let announced = springboard.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS[c] %@", "New message")).firstMatch
         XCTAssertTrue(announced.waitForExistence(timeout: 30), "the notification")
+        for line in 1...5 { try await pim.send("while away \(line)", to: roomId) }
         return announced
     }
 
@@ -120,12 +128,15 @@ final class CatchingUpTests: AppTest {
         springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.005))
             .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.7)))
         XCTAssertTrue(announced.waitForExistence(timeout: 10), "the notification, among the others")
-        // (The notification itself: the smallest thing that says so, not the app's stack of them.)
+        // (The notification itself: the smallest thing that says so, not the app's stack of
+        // them; and of those the newest, on top. One left from an earlier run, never opened,
+        // stood stacked behind it, smaller and mostly hidden, and was the one swiped; it opened
+        // nothing, 23 December 2026.)
         func cell() -> XCUIElement? {
             springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", "New message"))
                 .allElementsBoundByIndex
                 .filter { $0.exists && $0.frame.height > 20 }
-                .min { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+                .min { ($0.frame.minY, $0.frame.width * $0.frame.height) < ($1.frame.minY, $1.frame.width * $1.frame.height) }
         }
         // (The swipe went all the way and opened it by itself, on both lab servers: then nothing
         // is waited for. Waited for "Open" for three seconds, the first test looked for what
