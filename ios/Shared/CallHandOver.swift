@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import notify
 
 /// What the extension for notifications and the app agree on about a ring that is handed to
 /// iOS's own call screen (CallKit).
@@ -104,11 +105,53 @@ enum CallHandOver {
 
     /// Whether the app is in front, where it rings itself (Ringing.swift), or in a call, during
     /// which another ring is a notification: then nothing is handed over. Written by the app
-    /// whenever it changes, and at every start; an app that broke down in front has its rings
-    /// as notifications until it is started again.
+    /// whenever it changes, and at every start. An app that was ended in front, or in a call,
+    /// leaves it standing: `appRingsNow`.
     static var appRingsItself: Bool {
         get { kept.bool(forKey: ringsItselfKey) }
         set { kept.set(newValue, forKey: ringsItselfKey) }
+    }
+
+    /// What the extension asks the app, and the app says, by way of iOS's notifications between
+    /// programs (which carry nothing but their name).
+    private static let asked = "net.oele.smaltino.app-rings-itself.asked"
+    private static let said = "net.oele.smaltino.app-rings-itself.said"
+
+    /// For the extension: `appRingsItself`, as the app itself says it now. One that is gone, or
+    /// asleep, says nothing, and then it does not ring, whatever it had written. (Should it be
+    /// there and only slow, the ring is handed over to it, and it does what is right in front:
+    /// SystemCalls.swift, `came`.)
+    static func appRingsNow(within: TimeInterval = 0.7) async -> Bool {
+        guard appRingsItself else { return false }
+        let queue = DispatchQueue(label: "net.oele.smaltino.app-rings-itself")
+        let there = await withCheckedContinuation { (told: CheckedContinuation<Bool, Never>) in
+            queue.async {
+                var token: Int32 = 0
+                var waiting = true
+                let tell = { (there: Bool) in
+                    guard waiting else { return }
+                    waiting = false
+                    notify_cancel(token)
+                    told.resume(returning: there)
+                }
+                notify_register_dispatch(said, &token, queue) { _ in tell(true) }
+                notify_post(asked)
+                queue.asyncAfter(deadline: .now() + within) { tell(false) }
+            }
+        }
+        if !there {
+            NSLog("smaltino: the app is gone that was to ring itself")
+            appRingsItself = false
+        }
+        return there
+    }
+
+    /// For the app, from its start on: answers that.
+    static func answerWhetherAppRings() {
+        var token: Int32 = 0
+        notify_register_dispatch(asked, &token, .main) { _ in
+            if appRingsItself { notify_post(said) }
+        }
     }
 
     #if DEBUG

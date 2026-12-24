@@ -120,6 +120,7 @@ final class SystemCalls: NSObject {
             self.registry = registry
         }
         CallHandOver.appRingsItself = false
+        CallHandOver.answerWhetherAppRings()
         let center = NotificationCenter.default
         for name in [UIApplication.didBecomeActiveNotification, UIApplication.willResignActiveNotification,
                      UIApplication.didEnterBackgroundNotification] {
@@ -489,6 +490,8 @@ private final class CallKitScreen: NSObject, SystemCallScreen, CXProviderDelegat
         // Not among the calls of the telephone, which iCloud keeps with the user's other
         // devices: who one talks with stays in the app.
         has.includesCallsInRecents = false
+        // On the call screen's way back into the app.
+        has.iconTemplateImageData = UIImage(named: "CallMark")?.pngData()
         provider = CXProvider(configuration: has)
         super.init()
         provider.setDelegate(self, queue: nil)

@@ -141,13 +141,19 @@ final class NotificationService: UNNotificationServiceExtension {
     /// notification; nor where there is no call screen (China, a simulator, a build without
     /// Apple's leave to show nothing).
     private static func handedOver(_ ring: Ring, _ said: UNNotificationContent) async -> Bool {
-        guard Filtering.claimed, CallHandOver.here, !CallHandOver.appRingsItself,
-              let account = said.userInfo["account"] as? String else { return false }
+        guard Filtering.claimed, CallHandOver.here, let account = said.userInfo["account"] as? String else { return false }
+        let id = CallHandOver.id(of: ring.eventId)
+        if await CallHandOver.appRingsNow() {
+            CallScreenLog.note("not handed over: the app rings", id)
+            return false
+        }
         do {
             try await CXProvider.reportNewIncomingVoIPPushPayload(CallHandOver.payload(ring, as: account))
+            CallScreenLog.note("handed over", id)
             NSLog("smaltino: a ring was handed to the call screen")
             return true
         } catch {
+            CallScreenLog.note("not taken over \((error as NSError).domain) \((error as NSError).code)", id)
             NSLog("smaltino: iOS did not take a ring for the call screen: \(error)")
             return false
         }
