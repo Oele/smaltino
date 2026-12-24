@@ -12607,6 +12607,70 @@ async fn the_ignored_people_are_listed_and_let_go() {
     assert_eq!(tamar.ignored_people().await.unwrap(), vec![]);
 }
 
+/// A device that has just signed in does not hold the list of who is ignored until the first
+/// sync has brought it. It said "You are not ignoring anyone" meanwhile, to stop ignoring
+/// someone did nothing, and to ignore someone wrote a list of that one person over the
+/// account's.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_is_ignored_is_known_and_kept_before_the_first_sync() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("onno{}", common::run());
+    let onno = register(&lab, &name, "onno-secret-1").await;
+    let access = common::api_login(&lab, &name, "onno-secret-1").await;
+    // (Nobody registered: their Matrix IDs are all there is to know of them.)
+    let [ada, bram, cato] = ["ada", "bram", "cato"]
+        .map(|who| format!("@{who}{}:{}", common::run(), onno.server_name()));
+    let list = format!("{lab}/_matrix/client/v3/user/{onno}/account_data/m.ignored_user_list");
+    let http = reqwest::Client::new();
+    http.put(&list)
+        .bearer_auth(&access)
+        .json(&serde_json::json!({ "ignored_users": { ada.as_str(): {}, bram.as_str(): {} } }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let on_the_server = async || {
+        let answer = http.get(&list).bearer_auth(&access).send().await.unwrap();
+        let content: serde_json::Value = answer.json().await.unwrap();
+        let mut ignored: Vec<String> = content["ignored_users"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        ignored.sort();
+        ignored
+    };
+
+    // Signed in and not syncing yet.
+    let app = common::sign_in(&store, &lab, &name, "onno-secret-1").await;
+    let listed = app.ignored_people().await.unwrap();
+    let ids: Vec<_> = listed
+        .iter()
+        .map(|person| person.user_id.as_str())
+        .collect();
+    assert_eq!(ids, [ada.as_str(), bram.as_str()], "who is ignored");
+
+    app.set_ignored(&cato, true).await.unwrap();
+    assert_eq!(
+        on_the_server().await,
+        [ada.as_str(), bram.as_str(), cato.as_str()],
+        "one more"
+    );
+    app.set_ignored(&ada, false).await.unwrap();
+    assert_eq!(
+        on_the_server().await,
+        [bram.as_str(), cato.as_str()],
+        "one let go"
+    );
+}
+
 /// When the list of who is ignored changes, the SDK empties its cache of every room and
 /// fills it again: a message that comes in before a room is filled again is the latest,
 /// with all that came before it still to be fetched, not the whole conversation. For that

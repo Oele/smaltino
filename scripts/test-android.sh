@@ -254,6 +254,9 @@ exec 9>&-
 # begun (scripts/android-rest.py). That is said in NAME.died and in the line at the end, and
 # NAME.xml stays as the cut run left it. The run then fails only for what failed in the
 # second, or for a test that failed before the cut.
+#
+# Where it was the app that died, with the emulator well, the rest runs once more in the same
+# way, but the run fails whatever comes of it: an app that dies is to be looked into.
 quoted() {
     local command="am instrument -w -r" word
     # (Each word quoted for the device's shell: a test's name has a # in it.)
@@ -264,7 +267,7 @@ quoted() {
 }
 last_ok=
 instrument() {
-    local name=$1$suffix ok=1 before=0 rest=() others=()
+    local name=$1$suffix ok=1 before=0 rest=() others=() died= earlier=
     shift
     # (One that died since the last run, between runs, is started again first.)
     alive || revive || true
@@ -277,7 +280,17 @@ instrument() {
     kill "$logcat" 2> /dev/null || true
     wait "$logcat" 2> /dev/null || true
     logcat=
-    if [ -z "$ok" ] && [ -z "${SMALTINO_ANDROID_RERUN:-}" ] && ! alive && revive; then
+    if [ -z "$ok" ] && [ -z "${SMALTINO_ANDROID_RERUN:-}" ]; then
+        if ! alive; then
+            ! revive || died="the emulator ($ANDROID_SERIAL)"
+        # (A run that came to its end says -1, whatever it found; one with no test begun, such
+        # as of a class that is not there, has no rest.)
+        elif ! grep -q '^INSTRUMENTATION_CODE: -1' "$kept/$name.txt" && grep -q '^INSTRUMENTATION_STATUS_CODE: 1' "$kept/$name.txt"; then
+            died="the app"
+            before=1
+        fi
+    fi
+    if [ -n "$died" ]; then
         # Every test the run would have run, none of them run (-e log true), to know which
         # had not begun; then the same arguments without the run's own -e class, as the
         # second run names its classes itself.
@@ -288,16 +301,16 @@ instrument() {
             shift
         done
         python3 scripts/android-rest.py "$kept/$name.txt" "$kept/$name.listing.txt" "$kept/$name.xml" \
-            > "$kept/$name.rest" || before=1
+            > "$kept/$name.rest" || { before=1; earlier=1; }
         mapfile -t rest < "$kept/$name.rest"
         {
-            echo "the emulator ($ANDROID_SERIAL) died in the middle of this run, cut off in ${rest[1]:-?} (${rest[2]:-?} tests had begun)"
+            echo "$died died in the middle of this run, cut off in ${rest[1]:-?} (${rest[2]:-?} tests had begun)"
             if [ -n "${rest[0]:-}" ]; then
                 echo "it was started again; run once more as $name-rerun: the test cut off and those that had not begun, $(( $(tr -cd , <<< "${rest[0]}" | wc -c) + 1 )) in all"
             else
                 echo "it was started again; no test was left to run once more"
             fi
-            [ "$before" -eq 0 ] || echo "a test had failed before the cut: that failure stands"
+            [ -z "$earlier" ] || echo "a test had failed before the cut: that failure stands"
         } | tee "$kept/$name.died" | sed "s/^/android-$name: /"
         # (Which ones, in the file alone.)
         [ -z "${rest[0]:-}" ] || tr , '\n' <<< "${rest[0]}" >> "$kept/$name.died"
@@ -307,8 +320,8 @@ instrument() {
         else
             ok=1
         fi
+        echo "android-$name: ${died^^} DIED IN THIS RUN; the rest ran once more and $([ -n "$ok" ] && echo passed || echo FAILED) (see $kept/$name.died)"
         [ "$before" -eq 0 ] || ok=
-        echo "android-$name: THE EMULATOR DIED IN THIS RUN; the rest ran once more and $([ -n "$ok" ] && echo passed || echo FAILED) (see $kept/$name.died)"
     fi
     [ -n "$ok" ] || status=1
     last_ok=$ok
