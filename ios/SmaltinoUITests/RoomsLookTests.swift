@@ -58,7 +58,7 @@ final class RoomsLookTests: RoomListTest {
             if app.state != .notRunning { app.terminate() }
             app.launchArguments = ["--forget-everything", "--mute"]
             if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"] }
-            signIn(lab, me, "cleo-secret-1")
+            signIn(lab, me, "cleo-secret-1", device: large ? .later : .first)
             let account = app.navigationBars.buttons["account"]
             try await eventually("the long name over the list") { account.exists && account.value as? String == name }
             still(account)

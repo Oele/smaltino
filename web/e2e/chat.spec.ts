@@ -517,7 +517,8 @@ test("as published, a call through an SFU on plain HTTP elsewhere is refused in 
     );
     const asked: string[] = [];
     page.context().on("request", (request) => asked.push(`${request.method()} ${request.url()}`));
-    await signIn(page, user);
+    // (The second round's is a further device of the account.)
+    await (published ? signIn : signInWithoutConfirming)(page, user);
     await openRow(page, `Kiln ${run}`);
     await page.locator(".room > header").getByRole("button", { name: "Start a call" }).click();
     const bar = page.locator(".in-call-bar");
@@ -623,10 +624,11 @@ test("as published, someone in a call on an SFU on plain HTTP elsewhere is said 
 // well-known names none, as the core's test of the same has it (faults.rs, SfuNamed::Nowhere).
 test("a call at a homeserver without a call server ends at once in plain words", async ({ browser }) => {
   const run = runId();
-  const user = await register(`callnone${run}`);
-  await createPlainRoom(await apiToken(user), `Kiln ${run}`);
   const dutch = JSON.parse(readFileSync(resolve(import.meta.dirname, "../src/i18n/nl.json"), "utf8")) as Record<string, string>;
   for (const words of [{} as Record<string, string>, dutch]) {
+    // (An account for each, so that both sign in on their first device.)
+    const user = await register(`callnone${words === dutch ? "nl" : "en"}${run}`);
+    await createPlainRoom(await apiToken(user), `Kiln ${run}`);
     const L = (english: string, values: Record<string, string> = {}) =>
       (words[english] ?? english).replace(/\{(\w+)\}/g, (whole, name: string) => values[name] ?? whole);
     const page = await openPage(browser, undefined, words === dutch ? { locale: "nl-NL" } : undefined);
