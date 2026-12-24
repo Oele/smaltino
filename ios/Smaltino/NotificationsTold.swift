@@ -22,6 +22,7 @@ struct NotificationsToldForTests: ViewModifier {
                 NotificationsToldLabel()
                 NotificationKindsLabel()
                 NotificationsHeldBackLabel()
+                CallScreenToldLabel()
                 Color.clear.frame(width: 1, height: 1)
                     .accessibilityElement()
                     .accessibilityLabel("claimed=\(Build.notificationFiltering); \(NotificationFilter.checked)")

@@ -714,6 +714,7 @@
   "Joining the call…": "Deelnemen aan het gesprek…",
   "The call lost its connection, and is trying to get it back…": "Het gesprek is de verbinding kwijt en probeert die te herstellen…",
   "Leaving the call…": "Het gesprek verlaten…",
+  "The call is on hold.": "Het gesprek staat in de wacht.",
   "You are in the call. Nobody else is yet.": "Je zit in het gesprek. Er is nog niemand anders.",
   "You are in the call.": "Je zit in het gesprek.",
   "In the call with {name}.": "In gesprek met {name}.",

@@ -101,8 +101,11 @@ final class Background {
 
     /// The call is over (or was left): if the app is out of sight and the core was let be
     /// for it, the core pauses now.
+    ///
+    /// Also of an app that never was on screen: one iOS started for a ring that was answered on
+    /// its call screen (SystemCalls.swift).
     func callOver() {
-        guard away, keptForCall else { return }
+        guard away && keptForCall || UIApplication.shared.applicationState == .background else { return }
         left()
     }
 

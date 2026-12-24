@@ -714,6 +714,7 @@
   "Joining the call…": "Entrando en la llamada…",
   "The call lost its connection, and is trying to get it back…": "La llamada ha perdido la conexión e intenta recuperarla…",
   "Leaving the call…": "Saliendo de la llamada…",
+  "The call is on hold.": "La llamada está en espera.",
   "You are in the call. Nobody else is yet.": "Estás en la llamada. Aún no hay nadie más.",
   "You are in the call.": "Estás en la llamada.",
   "In the call with {name}.": "En la llamada con {name}.",

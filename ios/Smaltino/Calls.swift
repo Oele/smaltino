@@ -48,24 +48,41 @@ final class Calls {
 
     /// Joins the call of a room, or starts it; leaves the one that was going on elsewhere.
     /// iOS asks the user for the microphone first where it has not; refused, the call is
-    /// joined all the same, to listen.
-    func join(_ account: Session, room: RoomSummary) async {
+    /// joined all the same, to listen. So it is where iOS cannot ask, the app being out of sight.
+    ///
+    /// The call is on iOS's own call screen too, where there is one: answered there (`answered`,
+    /// as it goes by there), or told of there now (SystemCalls.swift).
+    func join(_ account: Session, room: RoomSummary, answered: UUID? = nil) async {
         // The room's missed calls are answered with it (CallNotifications.swift).
         CallNotifications.answered(room.id, account: account.userId)
-        if !Self.standIn { _ = await AVAudioApplication.requestRecordPermission() }
+        await askForTheMicrophone()
+        if let answered, !SystemCalls.shared.joins(answered) { return }
         session?.leave()
         // One sound at a time: what was playing gives way to the call.
         Sounds.shared.stop()
         turn += 1
         let mine = turn
-        let began = CallSession(client: account.client, roomId: room.id,
-                                roomName: room.name.isEmpty ? t("Unnamed room") : room.name,
-                                encrypted: room.isEncrypted, standIn: Self.standIn) { [weak self] now in
+        let name = room.name.isEmpty ? t("Unnamed room") : room.name
+        var bySystem = answered != nil
+        if answered == nil { bySystem = await SystemCalls.shared.join(with: name) }
+        // (Another call was joined meanwhile.)
+        guard mine == turn else { return }
+        let began = CallSession(client: account.client, roomId: room.id, roomName: name,
+                                encrypted: room.isEncrypted, standIn: Self.standIn,
+                                systemSound: bySystem) { [weak self] now in
             self?.heard(now, in: mine)
         }
         session = began
         screen = true
         began.start()
+    }
+
+    /// Has iOS ask for the microphone where it has not: only while the app is in front. Asked
+    /// out of sight (a call answered on the locked device), iOS would show nothing, and not
+    /// answer.
+    private func askForTheMicrophone() async {
+        guard !Self.standIn, UIApplication.shared.applicationState != .background else { return }
+        _ = await AVAudioApplication.requestRecordPermission()
     }
 
     /// Gives the call the whole screen, or goes back to the conversation.
@@ -83,6 +100,7 @@ final class Calls {
             session = nil
             screen = false
         }
+        SystemCalls.shared.follow(state)
         InCallNotification.follow(state)
         // Over while the app is out of sight: it lets go of its stores now.
         if now.over { Background.shared.callOver() }
@@ -93,10 +111,14 @@ final class Calls {
     func mute(_ muted: Bool) {
         guard let session else { return }
         Task {
-            if !muted && !Self.standIn { _ = await AVAudioApplication.requestRecordPermission() }
+            if !muted { await askForTheMicrophone() }
             session.mute(muted)
         }
     }
+
+    /// Holds the call for another of the device's, or takes it up again: as iOS's call screen
+    /// says (SystemCalls.swift).
+    func hold(_ on: Bool) { session?.hold(on) }
 
     /// Turns the camera on or off. iOS asks the user first where it has not.
     func film(_ on: Bool) {
@@ -158,6 +180,7 @@ final class Calls {
         session = nil
         state = nil
         screen = false
+        SystemCalls.shared.follow(nil)
         InCallNotification.follow(nil)
     }
 }
@@ -192,6 +215,7 @@ func callStanding(_ state: CallState, people: [Person], ownId: String) -> String
     case .disconnected: return t("The call lost its connection, and is trying to get it back…")
     case .leaving, .left: return t("Leaving the call…")
     default:
+        if state.held { return t("The call is on hold.") }
         var names: [String] = []
         for member in state.members where !member.own && member.userId != ownId {
             let name = people.first { $0.userId == member.userId }?.displayName ?? localpart(member.userId)
