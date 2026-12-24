@@ -12,9 +12,11 @@ import UIKit
 // What a ring needs to be on the call screen is what was handed over, and nothing else: it is
 // told of before the core, the keychain, a store or the network is asked anything. It ends by
 // whichever says so first (`watch`): the homeserver, asked every second what became of the ring
-// (`ringEndFor`, which needs neither the stores nor a sync); the core, once it has heard the
-// ring itself (Ringing.swift); or the clock, at the ring's end, which needs nobody. "Missed
-// call" stays a notification, which the extension asked iOS for before it handed the ring over.
+// (`ringEndFor`, which needs neither the stores nor a sync); or the clock, at the ring's end,
+// which needs nobody. Not by the core (Ringing.swift), which is only just awake then and still
+// catching up: while it had a say, a ring went from the test iPhone after four seconds with
+// nobody having answered it (24 December 2026). "Missed call" stays a notification, which the
+// extension asked iOS for before it handed the ring over.
 //
 // A call that the user joins or begins in the app is told of there as well (`begin`): it shows,
 // is muted and is ended in the one place where iOS has every call, and a call by telephone that
@@ -80,8 +82,6 @@ final class SystemCalls: NSObject {
         /// Answered there, its call being joined; and what tells iOS that it is.
         var answered = false
         var joined: ((Bool) -> Void)?
-        /// The core heard it, and hears it no more (`goneAtCore`).
-        var gone = false
         init(_ handed: CallHandOver.Handed) { self.handed = handed }
     }
 
@@ -214,9 +214,8 @@ final class SystemCalls: NSObject {
                 return
             }
         })
-        // The core awake meanwhile, as the ring's account: an answer joins at once, a decline
-        // goes out, and what the core hears of the ring counts too. It pauses again after,
-        // unless the call is on (Background.swift).
+        // The core awake meanwhile, as the ring's account: an answer joins at once, and a decline
+        // goes out. It pauses again after, unless the call is on (Background.swift).
         Task {
             await Background.shared.awake("a ring on the call screen", in: handed.roomId, as: handed.account) { _ in
                 while self.rung[id] != nil { try? await Task.sleep(for: .milliseconds(200)) }
@@ -251,24 +250,6 @@ final class SystemCalls: NSObject {
         guard let ring = rung.removeValue(forKey: id) else { return }
         for task in ring.watching { task.cancel() }
         Ringing.shared.look()
-    }
-
-    /// The core says a call was missed (Ringing.swift), which it does of a ring that is over
-    /// unanswered.
-    func missedAtCore(_ eventId: String) { over(CallHandOver.id(of: eventId), .ended) }
-
-    /// The core heard the ring, and hears it no more: over. Why is the homeserver's to say, as it
-    /// does within a second or two; where it does not, the ring was answered or declined
-    /// elsewhere (one missed is said to be: `missedAtCore`).
-    func goneAtCore(_ eventId: String) {
-        let id = CallHandOver.id(of: eventId)
-        guard let ring = rung[id], !ring.gone else { return }
-        ring.gone = true
-        ring.watching.append(Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled else { return }
-            self?.over(id, .answeredElsewhere)
-        })
     }
 
     // MARK: what the user chose on the call screen

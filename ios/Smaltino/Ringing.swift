@@ -66,7 +66,7 @@ final class Ringing {
     /// that is shown as missed at once, without a sound (iOS rang it out of sight already,
     /// or it was never heard at all).
     private func missed(_ ring: Ring, account: String) {
-        SystemCalls.shared.missedAtCore(ring.eventId)
+        CallScreenLog.note("(missed, says the core)", CallHandOver.id(of: ring.eventId))
         let quietly = !wereOn.contains(ring.eventId) || held.contains(ring.eventId)
         CallNotifications.missed(ring, account: account, quietly: quietly)
     }
@@ -80,8 +80,9 @@ final class Ringing {
     private func heard(_ now: [Ring]) {
         let gone = heardOn.filter { ring in !now.contains { $0.eventId == ring.eventId } }
         for ring in now where !wereOn.contains(ring.eventId) { wereOn = Array(wereOn.suffix(31)) + [ring.eventId] }
+        for ring in now where !hears(ring.eventId) { CallScreenLog.note("(the core hears it)", CallHandOver.id(of: ring.eventId)) }
+        for ring in gone { CallScreenLog.note("(the core hears it no more)", CallHandOver.id(of: ring.eventId)) }
         heardOn = now
-        for ring in gone { SystemCalls.shared.goneAtCore(ring.eventId) }
         CallNotifications.heard(now, gone: gone)
         show()
     }
