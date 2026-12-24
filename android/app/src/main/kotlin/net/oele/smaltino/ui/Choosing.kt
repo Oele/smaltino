@@ -73,7 +73,7 @@ fun Choosable(item: TimelineItem.Event, row: @Composable () -> Unit) {
                 .matchParentSize()
                 .clickable(role = Role.Checkbox) { choosing.toggle(item.id) }
                 .semantics {
-                    contentDescription = t("Choose: {words}", "words" to messageText(item.body).first)
+                    contentDescription = t("Choose: {words}", "words" to preview(item))
                     stateDescription = if (isChosen) t("Chosen") else t("Not chosen")
                     role = Role.Checkbox
                 }

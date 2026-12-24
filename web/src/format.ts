@@ -262,6 +262,15 @@ export function messageText(body: EventBody): { text: string; quiet: boolean } {
 }
 
 /**
+ * What a picture or another file is called: by its caption, or else by its name. `words` are the
+ * core's, of its message (or of a room's file): there where the caption as it was sent is
+ * Markdown, or tells what a spoiler hides.
+ */
+export function fileTitle(body: Extract<EventBody, { type: "media" }>, words: string | null): string {
+  return words === null ? body.text || body.filename : oneLine(words);
+}
+
+/**
  * A message in one line, as the core words it for the list of rooms, a notification or a
  * thread's latest answer, in the user's language. The core writes these in English, the
  * same few forms every time; what a person wrote is left as it is.

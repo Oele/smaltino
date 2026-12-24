@@ -385,6 +385,55 @@ mod tests {
         ));
     }
 
+    /// What an app shows of a message, or of a picture's caption, where it draws no formatting:
+    /// nothing where the text as it was sent will do.
+    #[test]
+    fn words_of_its_own_where_the_text_is_not_them() {
+        let caption = |body: &str, html: Option<&str>| {
+            let mut content = json!({
+                "msgtype": "m.image", "body": body, "filename": "pot.jpg",
+                "url": "mxc://example.org/abc",
+            });
+            if let Some(html) = html {
+                content["format"] = json!("org.matrix.custom.html");
+                content["formatted_body"] = json!(html);
+            }
+            message(content).words_unlike_text()
+        };
+        let hidden = "it was <span data-mx-spoiler>the cat</span>";
+        for (body, html, words) in [
+            ("for **you**", Some("for <b>you</b>"), Some("for you")),
+            ("it was the cat", Some(hidden), Some("New message")),
+            // The same words, or none: the text is what there is.
+            ("for you", Some("for <b>you</b>"), None),
+            ("for **you**", Some("<hr>"), None),
+            ("for **you**", None, None),
+        ] {
+            assert_eq!(caption(body, html).as_deref(), words, "{body} {html:?}");
+            let html = html.unwrap_or_default();
+            assert_eq!(
+                formatted(body, html).words_unlike_text().as_deref(),
+                words,
+                "{body} {html}"
+            );
+        }
+        // Not what kind of message it is, which is seen where these stand.
+        let emote = message(json!({
+            "msgtype": "m.emote", "body": "**waves**",
+            "format": "org.matrix.custom.html", "formatted_body": "<b>waves</b>",
+        }));
+        assert_eq!(emote.words_unlike_text().as_deref(), Some("waves"));
+        // (A file's name is no caption, whatever is said with it.)
+        assert_eq!(caption("pot.jpg", Some(hidden)), None);
+        assert_eq!(
+            message(
+                json!({ "msgtype": "m.server_notice", "body": "a", "server_notice_type": "x" })
+            )
+            .words_unlike_text(),
+            None
+        );
+    }
+
     #[test]
     fn with_room_for_all_of_it_a_paragraph_has_its_own_line() {
         let body = formatted(

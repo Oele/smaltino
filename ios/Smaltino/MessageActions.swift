@@ -14,7 +14,7 @@ enum Draft {
     var card: (heading: String, words: String?)? {
         switch self {
         case .new: nil
-        case let .reply(to): (to.who, preview(to.body).isEmpty ? t("a message") : preview(to.body))
+        case let .reply(to): (to.who, preview(to).isEmpty ? t("a message") : preview(to))
         case .edit: (t("Editing your message"), nil)
         }
     }
@@ -24,7 +24,7 @@ enum Draft {
         switch self {
         case .new: nil
         case let .reply(to):
-            t("Replying to {who}: {text}", ["who": to.who, "text": preview(to.body).isEmpty ? t("a message") : preview(to.body)])
+            t("Replying to {who}: {text}", ["who": to.who, "text": preview(to).isEmpty ? t("a message") : preview(to)])
         case .edit: t("Editing your message")
         }
     }

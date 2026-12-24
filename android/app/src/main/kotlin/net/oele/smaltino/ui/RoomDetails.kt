@@ -1588,7 +1588,7 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
                 val media = file.body as? EventBody.Media ?: return@mapNotNull null
                 if (media.media != MediaKind.IMAGE && media.media != MediaKind.VIDEO) return@mapNotNull null
                 if (file.eventId != opened && waits(file)) return@mapNotNull null
-                Viewed(file.eventId, media, file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
+                Viewed(file.eventId, media, fileTitle(media, file.words), file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
             }
         }
         MediaViewer(client, entries, opened, backTo, share, save) { viewing = null }

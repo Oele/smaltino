@@ -7,7 +7,7 @@ import { ConfirmDialog, Dialog } from "./Dialog";
 import { ExportDialog } from "./Export";
 import { OwnPicture } from "./OwnPicture";
 import type { Banned, Client, EventBody, JoinRequest, Member, Notifying, RoomDetails, RoomFile, RoomPoll, RoomSummary, RoomThread } from "./core";
-import { dayLabel, localpart } from "./format";
+import { dayLabel, fileTitle, localpart } from "./format";
 import { copyWhenReady } from "./clipboard";
 import { Icon, IconButton, type IconName } from "./Icon";
 import { ListRow } from "./ListRow";
@@ -901,6 +901,7 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
       gallery.push({
         id: file.event_id,
         body,
+        label: fileTitle(body, file.words),
         from: {
           id: file.sender.user_id,
           name: file.sender.display_name ?? localpart(file.sender.user_id),

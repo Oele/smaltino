@@ -220,14 +220,16 @@ func fileSize(_ bytes: UInt64) -> String {
     return String(format: "%.1f MB", Double(bytes) / 1_000_000)
 }
 
-/// A message in a few words, for the card of what is answered: a file by its words or its
-/// name, a poll by its question (as on Android and the web).
-func preview(_ body: EventBody) -> String {
-    switch body {
+/// A message in a few words, for the card of what is answered and the mark that chooses it: a
+/// file by its words or its name, a poll by its question (as on Android and the web).
+func preview(_ message: Message) -> String {
+    // (The core's words, where the text as it was sent is Markdown, or tells what a spoiler hides.)
+    if let words = message.words { return oneLine(words) }
+    return switch message.body {
     case let .media(_, text, _, filename, _, _, _, _, _, _, _, _, _): text.isEmpty ? filename : text
     case let .poll(question, _, _, _, _): t("Poll: {question}", ["question": question])
     case let .liveLocation(_, _, _, _, description): "📍 " + (description ?? t("Live location"))
-    default: messageText(body).text
+    default: messageText(message.body).text
     }
 }
 
