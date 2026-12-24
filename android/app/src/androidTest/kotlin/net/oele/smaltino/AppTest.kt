@@ -28,7 +28,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.isRoot
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -58,6 +58,13 @@ import org.junit.Rule
  * emulator, the machine it runs on is reached through a port that adb passes on.
  */
 abstract class AppTest {
+    /**
+     * Of the rules' second version: what the app waits for goes on on the main thread, as it does
+     * outside the tests. With the first it went on on the thread that brought the answer, which
+     * is the core's own here: the screen was then drawn on two threads at once, which now and then
+     * failed a test ("performMeasureAndLayout called during measure layout") or ended the app
+     * (an index out of bounds in Compose's SlotWriter), and the whole run with it.
+     */
     @get:Rule
     val app = createAndroidComposeRule<MainActivity>()
 
