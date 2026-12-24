@@ -486,7 +486,7 @@ final class Account {
 
     /// Begins signing in at the server's own page and gives its address, for the browser,
     /// which comes back to an address only this app opens (`cameBack`).
-    func signInInBrowser(server: String, sso: Bool, again: Again? = nil) async throws -> URL {
+    func signInInBrowser(server: String, route: BrowserSignIn.Route, again: Again? = nil) async throws -> URL {
         // Again as the device of an account whose server ended its sign-in (`Again`): on its store.
         if let again {
             let kept = try keptForSignIn(again)
@@ -505,10 +505,14 @@ final class Account {
             return url
         }
         let storeKey = Self.newStoreKey()
-        let begun = if sso {
+        let begun = switch route {
+        case .signup:
+            try await beginSignup(storeDir: Self.stores.path, storeKey: storeKey, homeserver: server,
+                                  comesBackTo: BrowserSignIn.redirect, home: BrowserSignIn.clientURI)
+        case .sso:
             try await beginSso(storeDir: Self.stores.path, storeKey: storeKey, homeserver: server,
                                comesBackTo: BrowserSignIn.redirect, deviceName: Self.deviceName)
-        } else {
+        case .oauth:
             try await beginOauth(storeDir: Self.stores.path, storeKey: storeKey, homeserver: server,
                                  comesBackTo: BrowserSignIn.redirect, home: BrowserSignIn.clientURI)
         }
@@ -518,6 +522,9 @@ final class Account {
         guard let url = URL(string: try begun.url()) else { throw ClientError.Failed(message: t("Something went wrong")) }
         return url
     }
+
+    /// The browser was left without an answer: the sign-in that waited for one is let go of.
+    func leaveBrowser() { inBrowser = nil }
 
     /// The browser has come back from the server's page: finishes the sign-in with what it
     /// brought, where that is its answer (`OAuthSignIn.answers`). Any page the browser was

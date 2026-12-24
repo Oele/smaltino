@@ -108,6 +108,77 @@ final class SignInAgainTests: AppTest {
             .matching(NSPredicate(format: "identifier == 'sign-in-problem' AND label CONTAINS %@", text)).firstMatch
     }
 
+    /// The lab server that leaves its accounts to an authentication service (scripts/lab-mas.sh),
+    /// whose page makes them.
+    private func signupServer() throws -> String {
+        guard let mas = ProcessInfo.processInfo.environment["SMALTINO_MAS"], !mas.isEmpty else {
+            throw XCTSkip("no lab server with an authentication service (SMALTINO_MAS)")
+        }
+        return mas
+    }
+
+    /// "Create account" is there for a server that makes accounts at its own page, and asks for
+    /// that page. (The browser is kept from opening: no account is made.)
+    func testAccountCreationUsesOnlyTheServersSignupPage() async throws {
+        let mas = try signupServer()
+        let lab = try Lab()
+        let ways = try await signInWays(homeserver: mas)
+        XCTAssertTrue(ways.browser && ways.create)
+        app.launchArguments.append("--check-browser-prompt")
+        app.launch()
+        let server = app.textFields["server"]
+        let create = app.buttons["create-account"]
+        XCTAssertTrue(server.waitForExistence(timeout: 30))
+        XCTAssertFalse(create.exists)
+        server.tap()
+        server.typeText(mas)
+        XCTAssertTrue(create.waitForExistence(timeout: 30))
+        let signIn = ways.password ? app.buttons["Sign in at the server's own page instead"] : app.buttons["sign-in"]
+        let qr = app.buttons["sign-in-qr"]
+        XCTAssertTrue(signIn.isEnabled && qr.isEnabled)
+        XCTAssertEqual(create.label, "Create account")
+        XCTAssertLessThan(signIn.frame.midY, create.frame.midY)
+        XCTAssertLessThan(create.frame.midY, qr.frame.midY)
+        if !create.isHittable { reach(create, "create account") }
+        shot("signup-available")
+        let prompt = element("browser-prompt")
+        create.tap()
+        XCTAssertTrue(prompt.waitForExistence(timeout: 60))
+        XCTAssertEqual(prompt.label, "prompt=create")
+        XCTAssertTrue(server.isEnabled && create.isEnabled && signIn.isEnabled && qr.isEnabled)
+        XCTAssertFalse(element("sign-in-problem").exists)
+        XCTAssertFalse(app.buttons["start"].exists)
+        shot("signup-cancelled")
+        signIn.tap()
+        try await eventually("ordinary browser sign-in requests no signup prompt", seconds: 60) { prompt.label == "no prompt" }
+        XCTAssertFalse(element("sign-in-problem").exists)
+        XCTAssertTrue(server.isEnabled && create.isEnabled)
+
+        // Another server on the same form: what the one before said is not taken for its answer.
+        server.tap()
+        server.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40) + lab.url)
+        XCTAssertTrue(create.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.secureTextFields["password"].waitForExistence(timeout: 10))
+        XCTAssertFalse(create.waitForExistence(timeout: 3))
+    }
+
+    /// A server without such a page offers none.
+    func testPasswordSignInDoesNotOfferAccountCreation() async throws {
+        let lab = try Lab()
+        let ways = try await signInWays(homeserver: lab.url)
+        XCTAssertTrue(ways.password && !ways.create)
+        app.launch()
+        let server = app.textFields["server"]
+        XCTAssertTrue(server.waitForExistence(timeout: 30))
+        server.tap()
+        server.typeText(lab.url)
+        XCTAssertFalse(app.buttons["create-account"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.secureTextFields["password"].isEnabled)
+        XCTAssertTrue(app.textFields["username"].isEnabled)
+        XCTAssertTrue(app.buttons["sign-in-qr"].isEnabled)
+        shot("signup-password")
+    }
+
     /// The server ends the sign-in softly: at the next start the form asks for the password
     /// of that account only, nothing more is asked with the refused sign-in (also after
     /// another start), and signed in again the device is the same, with its keys.
@@ -135,6 +206,7 @@ final class SignInAgainTests: AppTest {
         XCTAssertEqual(username.value as? String, userId, "the account's name, given")
         XCTAssertFalse(username.isEnabled, "the account's name, as it is")
         XCTAssertFalse(app.textFields["server"].isEnabled, "the server, as it is")
+        XCTAssertFalse(app.buttons["create-account"].exists)
         shot("sign-in-again")
         try await asksNothingMore(proxy, with: refused, "on the form")
 
@@ -151,6 +223,7 @@ final class SignInAgainTests: AppTest {
             XCTAssertTrue(server.isEnabled, damage)
             let value = server.value as? String ?? ""
             XCTAssertTrue(value.isEmpty || value == server.placeholderValue, "no borrowed server for \(damage)")
+            XCTAssertFalse(app.buttons["create-account"].exists, damage)
             XCTAssertTrue(element("sign-out-instead").exists, damage)
             XCTAssertFalse(app.buttons["back-to-account"].exists, damage)
             XCTAssertFalse(app.buttons["read-again"].exists, damage)

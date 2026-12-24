@@ -27,6 +27,9 @@ struct SignInView: View {
         guard let ways, ways.server == server.trimmed else { return nil }
         return ways.ways
     }
+    // Whether the server lets people make an account at its own page. (Not in place of an
+    // account that is here already.)
+    private var canCreate: Bool { BrowserSignIn.offersSignup(known, fresh: again == nil && unread == nil) }
     private var throughBrowser: Bool { known.map { $0.browser || $0.sso } ?? false }
     // (An account that signed in at the server's page signs in again there.)
     private var inBrowser: Bool { (throughBrowser && known?.password == false) || again?.oauth == true }
@@ -43,7 +46,7 @@ struct SignInView: View {
                     .foregroundStyle(Theme.primary)
                     .padding(.bottom, Space.s)
                 Field(t("Server"), text: $server, prompt: "example.org", id: "server", keyboard: .URL, asTyped: true)
-                    .disabled(again != nil)
+                    .disabled(again != nil || busy)
                 if !inBrowser || again != nil {
                     // (Signing in again is as this account and none other.)
                     Field(t("Username"), text: $username, id: "username", content: .username, asTyped: true)
@@ -87,9 +90,19 @@ struct SignInView: View {
                     .accessibilityIdentifier("read-again")
                 }
                 if throughBrowser && known?.password == true && again?.oauth != true {
-                    Button(t("Sign in at the server's own page instead"), action: signInInBrowser)
+                    Button(t("Sign in at the server's own page instead")) { signInInBrowser() }
                         .frame(maxWidth: .infinity)
                         .disabled(busy)
+                }
+                if canCreate {
+                    Button { signInInBrowser(create: true) } label: {
+                        Text(t("Create account"))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, Space.s)
+                    }
+                    .buttonStyle(.borderedPrimary)
+                    .disabled(busy)
+                    .accessibilityIdentifier("create-account")
                 }
                 // With a QR code shown by a device signed in already (or, where the server
                 // signs in through OAuth 2.0, one shown here): QrSignIn.swift. As a new
@@ -97,6 +110,11 @@ struct SignInView: View {
                 if again == nil {
                     QrSignInButton(server: known?.browser == true ? server.trimmed : nil, disabled: busy)
                 }
+                #if DEBUG && targetEnvironment(simulator)
+                if let inspected {
+                    Text(verbatim: inspected).accessibilityIdentifier("browser-prompt")
+                }
+                #endif
                 // Or not again: the account let go of here, with what its device kept.
                 if let forgotten = again?.userId ?? unread?.userId {
                     Button(t("Sign out instead")) {
@@ -137,9 +155,14 @@ struct SignInView: View {
         // that cannot be asked, the form is the one for a password.
         .task(id: server.trimmed) {
             let asked = server.trimmed
-            guard !asked.isEmpty, ways?.server != asked else { return }
+            // (Asked anew when the field comes back to a server it had before.)
+            ways = nil
+            #if DEBUG && targetEnvironment(simulator)
+            inspected = nil
+            #endif
+            guard !asked.isEmpty else { return }
             try? await Task.sleep(for: .milliseconds(700))
-            guard !Task.isCancelled, let found = try? await signInWays(homeserver: asked) else { return }
+            guard !Task.isCancelled, let found = try? await signInWays(homeserver: asked), !Task.isCancelled else { return }
             ways = (asked, found)
         }
     }
@@ -165,19 +188,45 @@ struct SignInView: View {
         }
     }
 
-    /// Opens the server's own sign-in page, which comes back to this app.
-    private func signInInBrowser() {
+    #if DEBUG && targetEnvironment(simulator)
+    /// For the tests of the simulator (`--check-browser-prompt`): what the page that would open
+    /// asks for, in place of opening it. Says the prompt alone, nothing of the sign-in's secrets.
+    @State private var inspected: String?
+
+    private static func prompt(of page: URL) -> String {
+        guard page.scheme == "http", page.host == "localhost", page.port == 38011,
+              let items = URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems,
+              items.filter({ $0.name == "redirect_uri" }).map(\.value) == [BrowserSignIn.redirect],
+              items.contains(where: { $0.name == "code_challenge_method" && $0.value == "S256" }),
+              items.contains(where: { $0.name == "state" && $0.value?.isEmpty == false }) else { return "unexpected" }
+        let prompts = items.filter { $0.name == "prompt" }
+        if prompts.isEmpty { return "no prompt" }
+        return prompts.count == 1 && prompts[0].value == "create" ? "prompt=create" : "unexpected"
+    }
+    #endif
+
+    /// Opens the server's own page, to sign in or (with `create`) to make an account; it comes
+    /// back to this app.
+    private func signInInBrowser(create: Bool = false) {
         guard !busy else { return }
+        let route: BrowserSignIn.Route = create ? .signup : (known?.browser == true ? .oauth : .sso)
         busy = true
         problem = nil
         Task {
             defer { busy = false }
             do {
-                let page = try await account.signInInBrowser(server: server.trimmed, sso: known?.browser != true, again: again)
+                let page = try await account.signInInBrowser(server: server.trimmed, route: route, again: again)
+                #if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--check-browser-prompt") {
+                    inspected = Self.prompt(of: page)
+                    throw ASWebAuthenticationSessionError(.canceledLogin)
+                }
+                #endif
                 let back = try await BrowserSignIn.authenticate(page, using: webAuthenticationSession)
                 try await account.cameBack(with: back)
             } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
                 // Left without signing in: the form is there to be used again.
+                account.leaveBrowser()
             } catch {
                 problem = said(error)
             }
