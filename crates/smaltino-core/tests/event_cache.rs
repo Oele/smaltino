@@ -607,6 +607,342 @@ async fn paging_back_ends_at_the_start_when_a_page_leaves_two_gaps_together() {
     }
 }
 
+/// A reply to `$m1` from the given sender, as it comes in a sync.
+fn thread_reply(n: usize, sender: &str) -> Value {
+    let mut reply = answer_in_thread(n);
+    reply["sender"] = json!(sender);
+    reply
+}
+
+/// Serve our own `$m1` separately and the pages of `/relations` newest first.
+/// Each page gives the token to ask from, the events and the next token, if any.
+async fn thread_history(server: &MockServer, pages: Vec<(&str, Vec<Value>, Option<&str>)>) {
+    let mut root = message(1);
+    root["sender"] = json!(ME);
+    root["room_id"] = json!(room());
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"^/_matrix/client/v3/rooms/[^/]+/event/(\$|%24)m1$",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(root))
+        .mount(server)
+        .await;
+
+    for (from, mut chunk, next) in pages {
+        for event in &mut chunk {
+            event["room_id"] = json!(room());
+        }
+        let mut page = json!({ "chunk": chunk });
+        if let Some(next) = next {
+            page["next_batch"] = json!(next);
+        }
+        Mock::given(method("GET"))
+            .and(path_regex(
+                r"^/_matrix/client/v1/rooms/[^/]+/relations/(\$|%24)m1$",
+            ))
+            .and(query_param("from", from))
+            .respond_with(ResponseTemplate::new(200).set_body_json(page))
+            .mount(server)
+            .await;
+    }
+}
+
+/// The tokens the thread asked to go back from, in order.
+async fn thread_paged_from(server: &MockServer) -> Vec<String> {
+    let requests = server.received_requests().await.unwrap();
+    requests
+        .iter()
+        .filter(|request| request.url.path().contains("/relations/"))
+        .map(|request| {
+            request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "from")
+                .unwrap()
+                .1
+                .into_owned()
+        })
+        .collect()
+}
+
+/// Reopen pagination between steps. A handle remembering that it reached the
+/// start must not hide an obsolete gap in the cache from this check. A step
+/// can load a chunk from the store without making a network request.
+async fn page_thread_to_root(thread: &ThreadEventCache, size: u16, expected: &[&str]) {
+    for _ in 0..10 {
+        let page = thread.pagination().run_backwards_once(size).await.unwrap();
+        let held = held_in_thread(thread).await;
+        let visible: Vec<_> = held.iter().map(String::as_str).collect();
+        assert!(
+            !visible.is_empty() && expected.ends_with(&visible),
+            "{held:?}"
+        );
+        if page.reached_start {
+            assert_eq!(visible, expected);
+            let again = thread.pagination().run_backwards_once(size).await.unwrap();
+            assert!(again.reached_start && again.events.is_empty());
+            assert_eq!(held_in_thread(thread).await, held);
+            return;
+        }
+    }
+    panic!("still paging after ten steps");
+}
+
+/// The room list brought only the last answer in a thread. Opening the room brought
+/// the last two. The token before the last answer now points into material we have.
+/// Even on a fresh pagination handle it must never move that material above the root.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_a_thread_opened_from_the_list_stops_at_its_root() {
+    let mine = |n| thread_reply(n, ME);
+    let server = server(vec![
+        answer(true, Some("before3"), vec![mine(3)]),
+        answer(true, Some("before2"), vec![mine(2), mine(3)]),
+    ])
+    .await;
+    thread_history(
+        &server,
+        vec![
+            ("before2", vec![mine(1)], None),
+            ("before3", vec![mine(2)], Some("before2")),
+        ],
+    )
+    .await;
+
+    let client = client(&server).await;
+    sync(&client).await;
+    let (thread, _handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _open) = thread.subscribe().await.unwrap();
+    assert_eq!(held_in_thread(&thread).await, ["$r3"]);
+    sync(&client).await;
+    assert_eq!(held_in_thread(&thread).await, ["$r2", "$r3"]);
+
+    page_thread_to_root(&thread, 1, &["$m1", "$r1", "$r2", "$r3"]).await;
+    assert_eq!(thread_paged_from(&server).await, ["before2"]);
+}
+
+/// A limited sync skips from answer 2 to 5. Bringing 4 and 5 together covers the
+/// token before 5, but 3 is still missing. Going back one answer at a time must
+/// fill that hole and still reach 1, even when the page containing 2 is a repeat.
+/// The cache keeps a friend's duplicate in place and moves our own into the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_an_overlapping_thread_still_fetches_missing_answers() {
+    for second_sender in [ME, FRIEND] {
+        let reply = |n| thread_reply(n, if n == 2 { second_sender } else { ME });
+        let server = server(vec![
+            answer(true, Some("before2"), vec![reply(2)]),
+            answer(true, Some("before5"), vec![reply(5)]),
+            answer(true, Some("before4"), vec![reply(4), reply(5)]),
+        ])
+        .await;
+
+        // Serve even the obsolete token so a replay shows up in the order or
+        // request count. Both tokens before 2 lead to 1. Only one is needed.
+        thread_history(
+            &server,
+            vec![
+                ("before5", vec![reply(4)], Some("before4")),
+                ("before4", vec![reply(3)], Some("before3")),
+                ("before3", vec![reply(2)], Some("older")),
+                ("before2", vec![reply(1)], None),
+                ("older", vec![reply(1)], None),
+            ],
+        )
+        .await;
+
+        let client = client(&server).await;
+        sync(&client).await;
+        let (thread, _handles) = client
+            .event_cache()
+            .unwrap()
+            .thread(&room(), &owned_event_id!("$m1"))
+            .await
+            .unwrap();
+        let (_events, _open) = thread.subscribe().await.unwrap();
+        assert_eq!(held_in_thread(&thread).await, ["$r2"]);
+        sync(&client).await;
+        assert_eq!(held_in_thread(&thread).await, ["$r5"]);
+        sync(&client).await;
+        assert_eq!(held_in_thread(&thread).await, ["$r4", "$r5"]);
+
+        page_thread_to_root(&thread, 1, &["$m1", "$r1", "$r2", "$r3", "$r4", "$r5"]).await;
+
+        let from = thread_paged_from(&server).await;
+        assert_eq!(from.len(), 3, "{second_sender}: {from:?}");
+        assert_eq!(&from[..2], ["before4", "before3"]);
+        assert!(matches!(from[2].as_str(), "before2" | "older"));
+    }
+}
+
+/// The page containing the root also brings back answer 2. Taking its old
+/// copy out of storage leaves its token immediately before the root. Nothing
+/// precedes the root, even if the old token would still return answer 1.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_a_thread_stops_when_the_last_page_removes_the_intervening_answer() {
+    let mine = |n| thread_reply(n, ME);
+    let server = server(vec![
+        answer(true, Some("before2"), vec![mine(2)]),
+        answer(true, Some("before4"), vec![mine(4)]),
+    ])
+    .await;
+    thread_history(
+        &server,
+        vec![
+            ("before4", vec![mine(3), mine(2), mine(1)], None),
+            ("before2", vec![mine(1)], None),
+        ],
+    )
+    .await;
+    let client = client(&server).await;
+    sync(&client).await;
+    let (thread, _handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _open) = thread.subscribe().await.unwrap();
+    assert_eq!(held_in_thread(&thread).await, ["$r2"]);
+    sync(&client).await;
+    assert_eq!(held_in_thread(&thread).await, ["$r4"]);
+
+    page_thread_to_root(&thread, 3, &["$m1", "$r1", "$r2", "$r3", "$r4"]).await;
+    assert_eq!(thread_paged_from(&server).await, ["before4"]);
+}
+
+/// Each limited sync stores one reply behind its own gap. The last page
+/// brings back replies 7 through 2 and adds 1. Removing the older copies
+/// leaves more than four empty chunks and their gaps before the root.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_a_thread_stops_at_the_root_past_many_empty_chunks() {
+    let mine = |n| thread_reply(n, ME);
+    let tokens: Vec<_> = (2..=8).map(|n| format!("before{n}")).collect();
+    let mut answers = Vec::new();
+    let mut pages = Vec::new();
+    for (n, token) in (2..=8).zip(&tokens) {
+        answers.push(answer(true, Some(token.as_str()), vec![mine(n)]));
+        // Even a stale request gets a valid response, newest first.
+        pages.push((token.as_str(), (1..n).rev().map(mine).collect(), None));
+    }
+    let server = server(answers).await;
+    thread_history(&server, pages).await;
+    let client = client(&server).await;
+    sync(&client).await;
+    let (thread, _handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _open) = thread.subscribe().await.unwrap();
+    assert_eq!(held_in_thread(&thread).await, ["$r2"]);
+    for n in 3..=8 {
+        sync(&client).await;
+        assert_eq!(held_in_thread(&thread).await, [format!("$r{n}")]);
+    }
+
+    let expected = [
+        "$m1", "$r1", "$r2", "$r3", "$r4", "$r5", "$r6", "$r7", "$r8",
+    ];
+    page_thread_to_root(&thread, 7, &expected).await;
+    assert_eq!(thread_paged_from(&server).await, ["before8"]);
+}
+
+/// The next limited window still includes the root and a friend's answer.
+/// It continues the open room, so the thread keeps its chunks in memory.
+/// The room token points before the root. There is no thread history there.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_a_thread_skips_the_room_token_before_its_root_in_memory() {
+    let mut root = message(1);
+    root["sender"] = json!(ME);
+    let first = answer(
+        false,
+        None,
+        vec![message(0), root.clone(), thread_reply(1, FRIEND)],
+    );
+    let next = answer(
+        true,
+        Some("beforeRoot"),
+        vec![root, thread_reply(1, FRIEND), thread_reply(2, ME)],
+    );
+    let server = server(vec![first, next]).await;
+    // Answer a redundant request normally so only the request count exposes it.
+    thread_history(&server, vec![("beforeRoot", vec![], None)]).await;
+    let client = client(&server).await;
+    sync(&client).await;
+    let cache = client.event_cache().unwrap();
+    let (room_cache, _room_handles) = cache.room(&room()).await.unwrap();
+    let (thread, _thread_handles) = cache
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _room_open) = room_cache.subscribe().await.unwrap();
+    let (_answers, _thread_open) = thread.subscribe().await.unwrap();
+    assert_eq!(held_in_thread(&thread).await, ["$r1"]);
+
+    sync(&client).await;
+    assert_eq!(held(&room_cache).await, ["$m0", "$m1", "$r1", "$r2"]);
+    assert_eq!(gaps(&room_cache).await, 0);
+    let expected = ["$m1", "$r1", "$r2"];
+    assert_eq!(held_in_thread(&thread).await, expected);
+
+    page_thread_to_root(&thread, 1, &expected).await;
+    let requested = thread_paged_from(&server).await;
+    assert!(
+        requested.is_empty(),
+        "paged before the root from {requested:?}"
+    );
+}
+
+/// There is no token before the first two answers. A later sync skips
+/// answer 3. Paging back brings 3, then a repeat of the friend's answer 2.
+/// Reaching the oldest stored answers still leaves the root to show.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_a_thread_reaches_the_root_after_a_duplicate_page_without_an_older_gap() {
+    let mut root = message(1);
+    root["sender"] = json!(ME);
+    let first = vec![root, answer_in_thread(1), answer_in_thread(2)];
+    let server = server(vec![
+        answer(false, None, first),
+        answer(true, Some("before4"), vec![answer_in_thread(4)]),
+    ])
+    .await;
+    thread_history(
+        &server,
+        vec![
+            ("before4", vec![answer_in_thread(3)], Some("before3")),
+            ("before3", vec![answer_in_thread(2)], Some("before2")),
+            ("before2", vec![answer_in_thread(1)], None),
+        ],
+    )
+    .await;
+
+    let client = client(&server).await;
+    sync(&client).await;
+    let (thread, _handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _open) = thread.subscribe().await.unwrap();
+    assert_eq!(held_in_thread(&thread).await, ["$r1", "$r2"]);
+    sync(&client).await;
+    assert_eq!(held_in_thread(&thread).await, ["$r4"]);
+
+    page_thread_to_root(&thread, 1, &["$m1", "$r1", "$r2", "$r3", "$r4"]).await;
+    // The cache can reuse the oldest answers or finish the server's pages.
+    let from = thread_paged_from(&server).await;
+    assert!(
+        from == ["before4", "before3"] || from == ["before4", "before3", "before2"],
+        "{from:?}"
+    );
+}
+
 /// The friend's messages `$m{n}` for each `n` of `range`, newest first, as `/messages` gives
 /// them going back.
 fn messages_back(range: std::ops::RangeInclusive<usize>) -> Vec<Value> {
@@ -805,4 +1141,634 @@ async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("{what} did not come about");
+}
+
+/// The initial sync delivered both replies but no token or gap. The
+/// newest page repeats just the second reply and points to the first.
+/// Keep their order even when we have to start paging without a token.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_a_thread_with_no_initial_token_keeps_order_and_shows_the_root() {
+    let mut root = message(1);
+    root["sender"] = json!(ME);
+    let first = vec![root, answer_in_thread(1), answer_in_thread(2)];
+    let server = server(vec![answer(false, None, first)]).await;
+    thread_history(&server, vec![("before2", vec![answer_in_thread(1)], None)]).await;
+    let mut latest = answer_in_thread(2);
+    latest["room_id"] = json!(room());
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"^/_matrix/client/v1/rooms/[^/]+/relations/(\$|%24)m1$",
+        ))
+        .and(wiremock::matchers::query_param_is_missing("from"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "chunk": [latest], "next_batch": "before2" })),
+        )
+        .mount(&server)
+        .await;
+
+    let client = client(&server).await;
+    sync(&client).await;
+    let (thread, _handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _open) = thread.subscribe().await.unwrap();
+    assert_eq!(held_in_thread(&thread).await, ["$r1", "$r2"]);
+    page_thread_to_root(&thread, 1, &["$m1", "$r1", "$r2"]).await;
+    let from: Vec<Option<String>> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path().contains("/relations/"))
+        .map(|request| {
+            request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "from")
+                .map(|(_, v)| v.into_owned())
+        })
+        .collect();
+    assert!(
+        from == [None] || from == [None, Some("before2".to_owned())],
+        "{from:?}"
+    );
+}
+
+/// The first page is empty with an advancing token. The next repeats the newest answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_after_an_empty_first_page_without_an_initial_token() {
+    let mut root = message(1);
+    root["sender"] = json!(ME);
+    let first = vec![root, answer_in_thread(1), answer_in_thread(2)];
+    let server = server(vec![answer(false, None, first)]).await;
+    thread_history(
+        &server,
+        vec![
+            ("before3", vec![answer_in_thread(2)], Some("before2")),
+            ("before2", vec![answer_in_thread(1)], None),
+        ],
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"^/_matrix/client/v1/rooms/[^/]+/relations/(\$|%24)m1$",
+        ))
+        .and(wiremock::matchers::query_param_is_missing("from"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "chunk": [], "next_batch": "before3" })),
+        )
+        .mount(&server)
+        .await;
+
+    let client = client(&server).await;
+    sync(&client).await;
+    let (thread, _handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _open) = thread.subscribe().await.unwrap();
+    assert_eq!(held_in_thread(&thread).await, ["$r1", "$r2"]);
+    page_thread_to_root(&thread, 1, &["$m1", "$r1", "$r2"]).await;
+    let from: Vec<Option<String>> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path().contains("/relations/"))
+        .map(|request| {
+            request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "from")
+                .map(|(_, v)| v.into_owned())
+        })
+        .collect();
+    assert!(
+        from == [None, Some("before3".to_owned()), Some("before2".to_owned())],
+        "{from:?}"
+    );
+}
+
+/// The first page repeats an older answer than the latest one in the sync.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_without_an_initial_token_when_a_newer_reply_is_held() {
+    let mut root = message(1);
+    root["sender"] = json!(ME);
+    let first = vec![root, answer_in_thread(1), answer_in_thread(2)];
+    let server = server(vec![answer(false, None, first)]).await;
+    thread_history(&server, vec![("before1", vec![], None)]).await;
+    let mut latest = answer_in_thread(1);
+    latest["room_id"] = json!(room());
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"^/_matrix/client/v1/rooms/[^/]+/relations/(\$|%24)m1$",
+        ))
+        .and(wiremock::matchers::query_param_is_missing("from"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "chunk": [latest], "next_batch": "before1" })),
+        )
+        .mount(&server)
+        .await;
+
+    let client = client(&server).await;
+    sync(&client).await;
+    let (thread, _handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _open) = thread.subscribe().await.unwrap();
+    assert_eq!(held_in_thread(&thread).await, ["$r1", "$r2"]);
+    page_thread_to_root(&thread, 1, &["$m1", "$r1", "$r2"]).await;
+    let from: Vec<Option<String>> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path().contains("/relations/"))
+        .map(|request| {
+            request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == "from")
+                .map(|(_, v)| v.into_owned())
+        })
+        .collect();
+    assert!(
+        from == [None] || from == [None, Some("before1".to_owned())],
+        "{from:?}"
+    );
+}
+
+async fn without_from(server: &MockServer, mut chunk: Vec<Value>, next: &str) {
+    for reply in &mut chunk {
+        reply["room_id"] = json!(room());
+    }
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"^/_matrix/client/v1/rooms/[^/]+/relations/(\$|%24)m1$",
+        ))
+        .and(wiremock::matchers::query_param_is_missing("from"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "chunk": chunk, "next_batch": next })),
+        )
+        .mount(server)
+        .await;
+}
+
+/// Check each page size and distinguish a missing token from an empty one.
+async fn asked_for(server: &MockServer, size: u16, expected: &[Option<&str>]) {
+    let calls = server.received_requests().await.unwrap();
+    let mut from = Vec::new();
+    for call in calls
+        .iter()
+        .filter(|r| r.url.path().contains("/relations/"))
+    {
+        let fields = |key: &str| {
+            call.url
+                .query_pairs()
+                .filter(|(k, _)| k == key)
+                .map(|(_, v)| v.into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(fields("limit"), [size.to_string()]);
+        let mut tokens = fields("from");
+        assert!(tokens.len() <= 1);
+        from.push(tokens.pop());
+    }
+    assert_eq!(
+        from.iter().map(Option::as_deref).collect::<Vec<_>>(),
+        expected
+    );
+}
+
+/// Sync delivers the root and some replies without a history token. A page
+/// repeats a reply, sometimes after an empty page or alongside a new reply.
+/// Expect the first request without a token, then each older page in order.
+async fn check_repeated_replies(
+    replies: Vec<Value>,
+    initial: &[&str],
+    newest: Vec<Value>,
+    older: Vec<(&str, Vec<Value>, Option<&str>)>,
+    size: u16,
+    expected: &[&str],
+) {
+    let mut root = message(1);
+    root["sender"] = json!(ME);
+    let mut first = vec![root];
+    first.extend(replies);
+    let server = server(vec![answer(false, None, first)]).await;
+    let mut tokens = vec![None];
+    tokens.extend(older.iter().map(|(from, _, _)| Some(*from)));
+    without_from(&server, newest, older[0].0).await;
+    thread_history(&server, older).await;
+
+    let client = client(&server).await;
+    sync(&client).await;
+    let (thread, _handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _open) = thread.subscribe().await.unwrap();
+    assert_eq!(held_in_thread(&thread).await.as_slice(), initial);
+    page_thread_to_root(&thread, size, expected).await;
+    asked_for(&server, size, &tokens).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_my_newest_reply_preserves_the_earlier_reply_without_a_token() {
+    check_repeated_replies(
+        vec![answer_in_thread(1), thread_reply(2, ME)],
+        &["$r1", "$r2"],
+        vec![thread_reply(2, ME)],
+        vec![("before2", vec![answer_in_thread(1)], None)],
+        1,
+        &["$m1", "$r1", "$r2"],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_a_new_reply_and_repeated_tail_stay_after_older_replies() {
+    check_repeated_replies(
+        vec![answer_in_thread(1), answer_in_thread(2)],
+        &["$r1", "$r2"],
+        vec![answer_in_thread(3), answer_in_thread(2)],
+        vec![("before2", vec![answer_in_thread(1)], None)],
+        2,
+        &["$m1", "$r1", "$r2", "$r3"],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_an_empty_first_page_then_an_older_repeat_keeps_the_root() {
+    check_repeated_replies(
+        vec![answer_in_thread(1), answer_in_thread(2)],
+        &["$r1", "$r2"],
+        vec![],
+        vec![
+            ("before2", vec![answer_in_thread(1)], Some("before1")),
+            ("before1", vec![], None),
+        ],
+        1,
+        &["$m1", "$r1", "$r2"],
+    )
+    .await;
+}
+
+/// A stale page repeats the middle reply. The earlier reply must stay before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_without_an_initial_token_when_an_interior_reply_repeats() {
+    check_repeated_replies(
+        vec![
+            answer_in_thread(1),
+            answer_in_thread(2),
+            answer_in_thread(3),
+        ],
+        &["$r1", "$r2", "$r3"],
+        vec![answer_in_thread(2)],
+        vec![
+            ("before2", vec![answer_in_thread(1)], Some("before1")),
+            ("before1", vec![], None),
+        ],
+        1,
+        &["$m1", "$r1", "$r2", "$r3"],
+    )
+    .await;
+}
+
+// Keep the thread open from its first reply. Sync in small gapless batches.
+// The newest /relations response covers the last 50. The following page
+// was already held and can cross the boundary between two storage chunks.
+async fn held_before_last_fifty(n: usize) {
+    let mut root = message(1);
+    root["sender"] = json!(ME);
+    let mut batches = vec![answer(false, None, vec![root, answer_in_thread(1)])];
+    for start in (2..=n).step_by(32) {
+        let events = (start..=(start + 31).min(n))
+            .map(answer_in_thread)
+            .collect();
+        batches.push(answer(false, None, events));
+    }
+    let count = batches.len();
+    let server = server(batches).await;
+    let page = |end: usize| {
+        ((end.saturating_sub(50) + 1)..=end)
+            .rev()
+            .map(answer_in_thread)
+            .collect::<Vec<_>>()
+    };
+    without_from(&server, page(n), "second").await;
+    thread_history(
+        &server,
+        vec![
+            ("second", page(n - 50), Some("third")),
+            ("third", page(n - 100), Some("fourth")),
+            ("fourth", page(n - 150), None),
+        ],
+    )
+    .await;
+    let client = client(&server).await;
+    sync(&client).await;
+    let (thread, _handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _open) = thread.subscribe().await.unwrap();
+    for _ in 1..count {
+        sync(&client).await;
+    }
+    let mut ids = (1..=n).map(|i| format!("$r{i}")).collect::<Vec<_>>();
+    assert_eq!(held_in_thread(&thread).await, ids);
+    let order = [None, Some("second"), Some("third"), Some("fourth")];
+    for i in 1..=4 {
+        let step = thread.pagination().run_backwards_once(50).await.unwrap();
+        asked_for(&server, 50, &order[..i]).await;
+        if i == 4 {
+            ids.insert(0, "$m1".to_owned());
+        }
+        let held = held_in_thread(&thread).await;
+        assert_eq!(
+            step.reached_start,
+            i == 4,
+            "step {i}, held {}, first {:?}",
+            held.len(),
+            held.first()
+        );
+        assert_eq!(held, ids);
+    }
+    let again = thread.pagination().run_backwards_once(50).await.unwrap();
+    assert!(again.reached_start && again.events.is_empty());
+    assert_eq!(held_in_thread(&thread).await, ids);
+    asked_for(&server, 50, &order).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_chunk_before_the_last_fifty() {
+    held_before_last_fifty(178).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_reply_over_a_chunk_before_the_last_fifty() {
+    held_before_last_fifty(179).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_hundred_held_replies_before_the_root() {
+    held_before_last_fifty(200).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_page_then_a_late_repeat_and_an_unseen_older_reply() {
+    let mut root = message(1);
+    root["sender"] = json!(ME);
+    let first = vec![root, answer_in_thread(2), answer_in_thread(3)];
+    let server = server(vec![answer(false, None, first)]).await;
+    without_from(&server, vec![], "second").await;
+    thread_history(
+        &server,
+        vec![
+            (
+                "second",
+                vec![answer_in_thread(2), answer_in_thread(1)],
+                Some("third"),
+            ),
+            ("third", vec![], None),
+        ],
+    )
+    .await;
+    let client = client(&server).await;
+    sync(&client).await;
+    let (thread, _handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _open) = thread.subscribe().await.unwrap();
+    assert_eq!(held_in_thread(&thread).await, ["$r2", "$r3"]);
+    let order = [None, Some("second"), Some("third")];
+    let first = thread.pagination().run_backwards_once(50).await.unwrap();
+    asked_for(&server, 50, &order[..1]).await;
+    assert!(!first.reached_start && first.events.is_empty());
+    assert_eq!(held_in_thread(&thread).await, ["$r2", "$r3"]);
+    let next = thread.pagination().run_backwards_once(50).await.unwrap();
+    asked_for(&server, 50, &order[..2]).await;
+    assert!(!next.reached_start);
+    assert_eq!(held_in_thread(&thread).await, ["$r1", "$r2", "$r3"]);
+    page_thread_to_root(&thread, 50, &["$m1", "$r1", "$r2", "$r3"]).await;
+    asked_for(&server, 50, &order).await;
+}
+
+/// Keep the thread open across syncs. Each page must preserve every held
+/// reply in order. Only the last page may insert the root and report start.
+async fn check_held_slices(
+    server: &MockServer,
+    sync_count: usize,
+    replies: usize,
+    size: u16,
+    from: &[Option<&str>],
+    first_page_empty: bool,
+) {
+    let client = client(server).await;
+    sync(&client).await;
+    let (thread, _handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _open) = thread.subscribe().await.unwrap();
+    for _ in 1..sync_count {
+        sync(&client).await;
+    }
+    let mut ids = (1..=replies).map(|i| format!("$r{i}")).collect::<Vec<_>>();
+    assert_eq!(held_in_thread(&thread).await, ids);
+    for step in 1..=from.len() {
+        let page = thread.pagination().run_backwards_once(size).await.unwrap();
+        asked_for(server, size, &from[..step]).await;
+        if step == 1 && first_page_empty {
+            assert!(page.events.is_empty());
+        }
+        let last = step == from.len();
+        if last {
+            ids.insert(0, "$m1".to_owned());
+        }
+        assert_eq!(page.reached_start, last, "at page {step}");
+        assert_eq!(held_in_thread(&thread).await, ids, "at page {step}");
+    }
+    let again = thread.pagination().run_backwards_once(size).await.unwrap();
+    assert!(again.reached_start && again.events.is_empty());
+    assert_eq!(held_in_thread(&thread).await, ids);
+    asked_for(server, size, from).await;
+}
+
+/// A delayed first response repeats only my middle reply. It belongs
+/// between the two replies from the other sender in the initial sync.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_my_repeated_middle_reply_keeps_both_neighbors() {
+    let mut root = message(1);
+    root["sender"] = json!(ME);
+    let first = vec![
+        root,
+        answer_in_thread(1),
+        thread_reply(2, ME),
+        answer_in_thread(3),
+    ];
+    let server = server(vec![answer(false, None, first)]).await;
+    without_from(&server, vec![thread_reply(2, ME)], "before2").await;
+    thread_history(
+        &server,
+        vec![
+            ("before2", vec![answer_in_thread(1)], Some("before1")),
+            ("before1", vec![], None),
+        ],
+    )
+    .await;
+    let from = [None, Some("before2"), Some("before1")];
+    check_held_slices(&server, 1, 3, 1, &from, false).await;
+}
+
+/// An empty page advances to a page containing only my newest reply.
+/// Its 129 predecessors span more than one 128-item storage chunk.
+#[tokio::test(flavor = "multi_thread")]
+async fn paging_back_my_newest_reply_after_an_empty_page_keeps_129_earlier_replies() {
+    let mut root = message(1);
+    root["sender"] = json!(ME);
+    let mut batches = vec![answer(false, None, vec![root, answer_in_thread(1)])];
+    for start in (2..=129).step_by(32) {
+        let replies = (start..start + 32).map(answer_in_thread).collect();
+        batches.push(answer(false, None, replies));
+    }
+    batches.push(answer(false, None, vec![thread_reply(130, ME)]));
+    let count = batches.len();
+    let server = server(batches).await;
+    let page = |start: usize, end: usize| {
+        (start..=end)
+            .rev()
+            .map(answer_in_thread)
+            .collect::<Vec<_>>()
+    };
+    without_from(&server, vec![], "before131").await;
+    thread_history(
+        &server,
+        vec![
+            ("before131", vec![thread_reply(130, ME)], Some("before130")),
+            ("before130", page(80, 129), Some("before80")),
+            ("before80", page(30, 79), Some("before30")),
+            ("before30", page(1, 29), None),
+        ],
+    )
+    .await;
+    let from = [
+        None,
+        Some("before131"),
+        Some("before130"),
+        Some("before80"),
+        Some("before30"),
+    ];
+    check_held_slices(&server, count, 130, 50, &from, true).await;
+}
+
+/// The list of rooms brought the last answer of a short thread; opening the room brought the
+/// message the thread hangs under and all of its answers. Nothing of a thread comes before
+/// that message: the thread is there to its start, and neither token before it is asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_whose_message_came_with_its_answers_is_not_paged_back_past_it() {
+    for sender in [ME, FRIEND] {
+        let reply = |n| thread_reply(n, sender);
+        let mut root = message(1);
+        root["sender"] = json!(sender);
+        let server = server(vec![
+            answer(true, Some("before2"), vec![reply(2)]),
+            answer(
+                true,
+                Some("before0"),
+                vec![message(0), root, reply(1), reply(2)],
+            ),
+        ])
+        .await;
+        thread_history(
+            &server,
+            vec![("before2", vec![reply(1)], None), ("before0", vec![], None)],
+        )
+        .await;
+        let client = client(&server).await;
+        sync(&client).await;
+        let (thread, _handles) = client
+            .event_cache()
+            .unwrap()
+            .thread(&room(), &owned_event_id!("$m1"))
+            .await
+            .unwrap();
+        let (_events, _open) = thread.subscribe().await.unwrap();
+        assert_eq!(held_in_thread(&thread).await, ["$r2"]);
+        sync(&client).await;
+        page_thread_to_root(&thread, 50, &["$m1", "$r1", "$r2"]).await;
+        let requested = thread_paged_from(&server).await;
+        assert!(requested.is_empty(), "{sender}: {requested:?}");
+    }
+}
+
+/// A store may still hold a thread as it was left before 2026-12-24: the user's own latest
+/// answers above the message, with a gap before them. Read to its start, it comes in order.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_left_in_the_wrong_order_is_put_right_when_read_to_its_start() {
+    let mine = |n| thread_reply(n, ME);
+    let mut root = message(1);
+    root["sender"] = json!(ME);
+    // (The cache puts what a sync brings at the end, whatever it is.)
+    let server = server(vec![
+        answer(true, Some("before3"), vec![mine(3), mine(4)]),
+        answer(false, None, vec![root, mine(1), mine(2)]),
+    ])
+    .await;
+    thread_history(
+        &server,
+        vec![
+            ("before3", vec![mine(2)], Some("before2")),
+            ("before2", vec![mine(1)], None),
+        ],
+    )
+    .await;
+    let client = client(&server).await;
+    sync(&client).await;
+    let (thread, _handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _open) = thread.subscribe().await.unwrap();
+    sync(&client).await;
+    assert_eq!(
+        held_in_thread(&thread).await,
+        ["$r3", "$r4", "$m1", "$r1", "$r2"]
+    );
+    while !thread
+        .pagination()
+        .run_backwards_once(1)
+        .await
+        .unwrap()
+        .reached_start
+    {}
+    assert_eq!(
+        held_in_thread(&thread).await,
+        ["$m1", "$r1", "$r2", "$r3", "$r4"]
+    );
+    assert_eq!(thread_paged_from(&server).await, ["before3", "before2"]);
 }

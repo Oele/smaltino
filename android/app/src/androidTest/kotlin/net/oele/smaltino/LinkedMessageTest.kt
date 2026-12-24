@@ -8,10 +8,12 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -75,8 +77,10 @@ class LinkedMessageTest : AppTest() {
         val inThread = replyTo(root).put("rel_type", "m.thread").put("event_id", root).put("is_falling_back", true)
         val old = say("Start the kiln at nine", inThread)
         // Beyond the first 50 thread events and the two pages an ordinary room tries locally.
-        repeat(130) { say("Firing update $it", inThread) }
+        val updates = List(130) { "Firing update $it" }
+        updates.forEach { say(it, inThread) }
         say("Has the time changed?", replyTo(old))
+        val thread = listOf("Tuesday firing", "Start the kiln at nine") + updates + "Has the time changed?"
 
         signIn(name, "lia-secret-1")
         waitFor("the kiln room", hasText(roomName))
@@ -89,6 +93,23 @@ class LinkedMessageTest : AppTest() {
         app.onNode(quote).performTouchInput { click() }
         waitFor("the thread", hasText(t("Thread")))
         waitFor("the marked original in the thread", hasText("Start the kiln at nine") and linked)
+
+        // From there up to the thread's start: its first message is on top, with the first
+        // answers under it. (The latest answers stood above it once the start was reached.)
+        val lists = app.onAllNodes(hasTestTag("messages"))
+        repeat(2) { lists.onLast().performTouchInput { swipeDown() } }
+        val order = atRest("the start of the thread") {
+            val list = lists.fetchSemanticsNodes().last().id
+            app.onAllNodes(hasAnyAncestor(hasTestTag("messages"))).fetchSemanticsNodes()
+                .filter { node -> generateSequence(node.parent) { it.parent }.any { it.id == list } }
+                .sortedBy { it.boundsInRoot.top }
+                .mapNotNull { node ->
+                    // (The last one also has the words it answers in it.)
+                    node.config.getOrNull(SemanticsProperties.Text)?.maxOf { thread.indexOf(it.text) }?.takeIf { it >= 0 }
+                }
+        }
+        assertTrue("some of the thread in sight", order.size > 3)
+        assertEquals("the thread from its start, by when each was said", order.indices.toList(), order)
     }
 
     /**

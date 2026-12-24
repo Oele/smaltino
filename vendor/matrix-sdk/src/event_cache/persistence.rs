@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-24: taking away the gaps right before another one is here,
+// for threads as well as rooms. See vendor/README.md and vendor/matrix-sdk.patch in the
+// smaltino repository.
 
 use std::collections::{HashMap, HashSet};
 
@@ -18,10 +22,12 @@ use matrix_sdk_base::{
     deserialized_responses::TimelineEventKind,
     event_cache::{Event, Gap, store::EventCacheStoreLockGuard},
     executor::spawn,
-    linked_chunk::{ChunkMetadata, LinkedChunkId, OwnedLinkedChunkId, Update},
+    linked_chunk::{
+        ChunkContent, ChunkIdentifier, ChunkMetadata, LinkedChunkId, OwnedLinkedChunkId, Update,
+    },
 };
 use ruma::{EventId, RoomId, events::relation::RelationType, serde::Raw};
-use tracing::trace;
+use tracing::{debug, error, trace};
 
 use super::{
     EventCacheError, Result,
@@ -158,6 +164,96 @@ pub(super) async fn load_linked_chunk_metadata(
     }
 
     Ok(Some(all_chunks))
+}
+
+/// (smaltino) Removes the gaps that stand right before the chunk `at`, with no
+/// event between them and it (empty chunks of events aside): in memory, and in
+/// the store before the first chunk in memory. Returns how many.
+///
+/// `at` is a gap, or the chunk of the oldest events there are, which a
+/// back-pagination brought with no token to go on from. A gap right before
+/// another gap is covered by it: going back from the later one brings
+/// everything before the events after it, until it meets events that are held,
+/// and the earlier gap is about what lies before the events that followed it,
+/// which have been brought again after the later one (the deduplicator took
+/// them out of their place, which left the two gaps together). Before the start
+/// of the room there is nothing. Kept, such a gap was paged back after the
+/// start was reached: the room or thread a second time, the user's own events
+/// moved before its start on the way (`non_empty_all_duplicates` does not take
+/// them for known), and the start not reached until that second pass was done.
+///
+/// All changes in memory must have been sent to the store before.
+pub(super) async fn forget_gaps_right_before(
+    store: &EventCacheStoreLockGuard,
+    linked_chunk_id: LinkedChunkId<'_>,
+    linked_chunk_update_sender: &LinkedChunkUpdateSender,
+    linked_chunk: &mut EventLinkedChunk,
+    at: ChunkIdentifier,
+) -> Result<usize> {
+    // (A stretch of empty chunks in the store is unlikely; one or two are
+    // looked through.)
+    const MOST_LOADED: usize = 4;
+
+    let mut forgotten = 0;
+    let mut loaded = 0;
+    if !linked_chunk.chunks().any(|chunk| chunk.identifier() == at) {
+        return Ok(0);
+    }
+    loop {
+        // In memory, going back from `at`.
+        let before = linked_chunk
+            .rchunks()
+            .skip_while(|chunk| chunk.identifier() != at)
+            .skip(1)
+            .find(|chunk| {
+                !matches!(chunk.content(), ChunkContent::Items(items) if items.is_empty())
+            })
+            .map(|chunk| (chunk.identifier(), chunk.is_gap()));
+        match before {
+            Some((gap, true)) => {
+                if let Err(err) = linked_chunk.remove_gap(gap) {
+                    error!("could not remove a gap right before another one: {err}");
+                    break;
+                }
+                let updates = linked_chunk.store_updates().take();
+                send_updates_to_store(
+                    store,
+                    linked_chunk_id.to_owned(),
+                    linked_chunk_update_sender,
+                    updates,
+                )
+                .await?;
+                forgotten += 1;
+                continue;
+            }
+            // Events.
+            Some((_, false)) => break,
+            None => {}
+        }
+
+        // All that is in memory before `at` is empty: the chunk before the
+        // first one in memory, from the store. Put in memory if it is a gap
+        // or empty, as a back-pagination does; not if it holds events.
+        let first = linked_chunk.first_chunk();
+        if first.is_definitive_head() || loaded == MOST_LOADED {
+            break;
+        }
+        let first = first.identifier();
+        let Some(previous) = store.load_previous_chunk(linked_chunk_id, first).await? else {
+            break;
+        };
+        if matches!(&previous.content, ChunkContent::Items(items) if !items.is_empty()) {
+            break;
+        }
+        linked_chunk.insert_new_chunk_as_first(previous)?;
+        // (The store has it.)
+        let _ = linked_chunk.store_updates().take();
+        loaded += 1;
+    }
+    if forgotten > 0 {
+        debug!(forgotten, "gaps right before another one, or before the start (smaltino)");
+    }
+    Ok(forgotten)
 }
 
 /// Propagate linked chunk updates to the store and to the linked chunk update
