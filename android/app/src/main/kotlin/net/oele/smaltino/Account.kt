@@ -577,14 +577,19 @@ class Account(context: Context, private val notifier: Notifier) {
     /**
      * Begins signing in at the server's own page, as a new device, and gives the page's
      * address, for a browser. The browser comes back to an address that only this app
-     * opens ([cameBack]). Throws [ClientException] with what the server or the core said.
+     * opens ([cameBack]). With `signup` it is the page for making an account, where the server
+     * has one (`SignInWays.create`): what comes back is signed in to it. Throws
+     * [ClientException] with what the server or the core said.
      */
     internal suspend fun signInInBrowser(
         server: String,
         sso: Boolean = false,
         callback: BrowserCallback = BrowserCallback.forDevice(context),
         again: Again? = null,
+        signup: Boolean = false,
     ): String {
+        // (A new account goes with neither a device from before nor the older way.)
+        require(!signup || (again == null && !sso))
         // Again as the device of an account whose server ended its sign-in ([Again]): with its store.
         val held = again?.let { keptOf(it.userId, it) }
         // (Its store is opened anew for it: see [putAwayFirst].)
@@ -595,6 +600,7 @@ class Account(context: Context, private val notifier: Notifier) {
             held != null && again?.oauth == true -> beginOauthAgain(held.session, storeKey, null, callback.redirect, callback.clientUri)
             held != null -> beginSsoAgain(held.session, storeKey, null, callback.redirect)
             sso -> beginSso(stores.path, storeKey, server, callback.redirect, deviceName())
+            signup -> beginSignup(stores.path, storeKey, server, callback.redirect, callback.clientUri)
             else -> beginOauth(stores.path, storeKey, server, callback.redirect, callback.clientUri)
         }
         inBrowser = BrowserAttempt(begun, storeKey, callback)

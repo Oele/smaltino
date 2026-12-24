@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -71,33 +72,37 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null, again:
     // How the server that is typed signs people in, once it has said: asked when the
     // typing has stopped for a moment. Until then, and for a server that cannot be asked,
     // the form is the one for a password.
-    var ways by remember { mutableStateOf<Pair<String, SignInWays>?>(null) }
-    LaunchedEffect(server) {
-        val asked = server.trim()
-        if (asked.isEmpty() || ways?.first == asked) return@LaunchedEffect
+    val asked = server.trim()
+    // (Asked anew when the field comes back to a server it had before.)
+    var ways by remember(asked) { mutableStateOf<SignInWays?>(null) }
+    LaunchedEffect(asked) {
+        if (asked.isEmpty()) return@LaunchedEffect
         delay(700)
         try {
             val found = signInWays(asked)
-            backOnMain { ways = asked to found }
+            backOnMain { if (server.trim() == asked) ways = found }
         } catch (_: ClientException) {
             // Asked again when the name changes; the sign-in itself will say what is wrong.
         }
     }
-    val known = ways?.takeIf { it.first == server.trim() }?.second
+    val known = ways
+    // Whether the server lets people make an account at its own page. (Not in place of an
+    // account that is here already.)
+    val canCreate = again == null && unread == null && known?.browser == true && known.create
     // At the server's own page, where the server offers nothing else.
     val throughBrowser = known != null && (known.browser || known.sso)
     // (An account that signed in at the server's page signs in again there.)
     val inBrowser = (throughBrowser && known?.password == false) || again?.oauth == true
     val complete = server.isNotBlank() && (inBrowser || (username.isNotBlank() && password.isNotEmpty()))
 
-    /** Opens the server's own sign-in page in the browser, which comes back to this app. */
-    fun signInInBrowser() {
+    /** Opens the server's own page in the browser, to sign in or (with `signup`) to make an account; it comes back to this app. */
+    fun signInInBrowser(signup: Boolean = false) {
         if (busy) return
         busy = true
         problem = null
         scope.launch {
             try {
-                val page = account.signInInBrowser(server.trim(), sso = known?.browser != true, again = again)
+                val page = account.signInInBrowser(asked, sso = known?.browser != true, again = again, signup = signup)
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } catch (e: ClientException) {
                 problem = e.message
@@ -149,7 +154,7 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null, again:
                     null
                 },
                 keyboard = plain.copy(keyboardType = KeyboardType.Uri),
-                readOnly = again != null,
+                readOnly = again != null || busy,
             )
             if (!inBrowser || again != null) {
                 TextInput(
@@ -202,8 +207,17 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null, again:
                 }
             }
             if (throughBrowser && known?.password == true && again?.oauth != true) {
-                TextButton(onClick = ::signInInBrowser, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = { signInInBrowser() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                     Text(t("Sign in at the server's own page instead"))
+                }
+            }
+            if (canCreate) {
+                OutlinedButton(
+                    onClick = { signInInBrowser(signup = true) },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().testTag("create-account"),
+                ) {
+                    Text(t("Create account"))
                 }
             }
             // With a QR code shown by a device signed in already (or, where the server signs in

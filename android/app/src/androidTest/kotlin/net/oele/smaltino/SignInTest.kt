@@ -1,11 +1,19 @@
 package net.oele.smaltino
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.test.espresso.intent.Intents
+import androidx.test.espresso.intent.Intents.intending
+import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -81,6 +89,73 @@ class SignInTest : AppTest() {
         } finally {
             allowPlainHttp(BuildConfig.DEBUG)
         }
+    }
+
+    /** "Create account" is there for a server that makes accounts at its own page, and opens that. (The browser is kept from opening: no account is made.) */
+    @Test
+    fun onlyAServerOfferingRegistrationCanOpenItsCreateAccountPage() {
+        val args = InstrumentationRegistry.getArguments()
+        val mas = args.getString("smaltinoMas")
+        val oauth = args.getString("smaltinoOauthLab")
+        assumeTrue("no lab servers with sign-in pages of their own", mas != null && oauth != null)
+        val create = hasTestTag("create-account")
+        fun noCreation() = assertTrue("no account creation", app.onAllNodes(create).fetchSemanticsNodes().isEmpty())
+        fun server(address: String) = app.onNodeWithTag("server").performTextReplacement(address)
+        fun pages() = Intents.getIntents().filter { it.action == Intent.ACTION_VIEW }
+        fun page(number: Int): Uri {
+            waitUntil("the browser request") { pages().size == number }
+            val uri = pages().last().data!!
+            assertEquals("http://localhost:38011/authorize", uri.buildUpon().clearQuery().build().toString())
+            assertEquals(BrowserCallback.privateScheme.redirect, uri.getQueryParameter("redirect_uri"))
+            assertEquals("code", uri.getQueryParameter("response_type"))
+            assertEquals("S256", uri.getQueryParameter("code_challenge_method"))
+            assertTrue(uri.getQueryParameter("code_challenge")!!.isNotEmpty())
+            assertTrue(uri.getQueryParameter("state")!!.isNotEmpty())
+            return uri
+        }
+
+        Intents.init()
+        try {
+            intending(hasAction(Intent.ACTION_VIEW)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null))
+            server(mas!!)
+            waitFor("account creation", create and hasText("Create account"))
+            waitFor("ordinary sign-in", hasText("Sign in at $mas"))
+            waitFor("QR sign-in", hasTestTag("sign-in-qr"))
+            app.onNodeWithTag("create-account").performScrollTo()
+            shot("signup-available")
+            app.onNodeWithTag("create-account").performClick()
+            val signup = page(1)
+            assertEquals(listOf("create"), signup.getQueryParameters("prompt"))
+            waitFor("the form after cancellation", hasText("Sign in at $mas"))
+            app.onNodeWithText("Sign in at $mas").performScrollTo().performClick()
+            val login = page(2)
+            assertFalse("create" in login.getQueryParameters("prompt"))
+            assertFalse(signup.getQueryParameter("state") == login.getQueryParameter("state"))
+            waitFor("the form again", hasText("Sign in at $mas"))
+            assertTrue(account.stage.value is Stage.SignedOut)
+
+            // A server change hides the previous offer immediately, even before discovery finishes.
+            server(oauth!!)
+            noCreation()
+            waitFor("OAuth without registration", hasText("Sign in at $oauth") or hasText("Sign in at the server's own page instead"))
+            noCreation()
+            shot("signup-unavailable")
+            server(lab)
+            waitFor("password sign-in", hasTestTag("password"))
+            noCreation()
+            assertEquals(2, pages().size)
+        } finally {
+            Intents.release()
+        }
+    }
+
+    @Test
+    fun accountCreationNeverUsesSingleSignOnOrAKeptDevice() {
+        val again = Again("@fixture:example.org", lab, oauth = true)
+        val sso = runCatching { runBlocking { account.signInInBrowser(lab, sso = true, signup = true) } }
+        val kept = runCatching { runBlocking { account.signInInBrowser(lab, again = again, signup = true) } }
+        assertTrue(sso.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(kept.exceptionOrNull() is IllegalArgumentException)
     }
 
     @Test

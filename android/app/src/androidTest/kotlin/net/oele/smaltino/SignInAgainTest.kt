@@ -138,6 +138,7 @@ class SignInAgainTest : AppTest() {
         assertTrue("the account's name, as it is", username.config.getOrNull(SemanticsProperties.IsEditable) == false)
         assertTrue("the account is still here", me in account.accounts.value)
         assertTrue("its store is kept", File(store).isDirectory)
+        assertFalse("a kept device cannot create an account", shown("Create account"))
         shot("sign-in-again")
         asksNothingMore(refused, "on the form")
 
