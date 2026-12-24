@@ -2629,7 +2629,7 @@ impl Client {
         in_runtime(async move {
             Subscription::new(
                 self.app.subscribe_pin_visibility(Box::new(move |revision| {
-                    listener.on_update(revision)
+                    listener.on_update(revision);
                 })),
             )
         })
