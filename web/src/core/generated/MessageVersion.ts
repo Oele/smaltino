@@ -5,7 +5,7 @@
  */
 export type MessageVersion = { 
 /**
- * In one line of plain text.
+ * In plain text, each paragraph on a line of its own.
  */
 text: string, 
 /**

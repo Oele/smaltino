@@ -13,7 +13,7 @@ type MediaBody = Extract<EventBody, { type: "media" }>;
 /** An avatar or a message attachment. Only messages have a filename. */
 type Picture = Detailed & { thumbnail?: string | null; label: string };
 
-export type GalleryItem = { id: string; body: MediaBody; from: From };
+export type GalleryItem = { id: string; body: MediaBody; label: string; from: From };
 
 /** Oldest to newest in the loaded conversation or files list. Keep the selection by
  * message ID, even when history moves or two messages contain the same attachment.
@@ -34,12 +34,12 @@ export function Gallery({
     if (!selected) onChange();
   }, [selected, onChange]);
   if (!selected) return null;
-  const { body, from } = selected;
+  const { body, label, from } = selected;
   return (
     <Viewer
       client={client}
       shows={JSON.stringify([current, body.source])}
-      picture={{ ...detailedOf(body), thumbnail: body.thumbnail, label: body.text || body.filename }}
+      picture={{ ...detailedOf(body), thumbnail: body.thumbnail, label }}
       from={from}
       backTo={backTo}
       previous={at > 0 ? () => onChange(items[at - 1]!.id) : undefined}

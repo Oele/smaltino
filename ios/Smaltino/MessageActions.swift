@@ -14,7 +14,7 @@ enum Draft {
     var card: (heading: String, words: String?)? {
         switch self {
         case .new: nil
-        case let .reply(to): (to.who, preview(to.body).isEmpty ? t("a message") : preview(to.body))
+        case let .reply(to): (to.who, preview(to).isEmpty ? t("a message") : preview(to))
         case .edit: (t("Editing your message"), nil)
         }
     }
@@ -24,7 +24,7 @@ enum Draft {
         switch self {
         case .new: nil
         case let .reply(to):
-            t("Replying to {who}: {text}", ["who": to.who, "text": preview(to.body).isEmpty ? t("a message") : preview(to.body)])
+            t("Replying to {who}: {text}", ["who": to.who, "text": preview(to).isEmpty ? t("a message") : preview(to)])
         case .edit: t("Editing your message")
         }
     }
@@ -403,7 +403,7 @@ struct Quote: View {
                 if let sender {
                     Text(sender).font(.bodySmall.weight(.semibold))
                 }
-                Text(text ?? t("An earlier message"))
+                Text(text.map(oneLine) ?? t("An earlier message"))
                     .font(.bodySmall)
                     .foregroundStyle(InChat.onSurfaceVariant)
                     .saidPreview(2)

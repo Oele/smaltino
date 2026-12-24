@@ -1,7 +1,6 @@
-import { t, tx } from "./i18n";
+import { t } from "./i18n";
 import { KnownRooms } from "./known-rooms";
 import { RoomMenu } from "./RoomMenu";
-import { RoomPreviewCard } from "./RoomPreview";
 import { Ringing } from "./Ringing";
 import { ContextMenu, type MenuPoint, menuPoint } from "./ContextMenu";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type CSSProperties } from "react";
@@ -27,9 +26,13 @@ import { NewChat, STARTING, type Starting } from "./NewChat";
 import { announce, announceMissed, attending, notifyDecided, notifyNotNow, type NotifyState, notifyState, onAttention, onNotifyChange, seen, takeMissed, turnOnNotifications } from "./notify";
 import { onNotificationOpen, roomAsked, startWebPush, stopWebPush } from "./webPush";
 import { followed, onOutsideLink, waitingLink } from "./outsideLink";
+import { JoinFailedLater } from "./joins";
 import { LinkedPerson } from "./LinkedPerson";
+import { LinkJoining } from "./LinkJoining";
 import { RoomView } from "./RoomView";
 import { SearchPanel, type SearchState } from "./SearchPanel";
+import { SpaceRoom } from "./SpaceRoom";
+import { Toast, useToasts } from "./Toast";
 import { showBadge } from "./badge";
 import { partyOf, type PersonParty, PersonVerificationDialog, SecurityBanner, SecurityDialog, VerificationBanner } from "./Security";
 import { Icon, IconButton } from "./Icon";
@@ -39,7 +42,6 @@ import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
 import { LoadingBar, LoadingRows, LoadingView } from "./Loading";
 import { duration, easing, lessMotion, useListMotion } from "./motion";
-import { TextInput } from "./TextInput";
 import { ConversationFilters } from "./ConversationFilters";
 import { Chip, ChipSet } from "./Choices";
 import { ONE_PANE, useNarrow } from "./pickerSize";
@@ -461,10 +463,9 @@ function Conversations({
   // once that room is open.
   const [found, setFound] = useState<{ roomId: string; eventId: string }>();
   // A room that a link led to and the user is not in: asked about before it is joined.
-  const [joining, setJoining] = useState<{ address: string; eventId?: string; busy?: boolean; problem?: string }>();
-  // Whether the room a link leads to lets in only those who ask; and why the user asks.
-  const [askingToJoin, setAskingToJoin] = useState(false);
-  const [reasonToJoin, setReasonToJoin] = useState("");
+  const [joining, setJoining] = useState<{ address: string; eventId?: string }>();
+  // A join that failed after what asked for it was closed is said over whatever is shown now.
+  const overAll = useToasts();
   // Someone a link leads to, outside a conversation of theirs (LinkedPerson.tsx); and a
   // link from outside that leads nowhere in Matrix, which is said.
   const [linkedPerson, setLinkedPerson] = useState<string>();
@@ -780,6 +781,7 @@ function Conversations({
     <MediaAskedList>
     <PictureSettingOpener.Provider value={openPictureSetting}>
     <CallsContext.Provider value={calls}>
+    <JoinFailedLater.Provider value={overAll.say}>
     <div
       ref={chat}
       className="chat"
@@ -992,31 +994,9 @@ function Conversations({
               <SectionHeader level={2} id="rooms-more" data-flip="section more" title={t("More in this space")} />
               <ul aria-label={t("Rooms of this space to join")}>
                 {more.map((r) => {
-                  const name = r.name ?? r.alias ?? r.id;
                   return (
                     <li key={r.id} data-flip={`more ${r.id}`}>
-                      <ListRow
-                        headline={name}
-                        supporting={r.members === 1 ? t("1 person") : t("{n} people", { n: r.members })}
-                        leading={{ avatar: { client, id: r.id, url: r.avatar_url, name } }}
-                        trailing={{
-                          // Joining, the main thing to do here: filled, wherever a room is offered to join.
-                          control: (
-                            <button
-                              type="button"
-                              className="filled"
-                              disabled={account.state === "suspended"}
-                              title={account.state === "suspended" ? suspendedWords() : undefined}
-                              aria-label={t("Join: {name}", { name })}
-                              onClick={() =>
-                                client.join(r.alias ?? r.id).then(setSelected, (e) => setSpaceProblem(e instanceof Error ? e.message : String(e)))
-                              }
-                            >
-                              {t("Join")}
-                            </button>
-                          ),
-                        }}
-                      />
+                      <SpaceRoom client={client} room={r} onJoined={setSelected} onFailed={setSpaceProblem} />
                     </li>
                   );
                 })}
@@ -1082,45 +1062,17 @@ function Conversations({
           it with it: a dialog too.) */}
       {showingKeys && <ShortcutsDialog onClose={() => setShowingKeys(false)} />}
       {joining && (
-        <Dialog title={t("Join this room?")} onClose={() => setJoining(undefined)}>
-          {/* What the room is, before it is joined, as far as the server can tell. */}
-          <RoomPreviewCard
-            client={client}
-            address={joining.address}
-            otherwise={<p>{tx("The link leads to {address}, a room you are not in.", { address: <strong>{joining.address}</strong> })}</p>}
-            onSeen={(preview) => setAskingToJoin(preview?.access === "asking")}
-          />
-          {askingToJoin && (
-            <TextInput label={t("Why you ask (optional)")} value={reasonToJoin} onChange={setReasonToJoin} />
-          )}
-          {/* (Suspended: that, in place of the refusal itself, which says the same.) */}
-          {account.state === "suspended" ? <ErrorText text={suspendedWords()} /> : joining.problem && <ErrorText text={joining.problem} assertive />}
-          {/* A dialog's answers: text, the way out first and the answer last, at its end. */}
-          <span className="dialog-actions">
-            <Button kind="text" onClick={() => setJoining(undefined)}>
-              {t("Cancel")}
-            </Button>
-            <Button
-              kind="text"
-              disabled={joining.busy || account.state === "suspended"}
-              onClick={() => {
-                const { address, eventId } = joining;
-                setJoining({ ...joining, busy: true, problem: undefined });
-                // A room that lets in only those who ask is asked; it opens as asked for.
-                (askingToJoin ? client.knock(address, reasonToJoin.trim() || undefined) : client.join(address)).then(
-                  (roomId) => {
-                    setJoining(undefined);
-                    if (eventId) setFound({ roomId, eventId });
-                    setSelected(roomId);
-                  },
-                  (e) => setJoining({ address, eventId, problem: e instanceof Error ? e.message : String(e) }),
-                );
-              }}
-            >
-              {askingToJoin ? t("Ask to join") : t("Join")}
-            </Button>
-          </span>
-        </Dialog>
+        <LinkJoining
+          key={`${joining.address} ${joining.eventId ?? ""}`}
+          client={client}
+          address={joining.address}
+          onClose={() => setJoining(undefined)}
+          onJoined={(roomId) => {
+            setJoining(undefined);
+            if (joining.eventId) setFound({ roomId, eventId: joining.eventId });
+            setSelected(roomId);
+          }}
+        />
       )}
       {linkedPerson && (
         <LinkedPerson client={client} userId={linkedPerson} onClose={() => setLinkedPerson(undefined)} onOpenRoom={setSelected} />
@@ -1238,7 +1190,11 @@ function Conversations({
           }}
         />
       )}
+      <div className="over-all">
+        <Toast shown={overAll.shown} />
+      </div>
     </div>
+    </JoinFailedLater.Provider>
     </CallsContext.Provider>
     </PictureSettingOpener.Provider>
     </MediaAskedList>

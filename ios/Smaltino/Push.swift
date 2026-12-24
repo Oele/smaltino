@@ -498,6 +498,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        // A ring for iOS's call screen may be what the app was started for (SystemCalls.swift).
+        MainActor.assumeIsolated { SystemCalls.shared.begin() }
         // Before any scene connects: the car's scene has its own delegate, whatever came between.
         MainActor.assumeIsolated { CarPlayScene.watchForTheCar() }
         MainActor.assumeIsolated { NotificationActions.offer() }

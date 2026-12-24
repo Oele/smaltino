@@ -28,7 +28,7 @@ const VERSIONS_AT_MOST: u32 = 100;
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct MessageVersion {
-    /// In one line of plain text.
+    /// In plain text, each paragraph on a line of its own.
     pub text: String,
     /// When it was sent or corrected, in milliseconds since the Unix epoch.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
@@ -56,7 +56,7 @@ impl TimelineHandle {
         };
         let corrections = room.relations(event_id, options).await?;
         let mut versions = vec![MessageVersion {
-            text: first.text.clone(),
+            text: first.said.in_lines(),
             timestamp: first.timestamp.0.into(),
         }];
         for correction in corrections.chunk {
@@ -64,7 +64,7 @@ impl TimelineHandle {
                 && first.corrected_by(&version)
             {
                 versions.push(MessageVersion {
-                    text: version.text,
+                    text: version.said.in_lines(),
                     timestamp: version.timestamp.0.into(),
                 });
             }

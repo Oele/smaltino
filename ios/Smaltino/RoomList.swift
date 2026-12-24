@@ -29,6 +29,16 @@ final class ListState {
 
     fileprivate func showMore() { subscription?.showMore() }
 
+    /// The joins of a space's rooms from the list, by room: a row out of sight is let go of.
+    @ObservationIgnored private var joins: [String: RoomJoin] = [:]
+
+    func join(of roomId: String) -> RoomJoin {
+        if let known = joins[roomId] { return known }
+        let made = RoomJoin(inList: true)
+        joins[roomId] = made
+        return made
+    }
+
     func stopFiltering() {
         subscription?.cancel()
         subscription = nil
@@ -598,25 +608,22 @@ struct RoomListView<Notices: View>: View {
     /// lines, as the list's), and the way in, filled, at its end. As on Android and the web.
     private func offered(_ room: PublicRoom) -> some View {
         let name = room.name ?? room.alias ?? room.id
-        let join = Button(t("Join")) {
+        let joining = state.join(of: room.id)
+        let join = Button(joining.joining ? t("Joining…") : t("Join")) {
             spaceProblem = nil
             spaceFailed = false
-            Task {
-                do {
-                    path = [try await session.client.join(address: room.alias ?? room.id)]
-                } catch {
-                    spaceProblem = said(error)
-                }
-            }
+            joining.join(name, ask: { try await session.client.join(address: room.alias ?? room.id) },
+                         failed: { spaceProblem = $0 }, joined: { path = [$0] })
         }
         .buttonStyle(.filledPrimary)
         // (Suspended: joining is refused: Restricted.swift.)
-        .disabled(session.account == .suspended)
-        .accessibilityLabel(t("Join: {name}", ["name": name]))
+        .disabled(joining.joining || session.account == .suspended)
+        .accessibilityLabel(joining.joining ? t("Joining…") : t("Join: {name}", ["name": name]))
         .accessibilityIdentifier("join \(name)")
-        return ListRow(name, supporting: room.members == 1 ? t("1 person") : t("{n} people", ["n": room.members]),
+        let people = room.members == 1 ? t("1 person") : t("{n} people", ["n": room.members])
+        return ListRow(name, supporting: joining.long ? joiningLongInList() : people,
                        leading: .picture(session, id: room.id, name: name, mxc: room.avatarUrl),
-                       trailing: .control(AnyView(join)), density: .twoLine)
+                       trailing: .control(AnyView(join)), density: .twoLine, wrap: joining.long)
             .accessibilityIdentifier("space-room \(name)")
     }
 

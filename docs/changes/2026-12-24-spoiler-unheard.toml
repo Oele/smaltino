@@ -1,0 +1,4 @@
+platforms = ["web", "android", "ios"]
+en = "A screen reader no longer reads what its writer hid (a spoiler) until you open it; on the web you can also do that from the keyboard."
+nl = "Een schermlezer leest wat de schrijver verborg (een spoiler) pas voor als je het opent; op het web kan dat ook met het toetsenbord."
+es = "Un lector de pantalla no lee lo que su autor ocultó (un spoiler) hasta que lo abres; en la web también puedes hacerlo con el teclado."

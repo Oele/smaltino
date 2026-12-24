@@ -44,6 +44,9 @@ pub struct RoomFile {
     pub timestamp: u64,
     /// What it is and how to fetch it: always an [`EventBody::Media`].
     pub body: EventBody,
+    /// Its caption as one line of plain words, where the body's `text` is not that: as `words`
+    /// of [`crate::TimelineItem::Event`].
+    pub words: Option<String>,
 }
 
 /// Some of a room's files, latest first.
@@ -96,6 +99,7 @@ impl App {
                     event_id,
                     sender,
                     timestamp,
+                    words: body.words_unlike_text(),
                     body,
                 });
             }

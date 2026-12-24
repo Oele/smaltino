@@ -322,6 +322,8 @@ fun RoomsScreen(
             LaunchedEffect(gone) { if (gone) onSpace(null) }
             val joinedCount = list?.rooms.orEmpty().count { it.membership == Membership.JOINED }
             var spaceProblem by remember { mutableStateOf<String?>(null) }
+            // The joins of the space's rooms from this list, by room: a row out of sight is let go of.
+            val roomJoins = remember(client) { mutableMapOf<String, RoomJoin>() }
             // The rooms of a space as the server last said. While another space's are asked
             // for, the list stays as it was (the whole list, or the space's before), and
             // narrows when they come: not emptied for the moment the server takes. As on the
@@ -591,22 +593,22 @@ fun RoomsScreen(
                             }
                             items(more, key = { "join ${it.id}" }) { room ->
                                 val name = room.name ?: room.alias ?: room.id
+                                val join = roomJoins.getOrPut(room.id) { RoomJoin(scope, inList = true) }
                                 ListRow(
                                     name,
                                     moving(settled),
-                                    supporting = if (room.members == 1uL) t("1 person") else t("{n} people", "n" to room.members),
+                                    supporting = when {
+                                        join.long -> t("Joining a large room can take minutes. You don't have to wait: the room comes into your list by itself.")
+                                        room.members == 1uL -> t("1 person")
+                                        else -> t("{n} people", "n" to room.members)
+                                    },
+                                    wrap = join.long,
                                     leading = Leading.Picture(client, room.id, room.avatarUrl, name),
                                     // Joining, the main thing to do here: filled, wherever a room is offered to join.
                                     trailing = Trailing.Control {
-                                        Button(enabled = !LocalSuspended.current, onClick = {
-                                            scope.launch {
-                                                try {
-                                                    onOpen(carriedThrough { client.join(room.alias ?: room.id) })
-                                                } catch (e: ClientException) {
-                                                    spaceProblem = e.message
-                                                }
-                                            }
-                                        }) { Text(t("Join")) }
+                                        Button(enabled = !join.joining && !LocalSuspended.current, onClick = {
+                                            join.join(name, ask = { client.join(room.alias ?: room.id) }, onFailed = { spaceProblem = it }, onJoined = onOpen)
+                                        }) { Text(if (join.joining) t("Joining…") else t("Join")) }
                                     },
                                 )
                             }
@@ -958,7 +960,7 @@ private val MARKED_UNREAD_DOT = 10.dp
  * The room the floating "+" leaves under the list's last row: the button's 56 and the 16 of
  * the page's edge over and under it (the web's `--under-fab`).
  */
-private val UNDER_FAB = 56.dp + Space.l * 2
+internal val UNDER_FAB = 56.dp + Space.l * 2
 
 /**
  * A room, in the list and wherever else conversations are listed (the search's): a row of

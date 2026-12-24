@@ -65,6 +65,7 @@ use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
 
 use crate::{
     App, Callback, Error, Person, Result, Subscription,
+    joins::Way,
     room_address::new_room_alias,
     timeline::describe,
     unread_gaps::{Counted, Filling},
@@ -1097,7 +1098,7 @@ impl App {
         {
             tracing::warn!("could not fetch the devices of {inviter}: {e}");
         }
-        let room = self.client.join_room_by_id(id).await?;
+        let room = Box::pin(self.join_by(Way::Id(id))).await?;
         note_accepted(&room);
         confirm_joined(&room).await;
         self.learn_devices(&room).await;

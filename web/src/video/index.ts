@@ -4,8 +4,8 @@
 import type { Answer, Ask } from "./worker";
 
 /**
- * The video as a 720p MP4 file (H.264, and its sound), where it is larger than that and the
- * browser can make one; nothing where it goes as it is.
+ * The video as an MP4 file of at most 720p (H.264, and its sound), where it is larger than that
+ * or in HEVC, and the browser can make one; nothing where it goes as it is.
  */
 export async function smallerVideo(file: File): Promise<File | undefined> {
   const worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });

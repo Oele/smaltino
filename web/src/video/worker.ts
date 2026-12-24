@@ -1,4 +1,4 @@
-// Makes a video larger than 720p a 720p one, off the page's own thread: read out of its file
+// Makes a video larger than 720p a 720p one, and one in HEVC H.264, off the page's own thread: read out of its file
 // (demux.ts), decoded by the browser, drawn smaller (and upright, where its file said to turn
 // it), encoded again as H.264, and written into an MP4 file (mp4.ts), with its sound. As
 // Android does it (ui/Attachments.kt, smallerVideo): the shorter side 720 pixels, about
@@ -21,6 +21,11 @@ export type Answer = { made: Blob; width: number; height: number; sound: "none" 
 
 /** The shorter side, in pixels, of a video as it is sent when videos go smaller: 720p. */
 const SIDE = 720;
+/**
+ * How a video's pictures may be coded that many browsers cannot play (HEVC, Dolby Vision):
+ * Firefox and Chrome on Windows and Linux only where the computer does it for them.
+ */
+const PLAYED_BY_FEW = /^(hvc1|hev1|dvh1|dvhe)/;
 /** How many bits a second the pictures take, about. */
 const BITRATE = 2_500_000;
 /** And the sound, where it is encoded anew. */
@@ -51,10 +56,12 @@ async function smaller(file: File): Promise<Answer> {
   const demuxed = await demux(file);
   if (!demuxed) return { not: "a kind of video file not read here" };
   const { video, audio } = demuxed;
-  if (Math.min(video.width, video.height) <= SIDE) return { not: "not larger than 720p" };
+  // One that is no larger is made anew all the same where many could not play it.
+  const large = Math.min(video.width, video.height) > SIDE;
+  if (!large && !PLAYED_BY_FEW.test(video.codec)) return { not: "not larger than 720p" };
   const turned = video.rotation === 90 || video.rotation === 270;
   const [uprightWidth, uprightHeight] = turned ? [video.height, video.width] : [video.width, video.height];
-  const scale = SIDE / Math.min(uprightWidth, uprightHeight);
+  const scale = large ? SIDE / Math.min(uprightWidth, uprightHeight) : 1;
   const width = even(uprightWidth * scale);
   const height = even(uprightHeight * scale);
   const decoding: VideoDecoderConfig = {

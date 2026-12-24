@@ -6,9 +6,9 @@ import SwiftUI
 // it is answered here or on another device, declined, given up or run out). Here it is made
 // heard and seen while the app is on screen: a ringtone made of tones, and a bar over the
 // screen with who is calling and the two answers. As Android's Ringing.kt and the web's
-// Ringing.tsx. While the app is out of sight, the extension for notifications says the
-// ring, and the missed call after it; what the app hears itself makes way for that
-// (CallNotifications.swift).
+// Ringing.tsx. While the app is out of sight, the ring is on the iPhone's own call screen
+// (SystemCalls.swift), or a notification that the extension for notifications makes, as is the
+// missed call after it; what the app hears itself makes way for that (CallNotifications.swift).
 
 /// The rings of the account signed in, and what answers them.
 @Observable @MainActor
@@ -66,6 +66,7 @@ final class Ringing {
     /// that is shown as missed at once, without a sound (iOS rang it out of sight already,
     /// or it was never heard at all).
     private func missed(_ ring: Ring, account: String) {
+        CallScreenLog.note("(missed, says the core)", CallHandOver.id(of: ring.eventId))
         let quietly = !wereOn.contains(ring.eventId) || held.contains(ring.eventId)
         CallNotifications.missed(ring, account: account, quietly: quietly)
     }
@@ -79,6 +80,8 @@ final class Ringing {
     private func heard(_ now: [Ring]) {
         let gone = heardOn.filter { ring in !now.contains { $0.eventId == ring.eventId } }
         for ring in now where !wereOn.contains(ring.eventId) { wereOn = Array(wereOn.suffix(31)) + [ring.eventId] }
+        for ring in now where !hears(ring.eventId) { CallScreenLog.note("(the core hears it)", CallHandOver.id(of: ring.eventId)) }
+        for ring in gone { CallScreenLog.note("(the core hears it no more)", CallHandOver.id(of: ring.eventId)) }
         heardOn = now
         CallNotifications.heard(now, gone: gone)
         show()
@@ -105,9 +108,14 @@ final class Ringing {
         }
     }
 
+    /// A ring came onto iOS's call screen, or is there no more (SystemCalls.swift): what is on
+    /// is shown and sounded anew.
+    func look() { show() }
+
     /// What is on, but those held, shown and sounded.
     private func show() {
-        let now = heardOn.filter { !held.contains($0.eventId) }
+        // (Nor one on iOS's own call screen, which rings for it: SystemCalls.swift.)
+        let now = heardOn.filter { !held.contains($0.eventId) && !SystemCalls.shared.has($0.eventId) }
         rings = now
         // One sound, however many are calling.
         let ringing = now.contains { $0.rings }
@@ -137,23 +145,28 @@ final class Ringing {
     /// the room is answered once the app has heard it (`answerOnceHeard`).
     func answer(_ roomId: String, ring: String?, as account: String?) {
         guard let ring else { return answerOnceHeard(roomId) }
-        Task {
-            let until = Date().addingTimeInterval(15)
-            while Date() < until, session == nil || (account != nil && session?.userId != account) {
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-            guard let session, account == nil || session.userId == account else {
-                NSLog("smaltino-ring: no account on screen to answer the call as")
-                return
-            }
-            CallNotifications.answering(ring)
-            do {
-                try session.client.dismissRingEvent(roomId: roomId, eventId: ring)
-            } catch {
-                NSLog("smaltino-ring: the ring answered was not taken away: \(said(error))")
-            }
-            join(roomId, as: session)
+        Task { await answered(roomId, ring: ring, as: account) }
+    }
+
+    /// The same, for a ring answered on its notification or on iOS's call screen (`call`, as it
+    /// goes by there: SystemCalls.swift). Whether its call began to be joined.
+    @discardableResult
+    func answered(_ roomId: String, ring: String, as account: String?, on call: UUID? = nil) async -> Bool {
+        let until = Date().addingTimeInterval(15)
+        while Date() < until, session == nil || (account != nil && session?.userId != account) {
+            try? await Task.sleep(for: .milliseconds(100))
         }
+        guard let session, account == nil || session.userId == account else {
+            NSLog("smaltino-ring: no account on screen to answer the call as")
+            return false
+        }
+        CallNotifications.answering(ring)
+        do {
+            try session.client.dismissRingEvent(roomId: roomId, eventId: ring)
+        } catch {
+            NSLog("smaltino-ring: the ring answered was not taken away: \(said(error))")
+        }
+        return await join(roomId, as: session, on: call)
     }
 
     /// The ring of `roomId` is answered as soon as the app has heard it itself, as it does a
@@ -168,23 +181,24 @@ final class Ringing {
         guard let session else { return }
         CallNotifications.answering(ring.eventId)
         session.client.dismissRing(roomId: ring.roomId)
-        join(ring.roomId, as: session)
+        Task { await join(ring.roomId, as: session) }
     }
 
-    /// The conversation `roomId` opens, and its call is joined, as `session`'s.
-    private func join(_ roomId: String, as session: Session) {
+    /// The conversation `roomId` opens, and its call is joined, as `session`'s (as `call`, where
+    /// it was answered on iOS's call screen). Whether it began to be: the account has the room.
+    @discardableResult
+    private func join(_ roomId: String, as session: Session, on call: UUID? = nil) async -> Bool {
         Push.shared.opened = roomId
-        Task {
-            // (Right after a start of the app its rooms can still be on their way.)
-            let until = Date().addingTimeInterval(10)
-            var room = session.rooms.first { $0.id == roomId }
-            while room == nil, Date() < until {
-                try? await Task.sleep(for: .milliseconds(100))
-                room = session.rooms.first { $0.id == roomId }
-            }
-            guard let room else { return }
-            await Calls.shared.join(session, room: room)
+        // (Right after a start of the app its rooms can still be on their way.)
+        let until = Date().addingTimeInterval(10)
+        var room = session.rooms.first { $0.id == roomId }
+        while room == nil, Date() < until {
+            try? await Task.sleep(for: .milliseconds(100))
+            room = session.rooms.first { $0.id == roomId }
         }
+        guard let room else { return false }
+        await Calls.shared.join(session, room: room, answered: call)
+        return true
     }
 
     /// Declines: the ring is over here, and the one who called is told, as are the

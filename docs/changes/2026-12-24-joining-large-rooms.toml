@@ -1,0 +1,4 @@
+platforms = ["web", "android", "ios"]
+en = "Joining a very large room no longer fails while the server is still busy with it: you can close the window, and the room comes into your list by itself."
+nl = "Deelnemen aan een heel grote kamer mislukt niet meer terwijl de server nog bezig is: je kunt het venster sluiten, de kamer komt vanzelf in je lijst."
+es = "Unirse a una sala muy grande ya no falla mientras el servidor sigue ocupado: puedes cerrar la ventana y la sala aparece sola en tu lista."

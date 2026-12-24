@@ -426,6 +426,7 @@ mod tests {
             highlighted: false,
             effect: None,
             emoji_only: false,
+            words: None,
             shield: None,
             shared_by: None,
             link_preview: crate::BundledPreview::Absent,

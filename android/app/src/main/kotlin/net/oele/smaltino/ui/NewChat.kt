@@ -118,6 +118,12 @@ fun NewChatScreen(
             }
         }
     }
+    // A room is joined to the end also when this is closed on the way (Joins.kt).
+    val join = rememberRoomJoin()
+    fun joinRoom(address: String, ask: suspend () -> String) {
+        problem = null
+        join.join(address, ask, onFailed = { problem = it }, onJoined = onOpened)
+    }
     // What was filled in for a new room is kept while it is being made, and there again
     // where the server refused it (its address, say), to be changed.
     val forms = rememberSaveableStateHolder()
@@ -144,7 +150,7 @@ fun NewChatScreen(
             verticalArrangement = Arrangement.spacedBy(Space.l),
         ) {
             problem?.let { ErrorText(it, urgent = true) }
-            if (busy) {
+            if (busy || join.joining) {
                 Text(
                     // What is being waited for, as the web says it.
                     when (kind) {
@@ -154,6 +160,7 @@ fun NewChatScreen(
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                JoiningLong(join)
             } else {
                 when (kind) {
                     // The conversation with them, if there is one, or a new one: encrypted.
@@ -180,8 +187,8 @@ fun NewChatScreen(
                     }
                     Starting.JOIN -> JoinRoom(
                         client,
-                        onJoin = { address -> start { client.join(address) } },
-                        onAsk = { address, reason -> start { client.knock(address, reason) } },
+                        onJoin = { address -> joinRoom(address) { client.join(address) } },
+                        onAsk = { address, reason -> joinRoom(address) { client.knock(address, reason) } },
                         onOpen = onOpened,
                     )
                 }
@@ -373,7 +380,8 @@ private fun accessOf(access: Access): String? = when (access) {
 /**
  * A room looked at before it is joined, as Element shows one and as on the web: its picture,
  * name, address and topic, how many are in it, and who may join. Asked a moment after
- * `address` stops changing; where nothing can be told, `otherwise` stands in its place.
+ * `address` stops changing; where nothing can be told, or not soon enough (the core waits 20
+ * seconds), that is said in its place, after `otherwise`: the room can be joined all the same.
  */
 @Composable
 fun RoomPreviewCard(
@@ -402,6 +410,12 @@ fun RoomPreviewCard(
     val room = asked.getOrNull()
     if (room == null) {
         otherwise()
+        Text(
+            t("Details of this room aren't available. You can still try to join it."),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("room-not-told"),
+        )
         return
     }
     val name = room.name ?: room.alias ?: address

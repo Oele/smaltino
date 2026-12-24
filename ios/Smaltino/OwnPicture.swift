@@ -74,14 +74,14 @@ struct RoomMedia: Identifiable {
     let name: String
 
     @MainActor
-    init?(id: String, body: EventBody, sender: String, sent: UInt64, own: Bool, roomIsPublic: Bool, requested: Bool = false) {
+    init?(id: String, body: EventBody, words: String?, sender: String, sent: UInt64, own: Bool, roomIsPublic: Bool, requested: Bool = false) {
         // (Not an SVG drawing that could not be drawn: a file here, Svg.swift.)
         guard case let .media(kind, caption, _, filename, source, thumbnail, mime, _, _, _, _, _, _) = body,
               kind == .image && Svg.shown(mime: mime, thumbnail: thumbnail, source: source) || kind == .video,
               requested || MediaWaiting(body, own: own, roomIsPublic: roomIsPublic) == nil else { return nil }
         self.id = id
         shown = .media(body, sender: sender, sent: sent)
-        name = caption.isEmpty ? filename : caption
+        name = words.map(oneLine) ?? (caption.isEmpty ? filename : caption)
     }
 }
 

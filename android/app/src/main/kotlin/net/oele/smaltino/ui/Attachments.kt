@@ -122,6 +122,7 @@ import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
@@ -224,10 +225,14 @@ suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dis
     var thumbnail: Thumbnail? = null
     if (mime.startsWith("video/")) {
         // Larger than 720p, where pictures go smaller, it goes as 720p (Element X sends one so).
+        // One that is no larger is made anew where many could not play it (HEVC), at its own size.
         val smaller = if (Sending.smaller) {
             videoFacts(context, uri)
-                ?.takeIf { minOf(it.width ?: 0, it.height ?: 0) > SENT_VIDEO_SIDE }
-                ?.let { smallerVideo(context, uri) }
+                ?.let { minOf(it.width ?: 0, it.height ?: 0) > SENT_VIDEO_SIDE }
+                ?.let { large ->
+                    val tracks = videoTracks(context, uri)
+                    if (large || tracks?.picture in PLAYED_BY_FEW) smallerVideo(context, uri, large, tracks) else null
+                }
         } else {
             null
         }
@@ -278,12 +283,51 @@ suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dis
 }
 
 /**
- * A video brought down to [SENT_VIDEO_SIDE] on its shorter side, as H.264 with AAC sound in
- * MP4, by Android's own encoders (Media3's Transformer): in a file among the app's passing
- * ones, which is the caller's to use and that goes with the next of these. Nothing where it
- * cannot be made: it is then sent as it is.
+ * How a video's picture may be coded that many browsers and devices cannot play: Firefox and
+ * Chrome on Windows and Linux only with a video card and a system that do it for them.
  */
-private suspend fun smallerVideo(context: Context, uri: Uri): File? {
+private val PLAYED_BY_FEW = setOf(MimeTypes.VIDEO_H265, MimeTypes.VIDEO_DOLBY_VISION)
+
+/** How a video's picture is coded, whether it is in HDR, and whether it has sound. */
+private class VideoTracks(val picture: String?, val hdr: Boolean, val sound: Boolean)
+
+private fun videoTracks(context: Context, uri: Uri): VideoTracks? {
+    val reader = MediaExtractor()
+    return try {
+        reader.setDataSource(context, uri, null)
+        val tracks = (0 until reader.trackCount).map(reader::getTrackFormat)
+        val picture = tracks.firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+        val colours = picture?.takeIf { it.containsKey(MediaFormat.KEY_COLOR_TRANSFER) }?.getInteger(MediaFormat.KEY_COLOR_TRANSFER)
+        VideoTracks(
+            picture?.getString(MediaFormat.KEY_MIME),
+            hdr = colours == MediaFormat.COLOR_TRANSFER_HLG || colours == MediaFormat.COLOR_TRANSFER_ST2084,
+            sound = tracks.any { it.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true },
+        )
+    } catch (_: IOException) {
+        null
+    } finally {
+        reader.release()
+    }
+}
+
+/**
+ * A video as H.264 with AAC sound in MP4, by Android's own encoders (Media3's Transformer),
+ * and where it is `large` brought down to [SENT_VIDEO_SIDE] on its shorter side: in a file
+ * among the app's passing ones, which is the caller's to use and that goes with the next of
+ * these. Nothing where it cannot be made: it is then sent as it is.
+ *
+ * One in HDR, as the cameras of many phones film, gets plain colours: H.264 does not hold HDR,
+ * and left to itself Media3 keeps the HDR and makes HEVC of it, whatever it was asked for,
+ * which did not play for someone in Firefox on Windows (2026-12-24). Colours are changed with
+ * OpenGL, or where that fails by the decoder.
+ */
+private suspend fun smallerVideo(context: Context, uri: Uri, large: Boolean, tracks: VideoTracks?): File? {
+    val sound = tracks?.sound != false
+    return madeVideo(context, uri, large, sound, Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+        ?: if (tracks?.hdr == true) madeVideo(context, uri, large, sound, Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC) else null
+}
+
+private suspend fun madeVideo(context: Context, uri: Uri, large: Boolean, sound: Boolean, hdrMode: Int): File? {
     val folder = File(context.cacheDir, "sending").apply { mkdirs() }
     // Those of earlier times have been read already.
     folder.listFiles()?.forEach(File::delete)
@@ -313,10 +357,10 @@ private suspend fun smallerVideo(context: Context, uri: Uri): File? {
                     },
                 )
                 .build()
-            val item = EditedMediaItem.Builder(MediaItem.fromUri(uri))
-                .setEffects(Effects(emptyList(), listOf(Presentation.createForShortSide(SENT_VIDEO_SIDE))))
-                .build()
-            transformer.start(item, out.path)
+            val size = if (large) listOf(Presentation.createForShortSide(SENT_VIDEO_SIDE)) else emptyList()
+            val item = listOf(EditedMediaItem.Builder(MediaItem.fromUri(uri)).setEffects(Effects(emptyList(), size)).build())
+            val tracks = if (sound) EditedMediaItemSequence.withAudioAndVideoFrom(item) else EditedMediaItemSequence.withVideoFrom(item)
+            transformer.start(Composition.Builder(tracks).setHdrMode(hdrMode).build(), out.path)
             going.invokeOnCancellation {
                 transformer.cancel()
                 out.delete()
@@ -593,8 +637,8 @@ private const val NEARLY_FITS = 1.12f
 /** How large a double tap makes a picture that was at the size that fits. */
 private const val TAPPED_LARGE = 2.5f
 
-/** An entry in the open room's viewer. The same file can occur in more than one message. */
-class Viewed(val id: String, val media: EventBody.Media, val sender: String, val sent: Long)
+/** An entry in the open room's viewer, called [title]. The same file can occur in more than one message. */
+class Viewed(val id: String, val media: EventBody.Media, val title: String, val sender: String, val sent: Long)
 
 /**
  * The pictures and videos already in the conversation or files list, oldest first.
@@ -624,7 +668,7 @@ fun MediaViewer(
     }
     val pages = if (entries.size > 1) Pages(step(-1), step(1)) else null
     val media = viewed.media
-    val name = media.text.ifEmpty { media.filename }
+    val name = viewed.title
     val context = LocalContext.current
     // Moved on with the buttons or a swipe: who hears the screen is told what is shown now.
     var stepped by remember(client, opened) { mutableStateOf(false) }
@@ -1046,7 +1090,7 @@ private fun VideoViewer(
     val inside by produceState(emptyList<Pair<String, String>>(), file) {
         file?.let { value = withContext(Dispatchers.IO) { tracksOf(it) } }
     }
-    val name = video.text.ifEmpty { video.filename }
+    val name = viewed.title
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = here.value }.background(Color.Black).semantics { paneTitle = t("Video") }) {
         Box(Modifier.fillMaxSize().testTag("video-stage").swipeMedia(pages)) {
             val ready = file

@@ -247,6 +247,9 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
   position: absolute; left: 0; right: 0; bottom: var(--space-l); z-index: 3; display: flex; justify-content: center;
   padding: 0 calc(var(--space-xxxl) + var(--space-xxl)); pointer-events: none;
 }
+/* A toast over the whole app (a join that failed after its dialog was closed): clear of the
+   list's "+" and of the box to write in. */
+.over-all { position: fixed; left: 0; right: 0; bottom: calc(var(--space-xxxl) + var(--space-l)); z-index: 3; }
 .toast {
   max-width: 30rem; margin: 0; padding: var(--space-m) var(--space-l); border-radius: var(--radius-xs);
   background: var(--md-sys-color-inverse-surface); color: var(--md-sys-color-inverse-on-surface);
@@ -1166,11 +1169,12 @@ button.icon-button.room-more { position: absolute; top: 50%; right: var(--space-
 }
 /* Under a menu over the page, which a click beside it closes (the menu itself: "Menus", below). */
 .menu-backdrop { position: fixed; inset: 0; z-index: 30; }
-/* What the writer hid: not read until it is clicked, as other clients have it. */
-.text [data-mx-spoiler] { border-radius: var(--radius-xs); background: var(--fg); color: transparent; cursor: pointer; user-select: none; }
-.text [data-mx-spoiler] * { visibility: hidden; }
-.text [data-mx-spoiler].shown { background: var(--hover); color: inherit; cursor: auto; user-select: auto; }
-.text [data-mx-spoiler].shown * { visibility: visible; }
+/* What the writer hid: covered until it is opened, as other clients have it, and until then
+   there for nobody, also not for who hears the screen read (MessageText.tsx, `COVERED`). The
+   words keep their room, so that the cover is as long as they are. */
+.text [data-mx-spoiler] { border-radius: var(--radius-xs); background: var(--hover); }
+.text [data-mx-spoiler]:not(.shown) { background: var(--fg); color: transparent; cursor: pointer; user-select: none; }
+.text [data-mx-spoiler]:not(.shown) * { visibility: hidden; }
 /* The list of commands that "/help" shows. */
 .commands { display: grid; grid-template-columns: auto 1fr; gap: var(--space-s) var(--space-l); margin: 0; align-items: baseline; }
 .commands dt code { white-space: nowrap; font-size: 0.875rem; }
@@ -1744,6 +1748,8 @@ dialog.qr-screen[open] { display: flex; flex-direction: column; }
 /* What waits in a dialog stands in line with its words; a view's spinner nearer the top. */
 .dialog-body .loading.inline { padding-inline: 0; }
 .dialog-body .loading.view { margin-top: var(--space-l); }
+/* That a join can take minutes (joins.tsx): its room kept, so that nothing moves as it comes. */
+.joining-long { margin: 0; min-height: 2lh; text-align: center; }
 /* The account's cards (above): on surface-container, as Android's. */
 .group { display: grid; gap: var(--space-m); padding: var(--space-l); border-radius: var(--radius-m); background: var(--md-sys-color-surface-container); }
 

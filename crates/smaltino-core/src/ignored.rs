@@ -16,7 +16,10 @@ use matrix_sdk::{
     Client,
     ruma::{
         OwnedUserId, UserId,
-        events::{AnySyncTimelineEvent, ignored_user_list::IgnoredUserListEventContent},
+        events::{
+            AnySyncTimelineEvent,
+            ignored_user_list::{IgnoredUser, IgnoredUserListEventContent},
+        },
     },
     sleep::sleep,
 };
@@ -126,7 +129,14 @@ impl App {
                     Vec::new()
                 }
             },
-            None => Vec::new(),
+            // Nobody was ever ignored, or this device has just signed in and the first sync
+            // has not brought the list yet: the server knows which. (Where it does not say,
+            // the page says so, not that there is nobody.)
+            None => on_the_server(&self.client)
+                .await?
+                .ignored_users
+                .into_keys()
+                .collect(),
         };
         // Their profiles asked all at once; someone whose server says nothing (or cannot be
         // reached) is still listed, by their Matrix ID, to be stopped ignoring.
@@ -156,6 +166,40 @@ impl App {
         });
         Ok(people)
     }
+}
+
+/// The list as the server has it now; an empty one where the account has none.
+async fn on_the_server(client: &Client) -> Result<IgnoredUserListEventContent> {
+    let list = client
+        .account()
+        .fetch_account_data_static::<IgnoredUserListEventContent>()
+        .await?;
+    Ok(match list {
+        Some(raw) => raw.deserialize().map_err(matrix_sdk::Error::from)?,
+        None => IgnoredUserListEventContent::default(),
+    })
+}
+
+/// Puts `user` on the account's list, or takes them off it. The list is written whole, so
+/// it is the server's that is changed: the SDK (`Account::ignore_user`) changes the one this
+/// device holds, and a device that had just signed in, or had been away, wrote a list without
+/// the people whom another device had ignored.
+pub(crate) async fn change(client: &Client, user: &UserId, ignored: bool) -> Result<()> {
+    if client.user_id() == Some(user) {
+        return Err(matrix_sdk::Error::CantIgnoreLoggedInUser.into());
+    }
+    let mut list = on_the_server(client).await?;
+    let changed = if ignored {
+        list.ignored_users
+            .insert(user.to_owned(), IgnoredUser::new())
+            .is_none()
+    } else {
+        list.ignored_users.remove(user).is_some()
+    };
+    if changed {
+        client.account().set_account_data(list).await?;
+    }
+    Ok(())
 }
 
 /// Waits until this device holds the list with `user` in it, or without, as `ignored`

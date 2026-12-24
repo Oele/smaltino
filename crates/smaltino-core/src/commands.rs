@@ -12,7 +12,9 @@ use matrix_sdk::ruma::{
             NewUnstablePollStartEventContent, UnstablePollAnswer, UnstablePollStartContentBlock,
             UnstablePollStartEventContent,
         },
-        room::message::RoomMessageEventContent,
+        room::message::{
+            FormattedBody, MessageType, RoomMessageEventContent, TextMessageEventContent,
+        },
     },
 };
 use serde::Serialize;
@@ -295,8 +297,10 @@ impl App {
                 if let Some(said) = said {
                     let to = self.room(&room)?;
                     let _turn = self.take_turn(to.room_id()).await;
-                    crate::turns::queue(&to, RoomMessageEventContent::text_markdown(said).into())
-                        .await?;
+                    let mut content = TextMessageEventContent::plain(said);
+                    content.formatted = FormattedBody::markdown(crate::quotes::ended(said));
+                    let content = RoomMessageEventContent::new(MessageType::Text(content));
+                    crate::turns::queue(&to, content.into()).await?;
                 }
                 outcome.room = Some(room);
             }

@@ -3,6 +3,8 @@
 <!-- What the build settings cannot say (the rest of the app's Info.plist is made from them,
      in project.pbxproj):
      - a call goes on while the app is out of sight, its sound with it (Calls.swift);
+     - iOS wakes or starts the app for a ring, which goes onto the iPhone's own call screen
+       (voip among UIBackgroundModes: SystemCalls.swift);
      - the address the app answers to (net.oele.smaltino.share:), which its extension for
        sharing (SmaltinoShare) opens once it has handed over what was shared
        (ShareInbox.swift);
@@ -91,6 +93,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>voip</string>
 	</array>
 	<key>CFBundleURLTypes</key>
 	<array>

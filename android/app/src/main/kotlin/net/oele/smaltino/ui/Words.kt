@@ -242,6 +242,13 @@ fun messageText(body: EventBody): Pair<String, Boolean> = when (body) {
 }
 
 /**
+ * What a picture or another file is called: by its caption, or else by its name. [words] are the
+ * core's, of its message (or of a room's file): there where the caption as it was sent is
+ * Markdown, or tells what a spoiler hides. As the web's format.ts.
+ */
+fun fileTitle(media: EventBody.Media, words: String?): String = words?.let(::oneLine) ?: media.text.ifEmpty { media.filename }
+
+/**
  * The words of a notification: who and where on top, what below; as much of that as `shows`
  * lets it say ([NotificationShows]). An invitation says who invited, and where to, also with
  * names only: nobody wrote anything in it. As the web's notify.ts.

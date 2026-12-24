@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "Calls ring on the device's own call screen, also when it is locked, and you can answer, mute and end them there."
+nl = "Oproepen gaan over op het eigen belscherm van het apparaat, ook als het vergrendeld is; je kunt ze daar aannemen, dempen en beëindigen."
+es = "Las llamadas suenan en la pantalla de llamada del dispositivo, también bloqueado, y ahí puedes contestarlas, silenciarlas y terminarlas."

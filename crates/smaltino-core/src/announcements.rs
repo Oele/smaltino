@@ -691,6 +691,36 @@ mod tests {
         );
     }
 
+    /// What is announced, and what a correction makes of it, are the words the message shows,
+    /// also where an older app put what it answers before them.
+    #[test]
+    fn a_formatted_message_is_announced_in_its_words() {
+        let event = |content| -> AnySyncTimelineEvent {
+            serde_json::from_value(json!({
+                "type": "m.room.message", "sender": "@fin:example.org", "event_id": "$fin",
+                "origin_server_ts": 1000, "content": content
+            }))
+            .unwrap()
+        };
+        let answer = json!({
+            "msgtype": "m.text",
+            "body": "> <@ann:example.org> `why`?\n\nask [@ann](https://matrix.to/#/@ann:example.org)",
+            "format": "org.matrix.custom.html",
+            "formatted_body": "<mx-reply><blockquote><code>why</code>?</blockquote></mx-reply>ask <a href=\"https://matrix.to/#/@ann:example.org\">@ann</a>",
+            "m.relates_to": {"m.in_reply_to": {"event_id": "$first"}}
+        });
+        assert_eq!(preview(&event(answer)), "ask @ann");
+        let edited = event(json!({
+            "msgtype": "m.text", "body": "* ask `ann`",
+            "m.relates_to": {"rel_type": "m.replace", "event_id": "$first"},
+            "m.new_content": {
+                "msgtype": "m.text", "body": "ask `ann`",
+                "format": "org.matrix.custom.html", "formatted_body": "ask <code>ann</code>"
+            }
+        }));
+        assert_eq!(correction(&edited).unwrap().1, "ask ann");
+    }
+
     #[test]
     fn a_live_message_does_not_depend_on_the_device_clock() {
         let start = SessionStart {
