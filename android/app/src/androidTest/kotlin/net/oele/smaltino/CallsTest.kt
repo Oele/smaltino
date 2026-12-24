@@ -696,7 +696,7 @@ class CallsTest : AppTest() {
         waitFor("Android's current output", hasTestTag("call-output-${output.id}") and isSelected())
         val original = now.cameras.single { it.selected }
         waitFor("the current camera", hasTestTag("call-camera-${original.id}") and isSelected())
-        shot("call-devices")
+        shotInEach("call-devices")
         // Ask by name as well as using the shortcut below. Check the picture at the other end.
         now.cameras.firstOrNull { !it.selected }?.let { other ->
             for (device in listOf(other, original)) {

@@ -788,7 +788,7 @@ class NotifyTest : AppTest() {
                 assertTrue("not where", app.onAllNodes(hasText("Kiln", substring = true)).fetchSemanticsNodes().isEmpty())
                 assertTrue("the window did not cancel its own notification", rung.shown())
                 assertEquals(null, Calls.state.value)
-                shot("incoming-call")
+                shotInEach("incoming-call")
             }
             notifier.show(NotificationShows.NOTHING)
             ActivityScenario.launch<IncomingCallActivity>(screen).use { window ->

@@ -39,11 +39,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.MediaKind
+import net.oele.smaltino.core.Person
 import net.oele.smaltino.ui.AnswerGreen
 import net.oele.smaltino.ui.Avatar
 import net.oele.smaltino.ui.CallDevices
 import net.oele.smaltino.ui.DraftCard
 import net.oele.smaltino.ui.Drawing
+import net.oele.smaltino.ui.IncomingCall
 import net.oele.smaltino.ui.RingCard
 import net.oele.smaltino.ui.RoundButtons
 import net.oele.smaltino.ui.RoundDrawnButton
@@ -133,6 +135,39 @@ class LargeTextTest {
         assertTrue("the answer under the words: $answer, the words $said", answer.top >= said.bottom)
         assertTrue("the answer where the words begin: $answer, the words $said", abs(answer.left.value - said.left.value) < 1f)
         assertTrue("the two answers side by side: $answer, $decline", abs(answer.top.value - decline.top.value) < 1f && decline.left > answer.right)
+    }
+
+    /**
+     * The window of a ringing call, over the lock screen: the caller's name wraps between its
+     * words at twice the size, and the two answers stay side by side under it, in reach on a
+     * narrow screen; at the usual size the same.
+     */
+    @Test
+    fun aCallersNameStaysWholeInTheCallsWindow() {
+        var scale by mutableStateOf(1f)
+        val name = "Bartholomew Vermeer"
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Column(Modifier.widthIn(max = 360.dp)) {
+                        IncomingCall(nobody, Person("@bart:example.org", name, null), onAnswer = {}, onDecline = {})
+                    }
+                }
+            }
+        }
+        for (size in listOf(1f, 2f)) {
+            scale = size
+            compose.waitForIdle()
+            shot(if (size == 1f) "incoming-call-usual" else "incoming-call-large")
+            val window = bounds("incoming-call")
+            assertTrue("$size: the name whole", wholeWords(name))
+            for (tag in listOf("incoming-decline", "incoming-answer")) compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
+            val decline = bounds("incoming-decline")
+            val answer = bounds("incoming-answer")
+            assertTrue("$size: side by side, declining first: $decline, $answer", abs(answer.top.value - decline.top.value) < 1f && answer.left > decline.right)
+            assertTrue("$size: within the window: $decline, $answer, $window", decline.left >= window.left && answer.right <= window.right)
+            assertTrue("$size: under the name", decline.top >= words(name).bottom)
+        }
     }
 
     /**
