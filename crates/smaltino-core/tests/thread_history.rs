@@ -546,7 +546,14 @@ async fn a_thread_of_ones_own_read_on_a_new_device_goes_back_to_its_message() {
         })
         .await;
         let (on_items, mut items) = channel::<Vec<TimelineItem>>();
-        let _timeline = edda.open_timeline(room, on_items).await.unwrap();
+        let timeline = edda.open_timeline(room, on_items).await.unwrap();
+        // The answers do not show in the conversation: the message they hang under comes with
+        // its older pages, which an app asks for as long as there is nothing to show.
+        while summary_of(&items.borrow(), &thread.root_text).is_none() {
+            if timeline.paginate_backwards(PAGE).await.unwrap() {
+                break;
+            }
+        }
         thread.wait_until_shown(&mut items).await;
         let mut when = "on a new device";
         let mut open = None;

@@ -1367,8 +1367,8 @@ async fn check_repeated_replies(
     let mut first = vec![root];
     first.extend(replies);
     let server = server(vec![answer(false, None, first)]).await;
-    let mut order = vec![None];
-    order.extend(older.iter().map(|(from, _, _)| Some(*from)));
+    let mut tokens = vec![None];
+    tokens.extend(older.iter().map(|(from, _, _)| Some(*from)));
     without_from(&server, newest, older[0].0).await;
     thread_history(&server, older).await;
 
@@ -1383,7 +1383,7 @@ async fn check_repeated_replies(
     let (_events, _open) = thread.subscribe().await.unwrap();
     assert_eq!(held_in_thread(&thread).await.as_slice(), initial);
     page_thread_to_root(&thread, size, expected).await;
-    asked_for(&server, size, &order).await;
+    asked_for(&server, size, &tokens).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
