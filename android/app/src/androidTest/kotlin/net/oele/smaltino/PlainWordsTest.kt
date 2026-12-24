@@ -86,7 +86,7 @@ class PlainWordsTest : AppTest() {
         val typed = "mine: **the lid** cracked"
         say(content("m.text", typed, "mine: <span data-mx-spoiler><strong>the lid</strong> cracked</span>"), by = mine)
 
-        signIn("ivo$run", "ivo-secret-1")
+        signInAnotherDevice("ivo$run", "ivo-secret-1")
         waitFor("the room", hasText("Ending $run"))
         app.onNodeWithText("Ending $run").performClick()
         waitFor("the conversation", hasTestTag("composer"))

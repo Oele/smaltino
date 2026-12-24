@@ -16867,7 +16867,7 @@ test("the account's dialog fits a narrow touch screen on every tab", async ({ br
   for (let device = 0; device < 2; device++) {
     const page = await openPage(browser, undefined, { hasTouch: true, isMobile: true, viewport: { width: 390, height: 800 } });
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
-    await signIn(page, ada);
+    await (device === 0 ? signIn : signInWithoutConfirming)(page, ada);
     pages.push(page);
   }
   // Each tab, once what it shows has come.
@@ -20556,10 +20556,11 @@ test("a room just opened asks for older messages once what the last load brought
   const ours = [long, short].map((roomId) => roomId.split(":")[0]!.slice(1));
 
   /**
-   * Ben, signed in on a page of its own, `height` high, once the core has done with what it
-   * asks of these rooms by itself as he signs in (it pages back to count what is unread).
+   * Ben, signed in on a page of its own (`by`: his first device, or a further one), `height`
+   * high, once the core has done with what it asks of these rooms by itself as he signs in (it
+   * pages back to count what is unread).
    */
-  const signedIn = async (height: number) => {
+  const signedIn = async (height: number, by: typeof signIn) => {
     const page = await openPage(browser, undefined, { viewport: { width: 1280, height } });
     await answersBeforeTheirMessages(page, 250);
     let onTheirWay = 0;
@@ -20575,7 +20576,7 @@ test("a room just opened asks for older messages once what the last load brought
     };
     page.on("requestfinished", answered);
     page.on("requestfailed", answered);
-    await signIn(page, ben);
+    await by(page, ben);
     await expect(row(page, `Busy ${run}`)).toBeVisible();
     await expect(row(page, `Quiet ${run}`)).toBeVisible();
     await expect.poll(() => onTheirWay === 0 && Date.now() - lastAsked > 1500, { intervals: [250] }).toBe(true);
@@ -20607,7 +20608,7 @@ test("a room just opened asks for older messages once what the last load brought
 
   // A view of ordinary height: the messages the room opens with, and one load (two at most,
   // where the sync brings the room anew meanwhile), not a few in a row.
-  const b = await signedIn(720);
+  const b = await signedIn(720, signIn);
   const opening = await loadsOpening(b, `Busy ${run}`, "busy 250");
   expect(opening).toBeGreaterThanOrEqual(1);
   expect(opening).toBeLessThanOrEqual(2);
@@ -20619,7 +20620,7 @@ test("a room just opened asks for older messages once what the last load brought
   await expect(b.getByText("This is the beginning of the conversation.")).toBeVisible();
 
   // A tall window loads until it is filled: one load more, not a burst.
-  const tall = await signedIn(2400);
+  const tall = await signedIn(2400, signInWithoutConfirming);
   expect(await loadsOpening(tall, `Busy ${run}`, "busy 250")).toBeLessThanOrEqual(3);
   expect(await above(tall)).toBeGreaterThan(300);
   await expect(tall.getByText("This is the beginning of the conversation.")).toHaveCount(0);
