@@ -27,6 +27,8 @@ sealed interface Stage {
     /**
      * The sign-in form. `notice` is something to tell the user on it; `back` is an account to
      * go back to: the one that was on screen, when this is for adding one to it. With
+     * `noticeServer`, the notice is what a sign-in at that server's page ended with, and not
+     * for a form that has moved on to another server ([Account.dismissBrowserNotice]). With
      * `again`, the form is for signing in again as that account's device ([Again]); with
      * `unread`, it is for an account whose kept session could not be read ([Unread]).
      */
@@ -35,6 +37,7 @@ sealed interface Stage {
         val back: String? = null,
         val again: Again? = null,
         val unread: Unread? = null,
+        val noticeServer: String? = null,
     ) : Stage
 
     data class SignedIn(val client: Client) : Stage
@@ -570,9 +573,24 @@ class Account(context: Context, private val notifier: Notifier) {
     }
 
     /** Keep the chosen redirect with the attempt, even if Android's link settings change meanwhile. */
-    private data class BrowserAttempt(val signIn: OAuthSignIn, val storeKey: ByteArray?, val callback: BrowserCallback)
+    private data class BrowserAttempt(
+        val signIn: OAuthSignIn,
+        val storeKey: ByteArray?,
+        val callback: BrowserCallback,
+        /** The server it is at, as typed. */
+        val server: String,
+    )
 
     private var inBrowser: BrowserAttempt? = null
+
+    /**
+     * What a sign-in at `server`'s page ended with is said no more: the form is for another
+     * server now, or another try begins (which may end with the same words, to be said anew).
+     */
+    internal fun dismissBrowserNotice(server: String) {
+        val form = current.value as? Stage.SignedOut ?: return
+        if (form.noticeServer == server) current.compareAndSet(form, form.copy(notice = null, noticeServer = null))
+    }
 
     /**
      * Begins signing in at the server's own page, as a new device, and gives the page's
@@ -590,6 +608,7 @@ class Account(context: Context, private val notifier: Notifier) {
     ): String {
         // (A new account goes with neither a device from before nor the older way.)
         require(!signup || (again == null && !sso))
+        dismissBrowserNotice(server.trim())
         // Again as the device of an account whose server ended its sign-in ([Again]): with its store.
         val held = again?.let { keptOf(it.userId, it) }
         // (Its store is opened anew for it: see [putAwayFirst].)
@@ -603,7 +622,7 @@ class Account(context: Context, private val notifier: Notifier) {
             signup -> beginSignup(stores.path, storeKey, server, callback.redirect, callback.clientUri)
             else -> beginOauth(stores.path, storeKey, server, callback.redirect, callback.clientUri)
         }
-        inBrowser = BrowserAttempt(begun, storeKey, callback)
+        inBrowser = BrowserAttempt(begun, storeKey, callback, server.trim())
         settings.edit().putString(LAST_SERVER, server).apply()
         return begun.url()
     }
@@ -615,7 +634,7 @@ class Account(context: Context, private val notifier: Notifier) {
      * that), or an answer to no sign-in (which ended the one going on). Those are let be.
      */
     fun cameBack(with: String) {
-        val (begun, storeKey, callback) = inBrowser ?: return
+        val (begun, storeKey, callback, server) = inBrowser ?: return
         if (!callback.matches(with) || !begun.answers(with)) return
         inBrowser = null
         val form = current.value as? Stage.SignedOut
@@ -623,7 +642,7 @@ class Account(context: Context, private val notifier: Notifier) {
             try {
                 take(begun.finish(with), storeKey)
             } catch (e: ClientException) {
-                onScreen { current.value = Stage.SignedOut(e.message, form?.back, form?.again, form?.unread) }
+                onScreen { current.value = Stage.SignedOut(e.message, form?.back, form?.again, form?.unread, noticeServer = server) }
             }
         }
     }

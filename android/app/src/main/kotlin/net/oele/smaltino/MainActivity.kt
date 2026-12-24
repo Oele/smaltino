@@ -179,7 +179,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 }
                                 // (A form of its own for each account to sign in again, or that could not be
                                 // read: nothing typed carries over.)
-                                is Stage.SignedOut -> key(now.again, now.unread) { SignInScreen(account, now.notice, now.back, now.again, now.unread) }
+                                is Stage.SignedOut -> key(now.again, now.unread) {
+                                    SignInScreen(account, now.notice, now.back, now.again, now.unread, now.noticeServer)
+                                }
                                 // Another account is another app as far as the screens go: nothing
                                 // that was remembered for the one holds for the other.
                                 // In a store's build, the community rules first, where the account has not

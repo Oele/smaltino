@@ -247,6 +247,7 @@ class SignInTest : AppTest() {
 
     @Test
     fun singleSignOnUsesTheHttpsCallbackAndItsOwnNonce() {
+        app.onNodeWithTag("server").performTextReplacement(lab)
         val link = BrowserCallback.appLink
         val page = Uri.parse(runBlocking { account.signInInBrowser(lab, sso = true, callback = link) })
         val back = page.getQueryParameter("redirectUrl")!!
@@ -261,6 +262,16 @@ class SignInTest : AppTest() {
         waitUntil("the expected return reached SSO token validation") {
             said()?.contains(t("the server sent no token back")) == true
         }
+        val failure = hasText(checkNotNull(said()))
+        waitFor("the browser error at its own server", failure)
+        val mas = InstrumentationRegistry.getArguments().getString("smaltinoMas")
+        app.onNodeWithTag("server").performTextReplacement(mas.orEmpty())
+        waitUntil("the old server's error dismissed") { said() == null }
+        if (mas != null) waitFor("the new server's own sign-in page", hasText("Sign in at $mas"))
+        assertTrue("no old error on a different server", app.onAllNodes(failure).fetchSemanticsNodes().isEmpty())
+        app.onNodeWithTag("server").performTextReplacement(lab)
+        waitFor("password sign-in again", hasTestTag("password"))
+        assertTrue("the old error stays dismissed", app.onAllNodes(failure).fetchSemanticsNodes().isEmpty())
     }
 
     /** Opens `address` as the browser does, coming back to the app: any app or page can. */
@@ -284,9 +295,10 @@ class SignInTest : AppTest() {
      */
     @Test
     fun aSingleSignOnAnswerFromElsewhereIsLetBe() {
+        app.onNodeWithTag("server").performTextReplacement(lab)
+        app.waitForIdle()
         val page = Uri.parse(runBlocking { account.signInInBrowser(lab, sso = true) })
         val comesBack = page.getQueryParameter("redirectUrl")!!
-        // (What the form said of an earlier test's sign-in stays, until something is done.)
         val before = said()
         // From elsewhere: a token, but not this sign-in's word.
         comeBack("${BuildConfig.OAUTH_SCHEME}:/oauth?loginToken=someone-elses")
@@ -310,9 +322,10 @@ class SignInTest : AppTest() {
     fun anOAuthAnswerFromElsewhereEndsNothing() {
         val mas = InstrumentationRegistry.getArguments().getString("smaltinoMas")
         assumeTrue("no lab server with an authentication service", mas != null)
-        val page = Uri.parse(runBlocking { account.signInInBrowser(mas!!) })
+        app.onNodeWithTag("server").performTextReplacement(mas!!)
+        waitFor("the server's own sign-in page", hasText("Sign in at $mas"))
+        val page = Uri.parse(runBlocking { account.signInInBrowser(mas) })
         val state = page.getQueryParameter("state")!!
-        // (What the form said of an earlier test's sign-in stays, until something is done.)
         val before = said()
         comeBack("${BuildConfig.OAUTH_SCHEME}:/oauth?code=from-elsewhere&state=not-this-one")
         Thread.sleep(3_000)
