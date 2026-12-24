@@ -34,11 +34,14 @@ enum Phone {
     /// and only does what its session asks; anything it says to Siri is about Smaltino's
     /// messages. PhoneSiriTests asks Siri to open Smaltino and about Smaltino's messages
     /// alone; it reads Siri's screen as words only, and keeps of them only what is about those.
-    /// Only its control (SMALTINO_SIRI_OPEN_CONTROL) has Siri open two of Apple's apps
+    /// PhoneCallScreenTests asks of iOS's own call screen only whether it says the made-up name
+    /// of the test's caller and has its buttons, and touches those only where it does; it takes
+    /// no picture of it.
+    /// Only PhoneSiriTests' control (SMALTINO_SIRI_OPEN_CONTROL) has Siri open two of Apple's apps
     /// (Settings, Clock): of them it asks only whether one is in front, sends it away at once
     /// and closes it, nothing in it read, touched or pictured.
     static let cleared: Set<String> = [
-        "PhoneTests", "PhoneCallTests", "PhoneNotificationTests", "PhoneLinkTests", "PhoneCarPlayTests", "PhoneSiriTests",
+        "PhoneTests", "PhoneCallTests", "PhoneCallScreenTests", "PhoneNotificationTests", "PhoneLinkTests", "PhoneCarPlayTests", "PhoneSiriTests",
         "ChatTests",
         "PushTests/testWhatANotificationShowsIsChosenOnTheDevice",
         "NotificationFilterTests/testOutOfSightWhatParentalControlBarsShowsNothingAtAll",

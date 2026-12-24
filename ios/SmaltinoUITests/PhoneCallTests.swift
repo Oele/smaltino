@@ -11,6 +11,10 @@ import XCTest
 /// hanging up by leaving. Out of sight and locked the ring comes through Apple
 /// (SMALTINO_IOS_APPLE: a gateway with Apple's key; Apple's sandbox for a build from Xcode).
 ///
+/// C and D are the ring as a notification, which it is where there is no call screen (China,
+/// or a ring iOS does not take): the app is started without one (`--no-call-screen`). With the
+/// call screen: PhoneCallScreenTests, below.
+///
 /// For privacy (docs/IOS-DEVICE.md), notifications are looked for
 /// among smaltino's own alone (`Phone.notifications`), and the only pictures are of the
 /// app's own screen (`shot`, which keeps none of the home screen, the lock screen or the
@@ -22,7 +26,7 @@ final class PhoneCallTests: AppTest {
     /// stays after its banner has gone up, until it is taken away. The app opened afterwards
     /// does not ring that call.
     func testCARingGivenUpOutOfSightStopsAndIsAMissedCall() async throws {
-        let (run, caller, roomId) = try await rungLater("cas", "dov")
+        let (run, _, caller, roomId) = try await rungLater("cas", "dov", ["--no-call-screen"])
         let seen = Seen()
         try await outOfSight()
         guard try await ringAndGiveUp(caller, "dov\(run)", in: roomId, seen, pulledDown: true) else {
@@ -46,7 +50,7 @@ final class PhoneCallTests: AppTest {
     /// (D) Rung while the phone is locked, and the one who called gives up: the ring goes
     /// from the lock screen, and a "Missed call" says who called.
     func testDARingGivenUpOnTheLockedPhoneStops() async throws {
-        let (run, caller, roomId) = try await rungLater("ida", "jem")
+        let (run, _, caller, roomId) = try await rungLater("ida", "jem", ["--no-call-screen"])
         let seen = Seen()
         Phone.lock()
         seen.note("the phone locked; the app is \(app.state.said)")
@@ -66,7 +70,7 @@ final class PhoneCallTests: AppTest {
     /// (D, at once) The same, rung within a second of the lock, while the app may still run
     /// out of sight: whether the ring comes to the lock screen then too.
     func testDBRungRightAfterTheLockStops() async throws {
-        let (run, caller, roomId) = try await rungLater("ivo", "kai")
+        let (run, _, caller, roomId) = try await rungLater("ivo", "kai", ["--no-call-screen"])
         let seen = Seen()
         Phone.lock()
         seen.note("the phone locked; the app is \(app.state.said)")
@@ -154,25 +158,6 @@ final class PhoneCallTests: AppTest {
 
     // MARK: the parts of C and D
 
-    /// Signs in as a new `me`, rung by a new `caller` in a conversation of the two, with
-    /// notifications through Apple; the room list is on screen.
-    private func rungLater(_ me: String, _ caller: String) async throws -> (String, Someone, String) {
-        try Phone.needed()
-        let real = try appleGateway()
-        let lab = try Lab()
-        let run = Lab.run
-        let mine = try await lab.register("\(me)\(run)", "\(me)-secret-1", signedIn: true)
-        let them = try await lab.register("\(caller)\(run)", "\(caller)-secret-1", signedIn: true)
-        let roomId = try await them.createConversationForCalls(with: mine.userId, encrypted: false)
-        try await mine.join(roomId)
-        try await them.send("glaze next", to: roomId)
-        app.launchArguments += ["--push-gateway", real, "--no-microphone", "--tell-notifications"]
-        signIn(lab, "\(me)\(run)", "\(me)-secret-1")
-        try await turnNotificationsOn(mine)
-        XCTAssertTrue(app.buttons["room \(caller)\(run)"].waitForExistence(timeout: 60), "the conversation with \(caller)")
-        return (run, them, roomId)
-    }
-
     /// `caller` rings for a minute, out of sight of the app; once the ring is shown (through
     /// Apple), gives up some seconds later; then half a minute of what follows is noted,
     /// and how long after the give-up the ring went and the "Missed call" came. With
@@ -258,17 +243,298 @@ final class PhoneCallTests: AppTest {
         pushUp()
     }
 
-    /// The "Missed call" notification of a call from `caller`.
-    private func missedCall(from caller: String) -> XCUIElement {
-        Phone.notifications(springboard)
-            .matching(NSPredicate(format: "label CONTAINS[c] 'Missed call' AND label CONTAINS[c] %@", caller)).firstMatch
-    }
-
     /// What an element says of itself besides its words ("connected", on the call's bar).
     private func value(of element: XCUIElement) -> String {
         guard element.exists else { return "" }
         return ((try? element.snapshot())?.value as? String) ?? ""
     }
+}
+
+/// Rings and calls on the iPhone's own call screen (CallKit; ios/Smaltino/SystemCalls.swift), on
+/// a physical iPhone: what no simulator has. The ring comes through Apple to the extension,
+/// from there to the app, which iOS wakes or starts for it, and onto the call screen; out of
+/// sight, with the app ended, and with the device locked. What was said between the app and iOS
+/// is the app's own note of it (`call-screen-told`), read once the app is in front again. The
+/// other side is the app's own call code with a second device's core, or a membership through
+/// the API.
+///
+/// For privacy (docs/IOS-DEVICE.md): of iOS's call screen the tests ask only whether it says the
+/// made-up name of the test's own caller, and whether its buttons to accept, decline and end are
+/// there; they touch those only where it does. Nothing else of it is read, and no picture taken.
+final class PhoneCallScreenTests: AppTest {
+    /// The one who calls gives up: rung out of sight, then with the app ended, then on the locked
+    /// device. The call screen comes and goes, no notification of the ring is shown beside it,
+    /// and "Missed call" says who called.
+    func testAARingGivenUpEndsOnTheCallScreen() async throws {
+        let (run, _, caller, roomId) = try await rungLater("lia", "mos", [])
+        let name = "mos\(run)"
+        self.caller = name
+        let seen = Seen()
+        for (state, when) in [("out of sight", 0), ("ended", 1), ("locked", 2)] {
+            if when > 0 { app.activate() }
+            try await away(when, seen)
+            let start = Date().timeIntervalSince1970
+            try await caller.joinCall(in: roomId)
+            try await caller.ring(in: roomId, for: 60)
+            let rang = seen.note("\(state): \(name) rings (for 60 s)")
+            guard await callScreenThere(seen, seconds: 30) else {
+                seen.fault("\(state): no call screen within 30 s")
+                try await caller.leaveCall(in: roomId)
+                try await told(seen, since: start, state)
+                continue
+            }
+            let shown = seen.note("\(state): the call screen is there; the app is \(app.state.said)")
+            seen.note("TIMES: \(state): the call screen came " + String(format: "%.1f s", shown - rang) + " after the ring")
+            if notification("\(name) is calling").exists { seen.fault("\(state): the ring is a notification as well") }
+            try await Task.sleep(for: .seconds(5))
+            if !callScreenIsThere { seen.fault("\(state): the call screen went by itself") }
+            try await caller.leaveCall(in: roomId)
+            let gaveUp = seen.note("\(state): \(name) gives up")
+            var gone: Double?
+            while gone == nil, Date().timeIntervalSince1970 - start < 90 {
+                if !callScreenIsThere { gone = seen.note("\(state): the call screen is gone") }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            seen.note("TIMES: \(state): the call screen went " + (gone.map { String(format: "%.1f s", $0 - gaveUp) } ?? "never") + " after the give-up")
+            if gone == nil || gone! - gaveUp > 10 { seen.fault("\(state): the call screen did not go within 10 s of the give-up") }
+            let missed = missedCall(from: name)
+            _ = missed.waitForExistence(timeout: 8)
+            seen.note("\(state): \"Missed call\" " + (missed.exists ? "is shown" : "is not on the screen"))
+            try await told(seen, since: start, state)
+            // (As the app has it from iOS, its banner gone by then.)
+            let notes = element("notifications-told")
+            let standing = notes.exists ? notes.label.components(separatedBy: " ¶ ").filter { $0.contains(name) } : []
+            seen.note("\(state): as iOS has them: \(standing)")
+            if !standing.contains(where: { $0.contains("issed call") }) { seen.fault("\(state): no \"Missed call\" from \(name)") }
+            if standing.contains(where: { $0.contains("is calling") }) { seen.fault("\(state): the ring's notification stands") }
+        }
+        seen.done(self)
+    }
+
+    /// Accepted on the call screen of the locked device, by an app that iOS started for the ring:
+    /// the call is joined without the app coming to the front, and goes on so; ended on the call
+    /// screen, it is left. Then the same, accepted over the home screen, and hung up by the other
+    /// side.
+    func testBARingAcceptedOnTheLockedDeviceIsTheCall() async throws {
+        let (run, mine, caller, roomId) = try await rungLater("noa", "ole", [], encrypted: true)
+        let lab = try Lab()
+        let peer = try await Peer.signIn(lab, "ole\(run)", "ole-secret-1")
+        self.caller = "ole\(run)"
+        let seen = Seen()
+        for (state, when) in [("ended and locked", 3), ("out of sight", 0)] {
+            app.activate()
+            try await away(when, seen)
+            let start = Date().timeIntervalSince1970
+            let atPeer = CallSeen()
+            let calling = CallSession(client: peer.client, roomId: roomId, roomName: "noa", encrypted: true, standIn: true) { atPeer.state = $0 }
+            calling.start()
+            seen.note("\(state): ole calls")
+            guard await callScreenThere(seen, seconds: 40) else {
+                seen.fault("\(state): no call screen within 40 s")
+                calling.leave()
+                try await told(seen, since: start, state)
+                continue
+            }
+            seen.note("\(state): the call screen is there; the app is \(app.state.said)")
+            try await Task.sleep(for: .seconds(2))
+            touch(["Accept", "Answer"], seen)
+            let accepted = seen.note("\(state): accepted")
+            var joined: Double?
+            while joined == nil, seen.now - accepted < 40 {
+                if atPeer.state?.heard.isEmpty == false { joined = seen.note("\(state): in the call, and heard at the other side") }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            seen.note("TIMES: \(state): in the call " + (joined.map { String(format: "%.1f s", $0 - accepted) } ?? "never") + " after the acceptance")
+            if joined == nil { seen.fault("\(state): never heard at the other side: \(atPeer)") }
+            // It goes on: longer than a membership lasts without the app.
+            try await Task.sleep(for: .seconds(20))
+            seen.note("\(state): 20 s later: \(atPeer); the app is \(app.state.said)")
+            if atPeer.state?.members.count != 2 || atPeer.state?.heard.isEmpty != false {
+                seen.fault("\(state): no longer in the call, or not heard, after 20 s: \(atPeer)")
+            }
+            if when == 3 {
+                Phone.wake()
+                touch(["End", "End Call", "End call"], seen)
+                seen.note("\(state): ended on the call screen")
+            } else {
+                calling.leave()
+                seen.note("\(state): the other side hangs up")
+            }
+            let ended = Date()
+            while Date().timeIntervalSince(ended) < 20, try await caller.inCall(mine.userId, in: roomId) {
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            seen.note(String(format: "TIMES: %@: out of the call after %.1f s", state, Date().timeIntervalSince(ended)))
+            if try await caller.inCall(mine.userId, in: roomId) { seen.fault("\(state): still in the call at the server") }
+            calling.leave()
+            try await told(seen, since: start, state)
+        }
+        seen.done(self)
+    }
+
+    /// Declined on the call screen, by an app that was ended: the one who calls is told. Then
+    /// answered and declined on another device: the call screen goes.
+    func testCARingDeclinedHereOrTakenElsewhereEndsOnTheCallScreen() async throws {
+        let (run, mine, caller, roomId) = try await rungLater("pia", "quy", [])
+        self.caller = "quy\(run)"
+        let seen = Seen()
+        for (state, when) in [("declined here", 1), ("answered elsewhere", 0), ("declined elsewhere", 2)] {
+            app.activate()
+            try await away(when, seen)
+            let start = Date().timeIntervalSince1970
+            try await caller.joinCall(in: roomId)
+            let event = try await caller.ring(in: roomId, for: 60)
+            seen.note("\(state): quy\(run) rings (for 60 s)")
+            guard await callScreenThere(seen, seconds: 30) else {
+                seen.fault("\(state): no call screen within 30 s")
+                try await caller.leaveCall(in: roomId)
+                try await told(seen, since: start, state)
+                continue
+            }
+            seen.note("\(state): the call screen is there; the app is \(app.state.said)")
+            try await Task.sleep(for: .seconds(3))
+            switch state {
+            case "declined here": touch(["Decline"], seen)
+            case "answered elsewhere": try await mine.joinCall(in: roomId)
+            default: try await mine.declineRing(event, in: roomId)
+            }
+            let done = seen.note("\(state): done")
+            var gone: Double?
+            while gone == nil, seen.now - done < 20 {
+                if !callScreenIsThere { gone = seen.note("\(state): the call screen is gone") }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            seen.note("TIMES: \(state): the call screen went " + (gone.map { String(format: "%.1f s", $0 - done) } ?? "never") + " after")
+            if gone == nil { seen.fault("\(state): the call screen stayed") }
+            if state == "declined here" {
+                var knows = false
+                while !knows, seen.now - done < 40 {
+                    knows = try await caller.declines(of: event, in: roomId).contains(mine.userId)
+                    try await Task.sleep(for: .milliseconds(500))
+                }
+                seen.note("TIMES: \(state): the one who calls " + (knows ? String(format: "knows after %.1f s", seen.now - done) : "was never told"))
+                if !knows { seen.fault("\(state): the one who calls was never told") }
+            }
+            try await mine.leaveCall(in: roomId)
+            try await caller.leaveCall(in: roomId)
+            try await told(seen, since: start, state)
+            let notes = element("notifications-told")
+            let standing = notes.exists ? notes.label.components(separatedBy: " ¶ ").filter { $0.contains("quy\(run)") } : []
+            if standing.contains(where: { $0.contains("issed call") }) { seen.fault("\(state): a \"Missed call\" all the same: \(standing)") }
+        }
+        seen.done(self)
+    }
+
+    /// A call begun in the app is on the call screen too: iOS gives it its sound, and it goes on
+    /// with the device locked.
+    func testDACallBegunInTheAppGoesOnWithTheDeviceLocked() async throws {
+        let (run, _, _, roomId) = try await rungLater("ria", "sem", [], encrypted: true)
+        let lab = try Lab()
+        let peer = try await Peer.signIn(lab, "sem\(run)", "sem-secret-1")
+        let seen = Seen()
+        let start = Date().timeIntervalSince1970
+        let begin = element("call-start")
+        app.buttons["room sem\(run)"].tap()
+        XCTAssertTrue(begin.waitForExistence(timeout: 30), "the way into a call")
+        begin.tap()
+        XCTAssertTrue(element("call-screen").waitForExistence(timeout: 30), "the call's own screen")
+        let atPeer = CallSeen()
+        let answering = CallSession(client: peer.client, roomId: roomId, roomName: "ria", encrypted: true, standIn: true) { atPeer.state = $0 }
+        answering.start()
+        try await atPeer.eventually("ria heard, at the other side", seconds: 60, in: self) { atPeer.state?.heard.isEmpty == false }
+        let heard = element("call-told")
+        try await eventually("the other side heard") { (try? heard.snapshot())?.value as? String == "connected heard" }
+        shot("call-with-the-call-screen")
+        Phone.lock()
+        seen.note("locked")
+        try await Task.sleep(for: .seconds(25))
+        seen.note("25 s later: \(atPeer); the app is \(app.state.said)")
+        if atPeer.state?.members.count != 2 { seen.fault("no longer in the call, with the device locked: \(atPeer)") }
+        Phone.wake()
+        app.activate()
+        answering.leave()
+        try await eventually("the call over in the app") { !self.element("call-screen").exists || self.element("call-close").exists }
+        try await told(seen, since: start, "begun here")
+        if !words(since: start).contains("sound on") { seen.fault("iOS never gave the call its sound") }
+        seen.done(self)
+    }
+
+    // MARK: helpers
+
+    /// Sends the app away: 0 out of sight, 1 ended (over the home screen), 2 out of sight and
+    /// the device locked, 3 ended and the device locked.
+    private func away(_ how: Int, _ seen: Seen) async throws {
+        try await Task.sleep(for: .seconds(2))
+        if how == 0 || how == 2 { try await outOfSight() }
+        if how == 1 || how == 3 {
+            app.terminate()
+            XCUIDevice.shared.press(.home)
+        }
+        if how >= 2 { Phone.lock() }
+        try await Task.sleep(for: .seconds(4))
+        seen.note("the app is \(app.state.said)\(how >= 2 ? ", the device locked" : "")")
+    }
+
+    /// The places where iOS shows a call that rings: its call screen, or a banner of it.
+    private var callScreens: [XCUIApplication] {
+        [XCUIApplication(bundleIdentifier: "com.apple.InCallService"), springboard]
+    }
+
+    /// The made-up name of the one who calls in this test: nothing is touched on a call screen
+    /// that does not say it.
+    private var caller = ""
+
+    private func button(_ names: [String]) -> XCUIElement? {
+        for place in callScreens where place.state != .notRunning {
+            let named = place.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", caller)).firstMatch
+            guard !caller.isEmpty, named.exists else { continue }
+            for name in names {
+                let found = place.buttons[name].firstMatch
+                if found.exists { return found }
+            }
+        }
+        return nil
+    }
+
+    /// Whether a call rings on iOS's call screen: whether it can be declined there, or accepted.
+    private var callScreenIsThere: Bool { button(["Decline", "Accept", "Answer"]) != nil }
+
+    private func callScreenThere(_ seen: Seen, seconds: Double) async -> Bool {
+        let until = Date().addingTimeInterval(seconds)
+        while Date() < until {
+            if callScreenIsThere { return true }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        return false
+    }
+
+    /// Touches the first of the buttons `names` that the call screen has.
+    private func touch(_ names: [String], _ seen: Seen) {
+        guard let found = button(names) else { return seen.fault("none of \(names) on the call screen") }
+        found.tap()
+    }
+
+    /// The app in front again: what was said between it and the call screen since `start`.
+    private func told(_ seen: Seen, since start: Double, _ state: String) async throws {
+        Phone.wake()
+        // (iOS may have started the app itself, without what the tests start it with.)
+        app.terminate()
+        app.launchArguments = app.launchArguments.filter { $0 != "--forget-everything" }
+        app.launch()
+        XCTAssertTrue(element("call-screen-told").waitForExistence(timeout: 30), "the app's note of the call screen")
+        try await Task.sleep(for: .seconds(2))
+        for line in lines(since: start) { seen.note("\(state): \(String(format: "+%.2f s", line.at - start)) \(line.what)") }
+    }
+
+    private func lines(since start: Double) -> [(at: Double, what: String)] {
+        element("call-screen-told").label.components(separatedBy: " ¶ ").compactMap { line in
+            let parts = line.split(separator: " ").map(String.init)
+            guard parts.count >= 3, let at = Double(parts[0]), at >= start - 0.01 else { return nil }
+            return (at, parts[1..<(parts.count - 1)].joined(separator: " "))
+        }
+    }
+
+    private func words(since start: Double) -> [String] { lines(since: start).map(\.what) }
 }
 
 /// What a notification shows, chosen in the app's settings (Everything, Name only, Nothing),
@@ -292,7 +558,8 @@ final class PhoneNotificationTests: AppTest {
         try await wes.join(kilnId)
         try await xia.send("the kiln is cold", to: kilnId)
 
-        app.launchArguments += ["--push-gateway", real, "--tell-notifications", "--no-microphone"]
+        // (Its rings as notifications: what the call screen says is PhoneCallScreenTests'.)
+        app.launchArguments += ["--push-gateway", real, "--tell-notifications", "--no-microphone", "--no-call-screen"]
         signIn(lab, me, "wes-secret-1")
         try await turnNotificationsOn(wes)
         XCTAssertTrue(app.buttons["room \(kiln)"].waitForExistence(timeout: 60), "the Kiln, in the list")
@@ -399,6 +666,31 @@ final class PhoneNotificationTests: AppTest {
 private extension AppTest {
     var springboard: XCUIApplication { XCUIApplication(bundleIdentifier: "com.apple.springboard") }
 
+    /// Signs in as a new `me`, rung by a new `caller` in a conversation of the two, with
+    /// notifications through Apple; the room list is on screen.
+    func rungLater(_ me: String, _ caller: String, _ extra: [String], encrypted: Bool = false) async throws -> (run: String, mine: Someone, caller: Someone, roomId: String) {
+        try Phone.needed()
+        let real = try appleGateway()
+        let lab = try Lab()
+        let run = Lab.run
+        let mine = try await lab.register("\(me)\(run)", "\(me)-secret-1", signedIn: true)
+        let them = try await lab.register("\(caller)\(run)", "\(caller)-secret-1", signedIn: true)
+        let roomId = try await them.createConversationForCalls(with: mine.userId, encrypted: encrypted)
+        try await mine.join(roomId)
+        try await them.send("glaze next", to: roomId)
+        app.launchArguments += ["--push-gateway", real, "--no-microphone", "--tell-notifications"] + extra
+        signIn(lab, "\(me)\(run)", "\(me)-secret-1")
+        try await turnNotificationsOn(mine)
+        XCTAssertTrue(app.buttons["room \(caller)\(run)"].waitForExistence(timeout: 60), "the conversation with \(caller)")
+        return (run, mine, them, roomId)
+    }
+
+    /// The "Missed call" notification of a call from `caller`.
+    func missedCall(from caller: String) -> XCUIElement {
+        Phone.notifications(springboard)
+            .matching(NSPredicate(format: "label CONTAINS[c] 'Missed call' AND label CONTAINS[c] %@", caller)).firstMatch
+    }
+
     /// What `element` says, where it is there: nil where it is not, or where it went before
     /// it could be read (a notification can go between `exists` and `label`, and reading the
     /// label of one that has gone fails the test: C, 2026-12-04).
@@ -498,6 +790,9 @@ private final class Seen {
         lines.append(String(format: "%6.1f s  ", at) + what)
         return at
     }
+
+    /// Seconds from the start.
+    var now: Double { Date().timeIntervalSince(began) }
 
     /// `thing` is `now`: noted where it changed.
     func saw(_ thing: String, _ now: String) {
