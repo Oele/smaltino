@@ -8878,7 +8878,7 @@ test("the choice of when pictures show is offered once, by the latest that waits
   await openRow(a, `Open kiln ${run}`);
   await expect(messages(a).getByRole("button", { name: /Show picture/ })).toHaveCount(2);
   const other = await openPage(browser);
-  await signIn(other, ada);
+  await signInWithoutConfirming(other, ada);
   await openRow(other, `Open kiln ${run}`);
   await expect(messages(other).getByRole("button", { name: /Show picture/ })).toHaveCount(2);
   await expect(messages(other).getByRole("button", { name: /Show the picture/ })).toHaveCount(0);
@@ -12297,7 +12297,6 @@ test("ignoring a sender hides their pin in the open list without losing Unpin", 
     setAccountData(token, ida.userId, "m.ignored_user_list", { ignored_users: yes ? { [ben.userId]: {} } : {} });
   const list = (page: Page) => page.getByRole("complementary", { name: "Pinned messages" });
   const open = async (page: Page) => {
-    await signIn(page, ida);
     await openRow(page, name);
     await expect(messages(page).getByText("The kiln is cold")).toBeVisible();
     await page.locator(".room > header").getByRole("button", { name: "1 pinned message" }).click();
@@ -12312,11 +12311,13 @@ test("ignoring a sender hides their pin in the open list without losing Unpin", 
     await expect(list(page)).not.toContainText(words);
   };
   const page = await openPage(browser);
+  await signIn(page, ida);
   await open(page);
   await shown(page);
   await ignore(true);
   await hidden(page);
   const fresh = await openPage(browser);
+  await signInWithoutConfirming(fresh, ida);
   await open(fresh);
   await hidden(fresh);
   await ignore(false);
@@ -13334,8 +13335,11 @@ test("a server out of reach, or answering 5xx and 429, signs nobody out", async 
   await expect(row(page, "Back online")).toBeVisible();
 });
 
-/** Signs `user` in to a further account, from the account on screen. */
-async function addAccount(page: Page, user: User) {
+/**
+ * Signs `user` in to a further account, from the account on screen: on the account's first
+ * device, or on a further one, which is not confirmed.
+ */
+async function addAccount(page: Page, user: User, device: "first" | "further" = "first") {
   await page.getByTitle("Account", { exact: true }).click();
   await page.getByRole("tab", { name: "Profile" }).click();
   await page.getByRole("button", { name: "Add account" }).click();
@@ -13343,6 +13347,11 @@ async function addAccount(page: Page, user: User) {
   await page.getByLabel("Username").fill(user.name);
   await page.getByLabel("Password").fill(user.password);
   await page.getByRole("button", { name: "Sign in" }).click();
+  if (device === "further") {
+    await expect(page.getByLabel("Recovery key")).toBeVisible();
+    await expect(page.getByText(user.userId, { exact: true })).toBeVisible();
+    await continueWithoutConfirming(page);
+  }
   await expect(page.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(user.name, { timeout: 30_000 });
 }
 
@@ -13418,8 +13427,9 @@ test("one account's session ending leaves the browser's other accounts as they a
   await page.getByRole("button", { name: "Close" }).click();
   await noMoreRequests(page, benStale);
 
-  // Ben again, and then a soft logout of his: his form, and Ann one step away all the while.
-  await addAccount(page, ben);
+  // Ben again, on a device that is new, and then a soft logout of his: his form, and Ann one
+  // step away all the while.
+  await addAccount(page, ben, "further");
   const benAgain = await keptSession(page);
   await page.goto("about:blank");
   const refused = await signOutSoftly(page, benAgain.access_token);
@@ -19771,6 +19781,44 @@ test("account creation ignores old discovery results and is never offered for si
   await expect(create).toHaveCount(0);
   await server.fill("server-b.invalid");
   await expect(create).toHaveCount(0);
+});
+
+test("an account made at the server's own page is signed in with, and its next device is confirmed first", async ({ browser }) => {
+  test.skip(!MAS, "no lab server with an authentication service");
+  test.setTimeout(240_000);
+  const name = `una${runId()}`, password = "glaze-And-kiln-42";
+  const a = await openPage(browser);
+  await openSignInForm(a);
+  await a.getByLabel("Server").fill(MAS!);
+  await a.getByLabel("Server").blur();
+  const [page] = await Promise.all([a.waitForEvent("popup"), a.getByRole("button", { name: "Create account", exact: true }).click()]);
+  // The server's page: a name, a password twice, what others are to see, and letting smaltino in.
+  await expect(page.getByRole("heading", { name: "Create an account" })).toBeVisible({ timeout: 30_000 });
+  await page.locator('input[name="username"]').fill(name);
+  for (const field of ["password", "password_confirm"]) await page.locator(`input[name="${field}"]`).fill(password);
+  await page.locator('button[type="submit"]').first().click();
+  await page.getByRole("button", { name: "Skip" }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
+  // Back at smaltino, signed in. This is the account's first device: nothing to confirm.
+  await expect(a.getByRole("navigation", { name: "Rooms" })).toBeVisible({ timeout: 60_000 });
+  await expect.poll(() => page.isClosed()).toBe(true);
+  await expect(a.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(name);
+  await expect(a.getByRole("button", { name: "Set up recovery" })).toBeVisible({ timeout: 30_000 });
+  await expect(a.getByRole("button", { name: "Verify", exact: true })).toHaveCount(0);
+
+  // Signed in with elsewhere, by the same page: that device is confirmed before its rooms show.
+  const b = await openPage(browser);
+  await openSignInForm(b);
+  await b.getByLabel("Server").fill(MAS!);
+  await b.getByLabel("Server").blur();
+  const [again] = await Promise.all([b.waitForEvent("popup"), b.getByRole("button", { name: `Sign in at ${MAS}` }).click()]);
+  await again.locator('input[name="username"]').fill(name);
+  await again.locator('input[name="password"]').fill(password);
+  await again.locator('button[type="submit"]').first().click();
+  await again.getByRole("button", { name: "Continue" }).click();
+  await expect(b.getByRole("heading", { name: "Verify this device" })).toBeVisible({ timeout: 60_000 });
+  await expect(b.getByRole("navigation", { name: "Rooms" })).toHaveCount(0);
+  await continueWithoutConfirming(b);
 });
 
 test("signing in at the server's own page, and staying signed in as the tokens are renewed", async ({ browser }) => {
