@@ -48,7 +48,10 @@ use matrix_sdk::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    App, Error, Person, Result, previews::first_link, renewals, timeline::describe_msgtype,
+    App, Error, Person, Result,
+    previews::first_link,
+    renewals,
+    timeline::{EventBody, describe_msgtype},
 };
 
 /// How many messages a search on this device returns at most, the latest ones.
@@ -228,14 +231,15 @@ impl Query {
 
     /// Whether `text` says it all, and nothing it must not.
     pub(crate) fn matches(&self, text: &str) -> bool {
-        let said = normal(text);
-        self.must
-            .iter()
-            .all(|either| either.iter().any(|term| said.contains(term.as_str())))
-            && !self
-                .must_not
-                .iter()
-                .any(|term| said.contains(term.as_str()))
+        self.matches_between(&[text])
+    }
+
+    /// Whether `texts`, which say the same in more than one way, say it all between them, and
+    /// none of them what it must not.
+    fn matches_between(&self, texts: &[&str]) -> bool {
+        let said: Vec<String> = texts.iter().map(|text| normal(text)).collect();
+        let says = |term: &String| said.iter().any(|said| said.contains(term.as_str()));
+        self.must.iter().all(|either| either.iter().any(says)) && !self.must_not.iter().any(says)
     }
 
     /// The words and phrases to mark where they are said: those it must say.
@@ -335,7 +339,10 @@ pub(crate) struct Found {
     pub(crate) event_id: OwnedEventId,
     pub(crate) sender: OwnedUserId,
     pub(crate) timestamp: MilliSecondsSinceUnixEpoch,
+    /// What it says in one line, as it is shown.
     pub(crate) text: String,
+    /// All of what it says.
+    pub(crate) said: EventBody,
     /// The message this one replaces the text of, if it is a correction.
     corrects: Option<OwnedEventId>,
     /// What kind of attachment it is, if it is a picture or video, or a file or sound.
@@ -354,6 +361,16 @@ impl Found {
     /// timeline fixed for itself).
     pub(crate) fn corrected_by(&self, correction: &Found) -> bool {
         correction.sender == self.sender && (correction.encrypted || !self.encrypted)
+    }
+
+    /// Whether it says what `query` asks: in the words shown of it, or in its plain text, which
+    /// is all that the homeserver looks at. (Where it has formatting the two differ: only the
+    /// plain text may have where a link leads, and only the words a phrase that is partly bold.)
+    fn answers(&self, query: &Query) -> bool {
+        match self.said.formatted() {
+            Some((plain, _)) => query.matches_between(&[&self.text, plain]),
+            None => query.matches(&self.text),
+        }
     }
 }
 
@@ -382,10 +399,10 @@ pub(crate) fn found(event: &AnySyncTimelineEvent) -> Option<Found> {
             _ => None,
         };
         let has_link = first_link(content.msgtype.body()).is_some();
-        let said = describe_msgtype(&content.msgtype, content.msgtype.body().to_owned()).preview();
+        let said = describe_msgtype(&content.msgtype, content.msgtype.body().to_owned());
         (said, kind, has_link)
     };
-    let ((text, kind, link), corrects) = match &message.content.relates_to {
+    let ((said, kind, link), corrects) = match &message.content.relates_to {
         Some(Relation::Replacement(correction)) => (
             seen(correction.new_content.clone()),
             Some(correction.event_id.clone()),
@@ -396,7 +413,8 @@ pub(crate) fn found(event: &AnySyncTimelineEvent) -> Option<Found> {
         event_id: message.event_id.clone(),
         sender: message.sender.clone(),
         timestamp: message.origin_server_ts,
-        text,
+        text: said.preview(),
+        said,
         corrects,
         kind,
         link,
@@ -425,6 +443,7 @@ fn as_they_read_now(all: Vec<Found>) -> Vec<Found> {
             .max_by_key(|correction| correction.timestamp);
         if let Some(correction) = latest {
             message.text = correction.text;
+            message.said = correction.said;
             message.link = correction.link;
         }
     }
@@ -1005,7 +1024,7 @@ impl App {
         let marks = query.marks();
         let mut hits = Vec::new();
         for message in &messages {
-            if hits.len() < LOCAL_HITS && filter.passes(message) && query.matches(&message.text) {
+            if hits.len() < LOCAL_HITS && filter.passes(message) && message.answers(query) {
                 hits.push(SearchHit {
                     room_id: room.room_id().to_string(),
                     room_name: name_of(room),
@@ -1070,7 +1089,9 @@ fn readable_messages(events: &[TimelineEvent]) -> Vec<Found> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Found, MilliSecondsSinceUnixEpoch, Query, UInt, as_they_read_now, excerpt};
+    use super::{
+        EventBody, Found, MilliSecondsSinceUnixEpoch, Query, UInt, as_they_read_now, excerpt, found,
+    };
 
     #[test]
     fn every_word_in_any_order_and_capitals_or_not() {
@@ -1204,6 +1225,10 @@ mod tests {
             sender: sender.try_into().unwrap(),
             timestamp: MilliSecondsSinceUnixEpoch(UInt::new(at).unwrap()),
             text: text.to_owned(),
+            said: EventBody::Text {
+                text: text.to_owned(),
+                html: None,
+            },
             corrects: corrects.map(|id| id.try_into().unwrap()),
             kind: None,
             link: false,
@@ -1216,6 +1241,61 @@ mod tests {
             encrypted: true,
             ..found
         }
+    }
+
+    /// A formatted message is found by the words it shows, a phrase that is partly bold
+    /// too, and by its plain text, as the server finds it: by where a link leads. What is shown
+    /// of it are its words, in which what was searched for is marked where it is said.
+    #[test]
+    fn a_formatted_message_is_found_by_its_words_and_by_its_text() {
+        let event = |content: serde_json::Value| {
+            let event = serde_json::json!({
+                "type": "m.room.message", "sender": "@hana:example.org", "event_id": "$kiln",
+                "origin_server_ts": 1, "content": content,
+            });
+            found(&serde_json::from_value(event).unwrap()).unwrap()
+        };
+        let content = |body: &str, html: &str| {
+            serde_json::json!({
+                "msgtype": "m.text", "body": body,
+                "format": "org.matrix.custom.html", "formatted_body": html,
+            })
+        };
+        let kiln = event(content(
+            "the **blue** kiln, see [the list](https://example.org/firings)",
+            "the <strong>blue</strong> kiln, see <a href=\"https://example.org/firings\">the list</a>",
+        ));
+        assert_eq!(kiln.text, "the blue kiln, see the list");
+        for (typed, finds) in [
+            ("\"blue kiln\" list", true),
+            ("example.org/firings", true),
+            ("blue firings", true),
+            ("green", false),
+            ("blue -firings", false),
+            ("firings -\"blue kiln\"", false),
+        ] {
+            assert_eq!(kiln.answers(&Query::read(typed)), finds, "{typed}");
+        }
+        let marks = Query::read("\"blue kiln\"").marks();
+        assert!(excerpt(&kiln.text, &marks).contains(&marks[0]));
+        // What a spoiler hides is found by who knows it, and not shown to them either.
+        let hidden = event(content(
+            "it was the cat",
+            "it was <span data-mx-spoiler>the cat</span>",
+        ));
+        assert!(hidden.answers(&Query::read("cat")));
+        assert_eq!(hidden.text, "New message");
+        // A correction brings both.
+        let correction = Found {
+            corrects: Some("$kiln".try_into().unwrap()),
+            event_id: "$new".try_into().unwrap(),
+            ..event(content("a *red* kiln", "a <em>red</em> kiln"))
+        };
+        let now = as_they_read_now(vec![kiln, correction]);
+        assert_eq!(now.len(), 1);
+        assert_eq!(now[0].text, "a red kiln");
+        assert!(now[0].answers(&Query::read("\"red kiln\"")));
+        assert!(!now[0].answers(&Query::read("firings")));
     }
 
     /// A correction counts only as the specification has it: by whoever sent the message.

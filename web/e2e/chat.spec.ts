@@ -10691,6 +10691,50 @@ test("a thread is started under a message, read beside the conversation and answ
   await expect(said(thread(d)).getByText("I can, from nine")).toBeVisible();
 });
 
+// What a formatted message has as its plain text is often the Markdown it was typed in. The
+// quote above an answer, the list of rooms and a thread's latest answer show its words; copying
+// it still gives the text it was sent with.
+test("a quote shows a formatted message in its words, not in Markdown", async ({ browser }) => {
+  const run = runId();
+  const [ivo, jop] = [await register(`ivo${run}`), await register(`jop${run}`)];
+  const token = await apiToken(jop);
+  const name = `Glazes ${run}`;
+  const roomId = await createPlainRoom(token, name, [ivo]);
+  await joinRoom(await apiToken(ivo), roomId);
+  const mention = `https://matrix.to/#/${ivo.userId}`;
+  const typed = `[@ivo](${mention}): run \`kiln --cone 6\`, then the **blue** glaze`;
+  const words = "@ivo: run kiln --cone 6, then the blue glaze";
+  const asked = await sendRaw(token, roomId, {
+    msgtype: "m.text",
+    body: typed,
+    format: "org.matrix.custom.html",
+    formatted_body: `<a href="${mention}">@ivo</a>: run <code>kiln --cone 6</code>, then the <strong>blue</strong> glaze`,
+  });
+  const page = await openPage(browser);
+  await signIn(page, ivo);
+  await expect(row(page, name)).toContainText(words);
+  await expect(row(page, name)).not.toContainText("matrix.to");
+
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "did you see it?", "m.relates_to": { "m.in_reply_to": { event_id: asked } } });
+  await sendRaw(token, roomId, {
+    msgtype: "m.text",
+    body: "1. **cool** it\n2. open it",
+    format: "org.matrix.custom.html",
+    formatted_body: "<ol>\n<li><strong>cool</strong> it</li>\n<li>open it</li>\n</ol>",
+    "m.relates_to": { rel_type: "m.thread", event_id: asked },
+  });
+  await row(page, name).click();
+  const answer = messages(page).getByRole("listitem").filter({ has: page.locator(".text", { hasText: "did you see it?" }) });
+  await expect(answer.locator(".quote-text")).toHaveText(words);
+  await expect(messages(page).getByRole("button", { name: /1 reply/ })).toContainText("1. cool it 2. open it");
+
+  await allowClipboard(page);
+  const question = messages(page).getByRole("listitem").filter({ has: page.locator(".text code", { hasText: "kiln --cone 6" }) });
+  await question.locator(".text").first().hover();
+  await question.getByRole("button", { name: "Copy text", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(typed);
+});
+
 test("a quoted thread reply brings the original into view each time", async ({ browser }) => {
   const run = runId();
   const user = await register(`thur${run}`);
