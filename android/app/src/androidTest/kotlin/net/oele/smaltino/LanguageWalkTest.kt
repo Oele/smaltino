@@ -113,6 +113,7 @@ class LanguageWalkTest : AppTest() {
         app.onNodeWithTag("username").performTextReplacement("ann$run")
         app.onNodeWithTag("password").performTextReplacement("ann-secret-1")
         app.onNodeWithText(t("Sign in")).performClick()
+        confirmLater()
 
         // In the list: what the latest in Walk is, in the app's language.
         val shared = "[${t("Live location")}]"

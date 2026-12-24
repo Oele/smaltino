@@ -827,7 +827,7 @@ internal fun Setting(title: String, means: String, on: Boolean, tag: String, onC
  * Runs what a button asks of the core, one thing at a time, and keeps what went wrong to
  * show it.
  */
-private class Attempt(private val scope: CoroutineScope) {
+internal class Attempt(private val scope: CoroutineScope) {
     var busy by mutableStateOf(false)
         private set
     var problem by mutableStateOf<String?>(null)
@@ -2043,13 +2043,21 @@ private fun AdultRoomsSetting(client: Client) {
     problem?.let { ErrorText(it) }
 }
 
-/** Verifying this device with the account's recovery key, or asking another device. */
+/**
+ * Verifying this device with the account's recovery key, or asking another device. In the step
+ * after signing in (`onTry`, told as the key is tried: DeviceCheck.kt), without the way of
+ * starting over: that is not a way to sign in, and the account's own screen has it.
+ */
 @Composable
-private fun Recover(client: Client, attempt: Attempt) {
+internal fun Recover(client: Client, attempt: Attempt, onTry: (() -> Unit)? = null) {
     var key by rememberSaveable { mutableStateOf("") }
     var resetting by rememberSaveable { mutableStateOf(false) }
     Text(
-        t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it."),
+        if (onTry != null) {
+            t("Confirm it is you to read your message history on this device.")
+        } else {
+            t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it.")
+        },
     )
     TextInput(
         key,
@@ -2069,7 +2077,13 @@ private fun Recover(client: Client, attempt: Attempt) {
         ),
     )
     // On success the security state changes and this screen shows the verified view.
-    Button(enabled = !attempt.busy && key.isNotBlank(), onClick = { attempt { client.recover(key) } }) {
+    Button(
+        enabled = !attempt.busy && key.isNotBlank(),
+        onClick = {
+            onTry?.invoke()
+            attempt { client.recover(key) }
+        },
+    ) {
         Text(if (attempt.busy) t("Checking…") else t("Verify this device"))
     }
     Quiet(t("No recovery key at hand, but signed in somewhere else?"))
@@ -2079,6 +2093,7 @@ private fun Recover(client: Client, attempt: Attempt) {
         leading = Leading.Icon(Drawing.Device),
         onClick = { attempt { client.requestVerification() } },
     )
+    if (onTry != null) return
     Quiet(t("Neither of those?"))
     ListRow(
         t("Start over with a new identity"),
@@ -2219,11 +2234,11 @@ private fun NewKey(key: String, onSaved: () -> Unit) {
  * without leaving.
  */
 @Composable
-private fun SignOutQuestion(
+internal fun SignOutQuestion(
     client: Client,
     risk: SignOutRisk,
     onSignOut: () -> Unit,
-    onSetUpRecovery: () -> Unit,
+    onSetUpRecovery: (() -> Unit)?,
     onCancel: () -> Unit,
 ) {
     // The key: typed in once asked for, and what the last check of it said.
@@ -2315,7 +2330,7 @@ private fun SignOutQuestion(
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                if (risk == SignOutRisk.LAST_DEVICE) {
+                if (risk == SignOutRisk.LAST_DEVICE && onSetUpRecovery != null) {
                     TextButton(onClick = onSetUpRecovery, modifier = Modifier.testTag("sign-out-set-up")) {
                         Text(t("Set up recovery"))
                     }
@@ -2356,7 +2371,7 @@ private fun Secret(text: String, tag: String) {
 /** The steps of comparing emoji with another device of the same account, or with `party`. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Comparison(client: Client, verification: Verification, verified: Boolean, party: Party?, attempt: Attempt) {
+internal fun Comparison(client: Client, verification: Verification, verified: Boolean, party: Party?, attempt: Attempt) {
     @Composable
     fun Cancel() {
         TextButton(onClick = { attempt { client.endVerification() } }) { Text(t("Cancel")) }

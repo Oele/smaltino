@@ -102,7 +102,7 @@ class StoreShotsTest : AppTest() {
         both("04-sign-in")
 
         // Signed in, and let in with the recovery key: the account's security, verified.
-        signIn(user!!, password)
+        signInAnotherDevice(user!!, password)
         waitFor("word that this device is not verified", hasText(t("Confirm it is you to read your message history on this device.")))
         app.onNodeWithText(t("Verify")).performClick()
         waitFor("the field for the key", hasTestTag("recovery-key-entry"))

@@ -76,6 +76,7 @@ import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.Access
 import net.oele.smaltino.ui.TextInput
 import net.oele.smaltino.ui.AccountScreen
+import net.oele.smaltino.ui.DeviceCheck
 import net.oele.smaltino.ui.NewChatScreen
 import net.oele.smaltino.ui.Starting
 import net.oele.smaltino.core.Membership
@@ -188,9 +189,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 // agreed to them (ui/CommunityRules.kt, Distribution.kt).
                                 is Stage.SignedIn -> key(now.client) {
                                     if (Built.asksRules) {
-                                        AgreedToRules(now.client, onSignOut = account::signOut) { Chat(account, now.client) }
+                                        AgreedToRules(now.client, onSignOut = account::signOut) { Chat(account, now) }
                                     } else {
-                                        Chat(account, now.client)
+                                        Chat(account, now)
                                     }
                                 }
                             }
@@ -350,14 +351,25 @@ private val LocalSmallWindow = compositionLocalOf { false }
 
 /** Signed in: the room list, or the one room that is open on top of it. */
 @Composable
-private fun Chat(signedIn: Account, client: Client) {
+private fun Chat(signedIn: Account, session: Stage.SignedIn) {
+    val client = session.client
+    // Locked or suspended by the server's admin (ui/Restricted.kt).
+    val restricted by signedIn.accountState.collectAsStateWithLifecycle()
+    val trust = rememberTrust(client)
+    // Just signed in: this device first. A notification that was touched, or something shared,
+    // waits for the conversations meanwhile.
+    if (session.confirming) {
+        val scope = rememberCoroutineScope()
+        when (val state = restricted) {
+            is AccountState.Locked -> AccountLockedScreen(state.reason) { scope.launch { signedIn.signOut() } }
+            else -> DeviceCheck(client, trust, onDone = { signedIn.confirmed(client) }, onSignOut = signedIn::signOut)
+        }
+        return
+    }
     val rooms = rememberRooms(client)
     val list by rooms.list.collectAsStateWithLifecycle()
     val sync by signedIn.sync.collectAsStateWithLifecycle()
     val catchingUp by signedIn.catchingUp.collectAsStateWithLifecycle()
-    // Locked or suspended by the server's admin (ui/Restricted.kt).
-    val restricted by signedIn.accountState.collectAsStateWithLifecycle()
-    val trust = rememberTrust(client)
     // The conversation that is open. A new start of the app begins where the last one was.
     var open by rememberSaveable(client) { mutableStateOf(signedIn.openRoom) }
     // The account's own screen, over whatever else is open.

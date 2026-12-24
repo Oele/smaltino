@@ -40,7 +40,8 @@ sealed interface Stage {
         val noticeServer: String? = null,
     ) : Stage
 
-    data class SignedIn(val client: Client) : Stage
+    /** Signed in; with `confirming`, this device is to be confirmed before the conversations show (ui/DeviceCheck.kt). */
+    data class SignedIn(val client: Client, val confirming: Boolean = false) : Stage
 }
 
 /**
@@ -97,6 +98,13 @@ class Account(context: Context, private val notifier: Notifier) {
 
     /** Everyone who is signed in, by Matrix ID, in the order they signed in on this device. */
     private val clients = LinkedHashMap<String, Client>()
+
+    /**
+     * Those that have just signed in as a new device, which is to be confirmed before their
+     * conversations show, or gone on without ([confirmed]). Not kept over a start of the app:
+     * an account brought back shows its conversations, which say what is left to confirm.
+     */
+    private val unconfirmed = mutableSetOf<Client>()
 
     /**
      * The accounts that are to sign in again ([Again]), by Matrix ID, with their servers. Their
@@ -490,7 +498,7 @@ class Account(context: Context, private val notifier: Notifier) {
     suspend fun signInAgain(again: Again, password: String) {
         val held = keptOf(again.userId, again)
         putAwayFirst(again.userId)
-        take(Client.loginAgain(held.session, held.storeKey, null, password), held.storeKey)
+        take(Client.loginAgain(held.session, held.storeKey, null, password), held.storeKey, fresh = false)
     }
 
     /**
@@ -529,8 +537,11 @@ class Account(context: Context, private val notifier: Notifier) {
         }
     }
 
-    /** Keeps a client that has just signed in, with the key of its store, and puts it on screen. */
-    private suspend fun take(client: Client, storeKey: ByteArray?) {
+    /**
+     * Keeps a client that has just signed in, with the key of its store, and puts it on screen;
+     * as a new device (`fresh`), to be confirmed first.
+     */
+    private suspend fun take(client: Client, storeKey: ByteArray?, fresh: Boolean = true) {
         // Signed in again to an account that is here already: the new device takes its place.
         clients[client.userId()]?.let { before ->
             leaving.withLock {
@@ -568,7 +579,7 @@ class Account(context: Context, private val notifier: Notifier) {
             withContext(Dispatchers.IO) { previous.deleteRecursively() }
         }
         onScreen { puttingAway.remove(client.userId()) }
-        enter(client, storeKey)
+        enter(client, storeKey, fresh)
         onScreen { show(client.userId()) }
     }
 
@@ -579,6 +590,8 @@ class Account(context: Context, private val notifier: Notifier) {
         val callback: BrowserCallback,
         /** The server it is at, as typed. */
         val server: String,
+        /** As a new device, not again as the one from before ([Again]). */
+        val fresh: Boolean,
     )
 
     private var inBrowser: BrowserAttempt? = null
@@ -622,7 +635,7 @@ class Account(context: Context, private val notifier: Notifier) {
             signup -> beginSignup(stores.path, storeKey, server, callback.redirect, callback.clientUri)
             else -> beginOauth(stores.path, storeKey, server, callback.redirect, callback.clientUri)
         }
-        inBrowser = BrowserAttempt(begun, storeKey, callback, server.trim())
+        inBrowser = BrowserAttempt(begun, storeKey, callback, server.trim(), fresh = held == null)
         settings.edit().putString(LAST_SERVER, server).apply()
         return begun.url()
     }
@@ -634,13 +647,13 @@ class Account(context: Context, private val notifier: Notifier) {
      * that), or an answer to no sign-in (which ended the one going on). Those are let be.
      */
     fun cameBack(with: String) {
-        val (begun, storeKey, callback, server) = inBrowser ?: return
+        val (begun, storeKey, callback, server, fresh) = inBrowser ?: return
         if (!callback.matches(with) || !begun.answers(with)) return
         inBrowser = null
         val form = current.value as? Stage.SignedOut
         scope.launch {
             try {
-                take(begun.finish(with), storeKey)
+                take(begun.finish(with), storeKey, fresh)
             } catch (e: ClientException) {
                 onScreen { current.value = Stage.SignedOut(e.message, form?.back, form?.again, form?.unread, noticeServer = server) }
             }
@@ -648,9 +661,10 @@ class Account(context: Context, private val notifier: Notifier) {
     }
 
     /** Takes a client among those that are signed in: it syncs, announces and can be woken. */
-    private suspend fun enter(client: Client, storeKey: ByteArray?) {
+    private suspend fun enter(client: Client, storeKey: ByteArray?, fresh: Boolean = false) {
         val user = client.userId()
         onScreen {
+            if (fresh) unconfirmed.add(client)
             clients[user] = client
             signedIn.value = listed()
         }
@@ -761,7 +775,16 @@ class Account(context: Context, private val notifier: Notifier) {
         connection.value = states[userId] ?: SyncState.Idle
         catchingUpShown.value = catching[userId] == true
         restriction.value = restrictions[userId] ?: AccountState.Usable
-        current.value = Stage.SignedIn(client)
+        current.value = Stage.SignedIn(client, confirming = client in unconfirmed)
+    }
+
+    /**
+     * The step after signing in is done with ([Stage.SignedIn.confirming]): the device was
+     * confirmed, or the user goes on without. Changes nothing of its trust, which is the core's.
+     */
+    internal fun confirmed(client: Client) {
+        unconfirmed.remove(client)
+        if ((current.value as? Stage.SignedIn)?.client === client) current.value = Stage.SignedIn(client)
     }
 
     /** Shows the sign-in form for a further account, with a way back to the one on screen. */
@@ -912,6 +935,7 @@ class Account(context: Context, private val notifier: Notifier) {
     private suspend fun drop(client: Client) {
         val user = client.userId()
         onScreen {
+            unconfirmed.remove(client)
             clients.remove(user)
             signedIn.value = listed()
             states.remove(user)

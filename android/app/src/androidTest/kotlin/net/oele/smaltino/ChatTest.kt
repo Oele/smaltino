@@ -483,7 +483,7 @@ class ChatTest : AppTest() {
             now.change()
             send("PUT", levelsAt, now, token)
         }
-        signIn("ida$run", "ida-secret-1")
+        signInAnotherDevice("ida$run", "ida-secret-1")
         waitFor("the room in the list", hasText("Hall"))
         app.onNodeWithText("Hall").performClick()
         waitFor("the conversation", hasTestTag("composer"))
@@ -552,6 +552,7 @@ class ChatTest : AppTest() {
         val hall = runBlocking { jon.createRoom("Hall", listOf(ida), false, null) }
         runBlocking { peer("ida$run", "ida-secret-1").joinRoom(hall) }
         signIn("ida$run", "ida-secret-1", server = proxy!!)
+        confirmLater()
         waitFor("the room in the list", hasText("Hall"))
         app.onNodeWithText("Hall").performClick()
         waitFor("the conversation", hasTestTag("composer"))
@@ -623,7 +624,7 @@ class ChatTest : AppTest() {
             herself.joinRoom(hall)
             jon.setLevels(hall, jon.roomSettings(hall).levels.copy(say = Role.MODERATOR))
         }
-        signIn("ida$run", "ida-secret-1")
+        signInAnotherDevice("ida$run", "ida-secret-1")
         waitFor("the rooms", hasText("Kiln"))
         waitFor("the rooms", hasText("Shed"))
         waitFor("the rooms", hasText("Hall"))
@@ -710,7 +711,7 @@ class ChatTest : AppTest() {
             herself.joinRoom(kiln)
             herself.joinRoom(shed)
         }
-        signIn("una$run", "una-secret-1")
+        signInAnotherDevice("una$run", "una-secret-1")
         waitFor("the rooms", hasText("Kiln"))
         waitFor("the rooms", hasText("Shed"))
         // (Kept to the end: Vic's view of the kiln, which hears what comes there.)

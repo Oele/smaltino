@@ -255,6 +255,22 @@ abstract class AppTest {
         }
     }
 
+    /** Past the step after signing in, without confirming this device: it stays unverified. */
+    protected fun confirmLater() {
+        waitFor("the way past the step after signing in", hasTestTag("cannot-confirm"))
+        assertTrue("no conversations yet", app.onAllNodes(hasTestTag("me")).fetchSemanticsNodes().isEmpty())
+        app.onNodeWithTag("cannot-confirm").performScrollTo().performClick()
+        waitFor("the choice to go on without", hasTestTag("continue-unconfirmed"))
+        app.onNodeWithTag("continue-unconfirmed").performScrollTo().performClick()
+        waitUntil("the step gone") { app.onAllNodes(hasTestTag("device-check")).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /** Signs in through the form to an account that has a verified device elsewhere, and goes on without confirming this one. */
+    protected fun signInAnotherDevice(name: String, password: String) {
+        signIn(name, password)
+        confirmLater()
+    }
+
     /**
      * Android's own "back". Not Espresso's `pressBack`: that waits for the window that has
      * the focus to come to rest, and gives up after ten seconds where a dialog's window is

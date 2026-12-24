@@ -236,7 +236,7 @@ class BundledPreviewTest : AppTest() {
         val other = runBlocking { una.uploadForPack("image/png", ochre()) }
         // Tom's account shows no pictures by themselves: the one sent along waits too.
         runBlocking { peer("tom$run", "tom-secret-1").setMediaShown(ShowMedia.NEVER) }
-        signIn("tom$run", "tom-secret-1")
+        signInAnotherDevice("tom$run", "tom-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
         // Whatever the server says of previews: the lab Synapse says it makes none.
         rules += previewsSaid(null)

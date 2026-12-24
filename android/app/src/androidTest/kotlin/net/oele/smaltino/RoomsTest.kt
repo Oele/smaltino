@@ -413,7 +413,7 @@ class RoomsTest : AppTest() {
         register("ivy$run", "ivy-secret-1")
         val elsewhere = peer("ivy$run", "ivy-secret-1")
         val room = runBlocking { elsewhere.createRoom("Glaze shelf", emptyList(), false, null) }
-        signIn("ivy$run", "ivy-secret-1")
+        signInAnotherDevice("ivy$run", "ivy-secret-1")
         waitFor("the room in the list", hasText("Glaze shelf"))
         app.onNode(hasText("Glaze shelf")).performTouchInput { longClick() }
         waitFor("what can be done about the room", hasText(t("Notifications")))
@@ -444,7 +444,7 @@ class RoomsTest : AppTest() {
         register("una$run", "una-secret-1")
         val elsewhere = peer("una$run", "una-secret-1")
         runBlocking { elsewhere.createRoom("Slip trail", emptyList(), false, null) }
-        signIn("una$run", "una-secret-1")
+        signInAnotherDevice("una$run", "una-secret-1")
         waitFor("the room in the list", hasText("Slip trail"))
         val dp = instrumentation.targetContext.resources.displayMetrics.density
         fun touchable(where: String) = noSliverToTouch(where, "Slip trail")
@@ -514,7 +514,7 @@ class RoomsTest : AppTest() {
             waitFor("the way to export it", hasTestTag("export-room"))
             app.onNodeWithTag("export-room").performScrollTo()
         }
-        signIn("ida$run", "ida-secret-1")
+        signInAnotherDevice("ida$run", "ida-secret-1")
         waitFor("the room in the list", hasText("Bell tower"))
         openInfo()
         shotInEach("room-notify-info")
