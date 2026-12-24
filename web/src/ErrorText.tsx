@@ -9,8 +9,8 @@ export const REFUSED = "Refused";
 /**
  * What went wrong, in words for the user, as it is to be shown in an ErrorText: the core's own,
  * except where one of the account's own actions (its password, deleting it, signing devices
- * out, its email addresses, its recovery) did not reach the server, or the server refused it,
- * which the core tells apart by the error's name (`NoConnection`, `Refused`). Those are said in
+ * out, its email addresses, its recovery) or joining a room did not reach the server, or the
+ * server refused it, which the core tells apart by the error's name (`NoConnection`, `Refused`). Those are said in
  * the page's own plain words: never the core's, which name the request's address and the
  * system's words for a broken connection ("error sending request for url (…/account/deactivate):
  * … os error 54"), and which the core puts in the console. A refusal says what the server said
