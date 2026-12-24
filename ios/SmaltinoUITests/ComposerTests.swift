@@ -1,3 +1,4 @@
+import AVFoundation
 import ImageIO
 import UIKit
 import UniformTypeIdentifiers
@@ -483,6 +484,60 @@ final class ComposerTests: RoomTest {
         XCTAssertEqual(properties[kCGImagePropertyPixelHeight] as? Int, 64)
         XCTAssertEqual(properties[kCGImagePropertyOrientation] as? Int ?? 1, 1, "no turning left to do")
         XCTAssertNil(properties[kCGImagePropertyGPSDictionary], "no place: \(properties)")
+    }
+
+    /// A film in HEVC goes as H.264 also where it is no larger than 720p, at its own size: many
+    /// browsers cannot play HEVC. (A film taken: the camera's stand-in gives the sample.)
+    func testASmallFilmInHevcGoesAsH264() async throws {
+        try await sendsAFilm("hevc.mp4", width: 640, height: 360)
+    }
+
+    /// And one in HDR, as many phones film, goes as 720p in H.264 with ordinary colours.
+    func testAFilmInHdrGoesAsH264WithOrdinaryColours() async throws {
+        try await sendsAFilm("hdr.mp4", width: 1280, height: 720)
+    }
+
+    private func sendsAFilm(_ name: String, width: Int, height: Int) async throws {
+        try MediaSamples.here()
+        let film = MediaSamples.folder.deletingLastPathComponent().appendingPathComponent("video/\(name)")
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "wendel\(run)"
+        let mine = try await lab.register(me, "wendel-secret-1", signedIn: true)
+        let ilse = try await lab.register("ilse\(run)", "ilse-secret-1", signedIn: true)
+        let room = "Films \(run)"
+        let roomId = try await ilse.createRoom(named: room, invite: [mine.userId])
+        try await mine.join(roomId)
+        try await ilse.send("any films?", to: roomId)
+        app.launchArguments += ["--camera-stand-in", "--camera-video", film.path]
+        signIn(lab, me, "wendel-secret-1")
+        let row = app.buttons["room \(room)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room, in the list")
+        tap(row, until: message("any films?"), "Ilse's message")
+        tap(element("attach"), until: element("attach-video"), "the panel behind the plus")
+        element("attach-video").tap()
+        XCTAssertTrue(element("picked").waitForExistence(timeout: 60), "\(name), ready above the box")
+        app.buttons["send"].tap()
+        var content: [String: Any] = [:]
+        try await eventually("\(name) at Ilse", seconds: 60) {
+            content = try await ilse.events(in: roomId).compactMap { $0["content"] as? [String: Any] }
+                .first { $0["msgtype"] as? String == "m.video" } ?? [:]
+            return !content.isEmpty
+        }
+        let info = content["info"] as? [String: Any]
+        XCTAssertEqual(info?["mimetype"] as? String, "video/mp4")
+        XCTAssertEqual(info?["w"] as? Int, width)
+        XCTAssertEqual(info?["h"] as? Int, height)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
+        try await ilse.media(content["url"] as? String ?? "").write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let tracks = try await AVURLAsset(url: file).loadTracks(withMediaType: .video)
+        let formats = try await XCTUnwrap(tracks.first, "a picture in it").load(.formatDescriptions)
+        XCTAssertEqual(formats.map(\.mediaSubType), [.h264], "how \(name) went")
+        for format in formats {
+            let transfer = format.extensions[.transferFunction]?.propertyListRepresentation as? String
+            XCTAssertTrue([nil, kCMFormatDescriptionTransferFunction_ITU_R_709_2 as String].contains(transfer), "its colours: \(transfer ?? "")")
+        }
     }
 
     /// What is sent says nothing of where, when and by whom it was made (MediaMetadata):

@@ -207,6 +207,7 @@ android {
         getByName("androidTest") {
             // The sample files that every app strips of their metadata (MediaMetadataTest).
             assets.directories += "../../tests/fixtures/metadata"
+            assets.directories += "../../tests/fixtures/video"
         }
     }
 }

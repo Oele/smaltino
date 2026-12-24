@@ -69,6 +69,8 @@ import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.Intents.intending
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
@@ -155,9 +157,13 @@ class FilesTest : AppTest() {
             .respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(uri)))
     }
 
-    /** A video larger than 720p goes as 720p, made smaller by the phone's own encoders. */
+    /**
+     * A video larger than 720p goes as 720p, made smaller by the phone's own encoders. One in HDR,
+     * as many phones film, goes as H.264 like any other, and so does a small one in HEVC, at its own
+     * size: not every browser plays HEVC.
+     */
     @Test
-    fun aLargeVideoIsSentAs720p() {
+    fun aVideoIsSentAsH264AndAtMost720p() {
         val kai = register("kai$run", "kai-secret-1")
         register("lea$run", "lea-secret-1")
         val lea = peer("lea$run", "lea-secret-1")
@@ -179,21 +185,38 @@ class FilesTest : AppTest() {
                 },
             )
         }
-        // Two seconds at 1920 by 1080, with sound.
-        val film = instrumentation.context.assets.open("wide.mp4").use { it.readBytes() }
-        answer(Intent.ACTION_GET_CONTENT, atHand("wide.mp4", film))
-        app.onNode(hasContentDescription(t("Attach"))).performClick()
-        app.onNodeWithTag("attach-files").performClick()
-        waitFor("the video, ready", hasText("wide.mp4", substring = true))
-        send()
-        waitUntil("the video at lea, as 720p") {
-            seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }.any {
-                it.media == MediaKind.VIDEO && it.filename == "wide.mp4" && it.mime == "video/mp4" &&
-                    it.width == 1280u && it.height == 720u
+        fun films() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }
+        // Two seconds at 1920 by 1080, with sound; one second of the same size in HDR (HEVC, ten
+        // bits, HLG), with sound; and one of 640 by 360 in HEVC, without.
+        for ((name, width, height, sound) in listOf(
+            Film("wide.mp4", 1280, 720, true),
+            Film("hdr.mp4", 1280, 720, true),
+            Film("hevc.mp4", 640, 360, false),
+        )) {
+            answer(Intent.ACTION_GET_CONTENT, atHand(name, instrumentation.context.assets.open(name).use { it.readBytes() }))
+            app.onNode(hasContentDescription(t("Attach"))).performClick()
+            app.onNodeWithTag("attach-files").performClick()
+            waitFor("the video $name, ready", hasText(name, substring = true))
+            send()
+            waitUntil("$name at lea") { films().any { it.filename == name } }
+            val film = films().first { it.filename == name }
+            assertEquals("the kind of file of $name", MediaKind.VIDEO to "video/mp4", film.media to film.mime)
+            assertEquals("the size of $name", width.toUInt() to height.toUInt(), film.width to film.height)
+            val sent = atHand("sent-$name", runBlocking { lea.media(film.source) })
+            val reader = MediaExtractor().apply { setDataSource(instrumentation.targetContext, sent, null) }
+            val tracks = (0 until reader.trackCount).map(reader::getTrackFormat)
+            reader.release()
+            val coded = tracks.map { it.getString(MediaFormat.KEY_MIME) }.sortedBy { it }
+            assertEquals("how $name is coded", listOfNotNull("audio/mp4a-latm".takeIf { sound }, "video/avc"), coded)
+            val picture = tracks.first { it.getString(MediaFormat.KEY_MIME) == "video/avc" }
+            if (picture.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+                assertEquals("the colours of $name", MediaFormat.COLOR_TRANSFER_SDR_VIDEO, picture.getInteger(MediaFormat.KEY_COLOR_TRANSFER))
             }
         }
         leas.close()
     }
+
+    private data class Film(val name: String, val width: Int, val height: Int, val sound: Boolean)
 
     /** An emoji added from the emoji: a picture, a name to write it by, for oneself, as an emoji only. */
     @Test

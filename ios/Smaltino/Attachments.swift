@@ -147,13 +147,23 @@ func attachment(named name: String, data: Data, type: UTType?) async -> Picked {
 /// The shorter side, in pixels, of a video as it is sent when videos go smaller: 720p.
 private let sentVideoSide: CGFloat = 720
 
+/// How a video's picture may be coded that many browsers and devices cannot play: HEVC and
+/// Dolby Vision, as on Android.
+private let playedByFew: Set<CMFormatDescription.MediaSubType> = [
+    .hevc, .hevcWithAlpha, .init(rawValue: kCMVideoCodecType_DolbyVisionHEVC),
+    .init(rawValue: 0x6865_7631), // hev1
+]
+
 /// A video larger than 720p brought down to it (at most 1280 by 720), as H.264 with AAC
-/// sound in an MP4 file, by iOS's own encoders: the file, among the passing ones. Nothing
-/// for a video that is no larger, or where that could not be made: it then goes as it is.
+/// sound in an MP4 file, by iOS's own encoders: the file, among the passing ones. One that is
+/// no larger is made H.264 at its own size where it is in HEVC, which many browsers cannot
+/// play. (HDR gets plain colours with this preset.) Nothing for any other video, or where that
+/// could not be made: it then goes as it is.
 private func smallerVideo(_ asset: AVURLAsset) async -> URL? {
     guard let track = try? await asset.loadTracks(withMediaType: .video).first,
           let size = try? await track.load(.naturalSize),
-          min(abs(size.width), abs(size.height)) > sentVideoSide,
+          let coded = try? await track.load(.formatDescriptions).map({ $0.mediaSubType }),
+          min(abs(size.width), abs(size.height)) > sentVideoSide || coded.contains(where: playedByFew.contains),
           let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1280x720) else { return nil }
     let made = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).mp4")
     export.outputURL = made
