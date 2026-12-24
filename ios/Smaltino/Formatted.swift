@@ -10,6 +10,49 @@ struct Named {
 /// message: a touch on it shows what is hidden.
 let hiddenScheme = "smaltino-hidden"
 
+/// The address that shows what is hidden, by its number in the message, when touched.
+func hiddenAddress(_ number: Int) -> URL? { URL(string: "\(hiddenScheme):\(number)") }
+
+/// Marks each run of what the writer hid and is still covered with its number in the message,
+/// the first 0: its words are drawn in the colour of their cover, as long as they are, and are
+/// not read out (`heard`); a touch shows them (`hiddenScheme`), and so does an action that
+/// VoiceOver offers (MessageWords.swift). As on the web (MessageText.tsx, `COVERED`) and
+/// Android (Formatted.kt, `COVERED`).
+enum CoveredKey: AttributedStringKey {
+    typealias Value = Int
+    static let name = "smaltino.covered"
+}
+
+/// How words are read out: with "hidden text" in place of each thing in them that is still
+/// covered (`CoveredKey`), and without the room inside the ends of a piece of code.
+func heard(_ words: AttributedString) -> String {
+    var said = ""
+    var last: Int?
+    for run in words.runs {
+        if let number = run[CoveredKey.self] {
+            // (Once for each, however many runs its words are in.)
+            if number != last { said += t("hidden text") }
+            last = number
+        } else if run[InlineCodeKey.self]?.edge != true {
+            said += String(words[run.range].characters)
+        }
+    }
+    return said
+}
+
+/// What is still covered in a message's words (in quotes, code and tables too), each by its
+/// number, in order (`CoveredKey`).
+func covered(_ parts: [SpacedPart]) -> [Int] {
+    func numbers(_ words: AttributedString) -> [Int] { words.runs.compactMap { $0[CoveredKey.self] } }
+    return parts.flatMap { spaced -> [Int] in
+        switch spaced.part {
+        case let .words(said), let .code(said): numbers(said)
+        case let .quote(inner): covered(inner)
+        case let .table(table): table.rows.flatMap { row in row.flatMap { cell in numbers(cell.words) } }
+        }
+    }.uniqued()
+}
+
 /// The made-up address of a piece of code among words, before its words (percent-encoded): a
 /// touch on it copies them (MessageWords.swift). Code among words copies itself: a button beside each piece would not fit in a sentence. A long press on it is
 /// the message's, as anywhere on it; one in a link stays a link. As on the web
@@ -316,20 +359,20 @@ final class InlinePictures {
 @MainActor func drawnWords(_ words: AttributedString, session: Session, people: RoomPeople, size: CGFloat,
                            dark: Bool, before: String = "", after: Text? = nil) -> Text {
     let marked = words.runs.contains { $0[InlinePictureKey.self] != nil || $0[InlineCodeKey.self] != nil }
+    // What is read out: not what is covered, nor the room inside the ends of a piece of code.
+    let said = before + heard(words)
     guard marked else {
-        guard let after else { return Text(before) + Text(words) }
+        let drawn = Text(before) + Text(words)
+        guard after != nil || words.runs.contains(where: { $0[CoveredKey.self] != nil }) else { return drawn }
         // (Read out without the room after them, which is no words.)
-        return (Text(before) + Text(words) + after).accessibilityLabel(Text(before + String(words.characters)))
+        return (drawn + (after ?? Text(""))).accessibilityLabel(Text(said))
     }
     var drawn = Text(before)
-    // What is read out: the words without the room inside the ends of a piece of code.
-    var said = before
     // What stands between two pictures goes in whole: a run is not a word.
     var pending = AttributedString()
     for run in words.runs {
         var part = AttributedString(words[run.range])
         let code = run[InlineCodeKey.self]
-        if code?.edge != true { said += String(part.characters) }
         let picture: (image: UIImage, drop: CGFloat)? = switch run[InlinePictureKey.self] {
         case let .emoji(address): emojiPicture(address, session: session, size: size)
         case let .pill(userId, named, mine):
@@ -556,11 +599,11 @@ private struct Formatting {
 
     /// The piece of code among words numbered `span`, just ended, copies its words (see
     /// `codeScheme`): marked with them on each of its runs, and from iOS 18 on a link to them.
-    /// Unless it is in a link (one its writer made, or what covers something hidden), which
-    /// it stays.
+    /// Unless it is in a link, which it stays, or a part of it is covered.
     private mutating func copying(_ span: Int) {
         let ranges = out.runs.filter { $0[InlineCodeKey.self]?.span == span }.map(\.range)
-        guard !ranges.isEmpty, ranges.allSatisfy({ out[$0].link == nil }) else { return }
+        guard let first = ranges.first, ranges.allSatisfy({ out[$0].link == nil }),
+              !out[first.lowerBound...].runs.contains(where: { $0[CoveredKey.self] != nil }) else { return }
         let address = codeAddress(codeWords)
         for range in ranges {
             out[range][CodeCopiesKey.self] = codeWords
@@ -590,7 +633,8 @@ private struct Formatting {
             // An emoji of the sender's own: what it stands for, marked with where its
             // picture is, which is drawn in its place once it is there (`drawnWords`).
             var looks = style()
-            if let address = attributes["data-mxc"], address.hasPrefix("mxc://") {
+            // (Not under a cover, where it is its name.)
+            if let address = attributes["data-mxc"], address.hasPrefix("mxc://"), looks[CoveredKey.self] == nil {
                 looks[InlinePictureKey.self] = .emoji(address)
             }
             add(attributes["alt"] ?? "", looks)
@@ -684,8 +728,9 @@ private struct Formatting {
             // words the writer's app put in the link; until that is known, those words.
             let words = who?.name ?? named.words
             var looks = style()
-            looks.link = nil
-            if who != nil || named.words.hasPrefix("@") {
+            // (Under a cover, words as the others there.)
+            if looks[CoveredKey.self] == nil { looks.link = nil }
+            if looks[CoveredKey.self] == nil, who != nil || named.words.hasPrefix("@") {
                 // A pill, drawn whole with their picture in it once that is at hand
                 // (`drawnWords`); until then, as near as words come to one: in the theme's
                 // colour at full strength, its error colour when it names the reader (as on
@@ -795,17 +840,15 @@ private struct Formatting {
             }
         }
         if !intent.isEmpty { looks.inlinePresentationIntent = intent }
-        // Code among words, on a ground of its own (MessageWords.swift).
-        if codeAt == nil, open.contains(where: { $0.name == "code" }) {
-            looks[InlineCodeKey.self] = InlineCode(span: codeSpans, edge: false)
-        }
         // What the writer hid: covered by a block of the theme's colour until it is touched.
-        if let number = spoiler {
-            if !shown.contains(number) {
-                looks.link = URL(string: "\(hiddenScheme):\(number)")
-                looks.foregroundColor = Theme.primary
-                looks.backgroundColor = Theme.primary
-            }
+        if let number = spoiler, !shown.contains(number) {
+            looks.link = hiddenAddress(number)
+            looks.foregroundColor = Theme.primary
+            looks.backgroundColor = Theme.primary
+            looks[CoveredKey.self] = number
+        } else if codeAt == nil, open.contains(where: { $0.name == "code" }) {
+            // Code among words, on a ground of its own (MessageWords.swift).
+            looks[InlineCodeKey.self] = InlineCode(span: codeSpans, edge: false)
         }
         return looks
     }

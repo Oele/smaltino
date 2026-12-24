@@ -3713,6 +3713,90 @@ test("code among words is copied by a click or Enter, and a drag over it only se
   await expect(message.getByRole("link", { name: "the_kiln" })).toBeFocused();
 });
 
+// What its writer hid (a spoiler) is kept from everyone alike until it is opened: who hears
+// the screen read is told that something is hidden, and not its words, which were only drawn
+// in the colour of their cover. It is a button in the words, which a click opens as before,
+// and the keys too: Tab goes to it, Enter or the space bar opens it. Its cover is as long as
+// the words are, and what is opened reads as any other words.
+test("what a message hides is not read out until it is opened, by a click or from the keyboard", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`hidann${run}`);
+  const ben = await register(`hidben${run}`);
+  const benToken = await apiToken(ben);
+  const roomId = await createPlainRoom(benToken, `Endings ${run}`, [ann]);
+  await joinRoom(await apiToken(ann), roomId);
+  await sendRaw(benToken, roomId, {
+    msgtype: "m.text",
+    body: "The ending: the red pot survives. And the thief is Oskar, see https://example.org/thief, or so they say.",
+    format: "org.matrix.custom.html",
+    formatted_body:
+      'The ending: <span data-mx-spoiler>the <span data-mx-color="#ff0000">red</span> <b>pot</b> survives</span>. And the thief is ' +
+      '<span data-mx-spoiler="who"><i>Oskar</i>, see <a href="https://example.org/thief">the <code>proof</code></a></span>, or so they say.',
+  });
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  await row(a, `Endings ${run}`).click();
+  const message = messages(a).locator("li.message").filter({ hasText: "The ending" });
+  const hidden = message.locator("[data-mx-spoiler]");
+  await expect(hidden).toHaveCount(2);
+  const [pot, thief] = [hidden.nth(0), hidden.nth(1)];
+  const covered = await pot.evaluate((e) => e.getClientRects()[0]!.width);
+
+  // In the tree a screen reader reads: that something is hidden, and not what.
+  const read = () => message.ariaSnapshot();
+  const secrets = /\b(red|pot|survives|Oskar|see|proof|example)\b/;
+  expect(await read()).not.toMatch(secrets);
+  expect(await read()).toContain("The ending:");
+  expect(await read()).toContain("or so they say.");
+  const buttons = message.getByRole("button", { name: "Show hidden text", exact: true });
+  await expect(buttons).toHaveCount(2);
+  // Nor is it in what is selected and copied together with the words around it.
+  const selected = await message.locator(".formatted").evaluate((words) => {
+    getSelection()!.selectAllChildren(words);
+    const text = getSelection()!.toString();
+    getSelection()!.removeAllRanges();
+    return text;
+  });
+  expect(selected).toContain("The ending:");
+  expect(selected).not.toMatch(secrets);
+
+  // The keys: Tab goes from one to the next, and to nothing that is hidden (the link and the
+  // code in the second); Enter opens the one it is on, and that alone.
+  await buttons.first().focus();
+  await a.keyboard.press("Tab");
+  await expect(thief).toBeFocused();
+  await a.keyboard.press("Shift+Tab");
+  await expect(pot).toBeFocused();
+  await a.keyboard.press("Enter");
+  await expect(buttons).toHaveCount(1);
+  await expect.poll(read).toMatch(/\bred\b[^]*\bpot\b[^]*\bsurvives\b/);
+  expect(await read()).not.toMatch(/\b(Oskar|see|proof|example)\b/);
+  await expect(pot.getByText("pot")).toBeVisible();
+  // The cover was as long as its words, and the keys go on from where they were.
+  expect(await pot.evaluate((e) => e.getClientRects()[0]!.width)).toBeCloseTo(covered, 0);
+  await a.keyboard.press("Tab");
+  await expect(thief).toBeFocused();
+
+  // The space bar opens the other, and scrolls nothing. What is in it can now be reached: its link.
+  await a.keyboard.press("Space");
+  await expect(buttons).toHaveCount(0);
+  const link = message.getByRole("link", { name: "the proof" });
+  await expect(link).toBeVisible();
+  expect(await read()).toContain("Oskar");
+  await a.keyboard.press("Tab");
+  await expect(link).toBeFocused();
+
+  // Covered again when the page is read anew, a click opens one.
+  await a.reload();
+  await row(a, `Endings ${run}`).click();
+  await expect(buttons).toHaveCount(2);
+  expect(await read()).not.toMatch(secrets);
+  await pot.click();
+  await expect(buttons).toHaveCount(1);
+  await expect(pot.getByText("pot")).toBeVisible();
+  expect(await read()).not.toMatch(/\b(Oskar|see|proof|example)\b/);
+});
+
 test("naming someone: an @ completes their name, and the message stands out for them", async ({ browser }) => {
   const run = runId();
   const pim = await register(`pim${run}`);

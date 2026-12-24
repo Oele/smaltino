@@ -34,7 +34,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.getTextLayoutResult
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.unit.Constraints
 import net.oele.smaltino.t
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -96,6 +98,7 @@ import androidx.compose.ui.text.fromHtml
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -236,7 +239,6 @@ private fun fromFormatted(
     onCode: (String) -> Unit,
     onPerson: (String) -> Unit,
 ): AnnotatedString {
-    var hidden = 0
     // The words of each block of code, by its number, as they are copied ([CopyCode]); and
     // of each piece of code among words ([INLINE]).
     val codes = mutableListOf<String>()
@@ -256,14 +258,7 @@ private fun fromFormatted(
                 "<a${before}href=\"$address\"$after>${Html.escapeHtml(person.name)}</a>"
             }
         }
-        // What the writer hid (a spoiler) is covered until it is touched: its words, without
-        // their formatting, drawn in the colour of the block over them (below), as long as
-        // they are.
-        .replace(SPOILER) { spoiler ->
-            val number = hidden++
-            if (number in shown) spoiler.groupValues[1]
-            else "<a href=\"$HIDDEN$number\">${spoiler.groupValues[1].replace(Regex("<[^>]+>"), "")}</a>"
-        }
+        .let { withCovers(it, shown) }
         // Code is shown in a typewriter's letters, a little smaller, on a ground of its own
         // (drawn by [Words]), as on the web. A block of it keeps its lines and the spaces
         // that set them in, with room around them on its ground; code in a line of words
@@ -371,7 +366,7 @@ private fun fromFormatted(
             } else if (to != null && to.startsWith(HIDDEN)) {
                 val number = to.removePrefix(HIDDEN).toIntOrNull() ?: continue
                 val plain = TextLinkStyles(SpanStyle(color = cover, background = cover, textDecoration = TextDecoration.None))
-                addLink(LinkAnnotation.Clickable("hidden", plain) { onShow(number) }, link.start, link.end)
+                addLink(LinkAnnotation.Clickable(COVERED, plain) { onShow(number) }, link.start, link.end)
             } else if (to != null && to.startsWith(MENTION)) {
                 val who = personIn(to)
                 val named = TextLinkStyles(links.style?.copy(textDecoration = TextDecoration.None))
@@ -500,11 +495,65 @@ private fun spaced(words: AnnotatedString, pad: Float): AnnotatedString {
     }
 }
 
-/** Something its writer hid, with what is hidden. */
-private val SPOILER = Regex("<span[^>]*data-mx-spoiler[^>]*>(.*?)</span>", RegexOption.DOT_MATCHES_ALL)
+/** Where a span begins or ends in the formatting: one that hides what is in it has [SPOILER]. */
+private val SPAN = Regex("</?span\\b[^>]*>")
+private const val SPOILER = " data-mx-spoiler"
 
 /** The made-up address that stands for something hidden, before its number in the message. */
 private const val HIDDEN = "smaltino-hidden:"
+
+/**
+ * What the writer hid (a spoiler) is a link of this name for as long as it is covered: its
+ * words are drawn in the colour of the block over them, as long as they are, and a touch shows
+ * them. Those who hear the screen read are told only that something is hidden ([heard]), and
+ * have an action to show it ([wordActions]). As on the web (MessageText.tsx, `COVERED`) and iOS
+ * (Formatted.swift, `CoveredKey`).
+ */
+private const val COVERED = "hidden"
+
+/**
+ * What the writer hid, covered ([COVERED]) unless its number, the first in the message 0, is
+ * among [shown]: in a link by that number, without its formatting. All that is in it, also
+ * where it holds spans of its own (words in a colour, or something hidden again, which is one
+ * with it).
+ */
+private fun withCovers(html: String, shown: Set<Int>): String {
+    if (SPOILER !in html) return html
+    return buildString {
+        var written = 0
+        var number = 0
+        var from = 0
+        // How many spans deep in what is hidden: 0 outside it.
+        var deep = 0
+        fun covered(until: Int) {
+            val words = html.substring(from, until)
+            if (number in shown) {
+                append(words)
+            } else {
+                // (An emoji of the sender's own by its name: there is always something to touch.)
+                val plain = words.replace(EMOJI_PICTURE) { it.groupValues[2].ifEmpty { "□" } }.replace(Regex("<[^>]+>"), "")
+                append("<a href=\"$HIDDEN$number\">$plain</a>")
+            }
+            number++
+        }
+        for (span in SPAN.findAll(html)) {
+            val begins = !span.value.startsWith("</")
+            if (deep > 0) {
+                deep += if (begins) 1 else -1
+                if (deep == 0) {
+                    covered(span.range.first)
+                    written = span.range.last + 1
+                }
+            } else if (begins && SPOILER in span.value) {
+                append(html, written, span.range.first)
+                from = span.range.last + 1
+                deep = 1
+            }
+        }
+        // (The core closes every span. One that is not hides all that follows.)
+        if (deep > 0) covered(html.length) else append(html, written, html.length)
+    }
+}
 
 private val LIST = Regex("<(ul|ol)([^>]*)>((?:(?!<[uo]l[ >]).)*?)</\\1>", RegexOption.DOT_MATCHES_ALL)
 private val ITEM = Regex("<li[^>]*>(.*?)(?:</li>|(?=<li[ >])|$)", RegexOption.DOT_MATCHES_ALL)
@@ -928,8 +977,8 @@ fun Words(
     /** Told how the words were laid out: where their last line ends, for the time beside it. */
     onTextLayout: (TextLayoutResult) -> Unit = {},
     /**
-     * Whether these words offer the copying of their code among words to those who hear the
-     * screen read ([codeActions]): not where they are a part of words that offer it.
+     * Whether these words offer what can be done with what is among them to those who hear the
+     * screen read ([wordActions]): not where they are a part of words that offer it.
      */
     actions: Boolean = true,
 ) {
@@ -958,7 +1007,7 @@ fun Words(
                 if (at < words.length) add(words.subSequence(at, words.length) to null)
             }
         }
-        Column(codeActions(words, actions)) {
+        Column(wordActions(words, actions)) {
             for ((index, piece) in pieces.withIndex()) {
                 val (said, table) = piece
                 if (table != null) {
@@ -1006,7 +1055,7 @@ fun Words(
     val emoji = remember(words) { words.getStringAnnotations(EMOJI, 0, words.length) }
     val copies = remember(words) { words.getStringAnnotations(COPY, 0, words.length) }
     val pad = with(LocalDensity.current) { lettersOf(LocalTextStyle.current).toPx() / 2 }
-    val reading = codeActions(words, actions)
+    val reading = wordActions(words, actions).then(heard(words))
     if (people == null || pills.isEmpty() && emoji.isEmpty()) {
         WithCopying(copies, drawn, { laid }, pad) { inside ->
             Text(words, inside.then(reading), color = color, fontStyle = fontStyle, onTextLayout = onLaid)
@@ -1047,22 +1096,63 @@ fun Words(
     }
 }
 
+/** What is still covered among `words` ([COVERED]), in order. */
+private fun coveredIn(words: AnnotatedString): List<AnnotatedString.Range<LinkAnnotation>> =
+    words.getLinkAnnotations(0, words.length).filter { (it.item as? LinkAnnotation.Clickable)?.tag == COVERED && it.end > it.start }.sortedBy { it.start }
+
 /**
- * What those who hear the screen read can do with the code among `words` ([INLINE]): an
- * action that copies each piece, as a touch on it does, among the message's actions. Named
- * "Copy code" where there is one; of several, or beside a block of code (whose button, and
- * the message's actions, say "Copy code" too), each also by its words, which tell them
- * apart. None where `offered` is false (see [Words]).
+ * How `words` are read out while something among them is covered: with "hidden text" in its
+ * place, a link as it is one to a touch; not its words, which are only drawn in the colour of
+ * their cover. (Where which letter is drawn is not told then: that would be of the words as
+ * they are drawn.) Nothing is changed where nothing is covered.
  */
 @Composable
-private fun codeActions(words: AnnotatedString, offered: Boolean): Modifier {
+private fun heard(words: AnnotatedString): Modifier {
+    val hidden = t("hidden text")
+    val said = remember(words, hidden) {
+        val covered = coveredIn(words)
+        if (covered.isEmpty()) return@remember null
+        buildAnnotatedString {
+            var at = 0
+            for (part in covered) {
+                append(words.subSequence(at, part.start))
+                withLink(part.item) { append(hidden) }
+                at = part.end
+            }
+            append(words.subSequence(at, words.length))
+        }
+    }
+    if (said == null) return Modifier
+    return Modifier.semantics {
+        text = said
+        getTextLayoutResult { false }
+    }
+}
+
+/**
+ * What those who hear the screen read can do with what is among `words`, among the message's
+ * actions, as a touch on it does: an action that copies each piece of code ([INLINE]), named
+ * "Copy code" where there is one; of several, or beside a block of code (whose button, and
+ * the message's actions, say "Copy code" too), each also by its words, which tell them
+ * apart. And one that shows each thing that is covered ([COVERED]), "Show hidden text", with
+ * which it is where there are several. None where `offered` is false (see [Words]).
+ */
+@Composable
+private fun wordActions(words: AnnotatedString, offered: Boolean): Modifier {
     val pieces = remember(words) { words.getStringAnnotations(COPY_INLINE, 0, words.length).map { it.item } }
-    if (!offered || pieces.isEmpty()) return Modifier
+    val covered = remember(words) { coveredIn(words).map { it.item } }
+    if (!offered || pieces.isEmpty() && covered.isEmpty()) return Modifier
     val named = pieces.size > 1 || words.getStringAnnotations(DRESS, 0, words.length).any { it.item.startsWith(BLOCK) }
     val context = LocalContext.current
     val say = LocalSaid.current
     return Modifier.semantics {
-        customActions = pieces.map { piece ->
+        customActions = covered.mapIndexed { index, one ->
+            val label = if (covered.size > 1) t("Show hidden text, {n} of {total}", "n" to index + 1, "total" to covered.size) else t("Show hidden text")
+            CustomAccessibilityAction(label) {
+                one.linkInteractionListener?.onClick(one)
+                true
+            }
+        } + pieces.map { piece ->
             val label = if (named) t("Copy code: {code}", "code" to piece) else t("Copy code")
             CustomAccessibilityAction(label) {
                 copyCode(context, say, piece)
