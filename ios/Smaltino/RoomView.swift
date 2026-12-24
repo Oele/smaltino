@@ -1917,7 +1917,7 @@ struct MessageView: View {
                             .onLongPressGesture(minimumDuration: 0.4, perform: held)
                             .accessibilityElement()
                             .accessibilityLabel(t("Show in conversation"))
-                            .accessibilityValue(reply.text ?? t("An earlier message"))
+                            .accessibilityValue(reply.text.map(oneLine) ?? t("An earlier message"))
                             .accessibilityAddTraits(.isButton)
                             .accessibilityAction { showInConversation(reply.eventId) }
                             .accessibilityIdentifier("reply-original")

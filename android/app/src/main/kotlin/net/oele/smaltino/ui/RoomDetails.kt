@@ -1459,12 +1459,12 @@ private fun RoomThreads(client: Client, room: RoomSummary, modifier: Modifier, o
                 val sender = thread.sender.displayName ?: localpart(thread.sender.userId)
                 val latest = thread.latestText?.let { text ->
                     val by = thread.latestSender?.let { it.displayName ?: localpart(it.userId) }
-                    if (by != null) "$by: $text" else text
+                    if (by != null) "$by: ${oneLine(text)}" else oneLine(text)
                 }
                 ListRow(
                     sender,
                     moving(settled).testTag("room-thread"),
-                    supporting = thread.text,
+                    supporting = oneLine(thread.text),
                     thirdLine = listOfNotNull(
                         if (thread.replies == 1u) t("1 reply") else t("{n} replies", "n" to thread.replies),
                         latest,

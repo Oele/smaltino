@@ -734,7 +734,7 @@ fun RoomScreen(
                                     }
                                 }
                                 Text(
-                                    pinned.text ?: t("A message that cannot be fetched"),
+                                    pinned.text?.let(::oneLine) ?: t("A message that cannot be fetched"),
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -3110,7 +3110,7 @@ private fun Quote(reply: ReplyPreview) {
         Column(Modifier.padding(start = Space.s)) {
             reply.sender?.let { Text(it, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold) }
             Text(
-                reply.text ?: t("An earlier message"),
+                reply.text?.let(::oneLine) ?: t("An earlier message"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = lines(2, PREVIEW_LINES),

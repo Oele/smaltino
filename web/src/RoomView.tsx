@@ -711,7 +711,7 @@ export function RoomView({
                       {pinned.sender ?? t("Someone")}
                       {pinned.edited && <span className="edited">{t("(edited)")}</span>}
                     </strong>
-                    <span>{pinned.text ?? t("A message that cannot be fetched")}</span>
+                    <span>{pinned.text === null ? t("A message that cannot be fetched") : oneLine(pinned.text)}</span>
                   </button>
                   {pins.may_change && (
                     // (One change at a time: `changingPins`.)
@@ -3379,7 +3379,7 @@ const EventRow = memo(function EventRow({
         {quote && (
           <button type="button" className="quote" title={t("Go to the original message")} onClick={() => goToMessage(quote.event_id)}>
             {quote.sender && <strong>{quote.sender}</strong>}
-            <span className="quote-text">{quote.text ?? t("An earlier message")}</span>
+            <span className="quote-text">{quote.text === null ? t("An earlier message") : oneLine(quote.text)}</span>
           </button>
         )}
         {item.body.type === "media" &&

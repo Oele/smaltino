@@ -403,7 +403,7 @@ struct Quote: View {
                 if let sender {
                     Text(sender).font(.bodySmall.weight(.semibold))
                 }
-                Text(text ?? t("An earlier message"))
+                Text(text.map(oneLine) ?? t("An earlier message"))
                     .font(.bodySmall)
                     .foregroundStyle(InChat.onSurfaceVariant)
                     .saidPreview(2)
