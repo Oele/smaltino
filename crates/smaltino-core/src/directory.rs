@@ -23,16 +23,20 @@ use matrix_sdk::{
         serde::Raw,
     },
     sleep::sleep,
+    timeout::timeout,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{App, Error, Result, rooms::confirm_joined};
+use crate::{App, Error, Result, joins::Way, rooms::confirm_joined};
 
 /// How many public rooms are asked for at once.
 const PUBLIC_ROOMS: u32 = 50;
 
 /// How many rooms of a space are asked for.
 const SPACE_ROOMS: u32 = 200;
+
+/// How long the server is given to tell of a room before it is joined.
+const PREVIEW_WITHIN: Duration = Duration::from_secs(20);
 
 /// The words that mark a room of the directory as for adults, each as a word of its own in
 /// its name, topic or address, in capitals or not: "NSFW art" and "#porn:example.org" are
@@ -134,7 +138,9 @@ impl App {
     /// the room's state where that is readable to anyone; through the servers a link to it
     /// named, if one did (`link_target`), or for a room one is invited to, through the server
     /// of who invited (its invitation is shown with what the summary tells: how many are in
-    /// it, what it is about).
+    /// it, what it is about). A server that has to ask others about the room can take long
+    /// over it: after [`PREVIEW_WITHIN`] nothing is told ([`Error::RoomNotTold`]), and the
+    /// room can be joined all the same.
     pub async fn room_preview(&self, address: &str) -> Result<RoomPreview> {
         let address = address.trim();
         let target = <&RoomOrAliasId>::try_from(address)
@@ -151,7 +157,9 @@ impl App {
         {
             via.push(invite.inviter_id.server_name().to_owned());
         }
-        let seen = self.client.get_room_preview(target, via).await?;
+        let seen = timeout(self.client.get_room_preview(target, via), PREVIEW_WITHIN)
+            .await
+            .map_err(|_| Error::RoomNotTold)??;
         Ok(RoomPreview {
             id: seen.room_id.to_string(),
             name: seen.name.filter(|name| !name.trim().is_empty()),
@@ -311,9 +319,9 @@ impl App {
     }
 
     /// Joins a room by its address (`#pottery:example.org`) or its ID, and returns its
-    /// ID once sync has caught up with the join, so that the room can be gone to. A room
-    /// found before in a space or on another server is joined through the servers that
-    /// were named there.
+    /// ID once sync has caught up with the join, so that the room can be gone to: minutes
+    /// later for a large room on another server (`joins.rs`). A room found before in a space
+    /// or on another server is joined through the servers that were named there.
     pub async fn join(&self, address: &str) -> Result<String> {
         // Parental control: not while it holds.
         self.parental.check()?;
@@ -325,7 +333,7 @@ impl App {
             .ok()
             .and_then(|id| self.ways_in.lock().unwrap().get(id).cloned())
             .unwrap_or_default();
-        let room = self.client.join_room_by_id_or_alias(target, &via).await?;
+        let room = Box::pin(self.join_by(Way::Through(target, &via))).await?;
         confirm_joined(&room).await;
         self.learn_devices(&room).await;
         Ok(room.room_id().to_string())

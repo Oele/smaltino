@@ -68,7 +68,7 @@ struct LinkJoining: View {
     /// Whether the room lets in only those who ask; and why the user asks.
     @State private var asking = false
     @State private var reason = ""
-    @State private var busy = false
+    @State private var joining = RoomJoin()
     @State private var problem: String?
 
     var body: some View {
@@ -89,7 +89,9 @@ struct LinkJoining: View {
                 } else if let problem {
                     ErrorText(problem, id: "problem").raised()
                 }
-                if asking {
+                if joining.joining {
+                    Section { JoiningView(join: joining, fill: false).padding(.vertical, Space.s) }.raised()
+                } else if asking {
                     Section {
                         TextField(t("Why you ask (optional)"), text: $reason, prompt: .quiet(t("Why you ask (optional)")))
                             .accessibilityLabel(t("Why you ask (optional)"))
@@ -103,36 +105,34 @@ struct LinkJoining: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel")) { dismiss() }.onGlass().accessibilityIdentifier("link-cancel")
+                    // (Closing does not cancel a join, so it is not called that.)
+                    Button(joining.joining ? t("Close") : t("Cancel")) {
+                        joining.close()
+                        dismiss()
+                    }
+                    .onGlass().accessibilityIdentifier("link-cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     // (Suspended: joining is refused, and said so in the sheet: Restricted.swift.)
-                    SheetAnswer(title: busy ? t("Joining…") : asking ? t("Ask to join") : t("Join"), id: "link-join",
-                                enabled: !busy && session.account != .suspended, action: join)
+                    SheetAnswer(title: asking ? t("Ask to join") : t("Join"), id: "link-join",
+                                enabled: !joining.joining && session.account != .suspended, action: join)
                 }
             }
         }
+        .onDisappear { joining.close() }
     }
 
     private func join() {
-        busy = true
         problem = nil
         let why = reason.trimmed
-        Task {
-            do {
-                let roomId: String
-                if asking {
-                    roomId = try await session.client.knock(address: asked.address, reason: why.isEmpty ? nil : why)
-                } else {
-                    roomId = try await session.client.join(address: asked.address)
-                    if let event = asked.eventId { LinkedMessage.keep(event, in: roomId) }
-                }
-                dismiss()
-                openRoom(roomId)
-            } catch {
-                problem = said(error)
-                busy = false
-            }
-        }
+        let client = session.client
+        joining.join(asked.address, ask: {
+            if asking { return try await client.knock(address: asked.address, reason: why.isEmpty ? nil : why) }
+            return try await client.join(address: asked.address)
+        }, failed: { problem = $0 }, joined: { roomId in
+            if !asking, let event = asked.eventId { LinkedMessage.keep(event, in: roomId) }
+            dismiss()
+            openRoom(roomId)
+        })
     }
 }

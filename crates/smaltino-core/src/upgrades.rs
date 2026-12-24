@@ -15,7 +15,7 @@ use matrix_sdk::{
     sleep::sleep,
 };
 
-use crate::{App, Error, Result};
+use crate::{App, Error, Result, joins::Way};
 
 /// How often, and how far apart, a new room is looked for in what sync has brought.
 const KNOWN_CHECKS: u32 = 100;
@@ -87,10 +87,8 @@ impl App {
         }
         // The servers that know the old room are the way into the new one.
         let via = room.route().await.unwrap_or_default();
-        let joined = self
-            .client
-            .join_room_by_id_or_alias(<&RoomOrAliasId>::from(&*successor), &via)
-            .await?;
+        let there = <&RoomOrAliasId>::from(&*successor);
+        let joined = Box::pin(self.join_by(Way::Through(there, &via))).await?;
         Ok(joined.room_id().to_string())
     }
 

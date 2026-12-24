@@ -242,6 +242,9 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
   position: absolute; left: 0; right: 0; bottom: var(--space-l); z-index: 3; display: flex; justify-content: center;
   padding: 0 calc(var(--space-xxxl) + var(--space-xxl)); pointer-events: none;
 }
+/* A toast over the whole app (a join that failed after its dialog was closed): clear of the
+   list's "+" and of the box to write in. */
+.over-all { position: fixed; left: 0; right: 0; bottom: calc(var(--space-xxxl) + var(--space-l)); z-index: 3; }
 .toast {
   max-width: 30rem; margin: 0; padding: var(--space-m) var(--space-l); border-radius: var(--radius-xs);
   background: var(--md-sys-color-inverse-surface); color: var(--md-sys-color-inverse-on-surface);
@@ -1740,6 +1743,8 @@ dialog.qr-screen[open] { display: flex; flex-direction: column; }
 /* What waits in a dialog stands in line with its words; a view's spinner nearer the top. */
 .dialog-body .loading.inline { padding-inline: 0; }
 .dialog-body .loading.view { margin-top: var(--space-l); }
+/* That a join can take minutes (joins.tsx): its room kept, so that nothing moves as it comes. */
+.joining-long { margin: 0; min-height: 2lh; text-align: center; }
 /* The account's cards (above): on surface-container, as Android's. */
 .group { display: grid; gap: var(--space-m); padding: var(--space-l); border-radius: var(--radius-m); background: var(--md-sys-color-surface-container); }
 

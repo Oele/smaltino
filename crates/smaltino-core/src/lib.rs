@@ -41,6 +41,7 @@ mod hearing;
 mod http;
 mod identities;
 mod ignored;
+mod joins;
 mod key_queries;
 mod knocks;
 mod left;

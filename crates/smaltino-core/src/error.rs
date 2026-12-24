@@ -77,6 +77,10 @@ pub enum Error {
     Notifications(#[from] matrix_sdk::NotificationSettingsError),
     ChoiceNotBack,
     NotARoomAddress(String),
+    /// The server said nothing in time of a room looked at before it is joined.
+    RoomNotTold,
+    /// A join that no answer came for in all the time it was asked about (`joins.rs`).
+    JoinUnanswered,
     /// A new room was to have an address that another room has (`M_ROOM_IN_USE`): said
     /// beside the address, which can be changed.
     RoomAddressTaken(String),
@@ -240,6 +244,10 @@ impl std::fmt::Display for Error {
             Self::NotARoomAddress(address) => t_with(
                 "\"{address}\" is not the address of a room. One looks like #room:server",
                 &[("address", address)],
+            ),
+            Self::RoomNotTold => t("the server could not say anything about this room in time"),
+            Self::JoinUnanswered => t(
+                "the server has not said whether this worked: if it did, the room comes into your list by itself",
             ),
             Self::RoomAddressTaken(address) => t_with(
                 "another room has the address {address} already: choose another",

@@ -10,6 +10,7 @@ import { PeoplePicker } from "./PeoplePicker";
 import { RoomPreviewCard } from "./RoomPreview";
 import { IconButton } from "./Icon";
 import { ErrorText } from "./ErrorText";
+import { JoiningView, useJoin } from "./joins";
 import { EmptyState } from "./EmptyState";
 import { LoadingRows, LoadingView } from "./Loading";
 import { TextInput } from "./TextInput";
@@ -82,6 +83,13 @@ export function NewChat({
     };
   }, [client, kind, inSpace]);
   const offered = spaces.filter((s) => addable.includes(s.id));
+
+  // A room is joined to the end also when this is closed on the way (joins.tsx).
+  const { joining, join } = useJoin({ onJoined: onOpened, onFailed: setProblem });
+  const joinRoom = (address: string, ask: () => Promise<string>) => {
+    setProblem(undefined);
+    join(address, ask);
+  };
 
   async function open(action: () => Promise<string>) {
     setBusy(true);
@@ -176,14 +184,16 @@ export function NewChat({
     <Dialog title={STARTING.find(([which]) => which === kind)![1]} onClose={onClose}>
       {problem && <ErrorText text={problem} assertive />}
       {/* While it is made or opened, only that is said, as on Android. */}
-      {busy ? (
+      {joining ? (
+        <JoiningView joining={joining} />
+      ) : busy ? (
         <LoadingView words={kind === "room" || kind === "space" ? t("Creating…") : t("Opening…")} />
       ) : kind === "join" ? (
         <JoinRoom
           client={client}
           busy={busy}
-          onJoin={(address) => void open(() => client.join(address))}
-          onAsk={(address, reason) => void open(() => client.knock(address, reason))}
+          onJoin={(address) => joinRoom(address, () => client.join(address))}
+          onAsk={(address, reason) => joinRoom(address, () => client.knock(address, reason))}
           onOpen={onOpened}
         />
       ) : kind === "person" ? (

@@ -76,12 +76,12 @@ fn named_js_error(e: smaltino_core::Error) -> JsValue {
 }
 
 /// As `js_error`, for one of the account's own actions (its password, deleting it, signing its
-/// devices out, its email addresses, its recovery), with a server not reached and a refusal
-/// told apart (`smaltino_core::Failure`) by the error's `name`, for the page to say them in
-/// plain words of its own (as `ClientError::NoConnection` and `Refused` in the app's
-/// bindings): `NoConnection`, its message what the core said, for the console, never for the
-/// page, as it names the request's address; `Refused`, its message what the server said in its
-/// own words, empty where it said nothing.
+/// devices out, its email addresses, its recovery) and for joining a room, with a server not
+/// reached and a refusal told apart (`smaltino_core::Failure`) by the error's `name`, for the
+/// page to say them in plain words of its own (as `ClientError::NoConnection` and `Refused` in
+/// the app's bindings): `NoConnection`, its message what the core said, for the console, never
+/// for the page, as it names the request's address; `Refused`, its message what the server said
+/// in its own words, empty where it said nothing.
 // By value, to be handed to `map_err` as it is.
 #[allow(clippy::needless_pass_by_value)]
 fn account_js_error(e: smaltino_core::Error) -> JsValue {
@@ -583,8 +583,11 @@ impl Client {
     }
 
     /// Asks to join the room at `address`, with why if `reason` says; resolves to its ID.
-    pub async fn knock(&self, address: String, reason: Option<String>) -> Result<String, JsError> {
-        self.app.knock(&address, reason).await.map_err(js_error)
+    pub async fn knock(&self, address: String, reason: Option<String>) -> Result<String, JsValue> {
+        self.app
+            .knock(&address, reason)
+            .await
+            .map_err(account_js_error)
     }
 
     /// `on_update` receives those asking to join a room (`JoinRequest[]`), now and whenever
@@ -2055,8 +2058,8 @@ impl Client {
     }
 
     /// Joins a room by its address or ID, and resolves to its ID.
-    pub async fn join(&self, address: String) -> Result<String, JsError> {
-        self.app.join(&address).await.map_err(js_error)
+    pub async fn join(&self, address: String) -> Result<String, JsValue> {
+        self.app.join(&address).await.map_err(account_js_error)
     }
 
     /// What can be told of a room before it is joined, by its address or ID: a `RoomPreview`.

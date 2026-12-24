@@ -266,10 +266,10 @@ impl From<smaltino_core::Error> for ClientError {
     }
 }
 
-/// What one of the account's own actions failed with (its password, deleting it, signing its
-/// devices out, its email addresses, its recovery), as `ClientError::from` makes it, with a
-/// server not reached and a refusal told apart (`smaltino_core::Failure`): the app says those
-/// in plain words of its own. What the core said of them goes to the log.
+/// What one of the account's own actions (its password, deleting it, signing its devices out,
+/// its email addresses, its recovery) or joining a room failed with, as `ClientError::from` makes
+/// it, with a server not reached and a refusal told apart (`smaltino_core::Failure`): the app
+/// says those in plain words of its own. What the core said of them goes to the log.
 // By value, to be handed to `map_err` as it is.
 #[allow(clippy::needless_pass_by_value)]
 fn account_error(error: smaltino_core::Error) -> ClientError {
@@ -1091,7 +1091,13 @@ impl Client {
         address: String,
         reason: Option<String>,
     ) -> Result<String, ClientError> {
-        in_runtime(async move { Ok(self.app.knock(&address, reason).await?) }).await
+        in_runtime(async move {
+            self.app
+                .knock(&address, reason)
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     /// Those asking to join a room, now and whenever that changes.
@@ -2605,7 +2611,7 @@ impl Client {
 
     /// Joins a room by its address or ID, and returns its ID.
     pub async fn join(self: Arc<Self>, address: String) -> Result<String, ClientError> {
-        in_runtime(async move { Ok(self.app.join(&address).await?) }).await
+        in_runtime(async move { self.app.join(&address).await.map_err(account_error) }).await
     }
 
     /// What can be told of a room before it is joined, by its address or ID.

@@ -2,7 +2,8 @@ package net.oele.smaltino
 
 import androidx.core.content.IntentCompat
 import android.net.Uri
-import net.oele.smaltino.ui.RoomPreviewCard
+import net.oele.smaltino.ui.JoinFailedToast
+import net.oele.smaltino.ui.LinkJoining
 import net.oele.smaltino.ui.LinkedPerson
 import net.oele.smaltino.ui.ShareToRooms
 import net.oele.smaltino.ui.LocalMatrixLinks
@@ -31,7 +32,6 @@ import net.oele.smaltino.ui.SearchTab
 import net.oele.smaltino.ui.AccountLockedScreen
 import net.oele.smaltino.ui.LocalParentalLock
 import net.oele.smaltino.ui.LocalSuspended
-import net.oele.smaltino.ui.suspendedWords
 import net.oele.smaltino.ui.ParentalCodeDialog
 import net.oele.smaltino.ui.CallPip
 import net.oele.smaltino.ui.CallScreen
@@ -73,15 +73,12 @@ import kotlinx.coroutines.delay
 import net.oele.smaltino.core.AccountState
 import net.oele.smaltino.core.RoomListFilter
 import net.oele.smaltino.core.RoomSummary
-import net.oele.smaltino.core.Access
-import net.oele.smaltino.ui.TextInput
 import net.oele.smaltino.ui.AccountScreen
 import net.oele.smaltino.ui.NewChatScreen
 import net.oele.smaltino.ui.Starting
 import net.oele.smaltino.core.Membership
 import net.oele.smaltino.ui.RoomDetailsScreen
 import net.oele.smaltino.ui.RoomScreen
-import net.oele.smaltino.ui.ErrorText
 import net.oele.smaltino.ui.OpeningScreen
 import net.oele.smaltino.ui.AgreedToRules
 import net.oele.smaltino.ui.RoomsScreen
@@ -520,9 +517,6 @@ private fun Chat(signedIn: Account, client: Client) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var joining by remember(client) { mutableStateOf<Joining?>(null) }
-    // Whether the room a link leads to lets in only those who ask; and why the user asks.
-    var askingToJoin by remember(client) { mutableStateOf(false) }
-    var reasonToJoin by remember(client) { mutableStateOf("") }
     var linkedPerson by remember(client) { mutableStateOf<String?>(null) }
     var nowhere by remember(client) { mutableStateOf(false) }
     fun followLink(link: String, fromOutside: Boolean) {
@@ -580,57 +574,16 @@ private fun Chat(signedIn: Account, client: Client) {
         )
     }
     joining?.let { asked ->
-        AlertDialog(
-            onDismissRequest = { joining = null },
-            title = { Text(t("Join this room?")) },
-            text = {
-                Column {
-                    // What the room is, before it is joined, as far as the server can tell.
-                    RoomPreviewCard(client, asked.address, onSeen = { askingToJoin = it?.access == Access.ASKING }) {
-                        Text(t("The link leads to {address}, a room you are not in.", "address" to asked.address))
-                    }
-                    if (askingToJoin) {
-                        TextInput(
-                            reasonToJoin,
-                            { reasonToJoin = it },
-                            Modifier.fillMaxWidth(),
-                            label = t("Why you ask (optional)"),
-                        )
-                    }
-                    // Suspended: joining is refused, and said so (in place of the refusal itself).
-                    if (restricted is AccountState.Suspended) ErrorText(suspendedWords()) else asked.problem?.let { ErrorText(it) }
+        key(asked) {
+            LinkJoining(client, asked.address, restricted is AccountState.Suspended, onDismiss = { joining = null }) { room ->
+                joining = null
+                asked.eventId?.let {
+                    found = room to it
+                    seeks++
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !asked.busy && restricted !is AccountState.Suspended,
-                    onClick = {
-                        joining = asked.copy(busy = true, problem = null)
-                        scope.launch {
-                            try {
-                                // A room that lets in only those who ask is asked; it opens as asked for.
-                                val room = carriedThrough {
-                                    if (askingToJoin) {
-                                        client.knock(asked.address, reasonToJoin.trim().ifEmpty { null })
-                                    } else {
-                                        client.join(asked.address)
-                                    }
-                                }
-                                joining = null
-                                asked.eventId?.let {
-                                    found = room to it
-                                    seeks++
-                                }
-                                go(room)
-                            } catch (e: ClientException) {
-                                joining = asked.copy(busy = false, problem = e.message)
-                            }
-                        }
-                    },
-                ) { Text(if (askingToJoin) t("Ask to join") else t("Join")) }
-            },
-            dismissButton = { TextButton(onClick = { joining = null }) { Text(t("Cancel")) } },
-        )
+                go(room)
+            }
+        }
     }
     askingCode.takeIf { it }?.let {
         ParentalCodeDialog(
@@ -898,10 +851,11 @@ private fun Chat(signedIn: Account, client: Client) {
         BackHandler(onBack = back)
         CallScreen(client, inCall, list?.rooms?.find { it.id == inCall.roomId }, known = list != null, onBack = back)
     }
+    JoinFailedToast()
 }
 
 /** A room that a link led to and the user is not in: asked about before it is joined. */
-private data class Joining(val address: String, val eventId: String?, val busy: Boolean = false, val problem: String? = null)
+private data class Joining(val address: String, val eventId: String?)
 
 /** The screens of a signed-in app, and how far in each lies from the list of conversations. */
 private enum class Kind(val depth: Int) { LIST(0), OPENING(1), ROOM(1), SEARCH(2), DETAILS(4), STARTING(5), ACCOUNT(6) }

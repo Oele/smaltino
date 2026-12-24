@@ -1055,8 +1055,8 @@ enum KeptReading {
 extension ClientError {
     /// What went wrong, in words for the user: the core's own, except where one of the
     /// account's own actions (its password, deleting it, signing devices out, its email
-    /// addresses, its recovery) did not reach the server, or the server refused it, which the
-    /// core tells apart (`NoConnection`, `Refused`). Those are said in the app's own plain
+    /// addresses, its recovery) or joining a room did not reach the server, or the server
+    /// refused it, which the core tells apart (`NoConnection`, `Refused`). Those are said in the app's own plain
     /// words: never the core's, which name the request's address and the system's words for a
     /// broken connection ("error sending request for url (…/account/deactivate): … os error
     /// 54"), and which go to the log. A refusal says what the server said in its own words,

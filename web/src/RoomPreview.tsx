@@ -15,8 +15,9 @@ const ACCESS: Record<Access, string | undefined> = {
 /**
  * A room looked at before it is joined, as Element shows one: its picture, name, address and
  * topic, how many are in it, and who may join (MSC3266's summary, or what else the server
- * can tell). Asked a moment after `address` stops changing; where nothing can be told,
- * `otherwise` stands in its place.
+ * can tell). Asked a moment after `address` stops changing; where nothing can be told, or not
+ * soon enough (the core waits 20 seconds), that is said in its place, after `otherwise`: the
+ * room can be joined all the same.
  */
 export function RoomPreviewCard({
   client,
@@ -49,7 +50,15 @@ export function RoomPreviewCard({
     };
   }, [client, address]);
   if (seen === undefined) return <LoadingInline words={t("Looking the room up…")} />;
-  if (seen === "unknown") return <>{otherwise}</>;
+  if (seen === "unknown")
+    return (
+      <>
+        {otherwise}
+        <p className="muted small" role="status">
+          {t("Details of this room aren't available. You can still try to join it.")}
+        </p>
+      </>
+    );
   const name = seen.name ?? seen.alias ?? address;
   const access = ACCESS[seen.access];
   return (
