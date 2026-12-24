@@ -53,12 +53,10 @@ struct MessageTableView<Cell: View>: View {
         .accessibilityLabel(Text(said))
     }
 
-    /// The table's words as they are read out (see above): code's without the room at its ends.
+    /// The table's words as they are read out (see above, and `heard`).
     private var said: String {
         table.rows.map { row in
-            row.map { cell in
-                cell.words.runs.filter { $0[InlineCodeKey.self]?.edge != true }.map { String(cell.words[$0.range].characters) }.joined()
-            }.joined(separator: ", ")
+            row.map { cell in heard(cell.words) }.joined(separator: ", ")
         }.joined(separator: "; ")
     }
 

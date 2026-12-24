@@ -201,6 +201,49 @@ function copyInlineCode(code: Element, say: (text: string) => void) {
   );
 }
 
+/**
+ * What the writer hid (a spoiler) and the reader has not opened yet. It is a button in the
+ * words, which a click opens, or Enter or the space bar where it has the keyboard's focus.
+ * Its words take the room they need, under a cover as long as they are, and are not there
+ * for anything else (styles.css: `visibility: hidden`): not for a screen reader, which hears
+ * the button's name in their place, nor for the Tab key, a search in the page or a selection
+ * over them. As on Android (Formatted.kt, `COVERED`) and iOS (Formatted.swift, `CoveredKey`).
+ */
+const COVERED = "[data-mx-spoiler]:not(.shown)";
+
+/** Covers what the writer hid under `root` (see `COVERED`); what was opened stays open. */
+function coverHidden(root: HTMLElement) {
+  for (const hidden of root.querySelectorAll<HTMLElement>("[data-mx-spoiler]")) {
+    // (Something hidden in something hidden is one with it, as on Android and iOS.)
+    if (hidden.parentElement?.closest("[data-mx-spoiler]")) {
+      hidden.removeAttribute("data-mx-spoiler");
+      continue;
+    }
+    // (The effect may run twice on one page.)
+    if (hidden.querySelector(":scope > .hidden-words")) continue;
+    const words = document.createElement("span");
+    words.className = "hidden-words";
+    words.append(...hidden.childNodes);
+    hidden.append(words);
+    hidden.tabIndex = 0;
+    hidden.setAttribute("role", "button");
+    hidden.setAttribute("aria-label", t("Show hidden text"));
+  }
+}
+
+/**
+ * Shows what the writer hid: words as any other from now on. Opened by a key or a screen
+ * reader (`keys`), it keeps the focus until that moves on, so that reading goes on there.
+ */
+function openHidden(hidden: HTMLElement, keys: boolean) {
+  hidden.classList.add("shown");
+  hidden.removeAttribute("role");
+  hidden.removeAttribute("aria-label");
+  if (!keys) return hidden.removeAttribute("tabindex");
+  hidden.tabIndex = -1;
+  hidden.addEventListener("blur", () => hidden.removeAttribute("tabindex"), { once: true });
+}
+
 /** The beginnings of links into Matrix rather than to a page: matrix.to's, the project's own (the same), `matrix:`. */
 const INTO_MATRIX = ["https://matrix.to/#/", "https://links.smaltino.org/#/", "https://links.smaltino.org#/", "matrix:"];
 
@@ -257,6 +300,7 @@ export function MessageText({
     }
     prepareLinks(root);
     markInlineCode(root);
+    coverHidden(root);
     // (The place is made once for each block: the effect may run twice on one page.)
     const coded = [...root.querySelectorAll("pre")].map((pre) => {
       let place = pre.querySelector<HTMLElement>(":scope > .code-place");
@@ -302,10 +346,11 @@ export function MessageText({
   }, [html, me, client]);
   const toPerson = (event: MouseEvent<HTMLElement>) => {
     // What was hidden by its writer is shown by a click on it, and not before.
-    const hidden = (event.target as HTMLElement).closest("[data-mx-spoiler]");
-    if (hidden && !hidden.classList.contains("shown")) {
+    const hidden = (event.target as HTMLElement).closest<HTMLElement>(COVERED);
+    if (hidden) {
       event.preventDefault();
-      hidden.classList.add("shown");
+      // (A click that no pointer made, a screen reader's say, counts none.)
+      openHidden(hidden, event.detail === 0);
       return;
     }
     // A click on code among words copies it, unless it ends a selection: a drag over the
@@ -338,14 +383,19 @@ export function MessageText({
     code.removeAttribute("tabindex");
     addEventListener("mouseup", () => (code.tabIndex = 0), { once: true, capture: true });
   };
-  // Code among words that has the keyboard's focus is copied by Enter or the space bar, as
-  // a button is pressed.
-  const toCode = (event: KeyboardEvent<HTMLElement>) => {
+  // Code among words that has the keyboard's focus is copied by Enter or the space bar, and
+  // what the writer hid is shown by them, as a button is pressed.
+  const pressKey = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Enter" && event.key !== " ") return;
-    const code = event.target as HTMLElement;
-    if (!code.matches(INLINE_CODE) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    event.preventDefault();
-    copyInlineCode(code, say);
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const pressed = event.target as HTMLElement;
+    if (pressed.matches(COVERED)) {
+      event.preventDefault();
+      openHidden(pressed, true);
+    } else if (pressed.matches(INLINE_CODE)) {
+      event.preventDefault();
+      copyInlineCode(pressed, say);
+    }
   };
 
   if (html) {
@@ -354,7 +404,7 @@ export function MessageText({
         className={lead ? "text formatted emote" : large ? "text formatted emoji-only" : "text formatted"}
         onClick={toPerson}
         onMouseDown={pressCode}
-        onKeyDown={toCode}
+        onKeyDown={pressKey}
       >
         {lead && <em>{lead} </em>}
         <span ref={formatted} dangerouslySetInnerHTML={{ __html: html }} />

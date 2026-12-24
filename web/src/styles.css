@@ -1161,11 +1161,12 @@ button.icon-button.room-more { position: absolute; top: 50%; right: var(--space-
 }
 /* Under a menu over the page, which a click beside it closes (the menu itself: "Menus", below). */
 .menu-backdrop { position: fixed; inset: 0; z-index: 30; }
-/* What the writer hid: not read until it is clicked, as other clients have it. */
-.text [data-mx-spoiler] { border-radius: var(--radius-xs); background: var(--fg); color: transparent; cursor: pointer; user-select: none; }
-.text [data-mx-spoiler] * { visibility: hidden; }
-.text [data-mx-spoiler].shown { background: var(--hover); color: inherit; cursor: auto; user-select: auto; }
-.text [data-mx-spoiler].shown * { visibility: visible; }
+/* What the writer hid: covered until it is opened, as other clients have it, and until then
+   there for nobody, also not for who hears the screen read (MessageText.tsx, `COVERED`). The
+   words keep their room, so that the cover is as long as they are. */
+.text [data-mx-spoiler] { border-radius: var(--radius-xs); background: var(--hover); }
+.text [data-mx-spoiler]:not(.shown) { background: var(--fg); color: transparent; cursor: pointer; user-select: none; }
+.text [data-mx-spoiler]:not(.shown) * { visibility: hidden; }
 /* The list of commands that "/help" shows. */
 .commands { display: grid; grid-template-columns: auto 1fr; gap: var(--space-s) var(--space-l); margin: 0; align-items: baseline; }
 .commands dt code { white-space: nowrap; font-size: 0.875rem; }

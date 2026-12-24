@@ -17,7 +17,9 @@ import SwiftUI
 /// with `--edge-values`, over everything: a numbered list that starts at the largest number
 /// there is, and a place that may be off by more than the earth is round, drawn as a message
 /// and a place are, which the core never gives (it bounds both) but which are not to stop the
-/// app should they come from elsewhere. With `--tell-loopback`, what App Transport Security
+/// app should they come from elsewhere. With `--tell-actions NAME`, the actions VoiceOver
+/// offers on the messages in sight, which a test cannot ask for from outside the app
+/// (`ActionsToldLabel`), for MessageActionTests. With `--tell-loopback`, what App Transport Security
 /// lets the app reach without TLS (`LoopbackToldLabel`), for CallTests.
 struct StorageToldForTests: ViewModifier {
     func body(content: Content) -> some View {
@@ -28,6 +30,8 @@ struct StorageToldForTests: ViewModifier {
             content.overlay { EdgeValues() }
         } else if ProcessInfo.processInfo.arguments.contains("--tell-loopback") {
             content.overlay(alignment: .topLeading) { LoopbackToldLabel() }
+        } else if ProcessInfo.processInfo.arguments.contains("--tell-actions") {
+            content.overlay(alignment: .leading) { ActionsToldLabel() }
         } else {
             content
         }
@@ -105,6 +109,68 @@ private struct EdgeValues: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background)
     }
+}
+
+/// The actions VoiceOver offers on the messages in sight, as UIKit has them of each: a line
+/// for a message, its words, " -> ", and the names of its actions, apart by " | ". A touch on
+/// it does the first action of the name after `--tell-actions`, as VoiceOver would.
+private struct ActionsToldLabel: View {
+    @State private var told = ""
+
+    var body: some View {
+        Color.clear.frame(width: 24, height: 24)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                let arguments = ProcessInfo.processInfo.arguments
+                guard let at = arguments.firstIndex(of: "--tell-actions"), at + 1 < arguments.count,
+                      let action = Self.messages().flatMap(\.actions).first(where: { $0.name == arguments[at + 1] }) else { return }
+                if let handler = action.actionHandler {
+                    _ = handler(action)
+                } else {
+                    _ = action.target?.perform(action.selector, with: action)
+                }
+            }
+            .accessibilityElement()
+            .accessibilityLabel(told.isEmpty ? "none among \(Self.seenLast)" : told)
+            .accessibilityIdentifier("actions-told")
+            .task {
+                while !Task.isCancelled {
+                    told = Self.messages().map { "\($0.label) -> \($0.actions.map(\.name).joined(separator: " | "))" }.joined(separator: "\n")
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+    }
+
+    /// The elements of the app's windows that are a message, with what VoiceOver has of each.
+    @MainActor private static func messages() -> [(label: String, actions: [UIAccessibilityCustomAction])] {
+        var found: [(label: String, actions: [UIAccessibilityCustomAction])] = []
+        var seen: Set<ObjectIdentifier> = []
+        let name = #selector(getter: UIAccessibilityIdentification.accessibilityIdentifier)
+        func look(_ object: NSObject) {
+            guard seen.insert(ObjectIdentifier(object)).inserted else { return }
+            // (Asked by its selector: what SwiftUI makes does not say it is a
+            // `UIAccessibilityIdentification`.)
+            if object.responds(to: name), object.perform(name)?.takeUnretainedValue() as? String == "message" {
+                found.append((object.accessibilityLabel ?? "", object.accessibilityCustomActions ?? []))
+            }
+            // What it holds: as a list, by number, or as the views in it.
+            for case let inside as NSObject in object.accessibilityElements ?? [] { look(inside) }
+            for case let inside as NSObject in object.automationElements ?? [] { look(inside) }
+            let count = object.accessibilityElementCount()
+            if count != NSNotFound {
+                for index in 0..<max(0, min(count, 1000)) {
+                    if let inside = object.accessibilityElement(at: index) as? NSObject { look(inside) }
+                }
+            }
+            (object as? UIView)?.subviews.forEach(look)
+        }
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes { scene.windows.forEach(look) }
+        seenLast = seen.count
+        return found
+    }
+
+    /// How many elements were looked at, for a test's message where none was a message.
+    @MainActor private static var seenLast = 0
 }
 
 /// What iOS's App Transport Security lets the app reach without TLS, where the core takes an

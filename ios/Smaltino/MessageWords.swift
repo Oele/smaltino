@@ -65,6 +65,9 @@ struct MessageWords: View {
         // them apart. As on Android.
         let pieces = copiedCode(parts)
         let named = pieces.count > 1 || holdsCodeBlock(parts)
+        // And what is still covered: an action that shows each thing, as a touch on it does,
+        // with which it is where there are several.
+        let hidden = covered(parts)
         Group {
             if parts.count == 1, case let .words(said) = parts[0].part {
                 // Most messages: words and nothing else.
@@ -85,6 +88,11 @@ struct MessageWords: View {
             return .handled
         })
         .accessibilityActions {
+            ForEach(hidden.indices, id: \.self) { index in
+                Button(hidden.count > 1 ? t("Show hidden text, {n} of {total}", ["n": index + 1, "total": hidden.count]) : t("Show hidden text")) {
+                    if let address = hiddenAddress(hidden[index]) { openURL(address) }
+                }
+            }
             ForEach(pieces.indices, id: \.self) { index in
                 Button(named ? t("Copy code: {code}", ["code": pieces[index]]) : t("Copy code")) { copy(pieces[index]) }
             }

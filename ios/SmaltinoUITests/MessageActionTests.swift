@@ -1255,6 +1255,89 @@ final class MessageActionTests: RoomTest {
         XCTAssertEqual(pasted { $0 == glazed }, glazed, "its words, as written")
     }
 
+    /// What its writer hid (a spoiler) is kept from everyone alike until it is opened: who
+    /// hears the screen read is told that something is hidden, and not its words, which were
+    /// only drawn in the colour of their cover. A touch opens it, or an action VoiceOver
+    /// offers, one for each (`--tell-actions`, ToldForTests.swift); then its words are read as
+    /// any other. All of it is covered, also someone named in it and code. As on the web and
+    /// Android.
+    func testWhatAMessageHidesIsNotReadOutUntilItIsOpened() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("ivy\(run)", "ivy-secret-1", signedIn: true)
+        let leo = try await lab.register("leo\(run)", "leo-secret-1", signedIn: true)
+        let room = "Endings \(run)"
+        let roomId = try await leo.createRoom(named: room, invite: [me.userId])
+        try await me.join(roomId)
+        // (After another of the same sender's: no name over them, only their words and time.)
+        try await leo.send("For tomorrow:", to: roomId)
+        try await leo.send("Helper: ask @leo\(run) for cone_six",
+                           html: "<p>Helper: <span data-mx-spoiler>ask <a href=\"https://matrix.to/#/\(leo.userId)\">@leo\(run)</a> for <code>cone_six</code></span></p>",
+                           to: roomId)
+        try await leo.send("The ending: the red pot survives. And the thief is Oskar, see https://example.org/thief, or so they say.",
+                           html: "<p>The ending: <span data-mx-spoiler>the <span data-mx-color=\"#ff0000\">red</span> <b>pot</b> survives</span>. "
+                               + "And the thief is <span data-mx-spoiler=\"who\"><i>Oskar</i>, see "
+                               + "<a href=\"https://example.org/thief\">the <code>proof</code></a></span>, or so they say.</p>",
+                           to: roomId)
+
+        app.launchArguments += ["--tell-actions", "Show hidden text"]
+        signIn(lab, "ivy\(run)", "ivy-secret-1")
+        touch(app.buttons["room \(room)"], until: message("The ending"), "the conversation")
+        let ending = message("The ending")
+        XCTAssertTrue(ending.waitForExistence(timeout: 30), "the message with two things hidden")
+        still(ending)
+        shot("hidden-covered")
+
+        /// Which of `words` are anywhere in what iOS tells of the messages on the screen, and
+        /// of all that is in them.
+        func told(_ words: [String]) throws -> [String] {
+            func all(_ one: XCUIElementSnapshot) -> [String] {
+                [one.label, one.title, one.value as? String ?? "", one.placeholderValue ?? ""] + one.children.flatMap(all)
+            }
+            func messages(_ one: XCUIElementSnapshot) -> [XCUIElementSnapshot] {
+                one.identifier == "message" ? [one] : one.children.flatMap(messages)
+            }
+            let said = messages(try app.snapshot()).flatMap(all).joined(separator: "\n")
+            return words.filter { said.contains($0) }
+        }
+        let first = ["the red", "survives"], second = ["Oskar", "see the", "proof", "example.org"], helper = ["ask ", "cone_six"]
+        XCTAssertEqual(try told(first + second + helper), [], "hidden words told to VoiceOver")
+        XCTAssertTrue(ending.label.contains("The ending: hidden text. And the thief is hidden text, or so they say."), "what is read out: \(ending.label)")
+        XCTAssertTrue(message("Helper").label.contains("Helper: hidden text"), "of the other: \(message("Helper").label)")
+
+        // What can be done with them: each thing that is hidden can be shown. (iOS has a
+        // message's actions in an order of its own.)
+        let actions = element("actions-told")
+        func offered(on words: String) -> [String] {
+            let line = actions.label.split(separator: "\n").first { $0.contains(words) }.map(String.init) ?? ""
+            return (line.components(separatedBy: " -> ").last ?? "").components(separatedBy: " | ").filter { $0.contains("hidden text") }.sorted()
+        }
+        try await eventually("an action for each of the two: \(actions.label)") {
+            offered(on: "The ending") == ["Show hidden text, 1 of 2", "Show hidden text, 2 of 2"]
+        }
+        XCTAssertEqual(offered(on: "Helper"), ["Show hidden text"], "one for the one")
+
+        // A touch on the first opens that one, and it alone; the message stays as large as it was.
+        let before = ending.frame.size
+        for x in [160.0, 130, 190] where !ending.label.contains("survives") {
+            ending.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: 18)).tap()
+            try await Task.sleep(for: .seconds(2))
+        }
+        shot("hidden-one-opened")
+        XCTAssertTrue(ending.label.contains("The ending: the red pot survives. And the thief is hidden text, or so they say."),
+                      "what is read out then: \(ending.label)")
+        XCTAssertEqual(try told(second + helper), [], "the others still covered")
+        XCTAssertEqual(ending.frame.height, before.height, accuracy: 1, "as high as it was covered")
+
+        // The action opens the first that is left (the helper's); done again, the other.
+        for (words, what) in [("cone_six", "the helper"), ("Oskar, see the", "the thief")] {
+            actions.tap()
+            try await eventually("\(what), opened by VoiceOver's action") { try told([words]) == [words] }
+        }
+        shot("hidden-opened")
+        try await eventually("no action left") { offered(on: "The ending").isEmpty && offered(on: "Helper").isEmpty }
+    }
+
     /// A long press on an address among a message's words is the message's, as one on code
     /// among them is (above): its actions come up, and the address is not followed. A touch
     /// on it still follows it, out of the app (Safari). As on the web and Android. (The long

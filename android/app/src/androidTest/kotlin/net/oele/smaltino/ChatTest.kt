@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.ParcelFileDescriptor
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.geometry.Offset
@@ -29,6 +30,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasParent
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -2567,6 +2569,79 @@ class ChatTest : AppTest() {
         clear()
         app.runOnUiThread { one.single().action() }
         waitUntil("the one piece copied by its action") { copied() == "kiln_shelf" }
+    }
+
+    /**
+     * What its writer hid (a spoiler) is kept from everyone alike until it is opened: who hears
+     * the screen read is told that something is hidden, and not its words, which were only
+     * drawn in the colour of their cover. A touch opens it, or an action of the message, one for
+     * each; then its words are read as any other. All of it is hidden, also where there are
+     * words in a colour of their own in it. As on the web and iOS.
+     */
+    @Test
+    fun whatAMessageHidesIsNotReadOutUntilItIsOpened() {
+        joinedWithFormatting(
+            "ida",
+            "jon",
+            "Endings $run",
+            "That is all",
+            listOf(
+                "The ending: the red pot survives. And the thief is Oskar, see https://example.org/thief, or so they say." to
+                    "<p>The ending: <span data-mx-spoiler>the <span data-mx-color=\"#ff0000\">red</span> <b>pot</b> survives</span>. And the thief is " +
+                    "<span data-mx-spoiler=\"who\"><i>Oskar</i>, see <a href=\"https://example.org/thief\">the <code>proof</code></a></span>, or so they say.</p>",
+                "That is all" to null,
+            ),
+        )
+        // What Android tells a screen reader of the screen: every node's words, and what can be
+        // done with it.
+        fun told(): String {
+            val said = StringBuilder()
+            fun read(node: AccessibilityNodeInfo?) {
+                if (node == null) return
+                for (words in listOf(node.text, node.contentDescription) + node.actionList.map { it.label }) if (words != null) said.append(words).append('\n')
+                for (n in 0 until node.childCount) read(node.getChild(n))
+            }
+            read(instrumentation.uiAutomation.rootInActiveWindow)
+            return said.toString()
+        }
+        val pot = Regex("""\b(red|pot|survives)\b""")
+        val thief = Regex("""\b(Oskar|see|proof|example)\b""")
+        val hidden = t("hidden text")
+        fun saidOfIt() = wordsOf("The ending").fetchSemanticsNode().config[SemanticsProperties.Text].joinToString("")
+        fun actions() = wordsOf("The ending").fetchSemanticsNode().config.getOrNull(SemanticsActions.CustomActions).orEmpty()
+
+        waitUntil("the message told to a screen reader") { "The ending" in told() }
+        shot("hidden-covered")
+        val before = told()
+        assertEquals("hidden words told to a screen reader", emptyList<String>(), (pot.findAll(before) + thief.findAll(before)).map { it.value }.toList())
+        assertEquals("what is read out", "The ending: $hidden. And the thief is $hidden, or so they say.", saidOfIt())
+        assertEquals(
+            "the message's actions",
+            listOf(t("Show hidden text, {n} of {total}", "n" to 1, "total" to 2), t("Show hidden text, {n} of {total}", "n" to 2, "total" to 2)),
+            actions().map { it.label },
+        )
+        val high = wordsOf("The ending").fetchSemanticsNode().size.height
+
+        // A touch on the first opens that one, and it alone.
+        val covers = app.onAllNodes(hasClickAction() and hasParent(hasText("The ending", substring = true)), useUnmergedTree = true)
+        assertEquals("what can be touched in it", 2, covers.fetchSemanticsNodes().size)
+        covers.onFirst().performTouchInput { click() }
+        waitUntil("the first opened") { "the red pot survives" in told() }
+        shot("hidden-one-opened")
+        assertEquals("the other still covered", emptyList<String>(), thief.findAll(told()).map { it.value }.toList())
+        assertEquals("what is read out then", "The ending: the red pot survives. And the thief is $hidden, or so they say.", saidOfIt())
+        assertEquals("the words as high as they were covered", high, wordsOf("The ending").fetchSemanticsNode().size.height)
+
+        // The message's action opens the other: all of it is there, and its link.
+        val left = actions()
+        assertEquals("the action left", listOf(t("Show hidden text")), left.map { it.label })
+        app.runOnUiThread { left.single().action() }
+        waitUntil("the second opened") { "Oskar, see the" in told() }
+        assertEquals("no action left", 0, actions().size)
+        val laid = laidOut("The ending").layoutInput.text
+        val links = laid.getLinkAnnotations(0, laid.length).map { laid.substring(it.start, it.end) to (it.item as? LinkAnnotation.Url)?.url }
+        assertTrue("its link: $links", links.any { (words, address) -> "proof" in words && address == "https://example.org/thief" })
+        shot("hidden-opened")
     }
 
     /**
