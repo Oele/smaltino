@@ -2004,7 +2004,7 @@ pub(crate) fn compose(
         .any(|word| word == "@room");
     let formatted = match kind {
         Kind::Plain => None,
-        Kind::Text | Kind::Emote => FormattedBody::markdown(&markdown),
+        Kind::Text | Kind::Emote => FormattedBody::markdown(crate::quotes::ended(&markdown)),
     };
     let as_written = matches!(kind, Kind::Plain);
     let msgtype = match (kind, formatted) {
@@ -3872,14 +3872,20 @@ impl TimelineHandle {
             }
         } else {
             let emoticons = emoticons_for(text, self.timeline().room()).await;
+            // (As `compose` has it: the words as typed, and what Markdown makes of them.)
+            let formatted = FormattedBody::markdown(crate::quotes::ended(text));
             // Something one does stays that when its words are corrected.
             let msgtype = if matches!(
                 item.content().as_message().map(Message::msgtype),
                 Some(MessageType::Emote(_))
             ) {
-                MessageType::Emote(EmoteMessageEventContent::markdown(text))
+                let mut content = EmoteMessageEventContent::plain(text);
+                content.formatted = formatted;
+                MessageType::Emote(content)
             } else {
-                MessageType::Text(TextMessageEventContent::markdown(text))
+                let mut content = TextMessageEventContent::plain(text);
+                content.formatted = formatted;
+                MessageType::Text(content)
             };
             let (msgtype, named) = with_names(msgtype, &people);
             let mut content =

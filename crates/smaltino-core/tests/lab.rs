@@ -2639,7 +2639,7 @@ async fn formatted_text() {
             .map(|_| ())
     })
     .await;
-    let (on_items, _sam_items) = channel::<Vec<TimelineItem>>();
+    let (on_items, mut sam_items) = channel::<Vec<TimelineItem>>();
     let sam_timeline = sam.open_timeline(&room, on_items).await.unwrap();
     let (on_items, mut tess_items) = channel::<Vec<TimelineItem>>();
     let _tess_timeline = tess.open_timeline(&room, on_items).await.unwrap();
@@ -2665,6 +2665,41 @@ async fn formatted_text() {
     })
     .await;
     assert_eq!(html_of(&tess_items.borrow(), "nothing special here"), None);
+
+    // An answer right under a quoted line is no part of the quote, though Markdown has it so;
+    // nor is one that is corrected.
+    let outside = |html: &str, answer: &str| {
+        let (quote, after) = html.split_once("</blockquote>").expect(html);
+        assert!(
+            quote.contains("<blockquote>") && quote.contains("The glaze is blue."),
+            "{html}"
+        );
+        assert!(!quote.contains(answer) && after.contains(answer), "{html}");
+    };
+    let quoting = "> The glaze is blue.\nit is not";
+    sam_timeline.send_text(quoting).await.unwrap();
+    let html = wait_for(
+        &mut tess_items,
+        "the quote and its answer at tess",
+        |items| html_of(items, quoting).map(str::to_owned),
+    )
+    .await;
+    outside(&html, "it is not");
+    let answered = wait_for(&mut sam_items, "the answer sent", |items| {
+        is_sent(items, quoting)?;
+        items
+            .iter()
+            .find(|item| text_of(item) == Some(quoting))
+            .map(|item| item.id().to_owned())
+    })
+    .await;
+    let corrected = "> The glaze is blue.\nit is green";
+    sam_timeline.edit(&answered, corrected).await.unwrap();
+    let html = wait_for(&mut tess_items, "the corrected answer at tess", |items| {
+        html_of(items, corrected).map(str::to_owned)
+    })
+    .await;
+    outside(&html, "it is green");
 
     // HTML from another client, hostile parts included.
     let token = api_login(&lab, &sam_name, "sam-secret-1").await;

@@ -60,6 +60,7 @@ mod previews;
 mod privacy;
 mod push;
 mod qrlogin;
+mod quotes;
 mod recent_emoji;
 mod renewals;
 mod restricted;
