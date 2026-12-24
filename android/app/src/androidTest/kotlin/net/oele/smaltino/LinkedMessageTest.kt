@@ -80,7 +80,9 @@ class LinkedMessageTest : AppTest() {
         val updates = List(130) { "Firing update $it" }
         updates.forEach { say(it, inThread) }
         say("Has the time changed?", replyTo(old))
-        val thread = listOf("Tuesday firing", "Start the kiln at nine") + updates + "Has the time changed?"
+        // The room's last message is in the thread: the list of rooms brings it before the rest.
+        say("Firing done", inThread)
+        val thread = listOf("Tuesday firing", "Start the kiln at nine") + updates + "Firing done"
 
         signIn(name, "lia-secret-1")
         waitFor("the kiln room", hasText(roomName))
@@ -94,22 +96,26 @@ class LinkedMessageTest : AppTest() {
         waitFor("the thread", hasText(t("Thread")))
         waitFor("the marked original in the thread", hasText("Start the kiln at nine") and linked)
 
-        // From there up to the thread's start: its first message is on top, with the first
-        // answers under it. (The latest answers stood above it once the start was reached.)
+        // By when each was said, around that answer and from there up to the thread's start: its
+        // first message is on top. (The latest answers stood above it once it was reached.)
         val lists = app.onAllNodes(hasTestTag("messages"))
-        repeat(2) { lists.onLast().performTouchInput { swipeDown() } }
-        val order = atRest("the start of the thread") {
+        fun inSight(what: String) = atRest(what) {
             val list = lists.fetchSemanticsNodes().last().id
             app.onAllNodes(hasAnyAncestor(hasTestTag("messages"))).fetchSemanticsNodes()
                 .filter { node -> generateSequence(node.parent) { it.parent }.any { it.id == list } }
                 .sortedBy { it.boundsInRoot.top }
                 .mapNotNull { node ->
-                    // (The last one also has the words it answers in it.)
                     node.config.getOrNull(SemanticsProperties.Text)?.maxOf { thread.indexOf(it.text) }?.takeIf { it >= 0 }
                 }
         }
-        assertTrue("some of the thread in sight", order.size > 3)
-        assertEquals("the thread from its start, by when each was said", order.indices.toList(), order)
+        val around = inSight("the thread around the marked answer")
+        shot("thread-order")
+        assertTrue("some of the thread in sight", around.size > 3)
+        assertEquals("the thread around the marked answer", around.sorted(), around)
+        repeat(2) { lists.onLast().performTouchInput { swipeDown() } }
+        val order = inSight("the start of the thread")
+        assertTrue("some of the thread's start in sight", order.size > 3)
+        assertEquals("the thread from its start", order.indices.toList(), order)
     }
 
     /**
