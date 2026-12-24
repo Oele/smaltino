@@ -356,7 +356,7 @@ struct AfterAWhile<Content: View>: View {
 }
 
 /// Says `words` to VoiceOver as they appear, after what is being said.
-private func announce(_ words: String) {
+func announce(_ words: String) {
     guard UIAccessibility.isVoiceOverRunning else { return }
     var said = AttributedString(words)
     said.accessibilitySpeechAnnouncementPriority = .low

@@ -40,6 +40,8 @@ struct NewChatView: View {
     /// What is filled in for a new room: kept here while it is being made (the form goes
     /// then), and there again where the server refused it (its address, say), to be changed.
     @State private var room = RoomForm()
+    /// A room is joined to the end also when this is closed on the way (Joins.swift).
+    @State private var join = RoomJoin()
 
     var body: some View {
         NavigationStack {
@@ -48,7 +50,7 @@ struct NewChatView: View {
                     ErrorText(problem, id: "problem").raised()
                 }
                 // (While it is being made, joined or opened: a spinner over the form, below.)
-                if !busy {
+                if !busy && !join.joining {
                     switch kind {
                     // The conversation with them, if there is one, or a new one: encrypted.
                     case .person:
@@ -90,8 +92,8 @@ struct NewChatView: View {
                     case .join:
                         JoinRoom(
                             session: session,
-                            join: { address in start { try await session.client.join(address: address) } },
-                            ask: { address, reason in start { try await session.client.knock(address: address, reason: reason) } },
+                            join: { address in joinRoom(address) { try await session.client.join(address: address) } },
+                            ask: { address, reason in joinRoom(address) { try await session.client.knock(address: address, reason: reason) } },
                             open: { roomId in
                                 dismiss()
                                 opened(roomId)
@@ -103,18 +105,34 @@ struct NewChatView: View {
             .surfaces()
             // What is being waited for, as the web says it.
             .overlay {
-                if busy {
-                    LoadingView(words: kind == .room || kind == .space ? t("Creating…") : kind == .join ? t("Joining…") : t("Opening…"))
+                if join.joining {
+                    JoiningView(join: join)
+                } else if busy {
+                    LoadingView(words: kind == .room || kind == .space ? t("Creating…") : t("Opening…"))
                 }
             }
             .navigationTitle(kind.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel")) { dismiss() }.onGlass().accessibilityIdentifier("cancel")
+                    // (Closing does not cancel a join, so it is not called that.)
+                    Button(join.joining ? t("Close") : t("Cancel")) {
+                        join.close()
+                        dismiss()
+                    }
+                    .onGlass().accessibilityIdentifier("cancel")
                 }
             }
         }
+        .onDisappear { join.close() }
+    }
+
+    private func joinRoom(_ address: String, _ ask: @escaping () async throws -> String) {
+        problem = nil
+        join.join(address, ask: ask, failed: { problem = $0 }, joined: { roomId in
+            dismiss()
+            opened(roomId)
+        })
     }
 
     private func start(_ make: @escaping () async throws -> String) {
@@ -475,8 +493,9 @@ func peopleCount(_ members: UInt64) -> String {
 }
 
 /// A room looked at before it is joined: its picture, name, address and topic, how many are
-/// in it, and who may join. Asked a moment after `address` stops changing; nothing is shown
-/// where nothing can be told. (Also asked before a room that a link leads to is joined:
+/// in it, and who may join. Asked a moment after `address` stops changing; where nothing can be
+/// told, or not soon enough (the core waits 20 seconds), that is said in its place: the room can
+/// be joined all the same. (Also asked before a room that a link leads to is joined:
 /// MatrixLinks.swift.)
 struct RoomPreviewCard: View {
     let session: Session
@@ -511,6 +530,12 @@ struct RoomPreviewCard: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("room-preview")
+            } else {
+                Text(t("Details of this room aren't available. You can still try to join it."))
+                    .font(.bodySmall)
+                    .foregroundStyle(Theme.onSurfaceVariant)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("room-not-told")
             }
         }
         .frame(maxWidth: .infinity)

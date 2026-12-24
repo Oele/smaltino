@@ -26,8 +26,9 @@ struct Toast: View {
 
 extension View {
     /// `words` as a toast over the foot of this view while there are any: it fades in as it
-    /// rises, and fades out. Known to the tests as `id`.
-    func toast(_ words: String?, id: String = "toast") -> some View {
+    /// rises, and fades out. Known to the tests as `id`. `above` the foot by that much, clear
+    /// of what stands there.
+    func toast(_ words: String?, id: String = "toast", above: CGFloat = 0) -> some View {
         overlay(alignment: .bottom) {
             ZStack {
                 if let words {
@@ -37,6 +38,7 @@ extension View {
                 }
             }
             .motion(words == nil ? Motion.exit() : Motion.enter(), value: words)
+            .padding(.bottom, above)
         }
     }
 }

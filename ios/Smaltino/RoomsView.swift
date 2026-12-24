@@ -230,6 +230,9 @@ struct RoomsView: View {
             if phase == .background, let roomId = Push.announced { Push.shared.announce(roomId) }
             #endif
         }
+        // A join that failed after what asked for it was closed (Joins.swift), clear of the
+        // list's "+" and of a conversation's box.
+        .toast(JoinsFailed.shared.told, id: "join-failed", above: 64)
         // Being called, over the list and the conversations alike (Ringing.swift).
         .overlay(alignment: .top) { RingingBar(session: session) }
     }
