@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "A call rings over the lock screen and shows who is calling, also when Smaltino is not running."
+nl = "Een oproep gaat over op het vergrendelscherm en toont wie er belt, ook als Smaltino niet draait."
+es = "Una llamada suena sobre la pantalla de bloqueo y muestra quién llama, también cuando Smaltino no está abierto."

@@ -10,6 +10,7 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -55,7 +56,9 @@ object Ringing {
     private var app: SmaltinoApplication? = null
     private var inFront = false
     private var sounding: Ringtone? = null
-    private val noticed = HashSet<String>()
+
+    /** The rings a notification is up for, by their event, and the account each was put up for. */
+    private val noticed = HashMap<String, String>()
     private var wasRinging = false
 
     /**
@@ -134,6 +137,10 @@ object Ringing {
         }
         return try {
             client.dismissRingEvent(roomId, rung.ring.eventId)
+            // One call rings once: another account here that it rings for falls silent too.
+            for (other in rings.value.filter { it.ring.eventId == rung.ring.eventId && it.account != rung.account }) {
+                runCatching { client(other.account)?.dismissRingEvent(roomId, rung.ring.eventId) }
+            }
             true
         } catch (e: ClientException) {
             Log.w("smaltino-ring", "could not answer the call: $e")
@@ -172,7 +179,9 @@ object Ringing {
         val now = System.currentTimeMillis().toULong()
         val pending = waiting.value?.takeIf { it.stillOn(rings.value, now) }
         waiting.value = pending
-        val ringing = rings.value.filter { it.ring.rings && it.ring.until > now && pending?.sameCall(it) != true }
+        val ringing = rings.value.filter { it.ring.rings && it.ring.until > now && pending?.ring?.eventId != it.ring.eventId }
+        // Out of sight a ring is heard only where a notification can show it, with its answers:
+        // with notifications off there would be nothing to stop the sound with.
         val announce = !inFront && app.notifier.enabled()
         if (ringing.isEmpty() || !inFront && !announce) {
             sounding?.stop()
@@ -181,17 +190,21 @@ object Ringing {
             sounding = sound(app)
         }
         // (Syncing goes on out of sight while a ring is on, to hear what becomes of it: Resting.)
-        if (wasRinging && ringing.isEmpty()) Resting.ringsOver()
-        wasRinging = ringing.isNotEmpty()
+        val on = rings.value.any { it.ring.rings }
+        if (wasRinging && !on) Resting.ringsOver()
+        wasRinging = on
         val manager = NotificationManagerCompat.from(app)
-        val wanted = if (announce) ringing else emptyList()
-        val keys = wanted.map { it.ring.eventId }.toSet()
-        for (gone in noticed.filter { it !in keys }) {
+        // One notification for a call, also where it rings for two of the accounts here: that of
+        // the account it was put up for, or of the other one once that has declined.
+        val wanted = if (announce) ringing.groupBy { it.ring.eventId } else emptyMap()
+        for (gone in noticed.keys.filter { it !in wanted }) {
             manager.cancel(gone.hashCode())
             noticed.remove(gone)
         }
-        for (rung in wanted) {
-            if (noticed.add(rung.ring.eventId)) notify(app, manager, rung)
+        for ((event, rungs) in wanted) {
+            if (rungs.any { it.account == noticed[event] }) continue
+            noticed[event] = rungs.first().account
+            notify(app, manager, rungs.first())
         }
     }
 
@@ -226,7 +239,9 @@ object Ringing {
         .putExtra(Notifier.ACCOUNT, rung.account)
         .putExtra(EVENT, rung.ring.eventId)
 
+    /** The call's window over the lock screen. (Its address keeps a second call's from bringing up the first one's.) */
     internal fun screen(context: Context, rung: Rung) = Intent(context, IncomingCallActivity::class.java)
+        .setData(Uri.fromParts("ring", rung.ring.eventId, null))
         .forRing(rung)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
 
@@ -255,20 +270,24 @@ object Ringing {
             Intent(app, Declined::class.java).forRing(rung),
             flags,
         )
-        val hideNames = app.notifier.shows() == NotificationShows.NOTHING || AppLock.on
-        val notification = NotificationCompat.Builder(app, CHANNEL)
+        val hideNames = app.notifier.shows() == NotificationShows.NOTHING
+        fun bare() = NotificationCompat.Builder(app, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFC98A12.toInt())
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setShowWhen(false)
+        val notification = bare()
             // Who is calling, also with names only; where a notification shows nothing, that someone is.
             .setContentTitle(if (hideNames) t("Incoming call") else wording(ring))
-            .setCategory(NotificationCompat.CATEGORY_CALL)
+            // Where Android is to hide what notifications say on the lock screen.
+            .setPublicVersion(bare().setContentTitle(t("Incoming call")).build())
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setOngoing(true)
-            .setShowWhen(false)
             // Gone with the ring at the latest, whatever becomes of the app meanwhile.
             .setTimeoutAfter((ring.until.toLong() - System.currentTimeMillis()).coerceAtLeast(1000))
-            // Android presents a heads-up notification instead when the screen is in
-            // use or the user has denied full-screen access. No settings prompt.
+            // Over the lock screen, the call's own window. Android shows the notification
+            // itself instead, at the top of the screen, while the device is in use or where
+            // full-screen access was taken away (by the user, or by Google Play).
             .setFullScreenIntent(fullScreen, true)
             .setContentIntent(open)
             .addAction(0, t("Answer"), answer)

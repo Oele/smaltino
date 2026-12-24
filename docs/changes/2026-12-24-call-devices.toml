@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "During a call you choose where the sound goes, which microphone you prefer and which camera is used."
+nl = "Tijdens een gesprek kies je waar het geluid uitkomt, welke microfoon je liefst gebruikt en welke camera."
+es = "Durante una llamada eliges por dónde sale el sonido, qué micrófono prefieres y qué cámara se usa."

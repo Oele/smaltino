@@ -15,6 +15,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -738,6 +739,57 @@ fun RingingBar(modifier: Modifier = Modifier) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * What the window of a ringing call shows, over the lock screen too: who calls, and the two
+ * answers, drawn as the ring's bar has them ([RingingBar]), larger. Without a [caller] (where
+ * notifications are to show nothing) only that there is a call. Nothing of where the call is.
+ */
+@Composable
+internal fun IncomingCall(client: Client?, caller: Person?, onAnswer: () -> Unit, onDecline: () -> Unit) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(Space.xl).testTag("incoming-call"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            if (caller == null) {
+                Text(t("Incoming call"), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+            } else {
+                val name = caller.displayName ?: localpart(caller.userId)
+                if (client != null) Avatar(client, caller.userId, caller.avatarUrl, name, 96.dp, Modifier.padding(bottom = Space.l))
+                Text(name, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                Text(
+                    t("Incoming call"),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = Space.xs),
+                )
+            }
+            Row(Modifier.padding(top = Space.xxl), horizontalArrangement = Arrangement.spacedBy(Space.xxl)) {
+                RoundDrawnButton(
+                    Drawing.HangUp,
+                    t("Decline"),
+                    ground = MaterialTheme.colorScheme.error,
+                    ink = MaterialTheme.colorScheme.onError,
+                    onClick = onDecline,
+                    modifier = Modifier.testTag("incoming-decline"),
+                    size = 64.dp,
+                )
+                RoundDrawnButton(
+                    Drawing.Phone,
+                    t("Answer"),
+                    ground = AnswerGreen,
+                    ink = Color.White,
+                    onClick = onAnswer,
+                    modifier = Modifier.testTag("incoming-answer"),
+                    size = 64.dp,
+                )
             }
         }
     }

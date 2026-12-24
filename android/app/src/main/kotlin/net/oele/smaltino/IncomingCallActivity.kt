@@ -7,79 +7,53 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import net.oele.smaltino.ui.AnswerGreen
-import net.oele.smaltino.ui.Drawing
-import net.oele.smaltino.ui.RoundDrawnButton
+import net.oele.smaltino.ui.IncomingCall
 import net.oele.smaltino.ui.SmaltinoTheme
-import net.oele.smaltino.ui.Space
+import net.oele.smaltino.ui.isDark
 
 /**
- * Android can put this window over the keyguard. A window of our own cannot tell
- * whether Android redacted the notification, so it never shows names or pictures.
- * The conversation and microphone belong to MainActivity, behind both locks.
+ * A call that rings, in a window that Android puts over the lock screen. It shows who calls
+ * and nothing else of the account: no conversation and no message, nor where the call is.
+ * Where notifications are to show nothing, that there is a call only. The conversation and
+ * the microphone belong to [MainActivity], behind Android's lock and the app's own.
  */
 class IncomingCallActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val call = intent ?: return finish()
         val rung = Ringing.live(call) ?: return finish()
-        if (!(application as SmaltinoApplication).notifier.enabled()) return finish()
+        val app = application as SmaltinoApplication
+        if (!app.notifier.enabled()) return finish()
+        title = t("Incoming call")
         showWhileLocked()
         lifecycleScope.launch {
-            // Including a hangup, a sign-out, or an answer on a different device.
+            // Over: declined, given up, run out, answered here or on another device, or signed out.
             withTimeoutOrNull(rung.ring.until.toLong() - System.currentTimeMillis()) {
                 Ringing.rings.first { Ringing.live(call) == null }
             }
             finish()
         }
+        val caller = rung.ring.caller.takeIf { app.notifier.shows() != NotificationShows.NOTHING }
         setContent {
+            val dark = isDark()
+            LaunchedEffect(dark) { barsFor(dark) }
             SmaltinoTheme {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    Column(
-                        modifier = Modifier.fillMaxSize().safeDrawingPadding()
-                            .verticalScroll(rememberScrollState()).padding(Space.xl).testTag("incoming-call"),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        Text(t("Incoming call"), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
-                        Row(Modifier.padding(top = Space.xxl), horizontalArrangement = Arrangement.spacedBy(Space.xxl)) {
-                            RoundDrawnButton(
-                                Drawing.HangUp, t("Decline"), MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError,
-                                onClick = {
-                                    Ringing.live(call)?.let { Ringing.decline(it) }
-                                    finish()
-                                },
-                                size = 64.dp,
-                            )
-                            RoundDrawnButton(
-                                Drawing.Phone, t("Answer"), AnswerGreen, Color.White,
-                                onClick = { answer(call) },
-                                size = 64.dp,
-                            )
-                        }
-                    }
-                }
+                IncomingCall(
+                    // The caller's picture is fetched by the account that is rung.
+                    client = remember { app.account.everyone().firstOrNull { it.userId() == rung.account } },
+                    caller = caller,
+                    onAnswer = { answer(call) },
+                    onDecline = {
+                        Ringing.live(call)?.let { Ringing.decline(it) }
+                        finish()
+                    },
+                )
             }
         }
     }
