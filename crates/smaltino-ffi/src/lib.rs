@@ -2623,10 +2623,10 @@ impl Client {
 
     /// Refresh pinned previews now and after changes to the ignore list.
     pub async fn subscribe_pin_visibility(
-        &self,
+        self: Arc<Self>,
         listener: Arc<dyn PinVisibilityListener>,
     ) -> Arc<Subscription> {
-        in_runtime(async {
+        in_runtime(async move {
             Subscription::new(
                 self.app.subscribe_pin_visibility(Box::new(move |revision| {
                     listener.on_update(revision)
