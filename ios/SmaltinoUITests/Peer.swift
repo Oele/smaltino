@@ -21,6 +21,9 @@ final class Peer: @unchecked Sendable {
         let store = FileManager.default.temporaryDirectory
             .appending(path: "smaltino-peers/\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        // (From a device the lab is another machine, on plain HTTP: allowed as in the app's own
+        // build for testing.)
+        if Phone.onIt { allowPlainHttp(allowed: true) }
         let client = try await Client.login(storeDir: store.path, storeKey: nil, homeserver: lab.url,
                                             username: name, password: password, deviceName: "test peer")
         let peer = Peer(client)

@@ -5,6 +5,10 @@ import UserNotifications
 /// rung while the app is out of sight, and a call that rang unanswered, "Missed call". Both
 /// lead to the room.
 ///
+/// Out of sight a ring is on the iPhone's own call screen, where there is one, and only the
+/// call missed after it a notification (SystemCalls.swift). Where there is none (in China, or
+/// where iOS does not take the ring), all of this holds:
+///
 /// Out of sight the app does not run (Background.swift pauses its core), so the ring is
 /// said by the extension for notifications (ios/SmaltinoNotifications), which the push for
 /// the ring wakes: "… is calling", with a ringtone, and "Missed call" asked of iOS for when
@@ -168,6 +172,46 @@ enum CallNotifications {
             await takeBack(waiting: [eventId])
             await takeAway(rings: [eventId])
         }.value
+    }
+
+    /// The ring `eventId`, on iOS's call screen, was given up (SystemCalls.swift): the "Missed
+    /// call" that waits for its end is said now, in the words it has, as the extension says it for a
+    /// ring that is a notification (NotificationService.swift, `watched`). Where the core has
+    /// said it by then (`missed`), it waits no more.
+    static func missedNow(_ eventId: String) {
+        inTurn {
+            let center = UNUserNotificationCenter.current()
+            for waiting in await center.pendingNotificationRequests()
+            where waiting.content.userInfo[CallNotification.ring] as? String == eventId {
+                center.removePendingNotificationRequests(withIdentifiers: [waiting.identifier])
+                do {
+                    try await center.add(UNNotificationRequest(identifier: waiting.identifier, content: waiting.content, trigger: nil))
+                } catch {
+                    NSLog("smaltino: the missed call was not said: \(error)")
+                }
+            }
+        }
+    }
+
+    /// A ring that iOS's call screen was to have and has not (iOS refused it, or the app is in a
+    /// call): its notification, as the extension shows one, with its ringtone and its two answers.
+    /// Its "Missed call" waits with iOS already.
+    static func ring(_ handed: CallHandOver.Handed) {
+        let content = UNMutableNotificationContent()
+        content.title = handed.words
+        content.subtitle = AccountsHere.all().count > 1 ? handed.account : ""
+        content.threadIdentifier = CallNotification.thread(of: handed.roomId)
+        content.categoryIdentifier = CallNotification.category
+        content.sound = RingSound.ready(within: handed.until.timeIntervalSinceNow) ?? .defaultRingtone
+        content.userInfo = ["room_id": handed.roomId, "account": handed.account, CallNotification.ring: handed.eventId]
+        inTurn {
+            do {
+                try await UNUserNotificationCenter.current().add(UNNotificationRequest(
+                    identifier: CallNotification.shown(handed.eventId), content: content, trigger: nil))
+            } catch {
+                NSLog("smaltino: a ring was not shown: \(error)")
+            }
+        }
     }
 
     /// The ring `eventId` is being answered here: no "Missed call" follows it, and nothing

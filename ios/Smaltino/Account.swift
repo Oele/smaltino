@@ -145,6 +145,7 @@ final class Account {
             UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier ?? "")
             Language.forget()
             NotificationShows.forget()
+            CallScreenLog.forget()
         }
         // And an update is played before anything is looked for: see `stores`, which moves them.
         if ProcessInfo.processInfo.arguments.contains("--files-moved") { _ = Self.stores }

@@ -1,3 +1,4 @@
+import CallKit
 import Foundation
 import UserNotifications
 
@@ -18,7 +19,8 @@ import UserNotifications
 /// an app that people talk in (`NotificationFaces`); without them where they are not had
 /// in time. A ring is shown at once, and the push's own notification held back while what
 /// becomes of it is looked at, for as long as iOS lets this process run: given up meanwhile,
-/// it is a missed call at once (`watched`).
+/// it is a missed call at once (`watched`). That is where the ring stays a notification: iOS's
+/// own call screen has it where it can (`handedOver`).
 ///
 /// Where the core has nothing better (the message could not be found or read in time, no
 /// account is kept, or none can be read yet: before the device was unlocked once after it
@@ -65,6 +67,10 @@ final class NotificationService: UNNotificationServiceExtension {
         Task {
             let arrived = Date()
             let (told, faces, ring) = await Self.told(came, whose, as: request.identifier)
+            // A ring for iOS's own call screen: nothing is shown for its push.
+            if let ring, await Self.handedOver(ring, told) {
+                return self.deliver(Self.nothingShown(ring.eventId, "a ring handed to the call screen"))
+            }
             var said = told
             if NotificationFaces.allowed, let (faces, userId) = faces {
                 // What iOS is given should its time run out while the pictures are fetched.
@@ -125,6 +131,32 @@ final class NotificationService: UNNotificationServiceExtension {
         if let shown { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [shown]) }
         guard let hand, let content else { return }
         hand(content)
+    }
+
+    /// Hands `ring`, worded as `said`, to the app for iOS's own call screen (CallHandOver.swift,
+    /// SystemCalls.swift), and says whether iOS took it: then the app tells of the ring from here
+    /// on, and of what becomes of it. The "Missed call" asked of iOS for the ring's end (`rung`)
+    /// stays: should the app hear no more of the ring, or not be started at all, it comes. Not
+    /// while the app is in front, where it rings itself, or in a call, during which a ring is a
+    /// notification; nor where there is no call screen (China, a simulator, a build without
+    /// Apple's leave to show nothing).
+    private static func handedOver(_ ring: Ring, _ said: UNNotificationContent) async -> Bool {
+        guard Filtering.claimed, CallHandOver.here, let account = said.userInfo["account"] as? String else { return false }
+        let id = CallHandOver.id(of: ring.eventId)
+        if await CallHandOver.appRingsNow() {
+            CallScreenLog.note("not handed over: the app rings", id)
+            return false
+        }
+        do {
+            try await CXProvider.reportNewIncomingVoIPPushPayload(CallHandOver.payload(ring, as: account))
+            CallScreenLog.note("handed over", id)
+            NSLog("smaltino: a ring was handed to the call screen")
+            return true
+        } catch {
+            CallScreenLog.note("not taken over \((error as NSError).domain) \((error as NSError).code)", id)
+            NSLog("smaltino: iOS did not take a ring for the call screen: \(error)")
+            return false
+        }
     }
 
     /// How long after a push came its own notification is held back at most, of the thirty

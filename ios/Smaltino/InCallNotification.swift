@@ -10,9 +10,11 @@ import UserNotifications
 /// Android shows its notification for as long as a call lasts, from the service that keeps
 /// the app running. On iOS the app goes on running out of sight during a call for its sound
 /// (Background.swift), and iOS marks that itself in the status bar (or around the camera),
-/// which leads back to the app; without CallKit, which waits for a leave Apple has to give,
-/// there is nothing of iOS's own to leave a call by from outside the app, on the locked
-/// screen or over another app. This is that way.
+/// which leads back to the app. Where iOS has the call on its own call screen (SystemCalls.swift),
+/// it can be left there, and this comes only while the screen is shown, to stop that. Where it
+/// has not (in China, a simulator, or a call iOS did not take), there is nothing of iOS's own to
+/// leave a call by from outside the app, on the locked screen or over another app. This is that
+/// way.
 ///
 /// It comes when the app leaves the screen during a call, is said anew when the screen comes
 /// to be shown or stops being shown meanwhile (with or without "Stop showing your screen"),
@@ -75,7 +77,13 @@ enum InCallNotification {
     /// What the call is now (Calls.swift), whenever that changes: shown while the app is out
     /// of sight and the call goes on, as it stands.
     static func follow(_ state: CallState?) {
-        let now: Bool? = if let state, !state.over, away { state.screen } else { nil }
+        // (Where iOS has the call on its own call screen, that is the way back and out: only for
+        // "Stop showing your screen", which it has no button for.)
+        let now: Bool? = if let state, !state.over, away, state.screen || !SystemCalls.shared.hasTheCall {
+            state.screen
+        } else {
+            nil
+        }
         guard now != wanted else { return }
         wanted = now
         guard !asking else { return }
