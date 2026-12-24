@@ -198,7 +198,8 @@ final class SystemCallTests: RoomTest {
         let start = started(for: event, of: rung, "answer@1", also: ["-AppleLanguages", "(en)", "-AppleLocale", "en_CN"])
         try await saying("not in this region", since: start, "no call screen in China")
         try await eventually("the app's own ring") { self.element("ring").exists }
-        XCTAssertEqual(words(since: start), ["not in this region"])
+        // (Beside what the core heard, in brackets.)
+        XCTAssertEqual(words(since: start).filter { !$0.hasPrefix("(") }, ["not in this region"])
         try await rung.fay.leaveCall(in: rung.roomId)
     }
 
@@ -211,8 +212,15 @@ final class SystemCallTests: RoomTest {
         let lab = try Lab()
         let fays = try await Peer.signIn(lab, rung.caller, "fay-secret-1")
         let atFay = CallSeen()
-        let calling = CallSession(client: fays.client, roomId: rung.roomId, roomName: "eva", encrypted: true, standIn: true) { atFay.state = $0 }
-        calling.start()
+        // (Her device has only just signed in: until it knows of the room, a call there is over
+        // at once.)
+        var calling: CallSession!
+        for _ in 0..<20 {
+            calling = CallSession(client: fays.client, roomId: rung.roomId, roomName: "eva", encrypted: true, standIn: true) { atFay.state = $0 }
+            calling.start()
+            try await Task.sleep(for: .seconds(1))
+            if atFay.state?.over != true { break }
+        }
         var event: String?
         try await eventually("fay's ring at the server", seconds: 60) {
             event = try await rung.fay.latestRing(in: rung.roomId)
