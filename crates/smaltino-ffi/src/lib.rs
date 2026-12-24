@@ -2627,11 +2627,9 @@ impl Client {
         listener: Arc<dyn PinVisibilityListener>,
     ) -> Arc<Subscription> {
         in_runtime(async move {
-            Subscription::new(
-                self.app.subscribe_pin_visibility(Box::new(move |revision| {
-                    listener.on_update(revision);
-                })),
-            )
+            Subscription::new(self.app.subscribe_pin_visibility(Box::new(move |revision| {
+                listener.on_update(revision);
+            })))
         })
         .await
     }
