@@ -69,6 +69,8 @@ import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.Intents.intending
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import java.io.ByteArrayOutputStream
@@ -186,13 +188,17 @@ class FilesTest : AppTest() {
             )
         }
         fun films() = seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }
-        // Two seconds at 1920 by 1080, with sound; one second of the same size in HDR (HEVC, ten
-        // bits, HLG), with sound; and one of 640 by 360 in HEVC, without.
-        for ((name, width, height, sound) in listOf(
+        // Two seconds at 1920 by 1080, with sound; one of 640 by 360 in HEVC, without; and one
+        // second of 1920 by 1080 in HDR (ten bits, HLG), with sound, in AV1 and in HEVC. (The
+        // emulator reads no HEVC of ten bits, so the last only where the device does.)
+        val films = listOf(
             Film("wide.mp4", 1280, 720, true),
-            Film("hdr.mp4", 1280, 720, true),
             Film("hevc.mp4", 640, 360, false),
-        )) {
+            Film("hdr-av1.mp4", 1280, 720, true),
+            Film("hdr.mp4", 1280, 720, true),
+        )
+        for ((name, width, height, sound) in films) {
+            if (name == "hdr.mp4" && !tenBitHevc()) continue
             answer(Intent.ACTION_GET_CONTENT, atHand(name, instrumentation.context.assets.open(name).use { it.readBytes() }))
             app.onNode(hasContentDescription(t("Attach"))).performClick()
             app.onNodeWithTag("attach-files").performClick()
@@ -215,6 +221,12 @@ class FilesTest : AppTest() {
         }
         leas.close()
     }
+
+    /** Whether a decoder here says that it reads HEVC of ten bits. */
+    private fun tenBitHevc() = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+        .filter { !it.isEncoder && MediaFormat.MIMETYPE_VIDEO_HEVC in it.supportedTypes }
+        .flatMap { it.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_HEVC).profileLevels.asList() }
+        .any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 }
 
     private data class Film(val name: String, val width: Int, val height: Int, val sound: Boolean)
 
