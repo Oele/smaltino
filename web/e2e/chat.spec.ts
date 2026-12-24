@@ -10725,6 +10725,59 @@ test("a quoted thread reply brings the original into view each time", async ({ b
   await expect(box).toHaveValue("a draft");
 });
 
+// A thread of more answers than its first page holds, all by one person, on a device just
+// signed in: the original of its last answer is far back. Once the thread's start had been
+// reached, its latest answers came a second time and stood above its first message.
+test("a long thread read back from a quoted answer has its first message on top", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const run = runId();
+  const user = await register(`thea${run}`);
+  const token = await apiToken(user);
+  const name = `Long thread ${run}`;
+  const roomId = await createPublicRoom(token, name, `long-thread-${run}`, "The firing log");
+  const root = await sendRaw(token, roomId, { msgtype: "m.text", body: "Who fires on Friday?" });
+  const answer = (body: string, to?: string) =>
+    sendRaw(token, roomId, {
+      msgtype: "m.text", body,
+      "m.relates_to": { rel_type: "m.thread", event_id: root, is_falling_back: !to, "m.in_reply_to": { event_id: to ?? root } },
+    });
+  const first = await answer("I can, from nine");
+  const notes = Array.from({ length: 130 }, (_, n) => `firing note ${n}`);
+  for (const note of notes) await answer(note);
+  await answer("is nine still right?", first);
+  const said = ["Who fires on Friday?", "I can, from nine", ...notes, "is nine still right?"];
+
+  const page = await openPage(browser);
+  await signIn(page, user);
+  await row(page, name).click();
+  await messages(page).getByRole("button", { name: /132 replies/ }).click();
+  const thread = page.getByRole("complementary", { name: "Thread" });
+  const list = thread.getByRole("list", { name: "Messages" });
+  await expect(thread.getByRole("button", { name: /I can, from nine/ })).toBeVisible();
+  // From now on, whatever is drawn of the thread is in the order it was said in.
+  await list.evaluate((list, said) => {
+    const seen = window as unknown as { misplaced?: string };
+    new MutationObserver(() => {
+      const drawn = [...list.querySelectorAll("li.message .text")].map((text) => text.textContent ?? "").filter((text) => said.includes(text));
+      const wrong = drawn.findIndex((text, n) => n > 0 && said.indexOf(text) < said.indexOf(drawn[n - 1]!));
+      if (wrong > 0) seen.misplaced ??= `"${drawn[wrong]}" under "${drawn[wrong - 1]}"`;
+    }).observe(list, { subtree: true, childList: true });
+  }, said);
+  await thread.getByRole("button", { name: /I can, from nine/ }).click();
+  const original = thread.getByRole("listitem").filter({ has: page.locator(".text", { hasText: "I can, from nine" }) });
+  await expect(original).toHaveClass(/found/);
+  await expect(original).toBeInViewport();
+
+  // Up to the start, where nothing more comes above the thread's first message.
+  const top = () => list.locator("li.message .text").evaluateAll((texts) => texts.slice(0, 3).map((text) => text.textContent));
+  for (let looks = 0; looks < 6; looks++) {
+    await list.locator("li").first().scrollIntoViewIfNeeded();
+    await page.waitForTimeout(500);
+  }
+  await expect.poll(top).toEqual(said.slice(0, 3));
+  expect(await page.evaluate(() => (window as unknown as { misplaced?: string }).misplaced)).toBeUndefined();
+});
+
 /**
  * The messages of the conversation that stand on the tertiary container, by what they say:
  * the one a link, a search or what is pinned led to wears it, and no other.

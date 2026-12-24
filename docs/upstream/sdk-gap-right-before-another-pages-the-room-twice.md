@@ -7,3 +7,5 @@ for Sander to write up in his own words.
 Overlapping sync and pagination responses can leave adjacent gaps in the event cache. The vendored SDK removes obsolete gaps so scrolling back in a room does not fetch the same events repeatedly.
 
 [Matrix Rust SDK issue #7168](https://github.com/matrix-org/matrix-rust-sdk/issues/7168)
+
+Added 2026-12-24: a thread's cache does the same, seen on 0.21.0. The page the earlier gap brings is the thread's latest answers once more; where all of them are the user's own, the deduplicator does not take them for known, and they are moved above the thread's root. The vendored SDK takes such a gap away in threads too.

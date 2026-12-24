@@ -2381,7 +2381,7 @@ diff -ruN a/src/event_cache/caches/room/pagination.rs b/src/event_cache/caches/r
 diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/state.rs
 --- a/src/event_cache/caches/room/state.rs
 +++ b/src/event_cache/caches/room/state.rs
-@@ -11,6 +11,14 @@
+@@ -11,6 +11,15 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -2391,12 +2391,13 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
 +// pictures is not kept above them; and a limited answer of the sync that goes on from what
 +// the cache holds is taken as one that is not, so that the conversation on screen is not let
 +// go of; and on 2026-12-03: a gap right before another one is taken away, and a room that is
-+// open keeps what it holds before the gap of a limited answer. See vendor/README.md and
-+// vendor/matrix-sdk.patch in the smaltino repository.
++// open keeps what it holds before the gap of a limited answer; and on 2026-12-24: taking a gap
++// away is shared with threads (`forget_gaps_right_before` in persistence.rs). See
++// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
  
  use std::iter::empty;
  
-@@ -20,8 +28,8 @@
+@@ -20,8 +29,8 @@
      RoomInfoNotableUpdateReasons, apply_redaction,
      event_cache::{Event, Gap, store::EventCacheStoreLockGuard},
      linked_chunk::{
@@ -2407,7 +2408,16 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
      },
      serde_helpers::extract_redaction_target,
      sync::Timeline,
-@@ -108,8 +116,17 @@
+@@ -47,7 +56,7 @@
+             deduplicator::{DeduplicationOutcome, filter_duplicate_events},
+             persistence::{
+                 find_event, find_event_relations, find_event_with_relations,
+-                load_linked_chunk_metadata, send_updates_to_store,
++                forget_gaps_right_before, load_linked_chunk_metadata, send_updates_to_store,
+             },
+             states::{ReloadPreprocessing, StateLockReadGuard, StateLockWriteGuard},
+         },
+@@ -108,8 +117,17 @@
  
      /// A handle to the shared back-pagination queue.
      back_pagination_queue: Option<BackPaginationQueue>,
@@ -2425,7 +2435,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
  impl RoomEventCacheState {
      /// Create a new state, or reload it from storage if it's been enabled.
      ///
-@@ -199,6 +216,7 @@
+@@ -199,6 +217,7 @@
              waited_for_initial_prev_token: false,
              subscribers_handle: Default::default(),
              back_pagination_queue,
@@ -2433,7 +2443,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
          })
      }
  
-@@ -362,6 +380,7 @@
+@@ -362,6 +381,7 @@
                  // store.
                  self.room_linked_chunk_mut().reset();
                  self.propagate_changes().await?;
@@ -2441,7 +2451,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
  
                  // Reset the pagination state too: pretend we never waited for
                  // the initial prev-batch token, and indicate that we're not at
-@@ -575,6 +594,216 @@
+@@ -575,6 +595,147 @@
          .await
      }
  
@@ -2569,96 +2579,27 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
 +        None
 +    }
 +
-+    /// (smaltino) Removes the gaps that stand right before the chunk `at`, with
-+    /// no event between them and it (empty chunks of events aside): in memory,
-+    /// and in the store before the first chunk in memory. Returns how many.
-+    ///
-+    /// `at` is a gap that has just been put in, or the chunk of the oldest
-+    /// events of the room, which a back-pagination brought with no token to
-+    /// go on from. A gap right before another gap is covered by it: going back
-+    /// from the later one brings everything before the events after it, until
-+    /// it meets events that are held, and the earlier gap is about what lies
-+    /// before the events that followed it, which have been brought again after
-+    /// the later one (the deduplicator took them out of their place, which left
-+    /// the two gaps together). Before the start of the room there is nothing.
-+    /// Kept, such a gap was paged back after the room's start was reached: the
-+    /// room a second time, the user's own events moved before its start on the
-+    /// way (`non_empty_all_duplicates` does not take them for known), and the
-+    /// start not reached until that second pass was done.
-+    ///
-+    /// All changes in memory must have been sent to the store before.
++    /// (smaltino) Removes the gaps that stand right before the chunk `at`, and
++    /// returns how many: see [`forget_gaps_right_before`].
 +    pub(super) async fn forget_gaps_right_before(
 +        &mut self,
 +        at: ChunkIdentifier,
 +    ) -> Result<usize, EventCacheError> {
-+        // (A stretch of empty chunks in the store is unlikely; one or two are
-+        // looked through.)
-+        const MOST_LOADED: usize = 4;
-+
-+        let room_id = self.state.room_id.clone();
-+        let mut forgotten = 0;
-+        let mut loaded = 0;
-+        if !self.state.room_linked_chunk.chunks().any(|chunk| chunk.identifier() == at) {
-+            return Ok(0);
-+        }
-+        loop {
-+            // In memory, going back from `at`.
-+            let before = self
-+                .state
-+                .room_linked_chunk
-+                .rchunks()
-+                .skip_while(|chunk| chunk.identifier() != at)
-+                .skip(1)
-+                .find(|chunk| {
-+                    !matches!(chunk.content(), ChunkContent::Items(items) if items.is_empty())
-+                })
-+                .map(|chunk| (chunk.identifier(), chunk.is_gap()));
-+            match before {
-+                Some((gap, true)) => {
-+                    if let Err(err) = self.state.room_linked_chunk.remove_gap(gap) {
-+                        error!("could not remove a gap right before another one: {err}");
-+                        break;
-+                    }
-+                    self.propagate_changes().await?;
-+                    forgotten += 1;
-+                    continue;
-+                }
-+                // Events.
-+                Some((_, false)) => break,
-+                None => {}
-+            }
-+
-+            // All that is in memory before `at` is empty: the chunk before the
-+            // first one in memory, from the store. Put in memory if it is a gap
-+            // or empty, as a back-pagination does; not if it holds events.
-+            let first = self.state.room_linked_chunk.first_chunk();
-+            if first.is_definitive_head() || loaded == MOST_LOADED {
-+                break;
-+            }
-+            let first = first.identifier();
-+            let Some(previous) =
-+                self.store.load_previous_chunk(LinkedChunkId::Room(&room_id), first).await?
-+            else {
-+                break;
-+            };
-+            if matches!(&previous.content, ChunkContent::Items(items) if !items.is_empty()) {
-+                break;
-+            }
-+            self.state.room_linked_chunk.insert_new_chunk_as_first(previous)?;
-+            // (The store has it.)
-+            let _ = self.state.room_linked_chunk.store_updates().take();
-+            loaded += 1;
-+        }
-+        if forgotten > 0 {
-+            debug!(forgotten, "gaps right before another one, or before the start (smaltino)");
-+        }
-+        Ok(forgotten)
++        let state = &mut *self.state;
++        forget_gaps_right_before(
++            &self.store,
++            LinkedChunkId::Room(&state.room_id),
++            &state.linked_chunk_update_sender,
++            &mut state.room_linked_chunk,
++            at,
++        )
++        .await
 +    }
 +
      /// Handle the result of a sync.
      ///
      /// It may send room event cache updates to the given sender, if it
-@@ -582,12 +811,45 @@
+@@ -582,12 +743,45 @@
      ///
      /// Returns `true` for the first part of the tuple if a new gap
      /// (previous-batch token) has been inserted, `false` otherwise.
@@ -2705,7 +2646,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
          let mut prev_batch_token = timeline.prev_batch.take();
  
          let DeduplicationOutcome {
-@@ -623,6 +885,9 @@
+@@ -623,6 +817,9 @@
          }
  
          if all_duplicates {
@@ -2715,14 +2656,14 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
              // No new events and no gap (per the previous check), thus no need
              // to change the room state. We're done!
              //
-@@ -632,9 +897,34 @@
+@@ -632,9 +829,34 @@
              // Post-process the ephemeral events.
              self.post_process_upserted_events(empty(), read_receipt_event.as_ref()).await?;
  
 -            return Ok((false, Vec::new()));
 +            return Ok((false, false, false, Vec::new()));
-         }
- 
++        }
++
 +        // (smaltino) A limited answer that goes on from what the cache holds has
 +        // no hole before it: no gap, and nothing to let go of.
 +        let goes_on = if timeline.limited && prev_batch_token.is_some() && !from_send_queue {
@@ -2736,8 +2677,8 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
 +                "a limited answer that goes on from what the cache holds (smaltino)"
 +            );
 +            prev_batch_token = None;
-+        }
-+
+         }
+ 
 +        // (smaltino) The send queue's events that go behind what the sync brings.
 +        let left_behind = if from_send_queue {
 +            Vec::new()
@@ -2751,7 +2692,7 @@ diff -ruN a/src/event_cache/caches/room/state.rs b/src/event_cache/caches/room/s
          let has_new_gap = prev_batch_token.is_some();
  
          // If we've never waited for an initial previous-batch token, and we've
-@@ -654,26 +944,91 @@
+@@ -654,26 +876,91 @@
              prev_batch_token.map(|prev_token| Gap { token: prev_token }),
              &events,
          );
@@ -3118,7 +3059,7 @@ diff -ruN a/src/event_cache/caches/thread/mod.rs b/src/event_cache/caches/thread
 diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches/thread/pagination.rs
 --- a/src/event_cache/caches/thread/pagination.rs
 +++ b/src/event_cache/caches/thread/pagination.rs
-@@ -11,15 +11,21 @@
+@@ -11,15 +11,24 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -3126,12 +3067,15 @@ diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches
 +// Changed for smaltino on 2026-12-18: the start of a thread is reached only with its root.
 +// A first chunk of events from the store is the start only if it begins with the root, a page
 +// of events the cache holds does not end back-pagination while the cache lacks the root, and a
-+// page asked for from the thread's end goes where it belongs among what the cache holds. See
++// page asked for from the thread's end goes where it belongs among what the cache holds. And on
++// 2026-12-24: a gap right before another one, or right before the root, is not paged back over,
++// and a page goes before what is held and came after it, though its gap stands behind that. See
 +// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
  
 -use std::{fmt, iter::empty, sync::Arc};
 +use std::{collections::HashSet, fmt, iter::empty, sync::Arc};
  
++use as_variant::as_variant;
  use eyeball::SharedObservable;
  use matrix_sdk_base::{
      event_cache::{Event, Gap},
@@ -3142,7 +3086,51 @@ diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches
  use tracing::{error, trace};
  
  use super::{
-@@ -207,6 +213,16 @@
+@@ -103,7 +112,19 @@
+ 
+         // If any in-memory chunk is a gap, don't load more events, and let the
+         // caller resolve the gap.
+-        if let Some(prev_token) = state.thread_linked_chunk().rgap().map(|gap| gap.token) {
++        let last_gap = state.thread_linked_chunk().rchunks().find_map(|chunk| {
++            as_variant!(chunk.content(), ChunkContent::Gap(gap) => (chunk.identifier(), gap.token.clone()))
++        });
++        if let Some((gap, prev_token)) = last_gap {
++            // (smaltino) Not a gap that stands right before the root; and none
++            // is left right before this one.
++            if !state.forget_needless_gaps(gap).await? {
++                return Ok(LoadMoreEventsBackwardsOutcome::Events {
++                    events: Vec::new(),
++                    reached_start: false,
++                });
++            }
++
+             trace!(%prev_token, "thread chunk has at least a gap");
+ 
+             return Ok(LoadMoreEventsBackwardsOutcome::Gap {
+@@ -163,6 +184,7 @@
+             }
+         };
+ 
++        let new_first_chunk_id = new_first_chunk.identifier;
+         let chunk_content = new_first_chunk.content.clone();
+ 
+         // We've reached the start on disk, if and only if, there was no chunk
+@@ -200,6 +222,14 @@
+             ChunkContent::Gap(gap) => {
+                 trace!("reloaded chunk from disk (gap)");
+ 
++                // (smaltino) As for a gap in memory.
++                if !state.forget_needless_gaps(new_first_chunk_id).await? {
++                    return Ok(LoadMoreEventsBackwardsOutcome::Events {
++                        events: Vec::new(),
++                        reached_start: false,
++                    });
++                }
++
+                 LoadMoreEventsBackwardsOutcome::Gap {
+                     prev_token: Some(gap.token),
+                     waited_for_initial_prev_token: state.waited_for_initial_prev_token(),
+@@ -207,6 +237,16 @@
              }
  
              ChunkContent::Items(events) => {
@@ -3159,7 +3147,7 @@ diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches
                  trace!(?reached_start, "reloaded chunk from disk ({} items)", events.len());
  
                  // Run the post-processing: no event, no receipt event, but a
-@@ -353,6 +369,93 @@
+@@ -353,6 +393,105 @@
          )
          .await?;
  
@@ -3223,27 +3211,39 @@ diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches
 +        // (there can be a hole between, which its token fills), unless it
 +        // reaches the root: then before all that is held, as it went.
 +        // `Some(None)`: at the end; `None`: as it went.
-+        let place_before: Option<Option<OwnedEventId>> = if from_the_end && !all_duplicates {
++        //
++        // A page over a gap goes where the gap is, unless what stands right
++        // before the gap came after the page: an answer that is held there, but
++        // not in the page, and comes after the page's newest. The gap was put
++        // behind it (at the end, for a first page with no events in it), and
++        // the page goes before it.
++        let place_before: Option<Option<OwnedEventId>> = if !all_duplicates {
 +            let in_page: HashSet<&EventId> = events.iter().filter_map(|e| e.event_id()).collect();
 +            let thread_id: &EventId = &self.cache.thread_id;
++            // Of all there is, or up to the gap.
++            let held: Vec<&EventId> = state
++                .thread_linked_chunk()
++                .chunks()
++                .take_while(|chunk| Some(chunk.identifier()) != prev_gap_id)
++                .filter_map(|chunk| as_variant!(chunk.content(), ChunkContent::Items))
++                .flatten()
++                .filter_map(|event| event.event_id())
++                .collect();
 +            let newest_answer = events
 +                .iter()
 +                .filter_map(|event| event.event_id())
 +                .find(|id| *id != thread_id)
-+                .filter(|id| {
-+                    state.thread_linked_chunk().events().any(|(_, e)| e.event_id() == Some(*id))
-+                });
++                .filter(|id| held.contains(id));
 +            match newest_answer {
-+                Some(newest) => Some(
-+                    state
-+                        .thread_linked_chunk()
-+                        .events()
-+                        .skip_while(|(_, event)| event.event_id() != Some(newest))
-+                        .filter_map(|(_, event)| event.event_id())
-+                        .find(|id| !in_page.contains(id))
-+                        .map(ToOwned::to_owned),
-+                ),
-+                None if new_token.is_none() => None,
++                Some(newest) => {
++                    let next = held
++                        .iter()
++                        .skip_while(|id| **id != newest)
++                        .find(|id| !in_page.contains(**id))
++                        .map(|id| (*id).to_owned());
++                    (from_the_end || next.is_some()).then_some(next)
++                }
++                None if !from_the_end || new_token.is_none() => None,
 +                None => Some(None),
 +            }
 +        } else {
@@ -3253,7 +3253,7 @@ diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches
          // If not all the events have been back-paginated, we need to remove the
          // previous ones, otherwise we can end up with misordered events.
          //
-@@ -385,11 +488,22 @@
+@@ -385,11 +524,26 @@
          let topo_ordered_events = events.iter().rev().cloned().collect::<Vec<_>>();
  
          let new_gap = new_token.map(|prev_token| Gap { token: prev_token });
@@ -3269,6 +3269,10 @@ diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches
 +            });
 +            let linked_chunk = state.thread_linked_chunk_mut();
 +            linked_chunk.insert_events_before(before, new_gap, &topo_ordered_events);
++            if let Some(gap) = prev_gap_id {
++                // (It is filled: `new_gap` goes on from the page.)
++                linked_chunk.remove_gap(gap).expect("a gap we found just above");
++            }
 +            !linked_chunk.chunks().any(|chunk| chunk.is_gap())
 +                && linked_chunk.first_chunk().is_definitive_head()
 +        } else {
@@ -3284,18 +3288,97 @@ diff -ruN a/src/event_cache/caches/thread/pagination.rs b/src/event_cache/caches
 diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thread/state.rs
 --- a/src/event_cache/caches/thread/state.rs
 +++ b/src/event_cache/caches/thread/state.rs
-@@ -11,6 +11,10 @@
+@@ -11,6 +11,11 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-18: an answer of the sync that goes on from what the thread
-+// holds puts no gap before its events. See vendor/README.md and vendor/matrix-sdk.patch in the
-+// smaltino repository.
++// holds puts no gap before its events; and on 2026-12-24: a gap right before another one, or
++// right before the thread's root, is taken away instead of paged back over. See
++// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
  
  use std::iter::empty;
  
-@@ -394,12 +398,26 @@
+@@ -21,7 +26,8 @@
+     deserialized_responses::ThreadSummary,
+     event_cache::{Event, Gap, store::EventCacheStoreLockGuard, thread::ThreadInfo},
+     linked_chunk::{
+-        ChunkIdentifierGenerator, LinkedChunkId, OwnedLinkedChunkId, Position, Update, lazy_loader,
++        ChunkContent, ChunkIdentifier, ChunkIdentifierGenerator, LinkedChunkId, OwnedLinkedChunkId,
++        Position, Update, lazy_loader,
+     },
+     serde_helpers::extract_redaction_target,
+     sync::Timeline,
+@@ -45,8 +51,8 @@
+             EventCacheError, Result,
+             deduplicator::{DeduplicationOutcome, filter_duplicate_events},
+             persistence::{
+-                find_event, find_event_with_relations, load_linked_chunk_metadata,
+-                send_updates_to_store,
++                find_event, find_event_with_relations, forget_gaps_right_before,
++                load_linked_chunk_metadata, send_updates_to_store,
+             },
+             states::{ReloadPreprocessing, StateLockReadGuard, StateLockWriteGuard},
+         },
+@@ -349,6 +355,56 @@
+         &mut self.state.thread_linked_chunk
+     }
+ 
++    /// (smaltino) Takes away the gaps that lead to nothing the thread lacks,
++    /// before `gap` is paged back over: those that stand right before it (see
++    /// [`forget_gaps_right_before`]), and `gap` itself where the thread's root
++    /// comes right after it, as nothing of a thread comes before its root.
++    /// Returns whether `gap` is still there, to be paged back over.
++    ///
++    /// Done here, and not when a gap is put in as the room's cache does: a
++    /// thread's gaps are paged back over from the latest to the earliest, so
++    /// nothing comes between two that stand together before the later one is
++    /// asked for, and what a store holds from before this change is seen too.
++    ///
++    /// All changes in memory must have been sent to the store before.
++    pub(super) async fn forget_needless_gaps(&mut self, gap: ChunkIdentifier) -> Result<bool> {
++        let state = &mut *self.state;
++        forget_gaps_right_before(
++            &self.store,
++            LinkedChunkId::Thread(&state.room_id, &state.thread_id),
++            &state.linked_chunk_update_sender,
++            &mut state.thread_linked_chunk,
++            gap,
++        )
++        .await?;
++
++        let before_the_root = state
++            .thread_linked_chunk
++            .chunks()
++            .skip_while(|chunk| chunk.identifier() != gap)
++            .skip(1)
++            .find_map(|chunk| match chunk.content() {
++                ChunkContent::Gap(_) => Some(false),
++                ChunkContent::Items(events) => events
++                    .first()
++                    .map(|event| event.event_id() == Some(state.thread_id.as_ref())),
++            })
++            .unwrap_or(false);
++        if !before_the_root {
++            return Ok(true);
++        }
++
++        trace!("a gap right before the thread's root is taken away (smaltino)");
++        state.thread_linked_chunk.remove_gap(gap).map_err(|err| {
++            EventCacheError::InvalidLinkedChunkMetadata {
++                details: format!("a gap before a thread's root could not be removed: {err}"),
++            }
++        })?;
++        state.propagate_changes(&self.store).await?;
++
++        Ok(false)
++    }
++
+     /// Get the `waited_for_initial_prev_token` value.
+     pub fn waited_for_initial_prev_token(&self) -> bool {
+         self.state.waited_for_initial_prev_token
+@@ -394,12 +450,26 @@
          Ok((self.thread_linked_chunk_mut().updates_as_vector_diffs(), thread_summary))
      }
  
@@ -3323,6 +3406,132 @@ diff -ruN a/src/event_cache/caches/thread/state.rs b/src/event_cache/caches/thre
          let prev_batch_token = &timeline.prev_batch;
  
          let DeduplicationOutcome {
+diff -ruN a/src/event_cache/persistence.rs b/src/event_cache/persistence.rs
+--- a/src/event_cache/persistence.rs
++++ b/src/event_cache/persistence.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-24: taking away the gaps right before another one is here,
++// for threads as well as rooms. See vendor/README.md and vendor/matrix-sdk.patch in the
++// smaltino repository.
+ 
+ use std::collections::{HashMap, HashSet};
+ 
+@@ -18,10 +22,12 @@
+     deserialized_responses::TimelineEventKind,
+     event_cache::{Event, Gap, store::EventCacheStoreLockGuard},
+     executor::spawn,
+-    linked_chunk::{ChunkMetadata, LinkedChunkId, OwnedLinkedChunkId, Update},
++    linked_chunk::{
++        ChunkContent, ChunkIdentifier, ChunkMetadata, LinkedChunkId, OwnedLinkedChunkId, Update,
++    },
+ };
+ use ruma::{EventId, RoomId, events::relation::RelationType, serde::Raw};
+-use tracing::trace;
++use tracing::{debug, error, trace};
+ 
+ use super::{
+     EventCacheError, Result,
+@@ -160,6 +166,96 @@
+     Ok(Some(all_chunks))
+ }
+ 
++/// (smaltino) Removes the gaps that stand right before the chunk `at`, with no
++/// event between them and it (empty chunks of events aside): in memory, and in
++/// the store before the first chunk in memory. Returns how many.
++///
++/// `at` is a gap, or the chunk of the oldest events there are, which a
++/// back-pagination brought with no token to go on from. A gap right before
++/// another gap is covered by it: going back from the later one brings
++/// everything before the events after it, until it meets events that are held,
++/// and the earlier gap is about what lies before the events that followed it,
++/// which have been brought again after the later one (the deduplicator took
++/// them out of their place, which left the two gaps together). Before the start
++/// of the room there is nothing. Kept, such a gap was paged back after the
++/// start was reached: the room or thread a second time, the user's own events
++/// moved before its start on the way (`non_empty_all_duplicates` does not take
++/// them for known), and the start not reached until that second pass was done.
++///
++/// All changes in memory must have been sent to the store before.
++pub(super) async fn forget_gaps_right_before(
++    store: &EventCacheStoreLockGuard,
++    linked_chunk_id: LinkedChunkId<'_>,
++    linked_chunk_update_sender: &LinkedChunkUpdateSender,
++    linked_chunk: &mut EventLinkedChunk,
++    at: ChunkIdentifier,
++) -> Result<usize> {
++    // (A stretch of empty chunks in the store is unlikely; one or two are
++    // looked through.)
++    const MOST_LOADED: usize = 4;
++
++    let mut forgotten = 0;
++    let mut loaded = 0;
++    if !linked_chunk.chunks().any(|chunk| chunk.identifier() == at) {
++        return Ok(0);
++    }
++    loop {
++        // In memory, going back from `at`.
++        let before = linked_chunk
++            .rchunks()
++            .skip_while(|chunk| chunk.identifier() != at)
++            .skip(1)
++            .find(|chunk| {
++                !matches!(chunk.content(), ChunkContent::Items(items) if items.is_empty())
++            })
++            .map(|chunk| (chunk.identifier(), chunk.is_gap()));
++        match before {
++            Some((gap, true)) => {
++                if let Err(err) = linked_chunk.remove_gap(gap) {
++                    error!("could not remove a gap right before another one: {err}");
++                    break;
++                }
++                let updates = linked_chunk.store_updates().take();
++                send_updates_to_store(
++                    store,
++                    linked_chunk_id.to_owned(),
++                    linked_chunk_update_sender,
++                    updates,
++                )
++                .await?;
++                forgotten += 1;
++                continue;
++            }
++            // Events.
++            Some((_, false)) => break,
++            None => {}
++        }
++
++        // All that is in memory before `at` is empty: the chunk before the
++        // first one in memory, from the store. Put in memory if it is a gap
++        // or empty, as a back-pagination does; not if it holds events.
++        let first = linked_chunk.first_chunk();
++        if first.is_definitive_head() || loaded == MOST_LOADED {
++            break;
++        }
++        let first = first.identifier();
++        let Some(previous) = store.load_previous_chunk(linked_chunk_id, first).await? else {
++            break;
++        };
++        if matches!(&previous.content, ChunkContent::Items(items) if !items.is_empty()) {
++            break;
++        }
++        linked_chunk.insert_new_chunk_as_first(previous)?;
++        // (The store has it.)
++        let _ = linked_chunk.store_updates().take();
++        loaded += 1;
++    }
++    if forgotten > 0 {
++        debug!(forgotten, "gaps right before another one, or before the start (smaltino)");
++    }
++    Ok(forgotten)
++}
++
+ /// Propagate linked chunk updates to the store and to the linked chunk update
+ /// observers.
+ pub(super) async fn send_updates_to_store(
 diff -ruN a/src/event_cache/states/mod.rs b/src/event_cache/states/mod.rs
 --- a/src/event_cache/states/mod.rs
 +++ b/src/event_cache/states/mod.rs

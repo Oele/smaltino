@@ -13,8 +13,9 @@
 // limitations under the License.
 //
 // Changed for smaltino on 2026-12-18: an answer of the sync that goes on from what the thread
-// holds puts no gap before its events. See vendor/README.md and vendor/matrix-sdk.patch in the
-// smaltino repository.
+// holds puts no gap before its events; and on 2026-12-24: a gap right before another one, or
+// right before the thread's root, is taken away instead of paged back over. See
+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 use std::iter::empty;
 
@@ -25,7 +26,8 @@ use matrix_sdk_base::{
     deserialized_responses::ThreadSummary,
     event_cache::{Event, Gap, store::EventCacheStoreLockGuard, thread::ThreadInfo},
     linked_chunk::{
-        ChunkIdentifierGenerator, LinkedChunkId, OwnedLinkedChunkId, Position, Update, lazy_loader,
+        ChunkContent, ChunkIdentifier, ChunkIdentifierGenerator, LinkedChunkId, OwnedLinkedChunkId,
+        Position, Update, lazy_loader,
     },
     serde_helpers::extract_redaction_target,
     sync::Timeline,
@@ -49,8 +51,8 @@ use super::{
             EventCacheError, Result,
             deduplicator::{DeduplicationOutcome, filter_duplicate_events},
             persistence::{
-                find_event, find_event_with_relations, load_linked_chunk_metadata,
-                send_updates_to_store,
+                find_event, find_event_with_relations, forget_gaps_right_before,
+                load_linked_chunk_metadata, send_updates_to_store,
             },
             states::{ReloadPreprocessing, StateLockReadGuard, StateLockWriteGuard},
         },
@@ -351,6 +353,56 @@ impl<'a> StateLockWriteGuard<'a, ThreadEventCacheState> {
     /// Return a mutable reference to the underlying thread linked chunk.
     pub fn thread_linked_chunk_mut(&mut self) -> &mut EventLinkedChunk {
         &mut self.state.thread_linked_chunk
+    }
+
+    /// (smaltino) Takes away the gaps that lead to nothing the thread lacks,
+    /// before `gap` is paged back over: those that stand right before it (see
+    /// [`forget_gaps_right_before`]), and `gap` itself where the thread's root
+    /// comes right after it, as nothing of a thread comes before its root.
+    /// Returns whether `gap` is still there, to be paged back over.
+    ///
+    /// Done here, and not when a gap is put in as the room's cache does: a
+    /// thread's gaps are paged back over from the latest to the earliest, so
+    /// nothing comes between two that stand together before the later one is
+    /// asked for, and what a store holds from before this change is seen too.
+    ///
+    /// All changes in memory must have been sent to the store before.
+    pub(super) async fn forget_needless_gaps(&mut self, gap: ChunkIdentifier) -> Result<bool> {
+        let state = &mut *self.state;
+        forget_gaps_right_before(
+            &self.store,
+            LinkedChunkId::Thread(&state.room_id, &state.thread_id),
+            &state.linked_chunk_update_sender,
+            &mut state.thread_linked_chunk,
+            gap,
+        )
+        .await?;
+
+        let before_the_root = state
+            .thread_linked_chunk
+            .chunks()
+            .skip_while(|chunk| chunk.identifier() != gap)
+            .skip(1)
+            .find_map(|chunk| match chunk.content() {
+                ChunkContent::Gap(_) => Some(false),
+                ChunkContent::Items(events) => events
+                    .first()
+                    .map(|event| event.event_id() == Some(state.thread_id.as_ref())),
+            })
+            .unwrap_or(false);
+        if !before_the_root {
+            return Ok(true);
+        }
+
+        trace!("a gap right before the thread's root is taken away (smaltino)");
+        state.thread_linked_chunk.remove_gap(gap).map_err(|err| {
+            EventCacheError::InvalidLinkedChunkMetadata {
+                details: format!("a gap before a thread's root could not be removed: {err}"),
+            }
+        })?;
+        state.propagate_changes(&self.store).await?;
+
+        Ok(false)
     }
 
     /// Get the `waited_for_initial_prev_token` value.

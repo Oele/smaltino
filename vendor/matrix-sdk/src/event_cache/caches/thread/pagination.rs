@@ -15,11 +15,14 @@
 // Changed for smaltino on 2026-12-18: the start of a thread is reached only with its root.
 // A first chunk of events from the store is the start only if it begins with the root, a page
 // of events the cache holds does not end back-pagination while the cache lacks the root, and a
-// page asked for from the thread's end goes where it belongs among what the cache holds. See
+// page asked for from the thread's end goes where it belongs among what the cache holds. And on
+// 2026-12-24: a gap right before another one, or right before the root, is not paged back over,
+// and a page goes before what is held and came after it, though its gap stands behind that. See
 // vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 use std::{collections::HashSet, fmt, iter::empty, sync::Arc};
 
+use as_variant::as_variant;
 use eyeball::SharedObservable;
 use matrix_sdk_base::{
     event_cache::{Event, Gap},
@@ -109,7 +112,19 @@ impl PaginatedCache for ThreadEventCacheWrapper {
 
         // If any in-memory chunk is a gap, don't load more events, and let the
         // caller resolve the gap.
-        if let Some(prev_token) = state.thread_linked_chunk().rgap().map(|gap| gap.token) {
+        let last_gap = state.thread_linked_chunk().rchunks().find_map(|chunk| {
+            as_variant!(chunk.content(), ChunkContent::Gap(gap) => (chunk.identifier(), gap.token.clone()))
+        });
+        if let Some((gap, prev_token)) = last_gap {
+            // (smaltino) Not a gap that stands right before the root; and none
+            // is left right before this one.
+            if !state.forget_needless_gaps(gap).await? {
+                return Ok(LoadMoreEventsBackwardsOutcome::Events {
+                    events: Vec::new(),
+                    reached_start: false,
+                });
+            }
+
             trace!(%prev_token, "thread chunk has at least a gap");
 
             return Ok(LoadMoreEventsBackwardsOutcome::Gap {
@@ -169,6 +184,7 @@ impl PaginatedCache for ThreadEventCacheWrapper {
             }
         };
 
+        let new_first_chunk_id = new_first_chunk.identifier;
         let chunk_content = new_first_chunk.content.clone();
 
         // We've reached the start on disk, if and only if, there was no chunk
@@ -205,6 +221,14 @@ impl PaginatedCache for ThreadEventCacheWrapper {
         Ok(match chunk_content {
             ChunkContent::Gap(gap) => {
                 trace!("reloaded chunk from disk (gap)");
+
+                // (smaltino) As for a gap in memory.
+                if !state.forget_needless_gaps(new_first_chunk_id).await? {
+                    return Ok(LoadMoreEventsBackwardsOutcome::Events {
+                        events: Vec::new(),
+                        reached_start: false,
+                    });
+                }
 
                 LoadMoreEventsBackwardsOutcome::Gap {
                     prev_token: Some(gap.token),
@@ -429,27 +453,39 @@ impl PaginatedCache for ThreadEventCacheWrapper {
         // (there can be a hole between, which its token fills), unless it
         // reaches the root: then before all that is held, as it went.
         // `Some(None)`: at the end; `None`: as it went.
-        let place_before: Option<Option<OwnedEventId>> = if from_the_end && !all_duplicates {
+        //
+        // A page over a gap goes where the gap is, unless what stands right
+        // before the gap came after the page: an answer that is held there, but
+        // not in the page, and comes after the page's newest. The gap was put
+        // behind it (at the end, for a first page with no events in it), and
+        // the page goes before it.
+        let place_before: Option<Option<OwnedEventId>> = if !all_duplicates {
             let in_page: HashSet<&EventId> = events.iter().filter_map(|e| e.event_id()).collect();
             let thread_id: &EventId = &self.cache.thread_id;
+            // Of all there is, or up to the gap.
+            let held: Vec<&EventId> = state
+                .thread_linked_chunk()
+                .chunks()
+                .take_while(|chunk| Some(chunk.identifier()) != prev_gap_id)
+                .filter_map(|chunk| as_variant!(chunk.content(), ChunkContent::Items))
+                .flatten()
+                .filter_map(|event| event.event_id())
+                .collect();
             let newest_answer = events
                 .iter()
                 .filter_map(|event| event.event_id())
                 .find(|id| *id != thread_id)
-                .filter(|id| {
-                    state.thread_linked_chunk().events().any(|(_, e)| e.event_id() == Some(*id))
-                });
+                .filter(|id| held.contains(id));
             match newest_answer {
-                Some(newest) => Some(
-                    state
-                        .thread_linked_chunk()
-                        .events()
-                        .skip_while(|(_, event)| event.event_id() != Some(newest))
-                        .filter_map(|(_, event)| event.event_id())
-                        .find(|id| !in_page.contains(id))
-                        .map(ToOwned::to_owned),
-                ),
-                None if new_token.is_none() => None,
+                Some(newest) => {
+                    let next = held
+                        .iter()
+                        .skip_while(|id| **id != newest)
+                        .find(|id| !in_page.contains(**id))
+                        .map(|id| (*id).to_owned());
+                    (from_the_end || next.is_some()).then_some(next)
+                }
+                None if !from_the_end || new_token.is_none() => None,
                 None => Some(None),
             }
         } else {
@@ -495,6 +531,10 @@ impl PaginatedCache for ThreadEventCacheWrapper {
             });
             let linked_chunk = state.thread_linked_chunk_mut();
             linked_chunk.insert_events_before(before, new_gap, &topo_ordered_events);
+            if let Some(gap) = prev_gap_id {
+                // (It is filled: `new_gap` goes on from the page.)
+                linked_chunk.remove_gap(gap).expect("a gap we found just above");
+            }
             !linked_chunk.chunks().any(|chunk| chunk.is_gap())
                 && linked_chunk.first_chunk().is_definitive_head()
         } else {

@@ -1145,8 +1145,9 @@ servers: the room's first events between "line 39" and "line 40", and the `/mess
 starting over from the list's gap once the start had been reached. The same comes about when a
 page over the second gap takes away the one event that stood between the two.
 
-What it does: `forget_gaps_right_before` of the room's state removes the gaps that stand right
-before a chunk (empty chunks of events aside): in memory, and before the first chunk in memory
+What it does: `forget_gaps_right_before` (in `src/event_cache/persistence.rs` since 2026-12-24,
+when threads got it too: the entry on a thread's latest answers below) removes the gaps that stand
+right before a chunk (empty chunks of events aside): in memory, and before the first chunk in memory
 from the store, loaded as a back-pagination loads a chunk and then removed through the linked
 chunk (`EventLinkedChunk::remove_gap`), so that the store and the order tracker hear of it.
 `handle_sync` calls it for the gap it put in; a back-pagination for the new gap it put in, or,
@@ -1364,6 +1365,55 @@ first version put a page that brought only the root at the end;
 When it can go: when a release of matrix-sdk passes both tests without it, that is with
 #7036 and #7625 fixed for both the store and the network. #7633 alone is not enough: the
 whole thread fits in the store's first chunk, and the request from the end ends it.
+
+## matrix-sdk 0.21.0 + a thread's latest answers are not put above its root
+
+Ours, added on 2026-12-24, in `src/event_cache/caches/thread/state.rs` and
+`src/event_cache/caches/thread/pagination.rs` of `matrix-sdk/`, with the room's
+`forget_gaps_right_before` moved from `src/event_cache/caches/room/state.rs` to
+`src/event_cache/persistence.rs` for both to use (each says so at its top); about 170 new lines
+in `matrix-sdk.patch`. Not upstream: a thread's cache in 0.21.0 leaves a gap where it is when
+another is put in right after it, as a room's does (matrix-org/matrix-rust-sdk#7168, the entry
+on that above).
+
+Why it is needed: on a device just signed in, the room list brings a thread's latest answer with
+a gap before it, and the room, once open, its latest twenty events with a gap before those, that
+answer among them. The answer is taken out of its first place as a duplicate, which leaves the
+two gaps together in the thread, as in the room. Paging back filled the later gap down to the
+thread's root, said the start was not reached, and went on over the earlier: its page is the
+thread's latest answers once more. Where someone else wrote one of them, the deduplicator took
+the page for known and nothing went wrong; the user's own alone it never does
+(`non_empty_all_duplicates`), and they were taken out and put in where the gap was, above the
+root. A reader who stayed near the top had the whole thread paged back a second time, which put
+it in order again; one who had gone to a message near the start saw the thread's end above its
+beginning, in all three apps.
+
+What it does:
+
+- Before a gap of a thread is paged back over (`load_more_events_backwards`),
+  `forget_needless_gaps` takes away the gaps that stand right before it, and the gap itself
+  where the thread's root comes right after it: nothing of a thread comes before its root. Not
+  when a gap is put in, as in a room: a thread's gaps are paged back over from the latest to the
+  earliest, so nothing comes between two that stand together until the later one is asked for,
+  and the gaps a store holds from before this change are seen as well.
+- A page over a gap goes before what is held between the page's newest answer and the gap. That
+  came after the page: the gap stood behind it, at the end, after a first page with a token and
+  no events in it. This widens the place the entry above gives a page asked for from the
+  thread's end (`place_before`).
+
+Tested by the thread tests in `crates/smaltino-core/tests/event_cache.rs` (a stand-in
+homeserver), which look at the order after every page and at which tokens were asked for: of the
+20 that came with it, seven fail without the change, five on the first point and two on the
+second. And by
+`a_thread_of_ones_own_read_on_a_new_device_goes_back_to_its_message` in
+`crates/smaltino-core/tests/thread_history.rs`, two threads of 130 answers on a lab server, one
+of which gets more while it is read, in order at every step. In the apps: iOS
+`ThreadTests/testOlderQuotedAnswerOpensInTheSameThread`, Android
+`LinkedMessageTest#aQuoteOfAnOldThreadReplyOpensThatReplyInItsThread` and the web's "a long
+thread read back from a quoted answer has its first message on top".
+
+When it can go: when a release of matrix-sdk drops a thread's gap that a new one follows (#7168
+mended for threads too) and the tests above pass without it.
 
 ## matrix-sdk-ui 0.21.0 + a timeline takes its senders' profiles anew when the members are loaded
 

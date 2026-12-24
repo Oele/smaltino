@@ -17,8 +17,9 @@
 // pictures is not kept above them; and a limited answer of the sync that goes on from what
 // the cache holds is taken as one that is not, so that the conversation on screen is not let
 // go of; and on 2026-12-03: a gap right before another one is taken away, and a room that is
-// open keeps what it holds before the gap of a limited answer. See vendor/README.md and
-// vendor/matrix-sdk.patch in the smaltino repository.
+// open keeps what it holds before the gap of a limited answer; and on 2026-12-24: taking a gap
+// away is shared with threads (`forget_gaps_right_before` in persistence.rs). See
+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 use std::iter::empty;
 
@@ -55,7 +56,7 @@ use super::{
             deduplicator::{DeduplicationOutcome, filter_duplicate_events},
             persistence::{
                 find_event, find_event_relations, find_event_with_relations,
-                load_linked_chunk_metadata, send_updates_to_store,
+                forget_gaps_right_before, load_linked_chunk_metadata, send_updates_to_store,
             },
             states::{ReloadPreprocessing, StateLockReadGuard, StateLockWriteGuard},
         },
@@ -718,90 +719,21 @@ impl<'a> StateLockWriteGuard<'a, RoomEventCacheState> {
         None
     }
 
-    /// (smaltino) Removes the gaps that stand right before the chunk `at`, with
-    /// no event between them and it (empty chunks of events aside): in memory,
-    /// and in the store before the first chunk in memory. Returns how many.
-    ///
-    /// `at` is a gap that has just been put in, or the chunk of the oldest
-    /// events of the room, which a back-pagination brought with no token to
-    /// go on from. A gap right before another gap is covered by it: going back
-    /// from the later one brings everything before the events after it, until
-    /// it meets events that are held, and the earlier gap is about what lies
-    /// before the events that followed it, which have been brought again after
-    /// the later one (the deduplicator took them out of their place, which left
-    /// the two gaps together). Before the start of the room there is nothing.
-    /// Kept, such a gap was paged back after the room's start was reached: the
-    /// room a second time, the user's own events moved before its start on the
-    /// way (`non_empty_all_duplicates` does not take them for known), and the
-    /// start not reached until that second pass was done.
-    ///
-    /// All changes in memory must have been sent to the store before.
+    /// (smaltino) Removes the gaps that stand right before the chunk `at`, and
+    /// returns how many: see [`forget_gaps_right_before`].
     pub(super) async fn forget_gaps_right_before(
         &mut self,
         at: ChunkIdentifier,
     ) -> Result<usize, EventCacheError> {
-        // (A stretch of empty chunks in the store is unlikely; one or two are
-        // looked through.)
-        const MOST_LOADED: usize = 4;
-
-        let room_id = self.state.room_id.clone();
-        let mut forgotten = 0;
-        let mut loaded = 0;
-        if !self.state.room_linked_chunk.chunks().any(|chunk| chunk.identifier() == at) {
-            return Ok(0);
-        }
-        loop {
-            // In memory, going back from `at`.
-            let before = self
-                .state
-                .room_linked_chunk
-                .rchunks()
-                .skip_while(|chunk| chunk.identifier() != at)
-                .skip(1)
-                .find(|chunk| {
-                    !matches!(chunk.content(), ChunkContent::Items(items) if items.is_empty())
-                })
-                .map(|chunk| (chunk.identifier(), chunk.is_gap()));
-            match before {
-                Some((gap, true)) => {
-                    if let Err(err) = self.state.room_linked_chunk.remove_gap(gap) {
-                        error!("could not remove a gap right before another one: {err}");
-                        break;
-                    }
-                    self.propagate_changes().await?;
-                    forgotten += 1;
-                    continue;
-                }
-                // Events.
-                Some((_, false)) => break,
-                None => {}
-            }
-
-            // All that is in memory before `at` is empty: the chunk before the
-            // first one in memory, from the store. Put in memory if it is a gap
-            // or empty, as a back-pagination does; not if it holds events.
-            let first = self.state.room_linked_chunk.first_chunk();
-            if first.is_definitive_head() || loaded == MOST_LOADED {
-                break;
-            }
-            let first = first.identifier();
-            let Some(previous) =
-                self.store.load_previous_chunk(LinkedChunkId::Room(&room_id), first).await?
-            else {
-                break;
-            };
-            if matches!(&previous.content, ChunkContent::Items(items) if !items.is_empty()) {
-                break;
-            }
-            self.state.room_linked_chunk.insert_new_chunk_as_first(previous)?;
-            // (The store has it.)
-            let _ = self.state.room_linked_chunk.store_updates().take();
-            loaded += 1;
-        }
-        if forgotten > 0 {
-            debug!(forgotten, "gaps right before another one, or before the start (smaltino)");
-        }
-        Ok(forgotten)
+        let state = &mut *self.state;
+        forget_gaps_right_before(
+            &self.store,
+            LinkedChunkId::Room(&state.room_id),
+            &state.linked_chunk_update_sender,
+            &mut state.room_linked_chunk,
+            at,
+        )
+        .await
     }
 
     /// Handle the result of a sync.

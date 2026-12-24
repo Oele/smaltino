@@ -16,7 +16,10 @@
 //! These tests need the lab server, as `lab.rs` does:
 //! `SMALTINO_LAB_URL=http://localhost:38008 cargo test -p smaltino-core --test thread_history`.
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use serde_json::{Value, json};
 use smaltino_core::{
@@ -232,11 +235,32 @@ impl Thread {
     }
 
     /// Opens the thread on `app` and pages back until the start is said to be reached, as
-    /// an app does while the reader goes up; then it must hold its message and every answer
-    /// once, in order, after about as many pages as its length calls for. Returns how many
+    /// an app does while the reader goes up, with what is shown in order at every step; then it
+    /// must hold its message and every answer once, in order, after about as many pages as its length calls for. Returns how many
     /// pages it took, or what went wrong.
     async fn read_to_its_start(&self, app: &App, room: &str, when: &str) -> Result<usize, String> {
         let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+        // The order holds at every step, not only once the start is reached: a reader who
+        // stopped on the way keeps looking at what stands there.
+        let misplaced = Arc::new(Mutex::new(None));
+        let on_items = {
+            let (expected, misplaced) = (self.expected(), misplaced.clone());
+            Box::new(move |items: Vec<TimelineItem>| {
+                let shown = texts(&items);
+                let places = shown
+                    .iter()
+                    .filter_map(|text| expected.iter().position(|e| e == text));
+                if !places.is_sorted() {
+                    misplaced.lock().unwrap().get_or_insert_with(|| {
+                        differences(
+                            &shown,
+                            &expected[expected.len() - shown.len().min(expected.len())..],
+                        )
+                    });
+                }
+                on_items(items);
+            })
+        };
         let thread = app.open_thread(room, &self.root, on_items).await.unwrap();
         let mut pages = 0;
         let mut reached = false;
@@ -271,7 +295,11 @@ impl Thread {
         } else if shown != expected {
             Some(format!("the start said to be reached after {pages} pages"))
         } else {
-            None
+            misplaced
+                .lock()
+                .unwrap()
+                .take()
+                .map(|what| format!("out of order on the way to the start: {what}"))
         };
         let outcome = match wrong {
             Some(wrong) => Err(format!(
@@ -468,4 +496,74 @@ async fn a_thread_whose_answers_came_without_a_token_goes_back_to_its_message() 
         .read_to_its_start(&dina, &room, "after the restart")
         .await
         .unwrap();
+}
+
+/// A thread somebody wrote in alone, read on a device they just signed in on, as when their
+/// earlier notes are looked up there. The list of rooms brings the thread's latest answer
+/// alone, and the room, once open, its latest twenty events with that answer among them: the
+/// thread is left with two gaps and nothing between them. Paged back over the later one to
+/// its message, it went on over the earlier: the latest answers a second time, which the
+/// SDK does not take for known where all of them are the user's own, and they were moved to
+/// where that gap was, above the message the thread hangs under. In a second thread more
+/// answers come while it is read. (iOS `ThreadTests/testOlderQuotedAnswerOpensInTheSameThread`.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_of_ones_own_read_on_a_new_device_goes_back_to_its_message() {
+    const ANSWERS: usize = 130;
+    const MEANWHILE: usize = 12;
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let edda_name = format!("edda{run}");
+    register(&lab, &edda_name, PASSWORD).await;
+    let (first, _first_sub, _first_rooms) = syncing(&store, &lab, &edda_name, PASSWORD).await;
+    let mut rooms = Vec::new();
+    for name in ["Loom log", "Dye log"] {
+        rooms.push(
+            first
+                .create_room(Some(name), &[], false, None)
+                .await
+                .unwrap(),
+        );
+    }
+    closed(first).await;
+    let token = api_login(&lab, &edda_name, PASSWORD).await;
+    let mut written = Vec::new();
+    for room in &rooms {
+        let writer = Writer::joining(&lab, token.clone(), room).await;
+        let mut thread = writer.start("loom one").await;
+        writer.answer(&mut thread, ANSWERS, None).await;
+        written.push((writer, thread));
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let (edda, _edda_sub, mut edda_rooms) = syncing(&store, &lab, &edda_name, PASSWORD).await;
+    let mut wrong = Vec::new();
+    for (n, (room, (writer, thread))) in rooms.iter().zip(&mut written).enumerate() {
+        wait_for(&mut edda_rooms, "the room on the new device", |rooms| {
+            find(rooms, room).map(|_| ())
+        })
+        .await;
+        let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+        let _timeline = edda.open_timeline(room, on_items).await.unwrap();
+        thread.wait_until_shown(&mut items).await;
+        let mut when = "on a new device";
+        let mut open = None;
+        if n == 1 {
+            when = "on a new device, with answers meanwhile";
+            let (on_thread, _items) = channel::<Vec<TimelineItem>>();
+            open = Some(
+                edda.open_thread(room, &thread.root, on_thread)
+                    .await
+                    .unwrap(),
+            );
+            writer.answer(thread, MEANWHILE, Some(&mut items)).await;
+        }
+        if let Err(what) = thread.read_to_its_start(&edda, room, when).await {
+            wrong.push(what);
+        }
+        drop(open);
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
