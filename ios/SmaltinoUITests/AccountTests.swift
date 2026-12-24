@@ -326,7 +326,7 @@ final class AccountTests: AppTest {
         let first = try await Peer.signIn(lab, me, "eva-secret-1")
         try await eventually("the first device to vouch for itself", seconds: 60) { first.security?.device == .verified }
 
-        signIn(lab, me, "eva-secret-1")
+        signIn(lab, me, "eva-secret-1", device: .later)
         XCTAssertTrue(element("notice Verify").waitForExistence(timeout: 60), "word that this device is not verified")
         // Two more sign-ins, which nothing vouches for.
         let more = [try await Peer.signIn(lab, me, "eva-secret-1"), try await Peer.signIn(lab, me, "eva-secret-1")]

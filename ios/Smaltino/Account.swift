@@ -88,8 +88,9 @@ final class Account {
         return false
     }
 
-    /// A sign-in at a server's own page that has begun, with the key of its store.
-    @ObservationIgnored private var inBrowser: (begun: OAuthSignIn, storeKey: Data?)?
+    /// A sign-in at a server's own page that has begun, with the key of its store, and whether it
+    /// is as a new device.
+    @ObservationIgnored private var inBrowser: (begun: OAuthSignIn, storeKey: Data?, newDevice: Bool)?
     /// Each account brought back so far, by Matrix ID: one client for an account for as long
     /// as the app runs (two on one store would each take it for their own).
     @ObservationIgnored private var clients: [String: Client] = [:]
@@ -459,7 +460,7 @@ final class Account {
         await putAwayFirst(again.userId)
         let client = try await Client.loginAgain(session: kept.session, storeKey: kept.storeKey,
                                                  storeDir: Self.stores.path, password: password)
-        try await took(client, storeKey: kept.storeKey)
+        try await took(client, storeKey: kept.storeKey, newDevice: false)
     }
 
     /// Lets go of an account that is to sign in again, here only (its device stays at the
@@ -481,7 +482,7 @@ final class Account {
             storeDir: Self.stores.path, storeKey: storeKey, homeserver: server,
             username: username, password: password, deviceName: Self.deviceName)
         UserDefaults.standard.set(server, forKey: "lastServer")
-        try await took(client, storeKey: storeKey)
+        try await took(client, storeKey: storeKey, newDevice: true)
     }
 
     /// Begins signing in at the server's own page and gives its address, for the browser,
@@ -500,7 +501,7 @@ final class Account {
                                         comesBackTo: BrowserSignIn.redirect)
             }
             begun.shareRenewals(keeper: KeptSessions())
-            inBrowser = (begun, kept.storeKey)
+            inBrowser = (begun, kept.storeKey, false)
             guard let url = URL(string: try begun.url()) else { throw ClientError.Failed(message: t("Something went wrong")) }
             return url
         }
@@ -517,7 +518,7 @@ final class Account {
                                  comesBackTo: BrowserSignIn.redirect, home: BrowserSignIn.clientURI)
         }
         begun.shareRenewals(keeper: KeptSessions())
-        inBrowser = (begun, storeKey)
+        inBrowser = (begun, storeKey, true)
         UserDefaults.standard.set(server, forKey: "lastServer")
         guard let url = URL(string: try begun.url()) else { throw ClientError.Failed(message: t("Something went wrong")) }
         return url
@@ -532,14 +533,14 @@ final class Account {
     /// that signs the user in to someone else's account): that is passed over, the sign-in
     /// left waiting, and the user told (the security sweep of December 2026).
     func cameBack(with url: URL) async throws {
-        guard let (begun, storeKey) = inBrowser else { return }
+        guard let (begun, storeKey, newDevice) = inBrowser else { return }
         guard BrowserSignIn.matches(url), begun.answers(cameBackWith: url.absoluteString) else {
             NSLog("smaltino: the browser came back with an address that does not answer this sign-in")
             throw ClientError.Failed(message: t("The page came back with an answer that was not for this sign-in. Try again."))
         }
         inBrowser = nil
         let client = try await begun.finish(cameBackWith: url.absoluteString)
-        try await took(client, storeKey: storeKey)
+        try await took(client, storeKey: storeKey, newDevice: newDevice)
     }
 
     /// Signs in by a QR code, as a new device (QrSignIn.swift): with `code`, scanned from a
@@ -556,13 +557,14 @@ final class Account {
                                           home: Build.home, listener: listener)
         }
         if let server { UserDefaults.standard.set(server, forKey: "lastServer") }
-        try await took(client, storeKey: storeKey)
+        try await took(client, storeKey: storeKey, newDevice: true)
     }
 
     /// Keeps a client that has just signed in, with the key of its store, among the
     /// accounts, and puts it on screen. Signed in again to an account that is here already,
-    /// the new device takes the place of the one it had here, which is signed out.
-    private func took(_ client: Client, storeKey: Data?) async throws {
+    /// the new device takes the place of the one it had here, which is signed out. As a
+    /// `newDevice`, not again as the one from before, it is to be confirmed first.
+    private func took(_ client: Client, storeKey: Data?, newDevice: Bool) async throws {
         let userId = client.userId()
         // What is kept here, read now: a sign-in is kept only where that can be read, and
         // never in the place of one of the same account that was not signed out first.
@@ -594,7 +596,10 @@ final class Account {
             AccountsHere.added(userId)
         }
         accounts = AccountsHere.userIdsIfOpen() ?? accounts
-        if let session = await session(for: userId) { present(session) }
+        if let session = await session(for: userId) {
+            if newDevice { session.confirming = true }
+            present(session)
+        }
     }
 
     /// A client that signed in and could not be kept: it would be lost at the next start, so

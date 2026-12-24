@@ -319,6 +319,7 @@ final class RoomListMoreTests: RoomListTest {
         app.secureTextFields["password"].tap()
         app.secureTextFields["password"].typeText("ann-secret-1")
         app.buttons["sign-in"].tap()
+        postponeConfirmation()
         XCTAssertTrue(inWheel.waitForExistence(timeout: 60), "the rooms, signed in again")
         notNowToSavingThePassword()
         tap(inWheel, until: message("the wheel is free"), "the conversation, signed in again")

@@ -25,6 +25,10 @@ final class Session {
     /// Whether this device is vouched for and the account has a recovery key; nil until the
     /// core has said.
     private(set) var security: Security?
+    /// Whether this device has just signed in and is to be confirmed before its conversations
+    /// show (DeviceCheckView.swift): until it is, or is gone on without. Not kept over a start of
+    /// the app, whose conversations say what is left to confirm.
+    var confirming = false
     /// The comparison of emoji that may be under way.
     private(set) var verification: Verification = .idle
     /// The person the verification under way is with; nil when it is with a device of this

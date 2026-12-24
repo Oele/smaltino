@@ -294,6 +294,7 @@ final class AccountsTests: AppTest {
         // signs in again: the usual six, not what this device kept for her before.
         try await ada.setAccountData("io.element.recent_emoji", ["recent_emoji": [Any]()])
         addAccount(lab, "ada\(run)", "ada-secret-1")
+        postponeConfirmation()
         XCTAssertTrue(adaRow.waitForExistence(timeout: 60), "Ada's room, signed in again")
         tap(adaRow, until: warm, "Ada's conversation, signed in again")
         press(warm, until: element("react 👍"), "Ada's reactions one touch away, signed in again")

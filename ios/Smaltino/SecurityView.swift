@@ -113,11 +113,14 @@ struct Quiet: View {
     var body: some View { Text(text).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant) }
 }
 
-/// Verifying this device with the account's recovery key, or asking another device.
-private struct RecoverView: View {
+/// Verifying this device with the account's recovery key, or asking another device. In the step
+/// after signing in (`onTry`, told as the key is tried: DeviceCheckView.swift), without the way
+/// of starting over: that is not a way to sign in, and the account's own screen has it.
+struct RecoverView: View {
     let session: Session
     let busy: Bool
     let attempt: (@escaping @MainActor () async throws -> Void) -> Void
+    var onTry: (() -> Void)?
     @State private var key = ""
     /// Whether starting over is asked once more (an alert, as Android's and the web's dialog).
     @State private var asking = false
@@ -125,7 +128,9 @@ private struct RecoverView: View {
     @State private var resetting: IdentityReset?
 
     var body: some View {
-        Text(t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it."))
+        Text(onTry != nil
+             ? t("Confirm it is you to read your message history on this device.")
+             : t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it."))
         // As a password is typed: no capitals, no corrections, hidden; readable over three lines
         // once its eye shows it.
         Field(t("Recovery key"), text: $key, prompt: "EsTc 5oNy …", id: "recovery-key-entry", kind: .key(lines: 3))
@@ -133,6 +138,7 @@ private struct RecoverView: View {
         // On success the state changes and the screen shows the verified view.
         Button(busy ? t("Checking…") : t("Verify this device")) {
             let key = key
+            onTry?()
             attempt { try await session.client.recover(recoveryKey: key) }
         }
         .buttonStyle(.filledPrimary)
@@ -144,6 +150,10 @@ private struct RecoverView: View {
         }
         .pageRow()
         .accessibilityIdentifier("verify-with-device")
+        if onTry == nil { startOver }
+    }
+
+    @ViewBuilder private var startOver: some View {
         Quiet(t("Neither of those?"))
         ListRow(t("Start over with a new identity"), leading: .icon("arrow.counterclockwise"), density: .oneLine, danger: true) {
             asking = true
@@ -280,7 +290,7 @@ private struct Secret: View {
 }
 
 /// The steps of comparing emoji with another device of the same account, or with a person.
-private struct ComparisonView: View {
+struct ComparisonView: View {
     let session: Session
     let verified: Bool
     let attempt: (@escaping @MainActor () async throws -> Void) -> Void

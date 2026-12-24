@@ -244,6 +244,7 @@ final class FieldsLookTests: RoomTest {
                 label(above: box, look, tone: .primary, "\(look): the password's label")
             }
             app.buttons["sign-in"].tap()
+            if look != Self.looks.first { postponeConfirmation() }
             XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 60), "\(look): the room list")
             notNowToSavingThePassword()
 
@@ -343,7 +344,7 @@ final class FieldsLookTests: RoomTest {
             try await eventually("\(look): recovery to be set up") { first.security?.recovery == .enabled }
 
             app.launchArguments = base + ["-brightness", look]
-            signIn(lab, name, "gus-secret-1")
+            signIn(lab, name, "gus-secret-1", device: .later)
             let verify = element("notice Verify")
             XCTAssertTrue(verify.waitForExistence(timeout: 60), "\(look): word that this device is not verified")
             tap(verify, until: showing("This device is not verified yet."), "\(look): the security screen")
@@ -394,7 +395,7 @@ final class FieldsLookTests: RoomTest {
         let base = app.launchArguments
         for look in Self.looks {
             app.launchArguments = base + ["-brightness", look] + lockArguments
-            signIn(lab, name, "lia-secret-1")
+            signIn(lab, name, "lia-secret-1", device: look == Self.looks.first ? .first : .later)
             openSettings()
             let lock = toggle("app-lock")
             clearOfTheFoot(lock)
@@ -455,7 +456,7 @@ final class FieldsLookTests: RoomTest {
         let base = app.launchArguments
         for look in Self.looks {
             app.launchArguments = base + ["-brightness", look]
-            signIn(lab, me, "ivy-secret-1")
+            signIn(lab, me, "ivy-secret-1", device: look == Self.looks.first ? .first : .later)
 
             // The spaces above the list: all of them chosen, as the list comes.
             let all = app.buttons["space-all"]
