@@ -89,11 +89,21 @@ class AppTest: XCTestCase {
         notNowToSavingThePassword()
     }
 
-    /// Opens a folded room-list section once its rooms arrive.
+    /// Opens a folded room-list section once its rooms arrive. Touched again while it stays
+    /// folded, three times at most: a banner that comes over the list at that very moment (to
+    /// set up recovery, right after the sign-in) moves the heading from under the touch
+    /// (2026-12-24).
     func expandSection(_ name: String) {
         let heading = element("section-\(name)")
         XCTAssertTrue(heading.waitForExistence(timeout: 60), "the \(name) section")
-        if !(heading.value as? String ?? "").isEmpty { heading.tap() }
+        for _ in 0..<3 where heading.exists && !(heading.value as? String ?? "").isEmpty {
+            heading.tap()
+            let open = XCTNSPredicateExpectation(predicate: NSPredicate { heading, _ in
+                guard let heading = heading as? XCUIElement, heading.exists else { return true }
+                return (heading.value as? String ?? "").isEmpty
+            }, object: heading)
+            if XCTWaiter().wait(for: [open], timeout: 5) == .completed { return }
+        }
     }
 
     /// Chooses a conversation filter from the single menu above the room list.

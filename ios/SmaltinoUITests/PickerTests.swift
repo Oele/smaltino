@@ -790,6 +790,11 @@ final class PickerTests: RoomTest {
         let pictures = app.descendants(matching: .any).matching(identifier: "media")
         try await eventually("the second picture") { pictures.count == 2 }
         let still = pictures.element(boundBy: 1).frame
+        // (Its place is grey for a moment, until it has been fetched.)
+        try await eventually("the second picture, fetched") {
+            let seen = colour(at: CGPoint(x: still.midX, y: still.midY))
+            return seen.green > seen.red + 40
+        }
         for _ in 0..<6 {
             let seen = colour(at: CGPoint(x: still.midX, y: still.midY))
             XCTAssertTrue(seen.green > seen.red + 40 && seen.green > seen.blue + 40, "the still picture, green as it is: \(seen)")
