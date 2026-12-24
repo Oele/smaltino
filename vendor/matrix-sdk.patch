@@ -400,7 +400,7 @@ diff -ruN a/src/client/builder/mod.rs b/src/client/builder/mod.rs
 diff -ruN a/src/client/mod.rs b/src/client/mod.rs
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
-@@ -14,6 +14,28 @@
+@@ -14,6 +14,31 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -426,10 +426,13 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
 +//
 +// Changed for smaltino on 2026-12-21: an access token that the app gave up goes out no more
 +// (`Client::give_up_access_token`). Same places.
++//
++// Changed for smaltino on 2026-12-24: joining a room with a request configuration of its
++// own (`join_room_by_id_with_config`, `join_room_by_id_or_alias_with_config`). Same places.
  
  #[cfg(feature = "unstable-msc4536")]
  use std::sync::OnceLock as StdOnceLock;
-@@ -87,7 +109,8 @@
+@@ -87,7 +112,8 @@
              uiaa,
              user_directory::search_users,
          },
@@ -439,7 +442,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          path_builder::PathBuilder,
      },
      assign,
-@@ -150,6 +173,7 @@
+@@ -150,6 +176,7 @@
      },
  };
  
@@ -447,7 +450,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  mod builder;
  pub(crate) mod caches;
  pub(crate) mod futures;
-@@ -200,6 +224,17 @@
+@@ -200,6 +227,17 @@
      TokensRefreshed,
  }
  
@@ -465,7 +468,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  /// Information about the server vendor obtained from the federation API.
  #[derive(Debug, Clone, PartialEq, Eq)]
  #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-@@ -269,6 +304,21 @@
+@@ -269,6 +307,21 @@
      #[cfg(feature = "e2e-encryption")]
      pub(crate) backup_modify_lock: Mutex<()>,
  
@@ -487,7 +490,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Lock ensuring that we're going to attempt to upload backups for a single
      /// requester.
      #[cfg(feature = "e2e-encryption")]
-@@ -344,6 +394,13 @@
+@@ -344,6 +397,13 @@
      /// The sliding sync version.
      sliding_sync_version: StdRwLock<SlidingSyncVersion>,
  
@@ -501,7 +504,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Default presence state to send with generated sync requests.
      ///
      /// This is process-local. Consumers that create clients in multiple
-@@ -462,6 +519,8 @@
+@@ -462,6 +522,8 @@
          broadcast::Sender<Option<DuplicateOneTimeKeyErrorMessage>>,
  
      pub(crate) media_fetcher: RwLock<Arc<dyn MediaFetcher>>,
@@ -510,7 +513,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  
      /// When `Some`, `m.call` auto-sync is enabled and the held
      /// [`AutomaticCallStatus`] owns the event handler registration. Dropping
-@@ -519,6 +578,8 @@
+@@ -519,6 +581,8 @@
              homeserver: StdRwLock::new(homeserver),
              auth_ctx,
              sliding_sync_version: StdRwLock::new(sliding_sync_version),
@@ -519,7 +522,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
              sync_presence,
              http_client,
              base_client,
-@@ -554,6 +615,8 @@
+@@ -554,6 +618,8 @@
              #[cfg(feature = "e2e-encryption")]
              duplicate_key_upload_error_sender: broadcast::channel(1).0,
              media_fetcher: RwLock::new(media_fetcher),
@@ -528,7 +531,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
              #[cfg(feature = "unstable-msc4426")]
              automatic_call_status: StdMutex::new(None),
          };
-@@ -833,6 +896,21 @@
+@@ -833,6 +899,21 @@
          *lock = version;
      }
  
@@ -550,7 +553,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Get the default presence state used by generated sync requests.
      pub(crate) fn sync_presence(&self) -> PresenceState {
          self.inner.sync_presence.read().unwrap().clone()
-@@ -941,6 +1019,18 @@
+@@ -941,6 +1022,18 @@
          self.auth_ctx().access_token()
      }
  
@@ -569,7 +572,59 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Set the presence state for the current user.
      ///
      /// The presence state is stored as the default used by future generated
-@@ -2448,7 +2538,18 @@
+@@ -2114,13 +2207,23 @@
+     /// * `room_id` - The `RoomId` of the room to be joined.
+     #[instrument(skip(self))]
+     pub async fn join_room_by_id(&self, room_id: &RoomId) -> Result<Room> {
++        self.join_room_by_id_with_config(room_id, None).await
++    }
++
++    /// Like [`Client::join_room_by_id()`], with a configuration for the `/join`
++    /// request: a server can take minutes to join a large room elsewhere.
++    pub async fn join_room_by_id_with_config(
++        &self,
++        room_id: &RoomId,
++        config: Option<RequestConfig>,
++    ) -> Result<Room> {
+         // See who invited us to this room, if anyone. Note we have to do this
+         // before making the `/join` request, otherwise we could race against
+         // the sync.
+         let pre_join_info = self.prepare_join_room_by_id(room_id).await;
+ 
+         let request = join_room_by_id::v3::Request::new(room_id.to_owned());
+-        let response = self.send(request).await?;
++        let response = self.send(request).with_request_config(config).await?;
+         self.finish_join_room(&response.room_id, pre_join_info).await
+     }
+ 
+@@ -2140,6 +2243,17 @@
+         alias: &RoomOrAliasId,
+         server_names: &[OwnedServerName],
+     ) -> Result<Room> {
++        self.join_room_by_id_or_alias_with_config(alias, server_names, None).await
++    }
++
++    /// Like [`Client::join_room_by_id_or_alias()`], with a configuration for
++    /// the `/join` request.
++    pub async fn join_room_by_id_or_alias_with_config(
++        &self,
++        alias: &RoomOrAliasId,
++        server_names: &[OwnedServerName],
++        config: Option<RequestConfig>,
++    ) -> Result<Room> {
+         let room_id = match <&RoomId>::try_from(alias) {
+             Ok(room_id) => room_id,
+             Err(room_alias) => &self.resolve_room_alias(room_alias).await?.room_id,
+@@ -2148,7 +2262,7 @@
+         let request = assign!(join_room_by_id_or_alias::v3::Request::new(alias.to_owned()), {
+             via: server_names.to_owned(),
+         });
+-        let response = self.send(request).await?;
++        let response = self.send(request).with_request_config(config).await?;
+         self.finish_join_room(&response.room_id, pre_join_info).await
+     }
+ 
+@@ -2448,7 +2562,18 @@
          HttpError: From<FromHttpResponseError<Request::EndpointError>>,
      {
          let homeserver = self.homeserver().to_string();
@@ -589,7 +644,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          let skip_auth = config.map(|c| c.skip_auth).unwrap_or(self.request_config().skip_auth);
  
          let path_builder_input =
-@@ -2475,6 +2576,19 @@
+@@ -2475,6 +2600,19 @@
              self.auth_ctx().set_access_token_expired(access_token);
          }
  
@@ -609,7 +664,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          result
      }
  
-@@ -4549,6 +4663,24 @@
+@@ -4549,6 +4687,24 @@
          // Disable send queues so no new sends hit the stores.
          self.send_queue().set_enabled(false).await;
  

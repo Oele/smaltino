@@ -57,8 +57,11 @@ A hold or a stall with "seconds" ends by itself after that long, unless it is re
            "json": {"enabled": false}
 
 With a "status" in the rule, drop and fail answer with that HTTP status instead of closing
-the connection. hold, delay, drop, strip and set are decided when the homeserver has
-answered, so they also catch a long poll that was under way when the rule was added.
+the connection, with the rule's "json" for a body where it has one: a "json" that is no
+object with an "errcode" is what a proxy before the homeserver says, such as a 504 when its
+own time was up while the homeserver goes on. hold, delay, drop, strip and set are decided
+when the homeserver has answered, so they also catch a long poll that was under way when the
+rule was added.
 
 With "wait": true, an answer or a fail keeps the request at the proxy until the rule is
 released (or its "seconds" are up), as a stall does, and only then answers or cuts it off:
@@ -437,7 +440,8 @@ class Handler(BaseHTTPRequestHandler):
             elif rule and rule["action"] == "set":
                 data = with_member(data, rule["member"], rule["json"])
             elif rule and rule["status"]:
-                self.answer_json(rule["status"], {"errcode": "M_UNKNOWN", "error": "lab proxy"})
+                said = {"errcode": "M_UNKNOWN", "error": "lab proxy"} if rule["json"] is None else rule["json"]
+                self.answer_json(rule["status"], said)
                 finish("done", rule["status"])
                 return
             elif rule:

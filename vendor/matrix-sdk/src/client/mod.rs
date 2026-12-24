@@ -36,6 +36,9 @@
 //
 // Changed for smaltino on 2026-12-21: an access token that the app gave up goes out no more
 // (`Client::give_up_access_token`). Same places.
+//
+// Changed for smaltino on 2026-12-24: joining a room with a request configuration of its
+// own (`join_room_by_id_with_config`, `join_room_by_id_or_alias_with_config`). Same places.
 
 #[cfg(feature = "unstable-msc4536")]
 use std::sync::OnceLock as StdOnceLock;
@@ -2204,13 +2207,23 @@ impl Client {
     /// * `room_id` - The `RoomId` of the room to be joined.
     #[instrument(skip(self))]
     pub async fn join_room_by_id(&self, room_id: &RoomId) -> Result<Room> {
+        self.join_room_by_id_with_config(room_id, None).await
+    }
+
+    /// Like [`Client::join_room_by_id()`], with a configuration for the `/join`
+    /// request: a server can take minutes to join a large room elsewhere.
+    pub async fn join_room_by_id_with_config(
+        &self,
+        room_id: &RoomId,
+        config: Option<RequestConfig>,
+    ) -> Result<Room> {
         // See who invited us to this room, if anyone. Note we have to do this
         // before making the `/join` request, otherwise we could race against
         // the sync.
         let pre_join_info = self.prepare_join_room_by_id(room_id).await;
 
         let request = join_room_by_id::v3::Request::new(room_id.to_owned());
-        let response = self.send(request).await?;
+        let response = self.send(request).with_request_config(config).await?;
         self.finish_join_room(&response.room_id, pre_join_info).await
     }
 
@@ -2230,6 +2243,17 @@ impl Client {
         alias: &RoomOrAliasId,
         server_names: &[OwnedServerName],
     ) -> Result<Room> {
+        self.join_room_by_id_or_alias_with_config(alias, server_names, None).await
+    }
+
+    /// Like [`Client::join_room_by_id_or_alias()`], with a configuration for
+    /// the `/join` request.
+    pub async fn join_room_by_id_or_alias_with_config(
+        &self,
+        alias: &RoomOrAliasId,
+        server_names: &[OwnedServerName],
+        config: Option<RequestConfig>,
+    ) -> Result<Room> {
         let room_id = match <&RoomId>::try_from(alias) {
             Ok(room_id) => room_id,
             Err(room_alias) => &self.resolve_room_alias(room_alias).await?.room_id,
@@ -2238,7 +2262,7 @@ impl Client {
         let request = assign!(join_room_by_id_or_alias::v3::Request::new(alias.to_owned()), {
             via: server_names.to_owned(),
         });
-        let response = self.send(request).await?;
+        let response = self.send(request).with_request_config(config).await?;
         self.finish_join_room(&response.room_id, pre_join_info).await
     }
 

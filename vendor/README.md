@@ -1788,3 +1788,26 @@ nothing was refused.
 When it can go: when a release of matrix-sdk-ui shares the sync for keys' position between
 processes (the `share_pos` line no longer commented out), or another way keeps the app from
 going on from a position a notification process made old.
+
+## matrix-sdk 0.21.0 + a room is joined with a request configuration of its own
+
+`matrix-sdk.patch`, ours, 2026-12-24. `Client::join_room_by_id_with_config` and
+`Client::join_room_by_id_or_alias_with_config` in `src/client/mod.rs`: the SDK's
+`join_room_by_id` and `join_room_by_id_or_alias`, which now call them, with an optional
+`RequestConfig` for the request to the server.
+
+Joining a large room on another server can keep the user's own server busy for minutes, and
+the request with it. The SDK gives every request the client's time limit (30 seconds unless
+set otherwise), and joining had no way to say otherwise: such a join failed in the apps after
+half a minute, while the server went on with it and the room came into the list later all the
+same. Its retries fit no better: a proxy's 504 was asked again by the SDK for up to fifteen
+minutes, unseen by the core. The core now asks with a limit of its own and without the SDK's
+retries, and decides itself what an answer means (`crates/smaltino-core/src/joins.rs`). A
+limit for the whole client would have let every other request wait as long; sending the
+request past the SDK would have left out what it does with the answer (the room's state, and
+which chats are direct).
+
+`a_slow_join_is_waited_for` in `crates/smaltino-core/tests/joins.rs` lets a join wait 34
+seconds: it failed on both lab servers without the change.
+
+When it can go: when a release of matrix-sdk takes a request configuration for joining a room.
