@@ -129,6 +129,7 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** The longer side, in pixels, of the small version that goes along with a large picture. */
@@ -231,7 +232,7 @@ suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dis
                 ?.let { minOf(it.width ?: 0, it.height ?: 0) > SENT_VIDEO_SIDE }
                 ?.let { large ->
                     val tracks = videoTracks(context, uri)
-                    if (large || tracks?.picture in PLAYED_BY_FEW) smallerVideo(context, uri, large, tracks) else null
+                    if (large || tracks?.picture in PLAYED_BY_FEW) smallerVideo(context, uri, large, tracks?.sound != false) else null
                 }
         } else {
             null
@@ -288,8 +289,8 @@ suspend fun readPicked(context: Context, uri: Uri): Attachment = withContext(Dis
  */
 private val PLAYED_BY_FEW = setOf(MimeTypes.VIDEO_H265, MimeTypes.VIDEO_DOLBY_VISION)
 
-/** How a video's picture is coded, whether it is in HDR, and whether it has sound. */
-private class VideoTracks(val picture: String?, val hdr: Boolean, val sound: Boolean)
+/** How a video's picture is coded, and whether it has sound. */
+private class VideoTracks(val picture: String?, val sound: Boolean)
 
 private fun videoTracks(context: Context, uri: Uri): VideoTracks? {
     val reader = MediaExtractor()
@@ -297,10 +298,8 @@ private fun videoTracks(context: Context, uri: Uri): VideoTracks? {
         reader.setDataSource(context, uri, null)
         val tracks = (0 until reader.trackCount).map(reader::getTrackFormat)
         val picture = tracks.firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
-        val colours = picture?.takeIf { it.containsKey(MediaFormat.KEY_COLOR_TRANSFER) }?.getInteger(MediaFormat.KEY_COLOR_TRANSFER)
         VideoTracks(
             picture?.getString(MediaFormat.KEY_MIME),
-            hdr = colours == MediaFormat.COLOR_TRANSFER_HLG || colours == MediaFormat.COLOR_TRANSFER_ST2084,
             sound = tracks.any { it.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true },
         )
     } catch (_: IOException) {
@@ -319,15 +318,33 @@ private fun videoTracks(context: Context, uri: Uri): VideoTracks? {
  * One in HDR, as the cameras of many phones film, gets plain colours: H.264 does not hold HDR,
  * and left to itself Media3 keeps the HDR and makes HEVC of it, whatever it was asked for,
  * which did not play for someone in Firefox on Windows (2026-12-24). Colours are changed with
- * OpenGL, or where that fails by the decoder.
+ * OpenGL, or where that fails by the decoder. Where the device can do neither, its colours are
+ * taken for plain ones: somewhat pale then, but it plays everywhere.
  */
-private suspend fun smallerVideo(context: Context, uri: Uri, large: Boolean, tracks: VideoTracks?): File? {
-    val sound = tracks?.sound != false
-    return madeVideo(context, uri, large, sound, Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
-        ?: if (tracks?.hdr == true) madeVideo(context, uri, large, sound, Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC) else null
+private suspend fun smallerVideo(context: Context, uri: Uri, large: Boolean, sound: Boolean): File? {
+    for (way in COLOURS_OF_HDR) {
+        try {
+            return madeVideo(context, uri, large, sound, way)
+        } catch (e: ExportException) {
+            android.util.Log.w("smaltino", "the video could not be made smaller", e)
+            // Another way with the colours helps only where the pictures could not be read (3000s)
+            // or worked on (5000s). (Whether it is in HDR is not asked first: Android itself did
+            // not say so of one that Media3 found to be.)
+            if (e.errorCode / 1000 !in setOf(3, 5)) return null
+        }
+    }
+    return null
 }
 
-private suspend fun madeVideo(context: Context, uri: Uri, large: Boolean, sound: Boolean, hdrMode: Int): File? {
+/** How a video in HDR gets plain colours, the best way first. */
+private val COLOURS_OF_HDR = listOf(
+    Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL,
+    Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_MEDIACODEC,
+    Composition.HDR_MODE_EXPERIMENTAL_FORCE_INTERPRET_HDR_AS_SDR,
+)
+
+/** Makes the video anew, with the colours of HDR as [hdrMode] says, or throws an [ExportException]. */
+private suspend fun madeVideo(context: Context, uri: Uri, large: Boolean, sound: Boolean, hdrMode: Int): File {
     val folder = File(context.cacheDir, "sending").apply { mkdirs() }
     // Those of earlier times have been read already.
     folder.listFiles()?.forEach(File::delete)
@@ -350,9 +367,8 @@ private suspend fun madeVideo(context: Context, uri: Uri, large: Boolean, sound:
                         }
 
                         override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
-                            android.util.Log.w("smaltino", "the video could not be made smaller", exportException)
                             out.delete()
-                            if (going.isActive) going.resume(null)
+                            if (going.isActive) going.resumeWithException(exportException)
                         }
                     },
                 )
