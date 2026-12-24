@@ -1404,7 +1404,8 @@ What it does:
 Tested by the thread tests in `crates/smaltino-core/tests/event_cache.rs` (a stand-in
 homeserver), which look at the order after every page and at which tokens were asked for: of the
 20 that came with it, seven fail without the change, five on the first point and two on the
-second. And by
+second. One more looks at a thread that was left in the wrong order before this change: it is
+put right when it is read to its start. And by
 `a_thread_of_ones_own_read_on_a_new_device_goes_back_to_its_message` in
 `crates/smaltino-core/tests/thread_history.rs`, two threads of 130 answers on a lab server, one
 of which gets more while it is read, in order at every step. In the apps: iOS

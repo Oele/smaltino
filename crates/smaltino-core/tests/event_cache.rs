@@ -1723,3 +1723,52 @@ async fn a_thread_whose_message_came_with_its_answers_is_not_paged_back_past_it(
         assert!(requested.is_empty(), "{sender}: {requested:?}");
     }
 }
+
+/// A store may still hold a thread as it was left before 2026-12-24: the user's own latest
+/// answers above the message, with a gap before them. Read to its start, it comes in order.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_left_in_the_wrong_order_is_put_right_when_read_to_its_start() {
+    let mine = |n| thread_reply(n, ME);
+    let mut root = message(1);
+    root["sender"] = json!(ME);
+    // (The cache puts what a sync brings at the end, whatever it is.)
+    let server = server(vec![
+        answer(true, Some("before3"), vec![mine(3), mine(4)]),
+        answer(false, None, vec![root, mine(1), mine(2)]),
+    ])
+    .await;
+    thread_history(
+        &server,
+        vec![
+            ("before3", vec![mine(2)], Some("before2")),
+            ("before2", vec![mine(1)], None),
+        ],
+    )
+    .await;
+    let client = client(&server).await;
+    sync(&client).await;
+    let (thread, _handles) = client
+        .event_cache()
+        .unwrap()
+        .thread(&room(), &owned_event_id!("$m1"))
+        .await
+        .unwrap();
+    let (_events, _open) = thread.subscribe().await.unwrap();
+    sync(&client).await;
+    assert_eq!(
+        held_in_thread(&thread).await,
+        ["$r3", "$r4", "$m1", "$r1", "$r2"]
+    );
+    while !thread
+        .pagination()
+        .run_backwards_once(1)
+        .await
+        .unwrap()
+        .reached_start
+    {}
+    assert_eq!(
+        held_in_thread(&thread).await,
+        ["$m1", "$r1", "$r2", "$r3", "$r4"]
+    );
+    assert_eq!(thread_paged_from(&server).await, ["before3", "before2"]);
+}
