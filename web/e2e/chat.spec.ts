@@ -19797,7 +19797,12 @@ test("an account made at the server's own page is signed in with, and its next d
   await page.locator('input[name="username"]').fill(name);
   for (const field of ["password", "password_confirm"]) await page.locator(`input[name="${field}"]`).fill(password);
   await page.locator('button[type="submit"]').first().click();
-  await page.getByRole("button", { name: "Skip" }).click();
+  // (A lab made before lab-mas.sh lifted that limit lets three new accounts an hour through.)
+  const skip = page.getByRole("button", { name: "Skip" });
+  const refused = page.getByText("too many requests");
+  await expect(skip.or(refused)).toBeVisible({ timeout: 30_000 });
+  test.skip(await refused.isVisible(), "the lab's authentication service lets no more new accounts through for now");
+  await skip.click();
   await page.getByRole("button", { name: "Continue" }).click();
   // Back at smaltino, signed in. This is the account's first device: nothing to confirm.
   await expect(a.getByRole("navigation", { name: "Rooms" })).toBeVisible({ timeout: 60_000 });
@@ -19807,14 +19812,13 @@ test("an account made at the server's own page is signed in with, and its next d
   await expect(a.getByRole("button", { name: "Verify", exact: true })).toHaveCount(0);
 
   // Signed in with elsewhere, by the same page: that device is confirmed before its rooms show.
+  // (The page knows the account already: it lets few passwords through in a short time too.)
   const b = await openPage(browser);
+  await b.context().addCookies(await a.context().cookies());
   await openSignInForm(b);
   await b.getByLabel("Server").fill(MAS!);
   await b.getByLabel("Server").blur();
   const [again] = await Promise.all([b.waitForEvent("popup"), b.getByRole("button", { name: `Sign in at ${MAS}` }).click()]);
-  await again.locator('input[name="username"]').fill(name);
-  await again.locator('input[name="password"]').fill(password);
-  await again.locator('button[type="submit"]').first().click();
   await again.getByRole("button", { name: "Continue" }).click();
   await expect(b.getByRole("heading", { name: "Verify this device" })).toBeVisible({ timeout: 60_000 });
   await expect(b.getByRole("navigation", { name: "Rooms" })).toHaveCount(0);
