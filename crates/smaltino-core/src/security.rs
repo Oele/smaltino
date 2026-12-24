@@ -232,9 +232,6 @@ impl App {
     /// encrypted, as does an account whose recovery is not known yet as one without; and
     /// when the account's devices cannot be asked for, this one is taken to be the last.
     pub async fn sign_out_risk(&self) -> SignOutRisk {
-        let encryption = self.client.encryption();
-        // Right after signing in the SDK is still finding out whether there is recovery.
-        encryption.wait_for_e2ee_initialization_tasks().await;
         // (Only conversations that were read here: an invitation holds no messages yet.)
         let encrypted = self.client.rooms().iter().any(|room| {
             !matches!(room.state(), RoomState::Invited | RoomState::Knocked)
@@ -242,6 +239,18 @@ impl App {
         });
         if !encrypted {
             return SignOutRisk::NothingEncrypted;
+        }
+        let encryption = self.client.encryption();
+        // Right after signing in the SDK is still finding out whether there is recovery. It goes
+        // on with that for a quarter of an hour where the server is gone: not waited for that long.
+        let set_up = async {
+            encryption.wait_for_e2ee_initialization_tasks().await;
+            Ok(())
+        };
+        if while_leaving(set_up).await.is_err() {
+            tracing::warn!(
+                "encryption is still being set up; asking what signing out costs without it"
+            );
         }
         match encryption.recovery().state() {
             // (Where this device has not been given the secrets yet, the key still opens

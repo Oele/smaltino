@@ -395,7 +395,8 @@ class SettingsLookTest : AppTest() {
             .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -100_000f) }
         still("notifications")
         checks {
-            for (tag in listOf("notify", "stay")) switchRow(tag, tag, inCard)
+            // (Google Play's build has no "Stay connected".)
+            for (tag in listOfNotNull("notify", "stay".takeIf { Built.staying != null })) switchRow(tag, tag, inCard)
             words("push", hasText("Push") and hasAnyAncestor(hasTestTag("push")), inCard)
             header("Show in notifications", inCard)
             segments("notification-shows", listOf("all", "names", "nothing"), "all")
