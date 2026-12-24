@@ -36,8 +36,9 @@ mod other_app;
 use common::{
     Passed, Proxy, TIMEOUT, accept_until_comparing, api_create_encrypted_room, api_login,
     ask_until_seen, channel, collecting, emoji_shown, find, has_text, is_sent, is_trusted, lab_url,
-    register, security, syncing, text_of, token, verification, wait_for, wait_until_client_knows,
-    wait_until_known, wait_until_reachable, wait_while_sending, wait_within,
+    register, security, sign_in, syncing, text_of, token, verification, wait_for,
+    wait_until_client_knows, wait_until_known, wait_until_reachable, wait_while_sending,
+    wait_within,
 };
 use other_app::another_app;
 
@@ -8887,6 +8888,116 @@ const GLOBAL_ACCOUNT_DATA: &str = r"/user/[^/]+/account_data/";
 fn recovery_states(app: &App) -> (smaltino_core::Subscription, watch::Receiver<Vec<Security>>) {
     let (on_change, states) = common::collecting::<Security>();
     (app.subscribe_security(on_change), states)
+}
+
+/// The first device of a new account NAME, through `proxy`, up to where it has heard of the
+/// identity it made but not of its own signature by it, which `signature` keeps from the server
+/// (the rest of a rule on the request that brings it). Its keys are with the server before it
+/// makes the identity, as they most often are: else they go there with the signature on them.
+async fn first_device_unsigned(
+    proxy: &Proxy,
+    store: &StoreConfig,
+    lab: &str,
+    name: &str,
+    signature: serde_json::Value,
+) -> (App, u64) {
+    let password = format!("{name}-secret");
+    register(lab, name, &password).await;
+    // (Whether the account has an identity is asked by the sign-in; the sync asks as much.)
+    let first_look = proxy
+        .add(&json!({ "action": "hold", "path": "/keys/query$" }))
+        .await;
+    let rule = proxy
+        .add(&with(
+            &json!({ "path": "/keys/signatures/upload$" }),
+            signature,
+        ))
+        .await;
+    let app = sign_in(store, proxy.url(), name, &password).await;
+    app.start_sync().await;
+    let done = |answers: &[Passed]| answers.iter().any(|a| a.state == "done").then_some(());
+    proxy
+        .wait_for(
+            "the device's keys at the server",
+            &json!({ "path": "/keys/upload$" }),
+            done,
+        )
+        .await;
+    proxy.remove(first_look).await;
+    proxy
+        .wait_for(
+            "the identity heard of, without the signature",
+            &json!({ "path": "/keys/query$", "response": r#""master_keys":\s*\{\s*"@"# }),
+            done,
+        )
+        .await;
+    (app, rule)
+}
+
+/// An account's first device makes the account's identity and signs itself with it. Its user
+/// is never told that the device is not verified, nor asked to confirm it, while the signature
+/// is on its way: the step after signing in showed on a first device for seconds, on a loaded
+/// machine (24 December 2026), once it had heard of its new identity and not of its signature.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_device_is_not_called_unverified_while_it_is_being_signed() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("fien{}", common::run());
+    let (fien, waiting) = first_device_unsigned(
+        &proxy,
+        &store_in(&dir),
+        &lab,
+        &name,
+        json!({ "action": "stall" }),
+    )
+    .await;
+    let (_security, mut states) = recovery_states(&fien);
+    // (A moment for the client to have read the answer.)
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // One who asks only now is not told so either.
+    let (_later, late) = recovery_states(&fien);
+    let told = |states: &watch::Receiver<Vec<Security>>| -> Vec<DeviceTrust> {
+        states.borrow().iter().map(|s| s.device).collect()
+    };
+    assert_eq!(told(&late), [DeviceTrust::Unknown]);
+    proxy.remove(waiting).await;
+    wait_for(&mut states, "the first device verified", |all| {
+        all.iter()
+            .any(|s| s.device == DeviceTrust::Verified)
+            .then_some(())
+    })
+    .await;
+    assert!(
+        !told(&states).contains(&DeviceTrust::Unverified),
+        "called unverified on the way: {:?}",
+        told(&states)
+    );
+}
+
+/// And where the signature never gets there, that is said after a while: the device is not
+/// verified, and other people see so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_device_whose_signature_is_refused_is_called_unverified_after_a_while() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("gijs{}", common::run());
+    let (gijs, _refusing) = first_device_unsigned(
+        &proxy,
+        &store_in(&dir),
+        &lab,
+        &name,
+        json!({ "action": "fail", "status": 400 }),
+    )
+    .await;
+    let (_security, mut states) = recovery_states(&gijs);
+    wait_for(&mut states, "the device called unverified", |all| {
+        all.iter()
+            .any(|s| s.device == DeviceTrust::Unverified)
+            .then_some(())
+    })
+    .await;
 }
 
 /// The account data of an account without recovery: whether recovery is set up (its

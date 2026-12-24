@@ -1,7 +1,7 @@
 //! Trust and history: whether this device is vouched for by its owner, and whether the keys
 //! to old messages are safe on the server under a recovery key.
 
-use futures_util::{StreamExt, pin_mut, stream};
+use futures_util::{FutureExt, StreamExt, pin_mut, stream};
 use std::{collections::BTreeMap, sync::atomic::Ordering, time::Duration};
 
 use matrix_sdk::{
@@ -19,8 +19,10 @@ use matrix_sdk::{
         },
         events::GlobalAccountDataEventType,
         serde::Raw,
+        time::Instant,
     },
     sleep::sleep,
+    timeout::timeout,
 };
 use serde::Serialize;
 
@@ -30,6 +32,10 @@ use crate::{App, Callback, Error, Result, Subscription, app::while_leaving};
 /// before it goes ahead without them.
 const OWN_KEYS_CHECKS: u32 = 40;
 const OWN_KEYS_INTERVAL: Duration = Duration::from_millis(250);
+
+/// How long the device that has just made the account's identity may take to be vouched for by
+/// it before it is said not to be.
+const OWN_IDENTITY_SIGNS: Duration = Duration::from_secs(10);
 
 /// Whether the user's own identity has vouched for this device. Other people's clients show
 /// messages from a device that is not verified with a warning.
@@ -92,6 +98,14 @@ fn read(encryption: &Encryption) -> Security {
     }
 }
 
+/// Whether this device holds the keys the account's identity vouches with.
+async fn holds_identity(encryption: &Encryption) -> bool {
+    encryption
+        .cross_signing_status()
+        .await
+        .is_some_and(|keys| keys.has_self_signing)
+}
+
 /// What signing this device out would cost, which decides what the user is asked first
 /// ([`App::sign_out_risk`]). Element and Element X ask the same.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -138,9 +152,22 @@ pub(crate) struct WaitingReset {
 
 impl App {
     /// Reports the security state now and on every change.
+    ///
+    /// An account's first device makes the identity and signs itself with it, and hears of its
+    /// own signature when it next asks for the account's keys. In between, for a moment or for
+    /// seconds on a slow line, the SDK calls it unverified, and the apps would ask its user to
+    /// confirm it: with what, on a first device? So a device of which nothing is known yet,
+    /// and that holds the identity's own keys, stays unknown until its signature is there; or
+    /// until that has taken [`OWN_IDENTITY_SIGNS`], for one whose signature never got there.
     pub fn subscribe_security(&self, on_change: Callback<Security>) -> Subscription {
         let encryption = self.client.encryption();
         let mut last = read(&encryption);
+        // (Where that cannot be told at once, it is a moment later, below.)
+        if last.device == DeviceTrust::Unverified
+            && holds_identity(&encryption).now_or_never().unwrap_or(true)
+        {
+            last.device = DeviceTrust::Unknown;
+        }
         on_change(last);
         let changes = stream::select(
             stream::select(
@@ -151,11 +178,31 @@ impl App {
         );
         Subscription::spawn(async move {
             pin_mut!(changes);
-            while changes.next().await.is_some() {
-                let now = read(&encryption);
+            let mut signing_since = None;
+            loop {
+                let mut now = read(&encryption);
+                let mut signs_within = None;
+                if now.device == DeviceTrust::Unverified
+                    && last.device == DeviceTrust::Unknown
+                    && holds_identity(&encryption).await
+                {
+                    let since = *signing_since.get_or_insert_with(Instant::now);
+                    signs_within = OWN_IDENTITY_SIGNS.checked_sub(since.elapsed());
+                    if signs_within.is_some() {
+                        now.device = DeviceTrust::Unknown;
+                    }
+                }
                 if now != last {
                     last = now;
                     on_change(now);
+                }
+                let more = match signs_within {
+                    // (Its time is up: looked at once more.)
+                    Some(wait) => timeout(changes.next(), wait).await.unwrap_or(Some(())),
+                    None => changes.next().await,
+                };
+                if more.is_none() {
+                    return;
                 }
             }
         })
