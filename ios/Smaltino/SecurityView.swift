@@ -29,6 +29,7 @@ struct SecurityView: View {
                 .padding(Space.l)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .scrollEndsPress()
             .surfaces()
             .navigationTitle(t("Security"))
             .navigationBarTitleDisplayMode(.inline)

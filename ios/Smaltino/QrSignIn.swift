@@ -604,6 +604,7 @@ private struct QrScreen<Content: View>: View {
                             .accessibilityIdentifier(id)
                     }
                     .scrollDismissesKeyboard(.interactively)
+                    .scrollEndsPress()
                 }
                 if done {
                     Button(t("Close")) { dismiss() }

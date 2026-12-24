@@ -49,6 +49,7 @@ struct FilledPrimary: PrimitiveButtonStyle {
             }
         }
         .buttonStyle(.borderedProminent)
+        .scrollEndsPress()
     }
 }
 
@@ -104,6 +105,7 @@ struct BorderedPrimary: PrimitiveButtonStyle {
         }
         .buttonStyle(.borderedProminent)
         .tint(ground)
+        .scrollEndsPress()
     }
 }
 

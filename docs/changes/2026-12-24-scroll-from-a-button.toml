@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "A scroll that starts on a button or an emoji, as in the list of all emoji, no longer presses it."
+nl = "Scrollen vanaf een knop of een emoji, zoals in de lijst met alle emoji, drukt die niet meer in."
+es = "Desplazarse empezando sobre un botón o un emoji, como en la lista de todos los emojis, ya no lo pulsa."

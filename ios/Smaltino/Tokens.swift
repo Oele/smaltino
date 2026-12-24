@@ -270,7 +270,8 @@ struct SidewaysRow<Content: View>: View {
 /// outside a list (a bar, a suggestion, a thread's summary); and for a list's row,
 /// `pressedRow()`, which lights the whole row as iOS lights a row of its own. At once as it
 /// is pressed, and back at `short` as it is let go.
-struct Pressing: ButtonStyle {
+/// A scroll that begins on such a button ends its press (`scrollEndsPress`).
+struct Pressing: PrimitiveButtonStyle {
     fileprivate enum Kind {
         case faded
         case lit(AnyShape)
@@ -284,25 +285,36 @@ struct Pressing: ButtonStyle {
     /// The ground of what is lit while it is pressed: iOS's own for a row it lights.
     static let ground = Color(.systemGray4)
 
-    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
-        let pressed = configuration.isPressed
-        switch kind {
-        case .faded:
-            configuration.label.pressedLook(pressed)
-        case let .lit(shape):
-            configuration.label.background {
-                // (Only the ground comes and goes so: not what changes in the label as the
-                // button is let go and does what it does.)
-                shape.fill(Pressing.ground)
-                    .animation(pressed ? nil : Motion.standard(Motion.short)) { $0.opacity(pressed ? 1 : 0) }
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration)
+            .buttonStyle(Drawn(kind: kind))
+            .scrollEndsPress()
+    }
+
+    /// The button as it is drawn, pressed and not.
+    private struct Drawn: ButtonStyle {
+        let kind: Kind
+
+        @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+            let pressed = configuration.isPressed
+            switch kind {
+            case .faded:
+                configuration.label.pressedLook(pressed)
+            case let .lit(shape):
+                configuration.label.background {
+                    // (Only the ground comes and goes so: not what changes in the label as the
+                    // button is let go and does what it does.)
+                    shape.fill(Pressing.ground)
+                        .animation(pressed ? nil : Motion.standard(Motion.short)) { $0.opacity(pressed ? 1 : 0) }
+                }
+            case let .row(told):
+                configuration.label.onChange(of: pressed) { _, now in told.wrappedValue = now }
             }
-        case let .row(told):
-            configuration.label.onChange(of: pressed) { _, now in told.wrappedValue = now }
         }
     }
 }
 
-extension ButtonStyle where Self == Pressing {
+extension PrimitiveButtonStyle where Self == Pressing {
     /// A button drawn as it likes: faded while it is pressed.
     static var pressed: Pressing { Pressing(kind: .faded) }
 
@@ -311,6 +323,19 @@ extension ButtonStyle where Self == Pressing {
 }
 
 extension View {
+    /// For a button, or a page that scrolls with buttons in it: a scroll that begins on a
+    /// button ends its press, and the button does nothing as the finger lets go. iOS sees to
+    /// that itself except in a `ScrollView` in a sheet (since iOS 18, still in 27.2, plain
+    /// buttons too; Apple's FB18927179): a finger that rested on a button there for a quarter
+    /// of a second before it scrolled set the button off at the scroll's end. A tap listened
+    /// for beside the button's own, which does nothing, has iOS end the press as elsewhere. On
+    /// the whole button: on its label, inside it, it took the button's taps (seen on 27.2). The
+    /// app's own styles have it (`Pressing`, `.filledPrimary`, `.borderedPrimary`); buttons in
+    /// iOS's own get it from the page they are on, where that is a `ScrollView` in a sheet.
+    func scrollEndsPress() -> some View {
+        simultaneousGesture(TapGesture())
+    }
+
     /// Faded, as a button of the app's own is while it is pressed (`Pressing.pressed`): only
     /// its opacity, not what changes in it as it is let go.
     func pressedLook(_ pressed: Bool) -> some View {
