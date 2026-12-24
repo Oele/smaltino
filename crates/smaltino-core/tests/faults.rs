@@ -8266,15 +8266,16 @@ async fn signing_out_does_not_wait_long_for_a_server_that_is_gone() {
     let Some(lab) = lab_url() else { return };
     let proxy = Proxy::start(&lab);
     let dir = tempfile::tempdir().unwrap();
-    let name = format!("uma{}", common::run());
-    register(&lab, &name, "uma-secret-1").await;
-    let (uma, _list, _rooms) = syncing(&store_in(&dir), proxy.url(), &name, "uma-secret-1").await;
+    let name = format!("odile{}", common::run());
+    register(&lab, &name, "odile-secret-1").await;
+    let (odile, _list, _rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "odile-secret-1").await;
     proxy
-        .add(&json!({ "token": token(&uma), "action": "answer", "status": 502, "json": {} }))
+        .add(&json!({ "token": token(&odile), "action": "answer", "status": 502, "json": {} }))
         .await;
 
     let asked = std::time::Instant::now();
-    let pusher = uma.remove_pusher("net.oele.smaltino.test", "a key").await;
+    let pusher = odile.remove_pusher("net.oele.smaltino.test", "a key").await;
     assert!(
         matches!(pusher, Err(smaltino_core::Error::NoAnswer)),
         "the pusher: {pusher:?}"
@@ -8283,7 +8284,7 @@ async fn signing_out_does_not_wait_long_for_a_server_that_is_gone() {
     assert!(took < Duration::from_secs(20), "the pusher took {took:?}");
 
     let asked = std::time::Instant::now();
-    let signed_out = uma.logout().await;
+    let signed_out = odile.logout().await;
     assert!(
         matches!(signed_out, Err(smaltino_core::Error::NoAnswer)),
         "signing out: {signed_out:?}"
