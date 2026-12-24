@@ -25,8 +25,8 @@ use serde_json::json;
 use smaltino_core::{
     Announcement, App, Attachment, BundledPreview, CallHandle, CallStatus, CallUpdate, Device,
     DeviceTrust, EventBody, Failure, Hearing, Membership, Notifying, OutgoingPreview,
-    RecoveryStatus, Ring, RoomListHandle, RoomSummary, SearchFilter, Security, SendState, Status,
-    StoreConfig, SyncState, TimelineHandle, TimelineItem, Verification,
+    RecoveryStatus, Ring, RoomListHandle, RoomSummary, SearchFilter, Security, SendState,
+    SignOutRisk, Status, StoreConfig, SyncState, TimelineHandle, TimelineItem, Verification,
 };
 use tokio::sync::watch;
 
@@ -8292,6 +8292,43 @@ async fn signing_out_does_not_wait_long_for_a_server_that_is_gone() {
     // (With what is left of the messages' keys, which has a wait of its own before it.)
     let took = asked.elapsed();
     assert!(took < Duration::from_secs(45), "signing out took {took:?}");
+}
+
+/// What signing out would cost is asked first, and that has an answer soon as well where the
+/// server went away while the encryption was still being set up. (That is waited for, and the
+/// SDK tries it for a quarter of an hour: "Sign out" stood there, grey, and nothing came.)
+#[tokio::test(flavor = "multi_thread")]
+async fn what_signing_out_costs_is_soon_known_when_the_server_goes_while_encryption_is_set_up() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("odette{}", common::run());
+    register(&lab, &name, "odette-secret-1").await;
+    // From the start: what the setting up asks about the backup meets a server that is gone.
+    proxy
+        .add(&json!({ "path": "/room_keys/", "action": "answer", "status": 502, "json": {} }))
+        .await;
+    let (odette, _list, mut rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "odette-secret-1").await;
+
+    // Nothing is encrypted, so nothing would be lost, whatever the server says.
+    let risk = tokio::time::timeout(Duration::from_secs(5), odette.sign_out_risk()).await;
+    assert_eq!(risk, Ok(SignOutRisk::NothingEncrypted), "with no room");
+
+    let room = odette
+        .create_room(Some("Glaze notes"), &[], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "the room, encrypted", |rooms| {
+        find(rooms, &room).filter(|r| r.is_encrypted).map(|_| ())
+    })
+    .await;
+    proxy
+        .add(&json!({ "token": token(&odette), "action": "answer", "status": 502, "json": {} }))
+        .await;
+    // (Nobody can say that another device has the messages: the careful answer.)
+    let risk = tokio::time::timeout(Duration::from_secs(40), odette.sign_out_risk()).await;
+    assert_eq!(risk, Ok(SignOutRisk::LastDevice), "with a room");
 }
 
 #[tokio::test(flavor = "multi_thread")]
