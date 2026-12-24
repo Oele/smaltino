@@ -117,11 +117,13 @@ final class SystemCallTests: RoomTest {
         app.terminate()
         try await eva.leaveCall(in: roomId)
 
-        // Declined on another device of hers.
+        // Declined on another device of hers, after a while: it rings on until then, though the
+        // app catches up with all that went before it.
         event = try await fay.ring(in: roomId, for: 90)
         start = started(for: event, of: rung, "-")
         try await saying("ringing", since: start, "the ring, on the call screen")
-        try await Task.sleep(for: .seconds(2))
+        try await Task.sleep(for: .seconds(8))
+        XCTAssertFalse(words(since: start).contains { $0.hasPrefix("over") }, "over before anyone did anything: \(words(since: start))")
         done = Date().timeIntervalSince1970
         try await eva.declineRing(event, in: roomId)
         over = try await saying("over declinedElsewhere", since: start, "the ring over, declined elsewhere")
@@ -247,6 +249,49 @@ final class SystemCallTests: RoomTest {
             atFay.state?.over == true || atFay.state?.members.count == 1
         }
         calling.leave()
+    }
+
+    /// A ring for an account that is not the one on screen is on the call screen as any other;
+    /// answered there, its account comes on screen, and it is that account that is in the call.
+    func testARingForAnAccountNotOnScreenIsAnsweredAsThatAccount() async throws {
+        try needsTheSfu()
+        let rung = try await evaAway()
+        let lab = try Lab()
+        let gil = try await lab.register("gil\(rung.run)", "gil-secret-1", signedIn: true)
+        app.launchArguments = app.launchArguments.filter { $0 != "--forget-everything" }
+        app.launch()
+        openAccount()
+        let add = element("add-account")
+        reach(add, "the way to add an account")
+        add.tap()
+        let server = app.textFields["server"]
+        XCTAssertTrue(server.waitForExistence(timeout: 30), "the sign-in form")
+        server.tap()
+        server.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 80) + lab.url)
+        app.textFields["username"].tap()
+        app.textFields["username"].typeText("gil\(rung.run)")
+        app.secureTextFields["password"].tap()
+        app.secureTextFields["password"].typeText("gil-secret-1")
+        app.buttons["sign-in"].tap()
+        XCTAssertTrue(server.waitForNonExistence(timeout: 60), "the sign-in form, gone")
+        notNowToSavingThePassword()
+        app.terminate()
+
+        try await rung.fay.joinCall(in: rung.roomId, through: try await lab.callService())
+        let event = try await rung.fay.ring(in: rung.roomId, for: 90)
+        let start = started(for: event, of: rung, "answer@8")
+        try await saying("ringing", since: start, "the ring, on the call screen")
+        try await Task.sleep(for: .seconds(5))
+        XCTAssertFalse(app.buttons["room \(rung.caller)"].exists, "eva's rooms, before she answers")
+        XCTAssertFalse(element("ring").exists, "the app itself, ringing beside the call screen")
+        try await saying("answer fulfilled", since: start, seconds: 60, "the call joined")
+        XCTAssertTrue(element("call-screen").waitForExistence(timeout: 30), "the call's own screen, in the app")
+        try await eventually("eva in the call, at the server") { try await rung.fay.inCall(rung.eva.userId, in: rung.roomId) }
+        let gilIn = try await rung.fay.inCall(gil.userId, in: rung.roomId)
+        XCTAssertFalse(gilIn, "the account that was on screen, in a call it was not asked into")
+        element("call-leave").tap()
+        try await saying("leave", since: start, "left on the call screen too")
+        try await rung.fay.leaveCall(in: rung.roomId)
     }
 
     /// A call begun in the app is on the call screen too: begun, connected once the other is in

@@ -29,11 +29,23 @@ SMALTINO_IOS_APPLE=local scripts/ios-device.sh test asaroton NotificationFilterT
 SMALTINO_IOS_NSE_FILTERING=0 scripts/publish-ios.sh   # only while the profile lacks it
 ```
 
+## Call screen
+
+A ring that comes while the app is not in front is shown by iOS's own call screen (CallKit). The extension reads the push and hands the ring to the app with `CXProvider.reportNewIncomingVoIPPushPayload`, which iOS allows with the same filtering entitlement, so a build with `SMALTINO_IOS_NSE_FILTERING=0` has rings as notifications. No other entitlement and no VoIP push certificate is needed; the app declares the background mode `voip`. The simulator has no call screen: `SystemCallTests` play it with a stand-in there, and `PhoneCallScreenTests` use the real one on a device, with Apple's sandbox.
+
+```sh
+SMALTINO_IOS_APPLE=local scripts/ios-device.sh test asaroton PhoneCallScreenTests
+```
+
+The tests read what the extension, the app and iOS said to each other from the app's own note (`call-screen-told`, in builds for testing). `--no-call-screen` gives rings as notifications, for the tests of those.
+
 ## Privacy
 
 The physical-device allowlist lives in `ios/SmaltinoUITests/Phone.swift`. Before adding a test, check its interactions with Settings, notifications, media pickers and screenshot capture. A test must restrict queries outside Smaltino to the settings and notifications it needs.
 
 Use `AppTest.shot` for screenshots. It checks that Smaltino is in front and looks for system overlays both before and after the capture. Use the app's delivered-notification view or `Phone.notifications` for Smaltino's notifications. Avoid saving system UI trees or unrelated notification text in failure messages.
+
+`PhoneCallScreenTests` asks of iOS's call screen only whether it says the made-up name of the test's caller and has its buttons, and touches those only where it does. It takes no picture of it.
 
 `PhoneSiriTests` reads Siri's screen as words only and takes no picture while Siri is up; see Siri below.
 
