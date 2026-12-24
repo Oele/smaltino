@@ -7,7 +7,7 @@ import { ConfirmDialog, Dialog } from "./Dialog";
 import { ExportDialog } from "./Export";
 import { OwnPicture } from "./OwnPicture";
 import type { Banned, Client, EventBody, JoinRequest, Member, Notifying, RoomDetails, RoomFile, RoomPoll, RoomSummary, RoomThread } from "./core";
-import { dayLabel, localpart } from "./format";
+import { dayLabel, fileTitle, localpart, oneLine } from "./format";
 import { copyWhenReady } from "./clipboard";
 import { Icon, IconButton, type IconName } from "./Icon";
 import { ListRow } from "./ListRow";
@@ -646,13 +646,14 @@ function ThreadsPage({ client, roomId, onThread }: { client: Client; roomId: str
         {threads.map((thread) => {
           const sender = thread.sender.display_name ?? localpart(thread.sender.user_id);
           const by = thread.latest_sender ? (thread.latest_sender.display_name ?? localpart(thread.latest_sender.user_id)) : undefined;
-          const latest = thread.latest_text ? (by ? `${by}: ${thread.latest_text}` : thread.latest_text) : undefined;
+          const said = thread.latest_text ? oneLine(thread.latest_text) : undefined;
+          const latest = said && by ? `${by}: ${said}` : said;
           return (
             <li key={thread.root_event_id}>
               <ListRow
                 title={t("Open the thread")}
                 headline={sender}
-                supporting={thread.text}
+                supporting={oneLine(thread.text)}
                 thirdLine={[thread.replies === 1 ? t("1 reply") : t("{n} replies", { n: thread.replies }), latest].filter(Boolean).join(" · ")}
                 leading={{ avatar: { client, id: thread.sender.user_id, url: thread.sender.avatar_url, name: sender } }}
                 preview
@@ -901,6 +902,7 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
       gallery.push({
         id: file.event_id,
         body,
+        label: fileTitle(body, file.words),
         from: {
           id: file.sender.user_id,
           name: file.sender.display_name ?? localpart(file.sender.user_id),

@@ -31,6 +31,9 @@ struct Message {
     /// The preview of a link its sender sent along, or what they said of previews
     /// (MSC4095): the card under its words (LinkCard.swift).
     var linkPreview: BundledPreview = .absent
+    /// What it says as one line of plain words, where the text it was sent with is not that
+    /// (Markdown, or a spoiler's words): to be shown through `oneLine`.
+    var words: String?
 
     /// Who sent it, by their name; with their Matrix ID after it where someone else in the
     /// room goes by the same name, so that one cannot pass for the other. As on Android and
@@ -49,7 +52,7 @@ extension Message: Equatable {}
 extension TimelineItem: Identifiable {
     public var id: String {
         switch self {
-        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
+        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
         case let .dateDivider(id, _): id
         case let .readMarker(id): id
         case let .timelineStart(id): id
@@ -59,12 +62,13 @@ extension TimelineItem: Identifiable {
     var message: Message? {
         guard case let .event(id, eventId, sender, senderName, senderNameAmbiguous, senderAvatar, timestamp, isOwn, body, edited,
                               sendState, reactions, replyTo, forwardedFrom, _, editable, actionable, _, highlighted, _, emojiOnly,
-                              _, _, linkPreview) = self else { return nil }
+                              _, _, linkPreview, words) = self else { return nil }
         return Message(id: id, eventId: eventId, sender: sender, senderName: senderName,
                        senderNameAmbiguous: senderNameAmbiguous, senderAvatar: senderAvatar,
                        timestamp: timestamp, isOwn: isOwn, body: body, edited: edited, sendState: sendState,
                        reactions: reactions, replyTo: replyTo, forwardedFrom: forwardedFrom, editable: editable,
-                       actionable: actionable, highlighted: highlighted, emojiOnly: emojiOnly, linkPreview: linkPreview)
+                       actionable: actionable, highlighted: highlighted, emojiOnly: emojiOnly, linkPreview: linkPreview,
+                       words: words)
     }
 }
 
@@ -1736,7 +1740,7 @@ private struct ConversationRows: View {
     /// that says so (MessageLook.swift, `SentMark`), as on Android.
     private func latestWithServer(_ items: [TimelineItem]) -> String? {
         items.last {
-            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
+            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
             switch sendState {
             case .sending, .failed: return false
             default: return true
@@ -1913,7 +1917,7 @@ struct MessageView: View {
                             .onLongPressGesture(minimumDuration: 0.4, perform: held)
                             .accessibilityElement()
                             .accessibilityLabel(t("Show in conversation"))
-                            .accessibilityValue(reply.text ?? t("An earlier message"))
+                            .accessibilityValue(reply.text.map(oneLine) ?? t("An earlier message"))
                             .accessibilityAddTraits(.isButton)
                             .accessibilityAction { showInConversation(reply.eventId) }
                             .accessibilityIdentifier("reply-original")
@@ -2146,7 +2150,7 @@ struct Attached: View {
     private var media: [RoomMedia] {
         let messages = conversation?.items.compactMap(\.message) ?? [from]
         return messages.compactMap {
-            RoomMedia(id: $0.id, body: $0.body, sender: $0.who, sent: $0.timestamp,
+            RoomMedia(id: $0.id, body: $0.body, words: $0.words, sender: $0.who, sent: $0.timestamp,
                       own: $0.isOwn, roomIsPublic: roomIsPublic)
         }
     }

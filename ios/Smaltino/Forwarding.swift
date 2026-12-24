@@ -34,7 +34,7 @@ extension View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.pressed)
-                    .accessibilityLabel(t("Choose: {words}", ["words": preview(message.body)]))
+                    .accessibilityLabel(t("Choose: {words}", ["words": preview(message)]))
                     .accessibilityValue(chosen ? t("Chosen") : t("Not chosen"))
                     .accessibilityAddTraits(chosen ? .isSelected : [])
                     .accessibilityIdentifier("choose")

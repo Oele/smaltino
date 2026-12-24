@@ -734,7 +734,7 @@ fun RoomScreen(
                                     }
                                 }
                                 Text(
-                                    pinned.text ?: t("A message that cannot be fetched"),
+                                    pinned.text?.let(::oneLine) ?: t("A message that cannot be fetched"),
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1512,7 +1512,7 @@ private fun ConversationAt(
                 if (media.media != MediaKind.IMAGE && media.media != MediaKind.VIDEO) return@mapNotNull null
                 // A request to reveal one picture does not reveal the rest of the room.
                 if (item.id != opened && asked[media.source] != true && mediaHidden(rules, publicRoom, item.isOwn)) return@mapNotNull null
-                Viewed(item.id, media, item.senderName ?: localpart(item.sender), item.timestamp.toLong())
+                Viewed(item.id, media, fileTitle(media, item.words), item.senderName ?: localpart(item.sender), item.timestamp.toLong())
             }
         }
         MediaViewer(client, entries, opened, backTo, share, save) { viewing = null }
@@ -2834,7 +2834,7 @@ private fun EventRow(
                         OutlinedButton(onClick = ask, colors = waitingColours(), modifier = Modifier.padding(Space.xs).testTag("media-hidden")) {
                             Column {
                                 Text(if (media.media == MediaKind.IMAGE) t("Show the picture") else t("Show the video"))
-                                Text(media.text.ifEmpty { media.filename }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(fileTitle(media, item.words), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -2842,7 +2842,8 @@ private fun EventRow(
                         Attached(
                             client,
                             it,
-                            onProblem,
+                            title = fileTitle(it, item.words),
+                            onProblem = onProblem,
                             wide = if (bare) widest + HALO_ACROSS + HALO_END else widest,
                             on = if (bare) stampIn else null,
                             slider = seekArea?.slider ?: Modifier,
@@ -3109,7 +3110,7 @@ private fun Quote(reply: ReplyPreview) {
         Column(Modifier.padding(start = Space.s)) {
             reply.sender?.let { Text(it, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold) }
             Text(
-                reply.text ?: t("An earlier message"),
+                reply.text?.let(::oneLine) ?: t("An earlier message"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = lines(2, PREVIEW_LINES),
@@ -3178,6 +3179,7 @@ private fun Forwarded(from: ForwardedFrom) {
 private fun Attached(
     client: Client,
     body: EventBody.Media,
+    title: String,
     onProblem: (String) -> Unit,
     wide: Dp,
     on: (@Composable (Color) -> Unit)?,
@@ -3236,7 +3238,7 @@ private fun Attached(
     // on it, where it would cover the words along its edge (as on the web).
     val panoramic = (given ?: came)?.let { it >= PANORAMIC } == true
     val under = on != null && panoramic
-    val named = t("Picture: {name}", "name" to (body.text.ifEmpty { body.filename }))
+    val named = t("Picture: {name}", "name" to title)
     Column(horizontalAlignment = Alignment.End) {
         Pictured(
             ratio,
@@ -3655,7 +3657,7 @@ private fun draftLine(draft: Draft): String? = when (draft) {
     Draft.New -> null
     is Draft.Reply -> {
         val who = draft.to.senderName ?: localpart(draft.to.sender)
-        t("Replying to {who}: {text}", "who" to who, "text" to preview(draft.to.body).ifEmpty { t("a message") })
+        t("Replying to {who}: {text}", "who" to who, "text" to preview(draft.to).ifEmpty { t("a message") })
     }
     is Draft.Edit -> t("Editing your message")
 }
@@ -3664,20 +3666,20 @@ private fun draftLine(draft: Draft): String? = when (draft) {
 private fun draftCard(draft: Draft): Pair<String, String?>? = when (draft) {
     Draft.New -> null
     is Draft.Reply -> (draft.to.senderName ?: localpart(draft.to.sender)) to
-        preview(draft.to.body).ifEmpty { t("a message") }
+        preview(draft.to).ifEmpty { t("a message") }
     is Draft.Edit -> t("Editing your message") to null
 }
 
 /**
- * A message in a few words, for the card of what is answered: a file by its words or its
- * name, a poll by its question (as on the web).
+ * A message in a few words, for the card of what is answered and for the mark that chooses it:
+ * a file by its words or its name, a poll by its question (as on the web).
  */
-private fun preview(body: EventBody): String = when (body) {
-    is EventBody.Media -> body.text.ifEmpty { body.filename }
+internal fun preview(item: TimelineItem.Event): String = when (val body = item.body) {
+    is EventBody.Media -> fileTitle(body, item.words)
     is EventBody.Poll -> t("Poll: {question}", "question" to body.question)
     is EventBody.Location -> if (body.place != null) "📍 ${placeTitle(body)}" else messageText(body).first
     is EventBody.LiveLocation -> "📍 " + (body.description ?: t("Live location"))
-    else -> messageText(body).first
+    else -> item.words?.let(::oneLine) ?: messageText(body).first
 }
 
 /**

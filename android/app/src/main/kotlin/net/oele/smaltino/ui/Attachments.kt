@@ -637,8 +637,8 @@ private const val NEARLY_FITS = 1.12f
 /** How large a double tap makes a picture that was at the size that fits. */
 private const val TAPPED_LARGE = 2.5f
 
-/** An entry in the open room's viewer. The same file can occur in more than one message. */
-class Viewed(val id: String, val media: EventBody.Media, val sender: String, val sent: Long)
+/** An entry in the open room's viewer, called [title]. The same file can occur in more than one message. */
+class Viewed(val id: String, val media: EventBody.Media, val title: String, val sender: String, val sent: Long)
 
 /**
  * The pictures and videos already in the conversation or files list, oldest first.
@@ -668,7 +668,7 @@ fun MediaViewer(
     }
     val pages = if (entries.size > 1) Pages(step(-1), step(1)) else null
     val media = viewed.media
-    val name = media.text.ifEmpty { media.filename }
+    val name = viewed.title
     val context = LocalContext.current
     // Moved on with the buttons or a swipe: who hears the screen is told what is shown now.
     var stepped by remember(client, opened) { mutableStateOf(false) }
@@ -1090,7 +1090,7 @@ private fun VideoViewer(
     val inside by produceState(emptyList<Pair<String, String>>(), file) {
         file?.let { value = withContext(Dispatchers.IO) { tracksOf(it) } }
     }
-    val name = video.text.ifEmpty { video.filename }
+    val name = viewed.title
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = here.value }.background(Color.Black).semantics { paneTitle = t("Video") }) {
         Box(Modifier.fillMaxSize().testTag("video-stage").swipeMedia(pages)) {
             val ready = file

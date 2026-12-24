@@ -83,6 +83,85 @@ final class MessageActionTests: RoomTest {
         XCTAssertTrue(element("composer").waitForExistence(timeout: 15), "the box, after giving it up")
     }
 
+    /// Where a message or a picture's caption is shown or named without its formatting, it is
+    /// by the words the core gives for it: neither the Markdown it was typed in, nor what a
+    /// spoiler hides. Over the box as it is answered, as the mark that chooses it, and as what
+    /// a picture by itself is called. Copying and correcting take the text it was sent with.
+    /// As on Android and the web.
+    func testNeitherMarkdownNorASpoilerStandsForAMessage() async throws {
+        continueAfterFailure = true
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("ivo\(run)", "ivo-secret-1", signedIn: true)
+        let jop = try await lab.register("jop\(run)", "jop-secret-1", signedIn: true)
+        let room = "Ending \(run)"
+        let roomId = try await jop.createRoom(named: room, invite: [me.userId])
+        try await me.join(roomId)
+        // (Somewhere to send a message on to: choosing is offered with that.)
+        _ = try await me.createRoom(named: "Notes \(run)", invite: [])
+        try await jop.send("run `kiln --cone 6`, **then** wait",
+                           html: "run <code>kiln --cone 6</code>, <strong>then</strong> wait", to: roomId)
+        try await jop.send("it ends well: the red pot survives",
+                           html: "it ends well: <span data-mx-spoiler>the red pot survives</span>", to: roomId)
+        try await jop.sendFile(pngOf(.orange, width: 64, height: 48), named: "shelf.png", mime: "image/png", as: "m.image", info: ["w": 64, "h": 48],
+                               caption: (words: "the **top** shelf", html: "the <strong>top</strong> shelf", mentioning: []), to: roomId)
+        try await jop.sendFile(pngOf(.red, width: 64, height: 48), named: "pot.png", mime: "image/png", as: "m.image", info: ["w": 64, "h": 48],
+                               caption: (words: "look: the pot is red",
+                                         html: "look: <span data-mx-spoiler=\"colour\">the pot is red</span>", mentioning: []), to: roomId)
+        let typed = "mine: **the lid** cracked"
+        try await me.send(typed, html: "mine: <span data-mx-spoiler><strong>the lid</strong> cracked</span>", to: roomId)
+
+        signIn(lab, "ivo\(run)", "ivo-secret-1")
+        touch(app.buttons["room \(room)"], until: message("mine:"), "the conversation")
+
+        // Over the box, as each is answered.
+        for (some, words) in [("kiln --cone 6", "run kiln --cone 6, then wait"), ("it ends well", "New message"),
+                              ("shelf", "the top shelf"), ("look:", "New message")] {
+            press(message(some), until: element("action-reply"), "what can be done with \(some)")
+            element("action-reply").tap()
+            let card = element("drafting")
+            XCTAssertTrue(card.waitForExistence(timeout: 15), "answering \(some)")
+            XCTAssertEqual(card.label, "Replying to jop\(run): \(words)")
+            if some == "look:" { shot("plain-words-answering") }
+            element("draft-cancel").tap()
+            XCTAssertTrue(card.waitForNonExistence(timeout: 10), "no longer answering")
+        }
+
+        // The marks that choose them, as they are read out.
+        press(message("it ends well"), until: element("action-select"), "choosing offered")
+        element("action-select").tap()
+        XCTAssertTrue(element("choosing-bar").waitForExistence(timeout: 15), "the bar of what is chosen")
+        let marks = app.buttons.matching(identifier: "choose").allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }.map(\.label)
+        XCTAssertEqual(marks, ["run kiln --cone 6, then wait", "New message", "the top shelf", "New message", "New message"].map { "Choose: \($0)" })
+        app.buttons["choosing-cancel"].tap()
+        XCTAssertTrue(element("composer").waitForExistence(timeout: 15), "the box again")
+
+        // One's own is corrected and copied as it was typed.
+        press(message("mine:"), until: element("action-edit"), "correcting offered")
+        element("action-edit").tap()
+        composerHolds(typed, "what is corrected, as it was typed")
+        element("draft-cancel").tap()
+        composerHolds("", "nothing to correct any more")
+        press(message("mine:"), until: element("action-copy"), "copying offered")
+        element("action-copy").tap()
+        XCTAssertEqual(pasted { $0.hasPrefix("mine") }, typed)
+
+        // A picture by itself, and the next one. (By the later of the two: with the keyboard still
+        // there after pasting, the first is half under the room's name, where no tap reaches it.)
+        let picture = app.descendants(matching: .any).matching(identifier: "media").element(boundBy: 1)
+        let whole = element("picture-alone")
+        tap(picture, until: whole, "a picture by itself")
+        let (previous, next) = (element("media-previous"), element("media-next"))
+        XCTAssertTrue(previous.waitForExistence(timeout: 15), "the way to the other picture")
+        if previous.isEnabled { previous.tap() }
+        try await eventually("the first of the two") { !previous.isEnabled }
+        XCTAssertEqual(whole.label, "the top shelf, full size")
+        next.tap()
+        try await eventually("the second") { !next.isEnabled }
+        XCTAssertEqual(whole.label, "New message, full size")
+        shot("plain-words-picture")
+    }
+
     /// What a corrected message said before; a link to a message, copied; and a message
     /// reported to those who run the server.
     func testEarlierVersionsALinkToAMessageAndReportingIt() async throws {

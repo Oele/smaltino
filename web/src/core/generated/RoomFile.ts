@@ -17,4 +17,9 @@ timestamp: number,
 /**
  * What it is and how to fetch it: always an [`EventBody::Media`].
  */
-body: EventBody, };
+body: EventBody, 
+/**
+ * Its caption as one line of plain words, where the body's `text` is not that: as `words`
+ * of [`crate::TimelineItem::Event`].
+ */
+words: string | null, };

@@ -217,7 +217,7 @@ struct RoomFilesPage: View {
     /// that file, without also revealing any other picture that waits to be asked for.
     private func media(including id: String) -> [RoomMedia] {
         return (files ?? []).reversed().compactMap { file in
-            RoomMedia(id: file.eventId, body: file.body, sender: file.sender.displayName ?? localpart(file.sender.userId),
+            RoomMedia(id: file.eventId, body: file.body, words: file.words, sender: file.sender.displayName ?? localpart(file.sender.userId),
                       sent: file.timestamp, own: file.sender.userId == session.userId, roomIsPublic: isPublic,
                       requested: file.eventId == id)
         }

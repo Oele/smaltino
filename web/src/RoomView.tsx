@@ -12,7 +12,7 @@ import { ContextMenu, type MenuItem, type MenuPoint, menuPoint } from "./Context
 import { copyWhenReady } from "./clipboard";
 import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
-import { clockTime, dayAndTime, dayLabel, fullTime, inCallLine, isVisible, localpart, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
+import { clockTime, dayAndTime, dayLabel, fileTitle, fullTime, inCallLine, isVisible, localpart, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
 import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recording, startRecording, useMedia, usePictureMedia } from "./media";
 import { codeBlocksIn, MatrixLinks, MessageText, type Named, People, URL_IN_TEXT, withScheme } from "./MessageText";
 import { draftOf, keepDraft, keepLaidReady, keepMentions, keepSelection, type LaidReady, laidReadyIn, mentionsOf, restoredIn, selectionOf } from "./drafts";
@@ -712,7 +712,7 @@ export function RoomView({
                       {pinned.sender ?? t("Someone")}
                       {pinned.edited && <span className="edited">{t("(edited)")}</span>}
                     </strong>
-                    <span>{pinned.text ?? t("A message that cannot be fetched")}</span>
+                    <span>{pinned.text === null ? t("A message that cannot be fetched") : oneLine(pinned.text)}</span>
                   </button>
                   {pins.may_change && (
                     // (One change at a time: `changingPins`.)
@@ -1031,7 +1031,7 @@ function Conversation({
   const pinning = useContext(Pinning);
   const pinnedCorrected = items
     .map((item) =>
-      item.kind === "event" && item.edited && item.event_id && pinning.pinned.has(item.event_id) ? `${item.event_id} ${preview(item.body)}\n` : "",
+      item.kind === "event" && item.edited && item.event_id && pinning.pinned.has(item.event_id) ? `${item.event_id} ${preview(item)}\n` : "",
     )
     .join("");
   useEffect(() => {
@@ -2673,6 +2673,7 @@ function Messages({
       gallery.push({
         id: item.id,
         body: item.body,
+        label: fileTitle(item.body, item.words),
         from: { id: item.sender, name: senderShown(item), avatar: item.sender_avatar, timestamp: item.timestamp },
       });
     }
@@ -3379,7 +3380,7 @@ const EventRow = memo(function EventRow({
         {quote && (
           <button type="button" className="quote" title={t("Go to the original message")} onClick={() => goToMessage(quote.event_id)}>
             {quote.sender && <strong>{quote.sender}</strong>}
-            <span className="quote-text">{quote.text ?? t("An earlier message")}</span>
+            <span className="quote-text">{quote.text === null ? t("An earlier message") : oneLine(quote.text)}</span>
           </button>
         )}
         {item.body.type === "media" &&
@@ -3389,11 +3390,11 @@ const EventRow = memo(function EventRow({
           <button type="button" className="media-hidden" onClick={() => media.reveal(item)}>
             <Icon name={item.body.media === "image" ? "photo" : "play"} />
             <span>{item.body.media === "image" ? t("Show the picture") : t("Show the video")}</span>
-            <span className="muted small">{item.body.text || item.body.filename}</span>
+            <span className="muted small">{fileTitle(item.body, item.words)}</span>
           </button>
         ) : item.body.type === "media" &&
           (item.body.media === "image" ? (
-            <Picture client={client} body={item.body} onView={() => media.open(item.id)} />
+            <Picture client={client} body={item.body} label={fileTitle(item.body, item.words)} onView={() => media.open(item.id)} />
           ) : item.body.media === "file" ? (
             <FileChip client={client} body={item.body} />
           ) : item.body.voice ? (
@@ -3401,7 +3402,7 @@ const EventRow = memo(function EventRow({
           ) : item.body.media === "audio" ? (
             <Sound key={item.body.source} client={client} body={item.body} choosing={isChoosing} />
           ) : (
-            <Player client={client} body={item.body} onView={() => media.open(item.id)} />
+            <Player client={client} body={item.body} label={fileTitle(item.body, item.words)} onView={() => media.open(item.id)} />
           ))}
         {item.body.type === "location" && <PlaceCard body={item.body} />}
         {item.body.type === "live_location" && <LiveLocationCard body={item.body} client={client} own={item.is_own} />}
@@ -3706,7 +3707,7 @@ export function unsentWords(why: NotSent): string {
 }
 
 /** A picture in the conversation; a click shows it by itself, as large as the window allows. */
-function Picture({ client, body, onView }: { client: Client; body: MediaBody; onView: () => void }) {
+function Picture({ client, body, label, onView }: { client: Client; body: MediaBody; label: string; onView: () => void }) {
   // A picture that may move (a GIF) is shown as itself, so that it does: its small
   // version is a still.
   const moves = body.mime === "image/gif" || body.mime === "image/webp" || body.mime === "image/apng";
@@ -3720,7 +3721,6 @@ function Picture({ client, body, onView }: { client: Client; body: MediaBody; on
       button.focus({ preventScroll: true });
     }
   }, []);
-  const label = body.text || body.filename;
   const ratio = body.width && body.height ? body.width / body.height : undefined;
   const shape = ratio ?? (picture.state === "ready" ? picture.ratio : undefined);
   // A timestamp over a panorama can hide a line of text across the photo.
@@ -3832,12 +3832,12 @@ function votes(n: number): string {
 }
 
 /** One line that stands for a message where there is no room for all of it. */
-function preview(body: EventBody): string {
-  if (body.type === "media") return body.text || body.filename;
+function preview({ body, words }: EventItem): string {
+  if (body.type === "media") return fileTitle(body, words);
   if (body.type === "poll") return t("Poll: {question}", { question: body.question });
   if (body.type === "location" && body.place) return `📍 ${placeTitle(body)}`;
   if (body.type === "live_location") return `📍 ${body.description ?? t("Live location")}`;
-  return messageText(body).text;
+  return words === null ? messageText(body).text : oneLine(words);
 }
 
 /** How many readers of a message are shown by their picture; the rest are counted. */
@@ -4064,14 +4064,14 @@ function Voice({ client, body }: { client: Client; body: MediaBody }) {
  * A video or a sound. It is fetched when the user asks to play it, not before: the whole
  * file has to come down and be decrypted first, and it may be large.
  */
-function Player({ client, body, onView }: { client: Client; body: MediaBody; onView: () => void }) {
+function Player({ client, body, label, onView }: { client: Client; body: MediaBody; label: string; onView: () => void }) {
   // The tile still plays in place. Its corner opens the same viewer as a picture.
   return (
     <span className="video-open">
       <InlinePlayer client={client} body={body} />
       <IconButton
         icon="open"
-        label={t("Show video: {label}", { label: body.text || body.filename })}
+        label={t("Show video: {label}", { label })}
         onClick={(event) => {
           event.currentTarget.parentElement?.querySelector("video")?.pause();
           onView();
@@ -5386,13 +5386,13 @@ function Composer({
                 role="group"
                 aria-label={
                   draft.kind === "reply"
-                    ? t("Replying to {who}: {text}", { who: subject.sender_name ?? localpart(subject.sender), text: preview(subject.body) || t("a message") })
+                    ? t("Replying to {who}: {text}", { who: subject.sender_name ?? localpart(subject.sender), text: preview(subject) || t("a message") })
                     : t("Editing your message")
                 }
               >
                 <span className="drafting-words" aria-hidden="true">
                   <strong>{draft.kind === "reply" ? (subject.sender_name ?? localpart(subject.sender)) : t("Editing your message")}</strong>
-                  {draft.kind === "reply" && <span>{preview(subject.body) || t("a message")}</span>}
+                  {draft.kind === "reply" && <span>{preview(subject) || t("a message")}</span>}
                 </span>
                 <IconButton icon="close" label={t("Cancel")} onClick={cancel} />
               </div>

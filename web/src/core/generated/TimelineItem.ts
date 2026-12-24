@@ -95,4 +95,12 @@ shared_by: Person | null,
  * The preview of a link its sender sent along, or what they said of previews
  * (MSC4095, `bundled.rs`): for messages with words, as the card under them is.
  */
-link_preview: BundledPreview, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };
+link_preview: BundledPreview, 
+/**
+ * What the message (or a file's caption) says as one line of plain words, where its
+ * `text` is not that: without the Markdown it was typed in, and only that there is a
+ * message where it holds a spoiler, in the core's English as other one-liners are. For
+ * wherever an app shows or names it without its formatting: over the box when it is
+ * answered, the name of a picture. (`text` is for copying and correcting.)
+ */
+words: string | null, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };

@@ -1459,12 +1459,12 @@ private fun RoomThreads(client: Client, room: RoomSummary, modifier: Modifier, o
                 val sender = thread.sender.displayName ?: localpart(thread.sender.userId)
                 val latest = thread.latestText?.let { text ->
                     val by = thread.latestSender?.let { it.displayName ?: localpart(it.userId) }
-                    if (by != null) "$by: $text" else text
+                    if (by != null) "$by: ${oneLine(text)}" else oneLine(text)
                 }
                 ListRow(
                     sender,
                     moving(settled).testTag("room-thread"),
-                    supporting = thread.text,
+                    supporting = oneLine(thread.text),
                     thirdLine = listOfNotNull(
                         if (thread.replies == 1u) t("1 reply") else t("{n} replies", "n" to thread.replies),
                         latest,
@@ -1588,7 +1588,7 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
                 val media = file.body as? EventBody.Media ?: return@mapNotNull null
                 if (media.media != MediaKind.IMAGE && media.media != MediaKind.VIDEO) return@mapNotNull null
                 if (file.eventId != opened && waits(file)) return@mapNotNull null
-                Viewed(file.eventId, media, file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
+                Viewed(file.eventId, media, fileTitle(media, file.words), file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
             }
         }
         MediaViewer(client, entries, opened, backTo, share, save) { viewing = null }

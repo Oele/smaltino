@@ -64,6 +64,7 @@ use crate::{
     call_items::{CallChanges, CallItems, CallStanding},
     forwards::{ForwardedFrom, Origins},
     ignored::Ignored,
+    one_line,
     pause::{Pausing, cut_off_by_a_pause},
     rooms::settle,
     stickers::{EMOTICON, PackImage, Packs},
@@ -228,31 +229,69 @@ pub enum EventBody {
     },
 }
 
+/// What one line says of a message with a spoiler in it. (The apps have it in their languages.)
+const HIDDEN: &str = "New message";
+
 impl EventBody {
-    /// One line of plain text for room list previews and notifications.
+    /// One line of plain text for room list previews, quotes and notifications: the words the
+    /// conversation shows, without their formatting. (`text` is for copying and correcting:
+    /// often what was typed, Markdown and all.)
     pub fn preview(&self) -> String {
+        self.in_words(' ')
+    }
+
+    /// The words of its formatting on one line, or that there is a message where a part of it is
+    /// hidden; `None` where its `text` can stand as it is. Without what kind of message it is,
+    /// as [`Self::preview`] says: for where that is seen.
+    pub(crate) fn words_unlike_text(&self) -> Option<String> {
+        let (text, html) = self.formatted()?;
+        let words = if one_line::hides_something(html) {
+            HIDDEN.to_owned()
+        } else {
+            one_line::words(html, ' ')
+        };
+        (!words.is_empty() && words != text).then_some(words)
+    }
+
+    /// The same as [`Self::preview`] where there is room for all of it, with each paragraph on a
+    /// line of its own.
+    pub(crate) fn in_lines(&self) -> String {
+        self.in_words('\n')
+    }
+
+    /// Its plain text and its formatting, where it has any: of a file, those of its caption.
+    pub(crate) fn formatted(&self) -> Option<(&str, &str)> {
         match self {
-            // These one-line previews cannot hide spans. The plain fallback can
-            // contain the entire spoiler, even for an edit or a file caption.
-            Self::Text {
-                html: Some(html), ..
-            }
-            | Self::Notice {
-                html: Some(html), ..
-            }
-            | Self::Emote {
-                html: Some(html), ..
-            }
-            | Self::Media {
-                html: Some(html), ..
-            } if html.contains(" data-mx-spoiler=") => "New message".into(),
-            Self::Text { text, .. } | Self::Notice { text, .. } => text.clone(),
+            Self::Text { text, html }
+            | Self::Notice { text, html }
+            | Self::Emote { text, html }
+            | Self::Media { text, html, .. } => html.as_deref().map(|html| (text.as_str(), html)),
+            _ => None,
+        }
+    }
+
+    /// What it says in plain words, with `between` where a paragraph (or a thing in a list, or
+    /// a line) ends.
+    fn in_words(&self, between: char) -> String {
+        // A line of plain text cannot hide a part of itself. What a spoiler hides is in the
+        // plain text too, of an edit or a file's caption as well.
+        let html = self.formatted().map(|(_, html)| html);
+        if html.is_some_and(one_line::hides_something) {
+            return HIDDEN.into();
+        }
+        let words = |text: &String| {
+            html.map(|html| one_line::words(html, between))
+                .filter(|words| !words.is_empty())
+                .unwrap_or_else(|| text.clone())
+        };
+        match self {
+            Self::Text { text, .. } | Self::Notice { text, .. } => words(text),
             Self::Location { description, .. } => match description {
                 Some(words) => format!("[Location] {words}"),
                 None => "[Location]".into(),
             },
             Self::LiveLocation { .. } => "[Live location]".into(),
-            Self::Emote { text, .. } => format!("* {text}"),
+            Self::Emote { text, .. } => format!("* {}", words(text)),
             // Plainly, as the other one-liners that say what a message is ("Call"):
             // there is no name or caption to follow it, as a picture's follows its kind.
             Self::Media { voice: true, .. } => "Voice message".into(),
@@ -262,7 +301,12 @@ impl EventBody {
                 filename,
                 ..
             } => {
-                let shown = if text.is_empty() { filename } else { text };
+                let caption = words(text);
+                let shown = if caption.is_empty() {
+                    filename
+                } else {
+                    &caption
+                };
                 format!("[{}] {shown}", media.label())
             }
             Self::Redacted => "Message deleted".into(),
@@ -462,6 +506,12 @@ pub enum TimelineItem {
         /// The preview of a link its sender sent along, or what they said of previews
         /// (MSC4095, `bundled.rs`): for messages with words, as the card under them is.
         link_preview: crate::BundledPreview,
+        /// What the message (or a file's caption) says as one line of plain words, where its
+        /// `text` is not that: without the Markdown it was typed in, and only that there is a
+        /// message where it holds a spoiler, in the core's English as other one-liners are. For
+        /// wherever an app shows or names it without its formatting: over the box when it is
+        /// answered, the name of a picture. (`text` is for copying and correcting.)
+        words: Option<String>,
     },
     DateDivider {
         id: String,
@@ -1233,6 +1283,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 is_own: event.is_own(),
                 // (Of the body, before it is moved in.)
                 emoji_only: crate::emoji_only::emoji_only(&body),
+                words: body.words_unlike_text(),
                 link_preview: crate::bundled::of(event, &body, &known.sending),
                 body,
                 edited,
@@ -4404,6 +4455,7 @@ mod tests {
             highlighted: false,
             effect: None,
             emoji_only: false,
+            words: None,
             shield: None,
             shared_by: None,
             link_preview: crate::BundledPreview::Absent,

@@ -5387,6 +5387,209 @@ async fn search_in_an_encrypted_room_is_done_on_the_device() {
     assert_eq!(none.hits, []);
 }
 
+/// Where a message is shown in one line it is shown in its words, not in the Markdown that
+/// many clients send as the plain text of a formatted one: in the quotation above an answer,
+/// under a message with a thread, in the list of rooms, in what is announced, among the pinned
+/// ones and in what a search finds. Its own text stays as it was sent, for copying. Here in a
+/// room the server can read, and searches.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_formatted_message_is_one_line_of_its_words() {
+    Box::pin(one_line_of_its_words(false)).await;
+}
+
+/// The same in an encrypted room, which this device searches.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_formatted_message_is_one_line_of_its_words_where_encrypted() {
+    Box::pin(one_line_of_its_words(true)).await;
+}
+
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn one_line_of_its_words(encrypted: bool) {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let names = if encrypted {
+        ("sealedjet", "sealedkim")
+    } else {
+        ("openjet", "openkim")
+    };
+    let (writer, reader, _reader_sub, mut reader_rooms) = Box::pin(writer_and_reader(
+        &lab,
+        (&store, &store),
+        names,
+        "Glazes",
+        encrypted,
+    ))
+    .await;
+    let (on_news, mut news) = collecting::<Announcement>();
+    let _news = reader.subscribe_announcements(on_news);
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = reader.open_timeline(&writer.room, on_items).await.unwrap();
+    let room_id = matrix_sdk::ruma::RoomId::parse(&writer.room).unwrap();
+    // As another client sends them: whatever it likes, past this one's own way of writing.
+    let other_client = writer.app.client().get_room(&room_id).unwrap();
+    let send = async |content: serde_json::Value| {
+        other_client
+            .send_raw("m.room.message", content)
+            .await
+            .unwrap();
+    };
+
+    let reader_id = reader.user_id().to_owned();
+    let to_reader = format!("https://matrix.to/#/{reader_id}");
+    let typed = format!("[@kim]({to_reader}): run `kiln --cone 6`, then the **blue** glaze");
+    let words = "@kim: run kiln --cone 6, then the blue glaze";
+    let formatted = |body: &str, html: &str| {
+        serde_json::json!({
+            "msgtype": "m.text", "body": body,
+            "format": "org.matrix.custom.html", "formatted_body": html,
+        })
+    };
+    send(formatted(
+        &typed,
+        &format!(
+            "<a href=\"{to_reader}\">@kim</a>: run <code>kiln --cone 6</code>, then the <strong>blue</strong> glaze"
+        ),
+    ))
+    .await;
+
+    // The message itself has the text it was sent with, which is what copying it gives.
+    let (at_reader, question) = wait_for(&mut items, "the message at the reader", |items| {
+        Some((sent_message(items, &typed)?, event_id_of(items, &typed)?))
+    })
+    .await;
+    wait_for(&mut reader_rooms, "its words in the list of rooms", |all| {
+        (latest_text(all, &writer.room).as_deref() == Some(words)).then_some(())
+    })
+    .await;
+    wait_for(&mut news, "its words announced", |all| {
+        all.iter().any(|told| told.text == words).then_some(())
+    })
+    .await;
+    let unread = reader.unread_messages(&writer.room, 10).await.unwrap();
+    assert!(unread.iter().any(|told| told.text == words), "{unread:?}");
+
+    // The quotation above an answer to it, at both.
+    timeline.send_reply(&at_reader, "on it", &[]).await.unwrap();
+    let mut writer_items = writer.items.clone();
+    for (who, items) in [("reader", &mut items), ("writer", &mut writer_items)] {
+        wait_for(
+            items,
+            &format!("the quotation in its words at the {who}"),
+            |items| {
+                items.iter().find_map(|item| match item {
+                    TimelineItem::Event {
+                        reply_to: Some(quoted),
+                        ..
+                    } if text_of(item) == Some("on it") => {
+                        (quoted.text.as_deref() == Some(words)).then_some(())
+                    }
+                    _ => None,
+                })
+            },
+        )
+        .await;
+    }
+
+    // What a search finds: a phrase that is partly bold, shown and marked as it is said.
+    let started = std::time::Instant::now();
+    let found = loop {
+        let found = reader
+            .search_room(
+                &writer.room,
+                "\"blue glaze\"",
+                &SearchFilter::default(),
+                None,
+            )
+            .await
+            .unwrap();
+        if !found.hits.is_empty() || started.elapsed() > TIMEOUT {
+            break found;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(found.on_server, !encrypted);
+    let shown: Vec<&str> = found.hits.iter().map(|hit| hit.excerpt.as_str()).collect();
+    assert_eq!(shown, [words]);
+    assert_eq!(found.marks, ["blue glaze"]);
+    if encrypted {
+        // Where a link leads is found too, though it is not among the words, as the server
+        // finds it.
+        let led = reader
+            .search_room(&writer.room, "matrix.to", &SearchFilter::default(), None)
+            .await
+            .unwrap();
+        assert_eq!(led.hits.len(), 1, "{led:?}");
+        assert_eq!(led.hits[0].excerpt, words);
+    }
+
+    // The latest answer in a thread, under the message it hangs under and in the room's
+    // threads: a list as it is counted.
+    let mut answer = formatted(
+        "Two things:\n\n1. **cool** it\n2. open it",
+        "<p>Two things:</p>\n<ol>\n<li><strong>cool</strong> it</li>\n<li>open it</li>\n</ol>\n",
+    );
+    answer["m.relates_to"] = serde_json::json!({ "rel_type": "m.thread", "event_id": question });
+    send(answer).await;
+    let in_thread = "Two things: 1. cool it 2. open it";
+    wait_for(
+        &mut items,
+        "the answer in the thread, in its words",
+        |items| {
+            let (_, thread) = message_and_thread(items, &typed)?;
+            (thread?.latest_text.as_deref() == Some(in_thread)).then_some(())
+        },
+    )
+    .await;
+    let threads = reader.room_threads(&writer.room).await.unwrap();
+    assert_eq!(threads.len(), 1, "{threads:?}");
+    assert_eq!(threads[0].text, words);
+    if !encrypted {
+        assert_eq!(threads[0].latest_text.as_deref(), Some(in_thread));
+    }
+
+    // Corrected: the pinned message says what it says now, and its versions are there each in
+    // their words, with a line for each paragraph.
+    let mut correction = formatted("* wait", "* wait");
+    correction["m.new_content"] = formatted(
+        "[@kim](https://matrix.to): *wait*\n\nthe kiln is hot",
+        &format!("<p><a href=\"{to_reader}\">@kim</a>: <em>wait</em></p>\n<p>the kiln is hot</p>"),
+    );
+    correction["m.relates_to"] =
+        serde_json::json!({ "rel_type": "m.replace", "event_id": question });
+    send(correction).await;
+    wait_for(&mut items, "the correction at the reader", |items| {
+        has_text(
+            items,
+            "[@kim](https://matrix.to): *wait*\n\nthe kiln is hot",
+        )
+    })
+    .await;
+    writer
+        .app
+        .set_pinned(&writer.room, &question, true)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let pinned = loop {
+        let pinned = reader.pins(&writer.room).await.unwrap().messages;
+        if !pinned.is_empty() || started.elapsed() > TIMEOUT {
+            break pinned;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let pinned: Vec<_> = pinned.iter().map(|pin| pin.text.as_deref()).collect();
+    assert_eq!(pinned, [Some("@kim: wait the kiln is hot")]);
+    let versions = timeline.edit_history(&at_reader).await.unwrap();
+    assert_eq!(
+        versions.iter().map(|v| v.text.as_str()).collect::<Vec<_>>(),
+        [words, "@kim: wait\nthe kiln is hot"]
+    );
+}
+
 /// Beside its words a search asks who said it, when, and what kind of message it is; and
 /// what is typed is read as the server reads it ("a phrase", -not, or). The same on the
 /// server, in a room it can read, as on the device, in an encrypted one.
@@ -17693,7 +17896,8 @@ async fn woken_for_what_is_not_to_be_announced() {
     read_by_the_app("@Willem can you fetch it?").await;
     let woken = woken_for(&session, None, &room, &event_id, "a mention").await;
     let (announcement, _) = announced_by(woken);
-    assert_eq!(announcement.text, "@Willem can you fetch it?");
+    // (In the words the conversation shows: a mention is a name there, without the "@".)
+    assert_eq!(announcement.text, "Willem can you fetch it?");
     assert!(announcement.is_mention, "{announcement:?}");
     reader.set_notifying(&room, Notifying::All).await.unwrap();
 

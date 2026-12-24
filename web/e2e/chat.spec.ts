@@ -10775,6 +10775,143 @@ test("a thread is started under a message, read beside the conversation and answ
   await expect(said(thread(d)).getByText("I can, from nine")).toBeVisible();
 });
 
+// What a formatted message has as its plain text is often the Markdown it was typed in. The
+// quote above an answer, the list of rooms and a thread's latest answer show its words; copying
+// it still gives the text it was sent with.
+test("a quote shows a formatted message in its words, not in Markdown", async ({ browser }) => {
+  const run = runId();
+  const [ivo, jop] = [await register(`ivo${run}`), await register(`jop${run}`)];
+  const token = await apiToken(jop);
+  const name = `Glazes ${run}`;
+  const roomId = await createPlainRoom(token, name, [ivo]);
+  await joinRoom(await apiToken(ivo), roomId);
+  const mention = `https://matrix.to/#/${ivo.userId}`;
+  const typed = `[@ivo](${mention}): run \`kiln --cone 6\`, then the **blue** glaze`;
+  const words = "@ivo: run kiln --cone 6, then the blue glaze";
+  const asked = await sendRaw(token, roomId, {
+    msgtype: "m.text",
+    body: typed,
+    format: "org.matrix.custom.html",
+    formatted_body: `<a href="${mention}">@ivo</a>: run <code>kiln --cone 6</code>, then the <strong>blue</strong> glaze`,
+  });
+  const page = await openPage(browser);
+  await signIn(page, ivo);
+  await expect(row(page, name)).toContainText(words);
+  await expect(row(page, name)).not.toContainText("matrix.to");
+
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "did you see it?", "m.relates_to": { "m.in_reply_to": { event_id: asked } } });
+  await sendRaw(token, roomId, {
+    msgtype: "m.text",
+    body: "1. **cool** it\n2. open it",
+    format: "org.matrix.custom.html",
+    formatted_body: "<ol>\n<li><strong>cool</strong> it</li>\n<li>open it</li>\n</ol>",
+    "m.relates_to": { rel_type: "m.thread", event_id: asked },
+  });
+  await row(page, name).click();
+  const answer = messages(page).getByRole("listitem").filter({ has: page.locator(".text", { hasText: "did you see it?" }) });
+  await expect(answer.locator(".quote-text")).toHaveText(words);
+  await expect(messages(page).getByRole("button", { name: /1 reply/ })).toContainText("1. cool it 2. open it");
+
+  await allowClipboard(page);
+  const question = messages(page).getByRole("listitem").filter({ has: page.locator(".text code", { hasText: "kiln --cone 6" }) });
+  await question.locator(".text").first().hover();
+  await question.getByRole("button", { name: "Copy text", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(typed);
+});
+
+// The same words stand over the box when such a message is answered, and are what a picture with
+// a caption is called: neither the Markdown it was typed in, nor what a spoiler hides. Copying
+// and correcting take the text it was sent with.
+test("the card of what is answered and a picture's name show neither Markdown nor a spoiler", async ({ browser }) => {
+  const run = runId();
+  const [ivo, jop] = [await register(`ivo${run}`), await register(`jop${run}`)];
+  const [mine, token] = [await apiToken(ivo), await apiToken(jop)];
+  const name = `Ending ${run}`;
+  // (A public room: others' pictures wait there until they are asked for, by their name.)
+  const roomId = await createPublicRoom(token, name, `ending-${run}`, "What came out of the kiln");
+  await joinRoom(mine, roomId);
+  const html = (formatted: string) => ({ format: "org.matrix.custom.html", formatted_body: formatted });
+  const bytes = readFileSync(PICTURE);
+  const picture = async (filename: string, body: string, formatted?: string) =>
+    sendRaw(token, roomId, {
+      msgtype: "m.image", filename, body, url: await uploadPng(token, bytes),
+      info: { mimetype: "image/png", size: bytes.length, w: 64, h: 48 }, ...(formatted && html(formatted)),
+    });
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "run `kiln --cone 6`, **then** wait", ...html("run <code>kiln --cone 6</code>, <strong>then</strong> wait") });
+  await sendRaw(token, roomId, { msgtype: "m.text", body: "it ends well: the red pot survives", ...html("it ends well: <span data-mx-spoiler>the red pot survives</span>") });
+  await picture("shelf.png", "the **top** shelf", "the <strong>top</strong> shelf");
+  await picture("pot.png", "look: the pot is red", 'look: <span data-mx-spoiler="colour">the pot is red</span>');
+  await picture("plain.png", "a `plain` caption");
+  const typed = "mine: **the lid** cracked";
+  await sendRaw(mine, roomId, { msgtype: "m.text", body: typed, ...html("mine: <span data-mx-spoiler><strong>the lid</strong> cracked</span>") });
+  const page = await openPage(browser);
+  await signIn(page, ivo);
+  await row(page, name).click();
+
+  // Each picture by what it is called, first while it waits.
+  const called = { shelf: "the top shelf", pot: "New message", plain: "a `plain` caption" };
+  for (const [at, title] of Object.values(called).entries()) {
+    const waiting = messages(page).getByRole("button", { name: /Show the picture/ }).first();
+    await expect(waiting).toBeVisible();
+    const waited = await waiting.locator(".muted").textContent();
+    await waiting.click();
+    const tile = messages(page).getByRole("button", { name: /^Show picture: / }).nth(at);
+    await expect(tile.locator("img")).toBeVisible();
+    const names = [waited, await tile.getAttribute("aria-label"), await tile.locator("img").getAttribute("alt")];
+    expect.soft(names, "waiting, in the conversation, and the picture in it").toEqual([title, `Show picture: ${title}`, title]);
+  }
+  // By itself, and the next one, from the conversation and from the room's files.
+  const byItself = async (from: Locator, where: string) => {
+    await from.click();
+    const viewer = page.locator("dialog.viewer");
+    await expect(viewer).toBeVisible();
+    for (const title of Object.values(called)) {
+      expect.soft(await viewer.getAttribute("aria-label"), `by itself, from ${where}`).toBe(title);
+      if (title !== called.plain) {
+        const was = await viewer.locator("img").first().getAttribute("src");
+        await viewer.getByRole("button", { name: "Next picture or video" }).click();
+        await expect(viewer.locator(`img[src="${was}"]`)).toHaveCount(0);
+      }
+    }
+    await page.keyboard.press("Escape");
+    await expect(viewer).toHaveCount(0);
+  };
+  await byItself(messages(page).getByRole("button", { name: /^Show picture: / }).first(), "the conversation");
+  const files = await roomInfo(page, "Files");
+  await byItself(files.getByRole("button", { name: /^shelf[.]png/ }), "the room's files");
+  await page.getByRole("complementary").getByRole("button", { name: "Close" }).click();
+
+  // The card over the box, in sight and as it is read out.
+  const line = (inside: Locator) => messages(page).getByRole("listitem").filter({ has: inside });
+  const card = page.locator(".composer .drafting");
+  const pictures = page.getByRole("button", { name: /^Show picture: / });
+  for (const [message, words] of [
+    [line(page.locator(".text code", { hasText: "kiln --cone 6" })), "run kiln --cone 6, then wait"],
+    [line(page.locator(".text", { hasText: "it ends well" })), "New message"],
+    [line(pictures).nth(0), called.shelf],
+    [line(pictures).nth(1), called.pot],
+    [line(pictures).nth(2), called.plain],
+  ] as [Locator, string][]) {
+    await message.locator(".line").hover();
+    await message.getByRole("button", { name: "Reply", exact: true }).click();
+    await expect(card).toBeVisible();
+    expect.soft(await card.locator(".drafting-words span").textContent(), "the card").toBe(words);
+    expect.soft(await card.getAttribute("aria-label"), "the card, read out").toBe(`Replying to ${jop.name}: ${words}`);
+    await card.getByRole("button", { name: "Cancel" }).click();
+    await expect(card).toHaveCount(0);
+  }
+
+  // One's own is copied and corrected as it was typed.
+  await allowClipboard(page);
+  const own = line(page.locator(".text", { hasText: "mine:" }));
+  await own.locator(".line").hover();
+  await own.getByRole("button", { name: "Copy text", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(typed);
+  await own.locator(".line").hover();
+  await own.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(composer(page)).toHaveValue(typed);
+});
+
 test("a quoted thread reply brings the original into view each time", async ({ browser }) => {
   const run = runId();
   const user = await register(`thur${run}`);
