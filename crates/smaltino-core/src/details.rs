@@ -528,12 +528,7 @@ impl App {
     /// no longer invite the user. Or stops ignoring them. They are not told either way.
     pub async fn set_ignored(&self, user_id: &str, ignored: bool) -> Result<()> {
         let user = <&UserId>::try_from(user_id)?;
-        let account = self.client.account();
-        if ignored {
-            account.ignore_user(user).await?;
-        } else {
-            account.unignore_user(user).await?;
-        }
+        crate::ignored::change(&self.client, user, ignored).await?;
         // Until this device holds the change too: who asks right after is told the new
         // state, and the timelines are filled again without them (or with them).
         crate::ignored::until_synced(&self.client, user, ignored).await;
