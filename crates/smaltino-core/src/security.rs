@@ -243,8 +243,11 @@ impl App {
         let encryption = self.client.encryption();
         // Right after signing in the SDK is still finding out whether there is recovery. It goes
         // on with that for a quarter of an hour where the server is gone: not waited for that long.
-        let set_up = encryption.wait_for_e2ee_initialization_tasks();
-        if while_leaving(async { Ok(set_up.await) }).await.is_err() {
+        let set_up = async {
+            encryption.wait_for_e2ee_initialization_tasks().await;
+            Ok(())
+        };
+        if while_leaving(set_up).await.is_err() {
             tracing::warn!(
                 "encryption is still being set up; asking what signing out costs without it"
             );
