@@ -10424,6 +10424,134 @@ async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
     }
 }
 
+/// The packs behind a link to a room are looked at without joining anything; they are added
+/// once the user is in the room, and not before.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn packs_behind_a_link_are_looked_at_first_and_added_in_a_room_that_was_joined() {
+    use smaltino_core::{Access, Error};
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (keeper_name, finder_name) = (format!("linkkeeper{run}"), format!("linkfinder{run}"));
+    let keeper_id = register(&lab, &keeper_name, "keeper-secret-1").await;
+    register(&lab, &finder_name, "finder-secret-1").await;
+    let keeper_token = api_login(&lab, &keeper_name, "keeper-secret-1").await;
+    let alias = format!("glaze-shelf-{run}");
+    let room = api_create_public_room(&lab, &keeper_token, "Glaze shelf", &alias).await;
+    let (keeper, _keeper_sub, mut keeper_rooms) =
+        syncing(&store, &lab, &keeper_name, "keeper-secret-1").await;
+    let (finder, _finder_sub, _finder_rooms) =
+        syncing(&store, &lab, &finder_name, "finder-secret-1").await;
+    wait_for(&mut keeper_rooms, "the room at its keeper", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    keeper
+        .add_to_pack(
+            &room,
+            "",
+            "celadon",
+            "image/png",
+            PICTURE.to_vec(),
+            Some(2),
+            Some(2),
+            PackUse::Both,
+        )
+        .await
+        .unwrap();
+    let home = finder
+        .create_room(Some("Notes"), &[], false, None)
+        .await
+        .unwrap();
+    let offered = async || {
+        let packs = finder.emoticon_packs(&home).await.unwrap();
+        packs
+            .iter()
+            .any(|p| p.images.iter().any(|image| image.name == "celadon"))
+    };
+
+    // From outside: the room is shown, its packs are not, and nothing is joined.
+    let link = keeper.room_link(&room).await.unwrap();
+    let address = format!("#{alias}:{}", keeper_id.server_name());
+    for by in [link.as_str(), address.as_str()] {
+        let seen = finder.packs_behind(by).await.unwrap();
+        assert_eq!(seen.room.id, room);
+        assert_eq!(seen.room.name.as_deref(), Some("Glaze shelf"));
+        assert_eq!(seen.room.access, Access::Open);
+        assert!(!seen.room.joined);
+        assert!(seen.address.is_some());
+        assert_eq!(seen.packs, None, "not told to those outside");
+    }
+    let everything = [String::new()];
+    assert!(matches!(
+        finder.add_packs(&room, &everything).await,
+        Err(Error::NotInRoom)
+    ));
+
+    // Where anyone may read the room, its packs are shown before it is joined.
+    keeper.set_history(&room, History::Anyone).await.unwrap();
+    let seen = finder.packs_behind(&link).await.unwrap();
+    let packs = seen.packs.expect("told to anyone");
+    assert_eq!(packs.len(), 1, "{packs:?}");
+    assert_eq!(packs[0].images[0].name, "celadon");
+    assert!(!packs[0].may_change && !packs[0].everywhere);
+    let id = <&matrix_sdk::ruma::RoomId>::try_from(room.as_str()).unwrap();
+    assert!(
+        finder
+            .client()
+            .get_room(id)
+            .is_none_or(|known| { known.state() != matrix_sdk::RoomState::Joined })
+    );
+    assert!(!offered().await);
+
+    // Joined, as its own step, and only then added: only what the room holds.
+    let joined = finder.join(&seen.address.unwrap()).await.unwrap();
+    assert_eq!(joined, room);
+    assert!(!offered().await, "joining adds nothing");
+    let nothing: [String; 0] = [];
+    for keys in [&nothing[..], &[String::new(), "nope".to_owned()]] {
+        assert!(matches!(
+            finder.add_packs(&room, keys).await,
+            Err(Error::NoSuchPack)
+        ));
+    }
+    assert!(!offered().await);
+    finder.add_packs(&room, &everything).await.unwrap();
+    assert!(offered().await);
+    let seen = finder.packs_behind(&link).await.unwrap();
+    assert!(seen.room.joined && seen.address.is_none());
+    assert!(seen.packs.unwrap()[0].everywhere);
+
+    // What is no link to a room is said to be none.
+    for other in [
+        format!("https://matrix.to/#/{keeper_id}"),
+        "https://example.org/".to_owned(),
+        "glazes".to_owned(),
+        String::new(),
+    ] {
+        assert!(matches!(
+            finder.packs_behind(&other).await,
+            Err(Error::NotARoomAddress(_))
+        ));
+    }
+
+    // A room for those invited says so, and tells nothing of its packs.
+    let closed = keeper
+        .create_room(Some("Back room"), &[], false, None)
+        .await
+        .unwrap();
+    let link = keeper.room_link(&closed).await.unwrap();
+    if let Ok(seen) = finder.packs_behind(&link).await {
+        assert_eq!(seen.packs, None);
+        assert!(!seen.room.joined);
+    }
+}
+
 /// Preview and confirmation use current permissions and names. Other members can
 /// immediately use the pictures in the new pack, including the original animated GIF.
 #[tokio::test(flavor = "multi_thread")]

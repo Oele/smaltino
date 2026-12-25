@@ -11,6 +11,7 @@ import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { IconButton } from "./Icon";
 import { ListRow } from "./ListRow";
+import { AddLinkedPacks } from "./LinkedPacks";
 import { SectionHeader } from "./SectionHeader";
 import { readFile } from "./media";
 import { keepOwnList, ownList } from "./emojiKept";
@@ -440,6 +441,7 @@ function folderPictures(files: FileList) {
  */
 function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
   const [source, setSource] = useState<ImportSource>();
+  const [linked, setLinked] = useState(false);
   const [picture, setPicture] = useState<{ mime: string; bytes: Uint8Array; width?: number; height?: number }>();
   const [name, setName] = useState("");
   const [forWhom, setForWhom] = useState<"mine" | "room">("mine");
@@ -496,6 +498,7 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
     }
   };
   const mayImport = permissions?.may_import;
+  if (linked) return <AddLinkedPacks client={client} onAdded={onAdded} onClose={onClose} />;
   if (source && mayImport) return <ImportEmoji source={source} client={client} roomId={roomId} onAdded={onAdded} onClose={onClose} />;
   return (
     <Dialog title={t("Add emoji")} onClose={onClose}>
@@ -555,21 +558,27 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
         {permissions === null && <ErrorText text={t("Could not check emoji permissions in this room.")} onRetry={() => setAttempt((n) => n + 1)} />}
         {mayImport === false && <p role="status">{t("You need permission to manage this room’s emoji packs to import pictures or a ZIP.")}</p>}
         {problem && <ErrorText text={problem} assertive />}
-        {mayImport && (
-          <span className="dialog-actions">
-            <Button kind="text" disabled={busy} onClick={() => setSource("zip")}>
-              {t("Import ZIP")}
-            </Button>
-            <Button kind="text" disabled={busy} onClick={() => setSource("pictures")}>
-              {t("Import pictures")}
-            </Button>
-            {"webkitdirectory" in HTMLInputElement.prototype && typeof File !== "undefined" && "webkitRelativePath" in File.prototype && (
-              <Button kind="text" disabled={busy} onClick={() => setSource("folder")}>
-                {t("Import folder")}
+        <span className="dialog-actions">
+          {mayImport && (
+            <>
+              <Button kind="text" disabled={busy} onClick={() => setSource("zip")}>
+                {t("Import ZIP")}
               </Button>
-            )}
-          </span>
-        )}
+              <Button kind="text" disabled={busy} onClick={() => setSource("pictures")}>
+                {t("Import pictures")}
+              </Button>
+              {"webkitdirectory" in HTMLInputElement.prototype && typeof File !== "undefined" && "webkitRelativePath" in File.prototype && (
+                <Button kind="text" disabled={busy} onClick={() => setSource("folder")}>
+                  {t("Import folder")}
+                </Button>
+              )}
+            </>
+          )}
+          {/* Whole packs of another room, for oneself: whoever may not add any here has this too. */}
+          <Button kind="text" disabled={busy} onClick={() => setLinked(true)}>
+            {t("Packs from a link")}
+          </Button>
+        </span>
         <span className="dialog-actions">
           <Button kind="text" onClick={onClose}>
             {t("Cancel")}

@@ -492,6 +492,36 @@ func peopleCount(_ members: UInt64) -> String {
     members == 1 ? t("1 person") : t("{n} people", ["n": members])
 }
 
+/// What the server told of a room that is not joined yet: its picture, name, address and topic,
+/// and who is and may be in it.
+struct RoomSeen: View {
+    let session: Session
+    let room: RoomPreview
+    /// What it was looked for by, for one without a name.
+    var address: String?
+
+    var body: some View {
+        let name = room.name ?? room.alias ?? address ?? room.id
+        VStack(spacing: Space.xs) {
+            Avatar(session: session, id: room.id, name: name, mxc: room.avatarUrl, size: 72)
+            Text(name).font(.titleMedium).multilineTextAlignment(.center)
+            if let alias = room.alias, alias != name {
+                Text(alias).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant)
+            }
+            if let topic = room.topic {
+                Text(topic).multilineTextAlignment(.center).lineLimit(4)
+            }
+            Text([room.isSpace ? t("A space") : nil, peopleCount(room.members), accessOf(room.access)]
+                .compactMap { $0 }.joined(separator: " · "))
+                .font(.bodySmall)
+                .foregroundStyle(Theme.onSurfaceVariant)
+                .multilineTextAlignment(.center)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("room-preview")
+    }
+}
+
 /// A room looked at before it is joined: its picture, name, address and topic, how many are
 /// in it, and who may join. Asked a moment after `address` stops changing; where nothing can be
 /// told, or not soon enough (the core waits 20 seconds), that is said in its place: the room can
@@ -512,24 +542,7 @@ struct RoomPreviewCard: View {
             if !asked {
                 LoadingInline(words: t("Looking the room up…"))
             } else if let room {
-                let name = room.name ?? room.alias ?? address
-                VStack(spacing: Space.xs) {
-                    Avatar(session: session, id: room.id, name: name, mxc: room.avatarUrl, size: 72)
-                    Text(name).font(.titleMedium).multilineTextAlignment(.center)
-                    if let alias = room.alias, alias != name {
-                        Text(alias).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant)
-                    }
-                    if let topic = room.topic {
-                        Text(topic).multilineTextAlignment(.center).lineLimit(4)
-                    }
-                    Text([room.isSpace ? t("A space") : nil, peopleCount(room.members), accessOf(room.access)]
-                        .compactMap { $0 }.joined(separator: " · "))
-                        .font(.bodySmall)
-                        .foregroundStyle(Theme.onSurfaceVariant)
-                        .multilineTextAlignment(.center)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("room-preview")
+                RoomSeen(session: session, room: room, address: address)
             } else {
                 Text(t("Details of this room aren't available. You can still try to join it."))
                     .font(.bodySmall)

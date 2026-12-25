@@ -2120,6 +2120,21 @@ impl Client {
         self.app.delete_pack(&room_id, &key).await.map_err(js_error)
     }
 
+    /// Resolves to `LinkedPacks`: the room behind a link with its packs, as far as they can
+    /// be seen. Joins nothing.
+    #[wasm_bindgen(js_name = packsBehind)]
+    pub async fn packs_behind(&self, link: String) -> Result<JsValue, JsError> {
+        to_js(&self.app.packs_behind(&link).await.map_err(js_error)?)
+    }
+
+    /// Has packs of a room the user is in with them in every room, by their keys
+    /// (`string[]`).
+    #[wasm_bindgen(js_name = addPacks)]
+    pub async fn add_packs(&self, room_id: String, keys: JsValue) -> Result<(), JsError> {
+        let keys: Vec<String> = serde_wasm_bindgen::from_value(keys).map_err(shape_error)?;
+        self.app.add_packs(&room_id, &keys).await.map_err(js_error)
+    }
+
     /// Uploads a picture into a pack of a room; resolves to the name it got there.
     #[allow(clippy::too_many_arguments)]
     #[wasm_bindgen(js_name = addToPack)]

@@ -59,7 +59,12 @@ export function RoomPreviewCard({
         </p>
       </>
     );
-  const name = seen.name ?? seen.alias ?? address;
+  return <RoomSeen client={client} seen={seen} address={address} />;
+}
+
+/** What the server told of a room that is not joined yet: its picture, name, address and topic, and who is and may be in it. */
+export function RoomSeen({ client, seen, address }: { client: Client; seen: RoomPreview; address?: string }) {
+  const name = seen.name ?? seen.alias ?? address ?? seen.id;
   const access = ACCESS[seen.access];
   return (
     <div className="room-seen" role="group" aria-label={name}>

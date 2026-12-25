@@ -382,7 +382,7 @@ fun RoomDetailsScreen(
             return@AnimatedContent
         }
         if (shown == "packs") {
-            RoomPacks(client, room.id, room.membership == Membership.JOINED, Modifier.padding(inner).consumeWindowInsets(inner))
+            RoomPacks(client, room.id, room.membership == Membership.JOINED, ::share, Modifier.padding(inner).consumeWindowInsets(inner))
             return@AnimatedContent
         }
         // Once the people are there, those who come, go, or move to another group (a

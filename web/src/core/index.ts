@@ -44,6 +44,7 @@ import type { Gif } from "./generated/Gif";
 import type { History } from "./generated/History";
 import type { ImagePack } from "./generated/ImagePack";
 import type { HeldPacks } from "./generated/HeldPacks";
+import type { LinkedPacks } from "./generated/LinkedPacks";
 import type { PackDetails } from "./generated/PackDetails";
 import type { EmojiPermissions } from "./generated/EmojiPermissions";
 import type { EmojiZipPreview } from "./generated/EmojiZipPreview";
@@ -187,6 +188,7 @@ export type {
   History,
   ImagePack,
   HeldPacks,
+  LinkedPacks,
   PackDetails,
   EmojiPermissions,
   EmojiZipPreview,
@@ -1528,6 +1530,16 @@ export class Client {
   /** Deletes a pack of a room, for everyone. */
   deletePack(roomId: string, key: string): Promise<void> {
     return this.call("deletePack", [roomId, key]);
+  }
+
+  /** The room behind a link with its packs, as far as they can be seen. Joins nothing. */
+  packsBehind(link: string): Promise<LinkedPacks> {
+    return this.call("packsBehind", [link]);
+  }
+
+  /** Has packs of a room the user is in with them in every room, by their keys. */
+  addPacks(roomId: string, keys: string[]): Promise<void> {
+    return this.call("addPacks", [roomId, keys]);
   }
 
   /** Uploads a picture into a pack of a room; resolves to the name it got there. */

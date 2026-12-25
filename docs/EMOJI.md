@@ -92,6 +92,26 @@ A pack's own picture is not encrypted, like the pictures in it. It can be a
 PNG, GIF, JPEG or WebP. One larger than 1 MiB or 1,024 pixels on a side is made
 smaller before it is uploaded, and no longer moves if it did.
 
+## Share packs, and add packs from a link
+
+A pack belongs to its room, so you share it with the link to that room. On the
+page **Emoji and stickers** of a room with packs, choose **Share these packs**.
+Someone who gets the link needs to be able to join the room to use its packs.
+
+To add packs from a link, open the emoji picker, choose **Add emoji** and then
+**Packs from a link**, and give the link or the address of the room, such as
+`#glazes:example.org`. Smaltino shows the room and its packs. Looking adds
+nothing and joins nothing. Choose the packs you want; you then have them in
+every room.
+
+Packs work only for people in their room. If you are not in it, Smaltino says
+that adding its packs joins the room, and that the people there can see that
+you are in it. Nothing happens until you choose **Join and add**. Some rooms
+show their packs only to people in them, and in a room of more than 5,000
+people Smaltino doesn't look before you join. Then you can choose **Join and
+show packs** and pick the packs after that. If you leave the room, its packs
+are no longer offered to you.
+
 ## Save a pack as a ZIP
 
 For a room pack, open **Room info → Emoji and stickers** and choose

@@ -89,10 +89,10 @@ internal fun packAbout(pack: ImagePack): String = listOfNotNull(
  * along to every room of the user's, as the sticker sheet has it, and its pictures, each over
  * its name as it is written (`:name:`). Whoever may change the room's packs makes a new one
  * here, puts pictures in, says what a pack is, and deletes it; taking a picture out stays in
- * the sticker sheet.
+ * the sticker sheet. The link to the room is how its packs are given to others ([onShare]).
  */
 @Composable
-internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, modifier: Modifier) {
+internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare: () -> Unit, modifier: Modifier) {
     val context = LocalContext.current
     var problem by remember { mutableStateOf<String?>(null) }
     var asked by remember { mutableStateOf(0) }
@@ -162,6 +162,18 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, modifier
         if (mayChange) {
             item {
                 ListRow(t("New pack"), Modifier.testTag("pack-new"), leading = Leading.Icon(Drawing.Plus), onClick = { making = true })
+            }
+        }
+        if (joined && shown?.any { it.images.isNotEmpty() } == true) {
+            item {
+                ListRow(
+                    t("Share these packs"),
+                    Modifier.testTag("packs-share"),
+                    supporting = t("Give others the link to this room."),
+                    leading = Leading.Icon(Drawing.Share),
+                    wrap = true,
+                    onClick = onShare,
+                )
             }
         }
         when {

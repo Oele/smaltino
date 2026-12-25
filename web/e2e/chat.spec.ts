@@ -27444,6 +27444,7 @@ test("a room's packs are made empty, described, filled and deleted by who may ch
   await row.click();
   const packs = page.getByRole("complementary", { name: "Emoji and stickers" });
   await expect(packs).toContainText("This room has no emoji or stickers of its own.");
+  await expect(packs.getByRole("button", { name: /^Share these packs/ })).toHaveCount(0);
 
   // New, with nothing in it: its name is needed, and as long as may be.
   await packs.getByRole("button", { name: "New pack" }).click();
@@ -27513,6 +27514,7 @@ test("a room's packs are made empty, described, filled and deleted by who may ch
   await expect(seen.getByRole("region")).toHaveCount(1);
   await expect(seen.getByRole("region", { name: "Glazes and slips" })).toContainText("2 pictures · Drawn by the club");
   for (const name of ["New pack", "Add pictures", "Edit pack"]) await expect(seen.getByRole("button", { name })).toHaveCount(0);
+  await expect(seen.getByRole("button", { name: /^Share these packs/ })).toBeVisible();
 
   // Deleted, once that is made sure of.
   await slips.getByRole("button", { name: "Edit pack" }).click();
@@ -27536,6 +27538,90 @@ test("a room's packs are made empty, described, filled and deleted by who may ch
     await packs.getByRole("region", { name: "Bowls" }).getByRole("button", { name: "Edit pack" }).click();
     await page.screenshot({ path: "../.lab/shots/pack-edit-narrow-large.png" });
   }
+});
+
+test("packs behind a link are shown first, and joining their room is said before it is done", async ({ browser }) => {
+  const run = runId();
+  const keeper = await register(`shelfkeeper${run}`);
+  const finder = await register(`shelffinder${run}`);
+  const token = await apiToken(keeper);
+  const mine = await apiToken(finder);
+  const url = await uploadPng(token, readFileSync(PICTURE));
+  const shelf = await createPublicRoom(token, `Glaze shelf ${run}`, `glaze-shelf-${run}`, "Glazes we drew");
+  await sendState(token, shelf, "m.room.image_pack", "glazes", { pack: { display_name: "Glazes" }, images: { celadon: { url }, ash: { url } } });
+  await sendState(token, shelf, "m.room.image_pack", "bowls", { pack: { display_name: "Bowls" }, images: { tenmoku: { url } } });
+  const open = await createPublicRoom(token, `Open shelf ${run}`, `open-shelf-${run}`, "For anyone");
+  await sendState(token, open, "m.room.history_visibility", "", { history_visibility: "world_readable" });
+  await sendState(token, open, "m.room.image_pack", "", { pack: { display_name: "Slips" }, images: { slip: { url } } });
+  const homeName = `Notes ${run}`;
+  await createPlainRoom(mine, homeName);
+  const server = keeper.userId.split(":").slice(1).join(":");
+  const page = await openPage(browser);
+  await signIn(page, finder);
+  await openRow(page, homeName);
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+  await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add packs from a link" });
+  const look = async (link: string) => {
+    await dialog.getByLabel("Link to a room").fill(link);
+    await dialog.getByRole("button", { name: "Show packs" }).click();
+  };
+  const start = async () => {
+    await picker.getByRole("button", { name: "Add emoji", exact: true }).click();
+    await page.getByRole("dialog", { name: "Add emoji" }).getByRole("button", { name: "Packs from a link" }).click();
+  };
+
+  // What is no link to a room is said to be none.
+  await start();
+  await expect(dialog.getByLabel("Link to a room")).toBeFocused();
+  await expect(dialog).toContainText("Nothing is added or joined yet.");
+  await look("https://example.org/glazes");
+  await expect(dialog.getByRole("alert")).toBeVisible();
+
+  // Told only to those in the room: joining it is said, and comes first.
+  await look(`https://matrix.to/#/${encodeURIComponent(`#glaze-shelf-${run}:${server}`)}`);
+  await expect(dialog.getByRole("group", { name: `Glaze shelf ${run}` })).toBeVisible();
+  await expect(dialog.getByRole("note")).toHaveText("The packs are shown only to people in the room. If you join, the people there can see that you are in it.");
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+  expect(await joinedRooms(mine)).not.toContain(shelf);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/packs-link-closed.png" });
+  await dialog.getByRole("button", { name: "Join and show packs" }).click();
+  await expect(dialog.getByRole("checkbox")).toHaveCount(2);
+  expect(await joinedRooms(mine)).toContain(shelf);
+  // Joined, and nothing added until it is chosen: one of the two.
+  await expect(picker.getByRole("group", { name: "Glazes" })).toHaveCount(0);
+  await dialog.getByRole("checkbox", { name: /^Bowls/ }).uncheck();
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.getByRole("group", { name: "Glazes" }).getByRole("button", { name: ":celadon:" })).toBeVisible();
+  await expect(picker.getByRole("group", { name: "Bowls" })).toHaveCount(0);
+
+  // Where anyone may read the room, its packs show before it is joined: not joined by looking.
+  await start();
+  await look(`#open-shelf-${run}:${server}`);
+  await expect(dialog.getByRole("checkbox", { name: /^Slips/ })).toBeChecked();
+  await expect(dialog.getByRole("note")).toHaveText("You are not in this room. Adding its packs joins it first: the people there can see that you are in it.");
+  expect(await joinedRooms(mine)).not.toContain(open);
+  if (process.env.SHOTS) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: "../.lab/shots/packs-link-open-dark.png" });
+    await page.emulateMedia({ colorScheme: "light" });
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.screenshot({ path: "../.lab/shots/packs-link-open-narrow.png" });
+    await page.setViewportSize(size);
+  }
+  await dialog.getByRole("button", { name: "Join and add" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await joinedRooms(mine)).toContain(open);
+  await expect(picker.getByRole("group", { name: "Slips" }).getByRole("button", { name: ":slip:" })).toBeVisible();
+
+  // Looked at again: had already.
+  await start();
+  await look(`#open-shelf-${run}:${server}`);
+  await expect(dialog).toContainText("You have this pack in every room already.");
+  await expect(dialog.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
 });
 
 test("a ZIP preview and the imported room pack use the names from both manifests", async ({ browser }) => {

@@ -36,8 +36,8 @@ struct PackFace: View {
 /// pack says), the switch that takes it along to every room of the user's, as the sticker
 /// picker has it, and its pictures, each over its name as it is written (`:name:`). Whoever may
 /// change the room's packs makes a new one here, puts pictures in, says what a pack is, and
-/// deletes it; taking a picture out stays in the picker. Asked of the server as it opens:
-/// packs do not come with sync.
+/// deletes it; taking a picture out stays in the picker. The link to the room is how its packs
+/// are given to others. Asked of the server as it opens: packs do not come with sync.
 struct RoomPacksPage: View {
     let session: Session
     let roomId: String
@@ -48,6 +48,8 @@ struct RoomPacksPage: View {
     /// The pack being taken along, or left, while that is under way.
     @State private var changing: String?
     @State private var savingPack: String?
+    /// The link to the room, to give its packs to others.
+    @State private var link: URL?
     /// The pack that pictures are chosen for, by its key.
     @State private var addingTo: String?
     @State private var choosing = false
@@ -72,12 +74,22 @@ struct RoomPacksPage: View {
             if packs == nil && problem == nil {
                 LoadingRows(shape: .oneLine, words: t("Loading the emoji and stickers…")).stateRow()
             }
-            if mayChange {
+            if mayChange || (link != nil && packs?.contains { !$0.images.isEmpty } == true) {
                 Section {
-                    ListRow(t("New pack"), leading: .icon("plus"), density: .oneLine, highlight: .card) { form = PackToForm(pack: nil) }
-                        .accessibilityIdentifier("pack-new")
+                    if mayChange {
+                        ListRow(t("New pack"), leading: .icon("plus"), density: .oneLine, highlight: .card) { form = PackToForm(pack: nil) }
+                            .accessibilityIdentifier("pack-new")
+                    }
+                    if let link, packs?.contains(where: { !$0.images.isEmpty }) == true {
+                        ShareLink(item: link) {
+                            ListRow(t("Share these packs"), supporting: t("Give others the link to this room."),
+                                    leading: .icon("square.and.arrow.up"), highlight: .card, wrap: true)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("packs-share")
+                    }
                 } footer: {
-                    Text(packPictureNotice).formNote().accessibilityIdentifier("packs-notice")
+                    if mayChange { Text(packPictureNotice).formNote().accessibilityIdentifier("packs-notice") }
                 }
                 .raised()
             }
@@ -158,6 +170,7 @@ struct RoomPacksPage: View {
             Text(t("The pack goes for everyone in this room. Messages sent with its pictures keep them."))
         }
         .task { await load() }
+        .task { if let made = try? await session.client.roomLink(roomId: roomId) { link = URL(string: made) } }
     }
 
     /// A pack's pictures side by side, each over its name as it is written (`:name:`).

@@ -558,6 +558,8 @@ struct AddEmoji: View {
     @State private var pasteStep = 0
     #endif
     @State private var source: EmojiImportSource?
+    /// Whole packs of another room, by the link to it, are being looked for.
+    @State private var linking = false
     @State private var chosen: [PhotosPickerItem] = []
     @State private var picture: Attachment?
     @State private var name = ""
@@ -666,6 +668,13 @@ struct AddEmoji: View {
                     }
                     .raised()
                 }
+                // Whole packs of another room, for oneself: whoever may not add any here has this too.
+                Section {
+                    Button(t("Packs from a link")) { linking = true }
+                        .disabled(busy)
+                        .accessibilityIdentifier("packs-from-link")
+                }
+                .raised()
                 if let problem {
                     Section { ErrorText(problem, id: "emoji-problem") }
                         .raised()
@@ -678,6 +687,7 @@ struct AddEmoji: View {
                 EmojiZipImport(session: session, roomId: roomId, source: selected, finished: { dismiss() })
                     .id(selected)
             }
+            .navigationDestination(isPresented: $linking) { AddLinkedPacks(session: session, added: { dismiss() }) }
             .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
                 guard mayImport, !busy else { return }
                 do { source = .folder(try result.get()) }

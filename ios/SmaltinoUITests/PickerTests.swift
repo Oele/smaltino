@@ -956,6 +956,7 @@ final class PickerTests: RoomTest {
         XCTAssertTrue(pack.label.contains("Glazes"), pack.label)
         XCTAssertTrue(pack.label.contains("No pictures yet · Emoji · Drawn by the club"), pack.label)
         XCTAssertFalse(element("pack-everywhere").exists, "nothing in it to take along")
+        XCTAssertFalse(element("packs-share").exists, "nothing to share yet")
         let first = try await held()
         XCTAssertEqual(first.count, 1)
         XCTAssertEqual(said(first.first)["display_name"] as? String, "Glazes")
@@ -971,6 +972,7 @@ final class PickerTests: RoomTest {
         XCTAssertTrue(done.waitForExistence(timeout: 10), "the picker's button to add what was chosen")
         done.tap()
         XCTAssertTrue(element("pack-picture").waitForExistence(timeout: 60), "the picture in the pack")
+        XCTAssertTrue(element("packs-share").waitForExistence(timeout: 10), "the room's link, to give the pack to others")
         shot("packs-keeper")
 
         // Said anew, with a picture that stands for it. What is in it stays.
@@ -1007,6 +1009,38 @@ final class PickerTests: RoomTest {
         XCTAssertTrue(app.staticTexts["This room has no emoji or stickers of its own."].waitForExistence(timeout: 30))
         let after = try await held()
         XCTAssertTrue(after.isEmpty, "gone for everyone")
+    }
+
+    /// A link to a room shows its packs. Adding them joins the room, which is said before it is done.
+    func testPacksFromALinkAreShownBeforeTheirRoomIsJoined() async throws {
+        let (mine, _) = try await openEmojiImport()
+        let run = Lab.run
+        let kit = try await mine.lab.register("kit\(run)", "kit-secret-1", signedIn: true)
+        let shelf = try await kit.createPublicRoom(named: "Open shelf \(run)", alias: "open-shelf-\(run)")
+        let url = try await kit.uploadMedia(pngOf(.systemOrange, width: 48, height: 48), mime: "image/png")
+        try await kit.setState("m.room.history_visibility", ["history_visibility": "world_readable"], in: shelf)
+        try await kit.setState("m.room.image_pack", key: "slips", ["pack": ["display_name": "Slips"], "images": ["ochre": ["url": url]]], in: shelf)
+        let server = kit.userId.split(separator: ":", maxSplits: 1)[1]
+
+        reach(element("packs-from-link"), "the way in for a link")
+        touch(element("packs-from-link"), until: element("packs-link"), "the page for a link")
+        XCTAssertFalse(element("packs-look").isEnabled, "no link yet")
+        writeAtOnce("https://matrix.to/#/#open-shelf-\(run):\(server)", in: "packs-link")
+        element("packs-look").tap()
+        let pack = element("linked-pack")
+        XCTAssertTrue(pack.waitForExistence(timeout: 30), "the pack behind the link")
+        XCTAssertTrue(pack.label.contains("Slips"), pack.label)
+        XCTAssertTrue(element("room-preview").label.contains("Open shelf \(run)"), element("room-preview").label)
+        XCTAssertEqual(element("packs-joining").label,
+                       "You are not in this room. Adding its packs joins it first: the people there can see that you are in it.")
+        var people = try await kit.joined(in: shelf)
+        XCTAssertFalse(people.contains(mine.userId), "looking joins nothing")
+        shot("packs-from-link")
+        element("packs-join").tap()
+        XCTAssertTrue(pack.waitForNonExistence(timeout: 60), "the sheet gone")
+        people = try await kit.joined(in: shelf)
+        XCTAssertTrue(people.contains(mine.userId), "joined, once that was answered")
+        XCTAssertTrue(app.buttons[":ochre:"].waitForExistence(timeout: 30), "its emoji in the picker")
     }
 
     /// GIFs from Giphy, where the build was given a key: searched for, and the one chosen is

@@ -645,6 +645,8 @@ internal fun AddEmoji(
             selection = EmojiSelection.Folder(tree)
         }
     }
+    var linked by remember { mutableStateOf(false) }
+    if (linked) return AddLinkedPacks(client, onAdded, onDismiss)
     val selected = selection
     if (selected != null) {
         key(selected) {
@@ -730,6 +732,10 @@ internal fun AddEmoji(
                                 stateDescription = t("Includes pictures in subfolders.")
                             },
                         ) { Text(t("Import folder")) }
+                    }
+                    // Whole packs of another room, for oneself: whoever may not add any here has this too.
+                    OutlinedButton(onClick = { linked = true }, enabled = !busy, modifier = Modifier.testTag("packs-from-link")) {
+                        Text(t("Packs from a link"))
                     }
                 }
                 if (permissions?.mayImport == true) {

@@ -56,9 +56,10 @@ export function packAbout(pack: ImagePack): string {
  * their names (`:name:`, as they are written), whom they are owed to if the pack says, and
  * the switch that takes the pack along to every room of the user's, as the sticker picker
  * has it. Whoever may change the room's packs makes a new one here, puts pictures in, says
- * what a pack is, and deletes it; taking a picture out stays in the picker.
+ * what a pack is, and deletes it; taking a picture out stays in the picker. The link to the
+ * room is how its packs are given to others (`onShare`).
  */
-export function PacksPage({ client, roomId }: { client: Client; roomId: string }) {
+export function PacksPage({ client, roomId, onShare }: { client: Client; roomId: string; onShare: () => void }) {
   const [asked, setAsked] = useState(0);
   const { held, problem } = useRoomPacks(client, roomId, asked);
   const again = () => setAsked((n) => n + 1);
@@ -101,6 +102,9 @@ export function PacksPage({ client, roomId }: { client: Client; roomId: string }
       {changeProblem && <ErrorText text={changeProblem} assertive />}
       <div className="room-info-rows outset">
         {mayChange && <ListRow headline={t("New pack")} leading={{ icon: "plus" }} onClick={() => setOpen({ what: "new" })} />}
+        {packs.some((pack) => pack.images.length > 0) && (
+          <ListRow headline={t("Share these packs")} supporting={t("Give others the link to this room.")} wrap leading={{ icon: "share" }} onClick={onShare} />
+        )}
       </div>
       {mayChange && packs.length > 0 && <p className="muted small pack-notice" id={notice}>{t("Pack pictures are not encrypted. The server can see them.")}</p>}
       {packs.map((pack) => (

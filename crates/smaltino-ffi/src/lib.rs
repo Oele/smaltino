@@ -18,13 +18,13 @@ use smaltino_core::{
     AccountState, Announcement, App, Attachment, CallHandle, CallSfu, CallUpdate, Commanded,
     Device, EmojiFile, EmojiPermissions, EmojiZipPreview, EventSource, Gif, Hearing, HeldPacks,
     History, IdentityChange, IdentityReset, ImagePack, JoinRequest, Joining, Levels, LinkPreview,
-    LinkTarget, Mention, MessageVersion, Notifying, OutgoingPreview, PackDetails, PackImage,
-    PackUse, Parental, Person, Pins, Posting, Presence, Privacy, PublicRoom, QrStep, Ring, RingEnd,
-    Role, RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPolls, RoomPreview, RoomSettings,
-    RoomSources, RoomThread, SearchAbilities, SearchFilter, SearchResults, Security, Session,
-    SessionKeeper, SignInWays, SignOutRisk, SpaceDeparture, SpaceHome, SpaceLeaving, Standing,
-    Status, StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle, TimelineItem,
-    Verification,
+    LinkTarget, LinkedPacks, Mention, MessageVersion, Notifying, OutgoingPreview, PackDetails,
+    PackImage, PackUse, Parental, Person, Pins, Posting, Presence, Privacy, PublicRoom, QrStep,
+    Ring, RingEnd, Role, RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPolls, RoomPreview,
+    RoomSettings, RoomSources, RoomThread, SearchAbilities, SearchFilter, SearchResults, Security,
+    Session, SessionKeeper, SignInWays, SignOutRisk, SpaceDeparture, SpaceHome, SpaceLeaving,
+    Standing, Status, StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle,
+    TimelineItem, Verification,
 };
 use tokio::{runtime::Runtime, task::JoinHandle};
 
@@ -2680,6 +2680,21 @@ impl Client {
         key: String,
     ) -> Result<(), ClientError> {
         in_runtime(async move { Ok(self.app.delete_pack(&room_id, &key).await?) }).await
+    }
+
+    /// The room behind a link with its packs, as far as they can be seen; joins nothing.
+    /// See `App::packs_behind`.
+    pub async fn packs_behind(self: Arc<Self>, link: String) -> Result<LinkedPacks, ClientError> {
+        in_runtime(async move { Ok(self.app.packs_behind(&link).await?) }).await
+    }
+
+    /// Has packs of a room the user is in with them in every room. See `App::add_packs`.
+    pub async fn add_packs(
+        self: Arc<Self>,
+        room_id: String,
+        keys: Vec<String>,
+    ) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.add_packs(&room_id, &keys).await?) }).await
     }
 
     /// Uploads a picture into a pack of a room; resolves to the name it got there.

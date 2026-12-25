@@ -473,6 +473,48 @@ class FilesTest : AppTest() {
         assertTrue(held().isEmpty())
     }
 
+    /** A link to a room shows its packs; adding them says first that the room is joined, and then joins it. */
+    @Test
+    fun packsFromALinkAreShownBeforeTheirRoomIsJoined() {
+        register("kit$run", "kit-secret-1")
+        val kit = peer("kit$run", "kit-secret-1")
+        val url = runBlocking { kit.uploadForPack("image/png", picture(32, 24)) }
+        val pack = JSONObject()
+            .put("pack", JSONObject().put("display_name", "Slips"))
+            .put("images", JSONObject().put("ochre", JSONObject().put("url", url)))
+        val state = JSONArray()
+            .put(JSONObject().put("type", "m.room.history_visibility").put("state_key", "").put("content", JSONObject().put("history_visibility", "world_readable")))
+            .put(JSONObject().put("type", "m.room.image_pack").put("state_key", "slips").put("content", pack))
+        val shelf = JSONObject(
+            send(
+                "POST",
+                "/_matrix/client/v3/createRoom",
+                JSONObject().put("name", "Open shelf").put("preset", "public_chat").put("room_alias_name", "shelf-$run").put("initial_state", state),
+                tokenOf("kit$run", "kit-secret-1"),
+            ),
+        ).getString("room_id")
+        val (client, _) = openEmojiZipPicker("lou$run")
+        fun joined() = JSONObject(send("GET", "/_matrix/client/v3/joined_rooms", "", JSONObject(client.session()).getString("access_token")))
+            .getJSONArray("joined_rooms").toString().contains(shelf)
+        app.onNodeWithTag("packs-from-link").performScrollTo().performClick()
+        waitFor("the way in for a link", hasTestTag("packs-link"))
+        app.onNodeWithTag("packs-look").assertIsNotEnabled()
+        app.onNodeWithTag("packs-link").performTextReplacement("https://matrix.to/#/$shelf?via=${client.userId().substringAfter(':')}")
+        app.onNodeWithTag("packs-look").performClick()
+        waitFor("the pack behind the link", hasTestTag("linked-pack") and hasText("Slips"))
+        waitFor(
+            "what adding means",
+            hasTestTag("packs-joining") and
+                hasText(t("You are not in this room. Adding its packs joins it first: the people there can see that you are in it.")),
+        )
+        assertFalse("looking joins nothing", joined())
+        shot("packs-from-link")
+        app.onNodeWithTag("packs-join").performClick()
+        waitUntil("the dialog gone") { app.onAllNodes(hasTestTag("linked-pack")).fetchSemanticsNodes().isEmpty() }
+        assertTrue("joined, once that was answered", joined())
+        waitFor("its emoji in the picker", hasContentDescription(":ochre:"))
+    }
+
     private fun openEmojiZipPicker(user: String): Pair<Client, String> {
         register(user, "zip-secret-1")
         signIn(user, "zip-secret-1")

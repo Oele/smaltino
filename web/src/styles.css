@@ -1309,6 +1309,9 @@ button.icon-button.back { display: none; }
    written (`:name:`), in a grid as the picker has them. */
 .room-pack + .room-pack { margin-top: var(--space-l); }
 .room-pack-about { margin: 0 0 var(--space-xs); overflow-wrap: anywhere; }
+/* A pack behind a link: what it is called, and under that the first of its pictures. */
+.linked-pack-pictures { display: flex; flex-wrap: wrap; gap: var(--space-xs); padding: 0 0 var(--space-s) calc(var(--space-xl) + var(--space-l)); }
+.linked-pack-pictures img, .linked-pack-pictures .sticker-waiting { width: 2rem; height: 2rem; object-fit: contain; }
 /* The pack's own picture beside its name, where it has one; and in the form that changes it. */
 .room-pack-head { display: flex; align-items: center; gap: var(--space-m); }
 .room-pack-head > div { min-width: 0; }

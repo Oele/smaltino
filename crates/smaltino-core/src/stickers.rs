@@ -33,8 +33,10 @@ use serde_json::{Map, Value, json};
 use crate::{App, Error, Result, timeline::TimelineHandle};
 
 mod emoji_zip;
+mod linked;
 mod manage;
 pub use emoji_zip::{EmojiFile, EmojiZipImage, EmojiZipPreview};
+pub use linked::LinkedPacks;
 use manage::{CREDIT_CHARS, NAME_CHARS, is_pack, picture_of, shown_line, use_of};
 pub use manage::{HeldPacks, PackDetails};
 

@@ -491,7 +491,7 @@ export function RoomInfoPanel({
       {page === "settings" && <RoomSettingsSection client={client} roomId={room.id} onOpenRoom={onOpenRoom} />}
       {page === "roles" && <RoomSettingsSection client={client} roomId={room.id} part="roles" />}
       {page === "developer" && <DeveloperPage client={client} roomId={room.id} />}
-      {page === "packs" && <PacksPage client={client} roomId={room.id} />}
+      {page === "packs" && <PacksPage client={client} roomId={room.id} onShare={share} />}
       </div>
     </aside>
   );
