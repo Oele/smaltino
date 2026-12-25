@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-25: whether a user may redact the events of
+// others, for the end of a poll. See vendor/README.md and
+// vendor/matrix-sdk-ui.patch in the smaltino repository.
 
 use std::future::Future;
 
@@ -111,6 +115,14 @@ pub(super) trait RoomDataProvider:
         user_id: &'a UserId,
     ) -> impl Future<Output = Option<Profile>> + SendOutsideWasm + 'a;
 
+    /// smaltino: whether this user may redact the events of others in the room.
+    fn may_redact_others<'a>(
+        &'a self,
+        _user_id: &'a UserId,
+    ) -> impl Future<Output = bool> + SendOutsideWasm + 'a {
+        async { false }
+    }
+
     /// Loads a user receipt from the storage backend.
     fn load_user_receipt<'a>(
         &'a self,
@@ -180,6 +192,10 @@ impl RoomDataProvider for Room {
 
     async fn profile_from_user_id<'a>(&'a self, user_id: &'a UserId) -> Option<Profile> {
         Profile::load(self, user_id).await
+    }
+
+    async fn may_redact_others<'a>(&'a self, user_id: &'a UserId) -> bool {
+        self.power_levels_or_default().await.user_can_redact_event_of_other(user_id)
     }
 
     async fn load_user_receipt<'a>(

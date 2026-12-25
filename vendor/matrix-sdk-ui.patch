@@ -796,6 +796,47 @@ diff -ruN a/src/timeline/builder.rs b/src/timeline/builder.rs
                  _focus_drop_handle: focus_task,
                  _event_cache_drop_handle: event_cache_drop,
              }),
+diff -ruN a/src/timeline/controller/aggregations.rs b/src/timeline/controller/aggregations.rs
+--- a/src/timeline/controller/aggregations.rs
++++ b/src/timeline/controller/aggregations.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-25: a poll is ended only by who asked it or
++// may redact the events of others. See vendor/README.md and
++// vendor/matrix-sdk-ui.patch in the smaltino repository.
+ 
+ //! An aggregation manager for the timeline.
+ //!
+@@ -114,6 +118,10 @@
+         /// timestamp prior to this one should be taken into account (and all
+         /// the responses with a timestamp after this one should be dropped).
+         end_date: MilliSecondsSinceUnixEpoch,
++        /// smaltino: who ends it, and whether they may redact the events of
++        /// others: only they and the one who asked it can end a poll.
++        sender: OwnedUserId,
++        may_redact_others: bool,
+     },
+ 
+     /// This is a reaction to another event.
+@@ -314,7 +322,14 @@
+                 }
+             }
+ 
+-            AggregationKind::PollEnd { end_date } => match poll_state_from_item(event) {
++            // smaltino: the end of a poll by one who may not end it is ignored.
++            AggregationKind::PollEnd { sender, may_redact_others: false, .. }
++                if event.sender() != sender =>
++            {
++                ApplyAggregationResult::LeftItemIntact
++            }
++
++            AggregationKind::PollEnd { end_date, .. } => match poll_state_from_item(event) {
+                 Ok(state) => {
+                     if !state.end(*end_date) {
+                         return ApplyAggregationResult::Error(AggregationError::PollAlreadyEnded);
 diff -ruN a/src/timeline/controller/mod.rs b/src/timeline/controller/mod.rs
 --- a/src/timeline/controller/mod.rs
 +++ b/src/timeline/controller/mod.rs
@@ -1000,19 +1041,42 @@ diff -ruN a/src/timeline/date_dividers.rs b/src/timeline/date_dividers.rs
 diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
 --- a/src/timeline/event_handler.rs
 +++ b/src/timeline/event_handler.rs
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-08: MSC4075's call invitation (`m.rtc.invite`), which ruma
 +// does not know, is an item as the `m.rtc.notification` it replaces is; one that takes an
-+// invitation back is none (`rtc_invitation`). See vendor/README.md and
-+// vendor/matrix-sdk-ui.patch in the smaltino repository.
++// invitation back is none (`rtc_invitation`). On 2026-12-25: whether who ends a poll may redact
++// the events of others is looked at. See vendor/README.md and vendor/matrix-sdk-ui.patch in the
++// smaltino repository.
  
  use std::{borrow::Cow, sync::Arc};
  
-@@ -219,6 +224,19 @@
+@@ -159,7 +165,11 @@
+     PollEdit { replacement: Replacement<NewUnstablePollStartEventContentWithoutRelation> },
+ 
+     /// Ending a related poll.
+-    PollEnd,
++    PollEnd {
++        /// smaltino: whether its sender may redact the events of others, and so
++        /// may end the polls of others.
++        may_redact_others: bool,
++    },
+ 
+     /// A location update for a live location sharing session (MSC3489).
+     BeaconUpdate { location: BeaconInfo },
+@@ -184,7 +194,7 @@
+             HandleAggregationKind::Edit { .. } => "an edit",
+             HandleAggregationKind::PollResponse { .. } => "a poll response",
+             HandleAggregationKind::PollEdit { .. } => "a poll edit",
+-            HandleAggregationKind::PollEnd => "a poll end",
++            HandleAggregationKind::PollEnd { .. } => "a poll end",
+             HandleAggregationKind::BeaconUpdate { .. } => "a beacon location update",
+             HandleAggregationKind::BeaconStop { .. } => "a beacon stop",
+             HandleAggregationKind::CallDeclined => "a call decline",
+@@ -219,6 +229,19 @@
      },
  }
  
@@ -1032,7 +1096,7 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
  impl TimelineAction {
      /// Create a new [`TimelineEventKind::AddItem`].
      fn add_item(content: TimelineItemContent) -> Self {
-@@ -265,6 +283,23 @@
+@@ -265,6 +288,23 @@
                  }
              }
  
@@ -1056,6 +1120,62 @@ diff -ruN a/src/timeline/event_handler.rs b/src/timeline/event_handler.rs
              AnySyncTimelineEvent::MessageLike(ev) => match ev.original_content() {
                  Some(AnyMessageLikeEventContent::RoomEncrypted(content)) => {
                      // An event which is still encrypted.
+@@ -310,6 +350,18 @@
+                     }
+                 }
+ 
++                // smaltino: who ends it is looked at.
++                Some(AnyMessageLikeEventContent::UnstablePollEnd(c)) => {
++                    vec![Self::HandleAggregation {
++                        related_event: c.relates_to.event_id,
++                        kind: HandleAggregationKind::PollEnd {
++                            may_redact_others: room_data_provider
++                                .may_redact_others(ev.sender())
++                                .await,
++                        },
++                    }]
++                }
++
+                 Some(content) => {
+                     vec![Self::from_content(content, in_reply_to, thread_root, thread_summary)]
+                 }
+@@ -454,7 +506,7 @@
+ 
+             AnyMessageLikeEventContent::UnstablePollEnd(c) => Self::HandleAggregation {
+                 related_event: c.relates_to.event_id,
+-                kind: HandleAggregationKind::PollEnd,
++                kind: HandleAggregationKind::PollEnd { may_redact_others: false },
+             },
+ 
+             AnyMessageLikeEventContent::CallInvite(_) => {
+@@ -706,8 +758,8 @@
+             HandleAggregationKind::PollEdit { replacement } => {
+                 self.handle_edit(replacement.event_id.clone(), PendingEditKind::Poll(replacement));
+             }
+-            HandleAggregationKind::PollEnd => {
+-                self.handle_poll_end(related_event);
++            HandleAggregationKind::PollEnd { may_redact_others } => {
++                self.handle_poll_end(related_event, may_redact_others);
+             }
+             HandleAggregationKind::BeaconUpdate { mut location } => {
+                 // Propagate the encryption info from the event context into the
+@@ -815,10 +867,13 @@
+         );
+     }
+ 
+-    fn handle_poll_end(&mut self, poll_event_id: OwnedEventId) {
++    fn handle_poll_end(&mut self, poll_event_id: OwnedEventId, may_redact_others: bool) {
+         let target = TimelineEventItemId::EventId(poll_event_id);
+-        let aggregation =
+-            self.new_aggregation(AggregationKind::PollEnd { end_date: self.ctx.timestamp });
++        let aggregation = self.new_aggregation(AggregationKind::PollEnd {
++            end_date: self.ctx.timestamp,
++            sender: self.ctx.sender.clone(),
++            may_redact_others,
++        });
+         self.meta.aggregations.add(target.clone(), aggregation.clone());
+         find_item_and_apply_aggregation(
+             &self.meta.aggregations,
 diff -ruN a/src/timeline/event_item/content/mod.rs b/src/timeline/event_item/content/mod.rs
 --- a/src/timeline/event_item/content/mod.rs
 +++ b/src/timeline/event_item/content/mod.rs
@@ -1169,3 +1289,43 @@ diff -ruN a/src/timeline/tasks.rs b/src/timeline/tasks.rs
  
  /// Long-lived task that watches RoomInfo for RTC membership changes and updates
  /// the active RtcNotification timeline item.
+diff -ruN a/src/timeline/traits.rs b/src/timeline/traits.rs
+--- a/src/timeline/traits.rs
++++ b/src/timeline/traits.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-25: whether a user may redact the events of
++// others, for the end of a poll. See vendor/README.md and
++// vendor/matrix-sdk-ui.patch in the smaltino repository.
+ 
+ use std::future::Future;
+ 
+@@ -111,6 +115,14 @@
+         user_id: &'a UserId,
+     ) -> impl Future<Output = Option<Profile>> + SendOutsideWasm + 'a;
+ 
++    /// smaltino: whether this user may redact the events of others in the room.
++    fn may_redact_others<'a>(
++        &'a self,
++        _user_id: &'a UserId,
++    ) -> impl Future<Output = bool> + SendOutsideWasm + 'a {
++        async { false }
++    }
++
+     /// Loads a user receipt from the storage backend.
+     fn load_user_receipt<'a>(
+         &'a self,
+@@ -182,6 +194,10 @@
+         Profile::load(self, user_id).await
+     }
+ 
++    async fn may_redact_others<'a>(&'a self, user_id: &'a UserId) -> bool {
++        self.power_levels_or_default().await.user_can_redact_event_of_other(user_id)
++    }
++
+     async fn load_user_receipt<'a>(
+         &'a self,
+         receipt_type: ReceiptType,
