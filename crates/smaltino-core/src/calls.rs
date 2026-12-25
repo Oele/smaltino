@@ -857,8 +857,8 @@ impl Company {
 
     /// Looks whether the other is in the call: in the call's own list of who is in it
     /// (vermiculatum's, and whoever is waited for: `members`), or in the room's, which reads
-    /// what the call could not (yet). True once both have said for [`GONE_FOR_LOOKS`] looks that they are gone,
-    /// after they were there: the call is to end.
+    /// what the call could not (yet). True once both have said for [`GONE_FOR_LOOKS`] looks
+    /// that they are gone, after they were there: the call is to end.
     ///
     /// The one whose ring was answered here is there before they are seen: their membership
     /// may not be readable here yet, where its key has not come (an iPhone that answered from
