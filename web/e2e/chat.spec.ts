@@ -9115,7 +9115,7 @@ test("unread counts can become dots on this device while mentions and totals sta
     expect(button.width).toBe(28);
     for (const part of [time, named]) {
       await expect(part).toBeVisible();
-      expect(end(await box(part))).toBeLessThan(button.x);
+      await expect.poll(async () => end(await box(part))).toBeLessThan(button.x);
     }
     return button;
   };
