@@ -587,6 +587,83 @@ final class ConversationTests: FurnitureTest {
         XCTAssertFalse(jump.exists, "no way down at the end")
     }
 
+    /// Older messages that come while the reader's finger draws the conversation down move
+    /// nothing under it: what she reads goes as far as her finger went, and the older messages
+    /// stand above it once she lets go. (Where they came in under the finger, the place read was
+    /// lost: iOS puts a conversation that is being drawn back where the finger has it.)
+    func testOlderMessagesWaitForTheFinger() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ada\(run)"
+        try await lab.register(me, "ada-secret-1")
+        let rob = try await lab.register("rob\(run)", "rob-secret-1", signedIn: true)
+        let room = "Log \(run)"
+        let roomId = try await rob.createRoom(named: room, invite: ["@\(me):\(rob.server)"])
+        func line(_ n: Int) -> String { String(format: "line %03d of the log", n) }
+        let said = 300
+        for n in 1...said { try await rob.send(line(n), to: roomId) }
+
+        // Each page is on its way for longer than the reader stands still between two, and
+        // another comes right behind it, while the place read is still being held for the first.
+        app.launchEnvironment["SMALTINO_OLDER_LATE"] = "3"
+        app.launchEnvironment["SMALTINO_OLDER_TWICE"] = "1"
+        signIn(lab, me, "ada-secret-1")
+        accept(room, saying: line(said))
+        still(message(line(said)))
+
+        /// Every message loaded: its number and where it stands. (From one look at the screen.)
+        func loaded() throws -> [Int: CGRect] {
+            var all: [Int: CGRect] = [:]
+            func look(_ node: any XCUIElementSnapshot) {
+                if node.identifier == "message" {
+                    if let found = node.label.range(of: #"line \d{3} of the log"#, options: .regularExpression),
+                       let n = Int(node.label[found].dropFirst(5).prefix(3)) { all[n] = node.frame }
+                    return
+                }
+                node.children.forEach(look)
+            }
+            look(try app.snapshot())
+            return all
+        }
+        let window = app.windows.firstMatch
+        let height = window.frame.height
+        // Up and up. Of the times that a page came while her finger was on the way, each is
+        // looked at: the drag takes four seconds, and a page three.
+        var went: [String] = []
+        var under = 0
+        for _ in 0..<14 where under < 3 {
+            let before = try loaded()
+            guard let first = before.keys.min(), first > 1 else { break }
+            // (The middle of the screen: on it before and after.)
+            guard let reads = before.filter({ $0.value.midY > height * 0.3 && $0.value.midY < height * 0.5 }).max(by: { $0.key < $1.key }) else {
+                XCTFail("no message in the middle of the screen: \(went)")
+                return
+            }
+            // (No further than what is loaded goes: there the finger draws on alone.)
+            let way = min(height * 0.25, app.navigationBars.firstMatch.frame.maxY - (before[first]?.minY ?? 0))
+            let from = CGVector(dx: 0.5, dy: 0.35), to = CGVector(dx: 0.5, dy: 0.6)
+            window.coordinate(withNormalizedOffset: from)
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: to),
+                       withVelocity: XCUIGestureVelocity(rawValue: height * 0.25 / 4), thenHoldForDuration: 0.3)
+            let after = try loaded()
+            let came = (after.keys.min() ?? first) < first
+            guard let now = after[reads.key] else {
+                XCTFail("line \(reads.key) went out of what is loaded: \(went)")
+                return
+            }
+            let moved = now.minY - reads.value.minY
+            went.append("line \(reads.key) by \(Int(moved)) of \(Int(way))\(came ? ", older ones came: from \(first) to \(after.keys.min() ?? 0)" : "")")
+            // (Less than the finger went by what it takes a finger to begin; nothing where the
+            // conversation's top was reached.)
+            XCTAssertLessThanOrEqual(moved, height * 0.25 + 8, "what is read goes with the finger: \(went)")
+            XCTAssertGreaterThanOrEqual(moved, came ? way - 40 : -2, "what is read goes with the finger: \(went)")
+            if came { under += 1 }
+        }
+        shot("older-waited")
+        note("older messages under the finger: \(went)")
+        XCTAssertGreaterThanOrEqual(under, 2, "older messages came while the finger was on its way: \(went)")
+    }
+
     /// Touches the bar of what is pinned and the way up to what is new near the edges where
     /// they meet: a touch in the middle of either would miss their touch areas overlapping.
     /// Each is touched over 44 points however small it is drawn (`touchArea()`, half of what

@@ -277,7 +277,7 @@ struct ConversationFurniture: ViewModifier {
                     .zIndex(1)
             }
             content
-                .modifier(ScrollWatched(furniture: furniture))
+                .modifier(ScrollWatched(furniture: furniture, conversation: conversation))
                 .environment(furniture)
                 .environment(conversation)
                 .environment(\.conversationRoom, ConversationRoom(id: roomId, sealed: room?.isEncrypted ?? true))
@@ -659,6 +659,94 @@ struct MessagesInSight: ViewModifier {
     }
 }
 
+/// Behind the stack of messages: finds the scroll view that iOS has around them, for the
+/// conversation to ask it whether a finger rests on it (`Conversation.scroll`).
+struct ScrollFound: UIViewRepresentable {
+    let conversation: Conversation
+
+    func makeUIView(context: Context) -> Finder {
+        let finder = Finder()
+        finder.isUserInteractionEnabled = false
+        return finder
+    }
+
+    func updateUIView(_ finder: Finder, context: Context) {
+        finder.conversation = conversation
+        finder.find()
+    }
+
+    final class Finder: UIView {
+        weak var conversation: Conversation?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            find()
+        }
+
+        func find() {
+            guard window != nil else { return }
+            var above = superview
+            while let view = above, !(view is UIScrollView) { above = view.superview }
+            conversation?.scroll = above as? UIScrollView
+        }
+    }
+}
+
+/// Where the messages of a conversation stand in the stack iOS lays them out in, as far as it
+/// has laid them out: only those in sight and a few around them. Of the others it guesses how
+/// high they are, and guesses again as it goes, so the height of all of it says where a message
+/// stands only roughly. (Not observed: nothing is drawn by it.)
+@MainActor
+final class StackPlaces {
+    /// The name of the stack's own space.
+    static let stack = "messages"
+
+    /// Where each was last told to stand, and after how many pages of older messages.
+    private var told: [String: (top: CGFloat, page: Int)] = [:]
+    /// Those that are laid out now.
+    private var laid: Set<String> = []
+    /// How often older messages came above.
+    private var page = 0
+    /// Where those that were laid out stood as older messages last came.
+    private(set) var before: [String: CGFloat] = [:]
+    /// Told of each that stands elsewhere than it did.
+    var moved: ((String) -> Void)?
+
+    func stands(_ id: String, at top: CGFloat) {
+        told[id] = (top, page)
+        moved?(id)
+    }
+
+    func laid(_ id: String, _ out: Bool) {
+        if out { laid.insert(id) } else { laid.remove(id) }
+    }
+
+    /// Older messages are about to come above: keeps where all stand, those of `but` aside.
+    func older(but: [String]) {
+        before = told.filter { laid.contains($0.key) && !but.contains($0.key) }.mapValues(\.top)
+        page += 1
+    }
+
+    /// Where the message stands since older ones last came, once iOS has laid it out again.
+    func now(_ id: String) -> CGFloat? {
+        told[id].flatMap { $0.page == page ? $0.top : nil }
+    }
+}
+
+/// On a message in the stack: says where it stands there (`StackPlaces`). (In the stack's own
+/// space, where nothing changes as the reader moves the conversation.)
+struct StandsAt: ViewModifier {
+    let id: String
+    let standing: StackPlaces
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(StackPlaces.stack)).minY } action: { standing.stands(id, at: $0) }
+            .onAppear { standing.laid(id, true) }
+            .onDisappear { standing.laid(id, false) }
+    }
+}
+
 /// On the scroll view of the messages: what the reader reads stays where it is as older
 /// messages load above it. With `defaultScrollAnchor(.bottom)` alone the conversation follows
 /// the latest at its end, and further up stands still for what comes below; but there it kept
@@ -691,10 +779,27 @@ struct HoldsThePlaceRead: ViewModifier {
 private struct PlaceHeld: ViewModifier {
     let conversation: Conversation
     @State private var position = ScrollPosition()
-    /// How many times the place read was held (below): only the last one is gone to again.
-    @State private var held = 0
-    /// Whether a place is held: given to the position, and not let go of yet (`letGo`).
-    @State private var holding = false
+    @State private var place = Place()
+
+    /// The place held. (Not observed: nothing is drawn by it.)
+    private final class Place {
+        /// How far the end of the messages lies below the top of what is in sight, while the
+        /// place is held (`letGo`). What comes above changes nothing about that, however much
+        /// of it there is, and in how many passes its height is known.
+        var fromEnd: CGFloat?
+        /// The topmost message wholly in sight, and how far below the top of that it stands:
+        /// what the place is held by once iOS has laid it out where it stands now. (By the end
+        /// alone, what is read stood 10 points off, one time in ten: what lies between, out of
+        /// sight, is only guessed. ConversationTests, 25 December 2026.)
+        var row: (id: String, below: CGFloat)?
+        var since = Date.distantPast
+        /// How many times a place was held or let go of: only the last one is gone to again.
+        var times = 0
+        /// How high the content is.
+        var high: CGFloat = 0
+        /// The measures last told of.
+        var told: Measures?
+    }
 
     /// What is measured of the scroll view: how high its content is, how far down it is
     /// scrolled (as `scrollTo(y:)` counts it), and how far its end lies below what is in sight.
@@ -710,11 +815,21 @@ private struct PlaceHeld: ViewModifier {
             .onScrollGeometryChange(for: Measures.self) { geometry in
                 Measures(high: geometry.contentSize.height, down: geometry.contentOffset.y + geometry.contentInsets.top,
                          toEnd: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
-            } action: { was, now in
+            } action: { before, now in
+                // (What was told last, not what was measured last: iOS tells of a change once
+                // in a frame, so where the height changed twice in one, the second was told as
+                // no change, and what was read stood 45 points off until the place was gone to
+                // again, 0.15 seconds later. ConversationTests, 25 December 2026.)
+                let was = place.told ?? before
+                place.told = now
+                place.high = now.high
                 // At the end, where a message sent or the button in the corner took the reader
                 // (RoomView's `toLatest`), a place held before is let go of at once: gone to
-                // again after that, it took her back up from what she had sent.
-                if holding, now.toEnd <= 1, was.toEnd > 1 {
+                // again after that, it took her back up from what she had sent. And once
+                // something came below, which moves nothing by itself.
+                // (Not where the height changed as well: older messages turned out 147 points
+                // less high than guessed, and the place gone to lay past the end for a moment.)
+                if place.fromEnd != nil, (now.toEnd <= 1 && was.toEnd > 1 && now.high == was.high) || (conversation.grewBelow ?? .distantPast) > place.since {
                     letGo()
                 }
                 // Only for what came above just now (older messages), and not at the end,
@@ -724,29 +839,61 @@ private struct PlaceHeld: ViewModifier {
                 // the pages before had come in above it: a conversation open at a new start
                 // then stood a page and more above its latest, and its latest went out of
                 // the accessibility tree, ConversationTests, 23 December 2026.)
-                guard let grew = conversation.grewAbove, Date().timeIntervalSince(grew) < 1 else { return }
-                let grown = now.high - was.high
-                guard grown > 0, was.toEnd > 1, now.toEnd > 1 else { return }
-                conversation.grewAbove = nil
-                let to = now.down + grown
-                position.scrollTo(y: to)
-                // Again after this pass, and twice more. In the pass in which the content grew,
-                // iOS went to it by the top's inset further, and 12 points to the side (the
-                // messages' inset), and only a later pass put that right. (Not once the reader
-                // has moved it, nor for a place held since.)
-                held += 1
-                holding = true
-                let this = held
-                for after in [0, 0.15, 0.5] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + after) {
-                        if held == this && !position.isPositionedByUser { position.scrollTo(y: to) }
-                    }
-                }
-                // And then let go of.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
-                    if held == this { letGo() }
+                if let grew = conversation.grewAbove, Date().timeIntervalSince(grew) < 1, now.high > was.high, was.toEnd > 1, now.toEnd > 1 {
+                    conversation.grewAbove = nil
+                    hold(was)
+                } else if now.high != was.high {
+                    // The height known better, a pass later: what was the first message may
+                    // stand without its day or its sender now that others stand above it, 14
+                    // points less. (ConversationTests, 25 December 2026.)
+                    goThere()
                 }
             }
+            .onAppear {
+                conversation.standing.moved = { id in
+                    if id == place.row?.id { goThere() }
+                }
+            }
+    }
+
+    /// Holds the place the reader is at in `was`, the measures before anything came above it;
+    /// or the one that is held already, where a page comes right behind another.
+    private func hold(_ was: Measures) {
+        if place.fromEnd == nil || position.isPositionedByUser {
+            place.fromEnd = was.high - was.down
+            place.row = conversation.standing.before.filter { $0.value >= was.down }.min { $0.value < $1.value }
+                .map { (id: $0.key, below: $0.value - was.down) }
+        }
+        place.since = Date()
+        place.times += 1
+        let this = place.times
+        if let top { position.scrollTo(y: top) }
+        // Again after this pass, and twice more. In the pass in which the content grew,
+        // iOS went to it by the top's inset further, and 12 points to the side (the
+        // messages' inset), and only a later pass put that right. (Not once the reader
+        // has moved it, nor for a place held since.)
+        for after in [0, 0.15, 0.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + after) {
+                if place.times == this { goThere() }
+            }
+        }
+        // And then let go of.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+            if place.times == this { letGo() }
+        }
+    }
+
+    /// Goes to the place held, if there is one and the reader has not moved it since.
+    private func goThere() {
+        guard let top, !position.isPositionedByUser else { return }
+        position.scrollTo(y: top)
+    }
+
+    /// How far down the place held is now, if there is one: by the message it is held by, or
+    /// by the end until iOS has laid that out.
+    private var top: CGFloat? {
+        if let row = place.row, let stands = conversation.standing.now(row.id) { return stands - row.below }
+        return place.fromEnd.map { place.high - $0 }
     }
 
     /// Lets go of the place held, so that iOS does not go to it again. It did, at each later
@@ -758,8 +905,9 @@ private struct PlaceHeld: ViewModifier {
     /// while the test types and comes back as it sends, 12-11). Without a place, it is as
     /// before any was held: iOS keeps to the end, and further up stands still.
     private func letGo() {
-        held += 1
-        holding = false
+        place.times += 1
+        place.fromEnd = nil
+        place.row = nil
         position = ScrollPosition()
     }
 }
@@ -769,7 +917,8 @@ private struct PlaceHeld: ViewModifier {
 /// longer after each failure in a row. Each page once the conversation stands still: iOS
 /// takes no place to go to from the app while the reader's finger moves it, or it still moves
 /// from that, so a page that came then moved what was read by its height after all
-/// (`HoldsThePlaceRead`); and one that came on the way up to the line above what is new, as
+/// (`HoldsThePlaceRead`; one that was asked for before that waits, `Conversation.handMoves`);
+/// and one that came on the way up to the line above what is new, as
 /// the spinner passed, had the conversation put back by its height from a place on the way,
 /// short of the line (UnreadAwayTests).
 struct AsksForOlder: ViewModifier {
@@ -806,6 +955,7 @@ struct AsksForOlder: ViewModifier {
 /// the conversation, and `EndWatched` tells the last).
 private struct ScrollWatched: ViewModifier {
     let furniture: Furniture
+    let conversation: Conversation
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
@@ -817,7 +967,10 @@ private struct ScrollWatched: ViewModifier {
                     let moving = phase == .interacting || phase == .decelerating
                     if moving != furniture.moving { furniture.moving = moving }
                     furniture.goes = phase != .idle
+                    conversation.handMoves = moving
                 }
+                // (Left while it still moves, as a page opens over it: iOS tells no end of that.)
+                .onDisappear { conversation.handMoves = false }
                 // How much of the conversation lies below what is on screen: at the end, none.
                 // (What is on screen reaches under the box, as far as its inset: the end of the
                 // messages stands that far above its foot. Not the container's size, which is

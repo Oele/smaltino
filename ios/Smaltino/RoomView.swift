@@ -114,6 +114,11 @@ final class Conversation {
     /// When items last came above those that were shown (older messages loaded), until the
     /// place read is kept for them (`HoldsThePlaceRead`, ConversationFurniture.swift).
     @ObservationIgnored var grewAbove: Date?
+    /// When something else last came to stand at the end: the place read is kept no longer then.
+    @ObservationIgnored var grewBelow: Date?
+    /// Where the messages stand in their stack, as iOS lays them out (`StandsAt`), and where
+    /// they stood as older ones last came (`HoldsThePlaceRead`).
+    @ObservationIgnored let standing = StackPlaces()
     /// Why the conversation could not be opened, if it could not: said in its place, with the
     /// way to try again (`again`).
     private(set) var failed: String?
@@ -138,10 +143,40 @@ final class Conversation {
     /// the core says otherwise.
     private(set) var posting = Posting(mayPost: true, mayReact: true)
     private(set) var timeline: Timeline?
-    /// All that the core told of the timeline, in its order, what is not shown too: `items`
+    /// All that the core told of the timeline, in its order, what is not shown too: `whole`
     /// is made from it (`shown`). The core tells what changed (TimelineChanges.swift); what it
     /// does not name stays as it was, the very same values.
     @ObservationIgnored private var told: [TimelineItem] = []
+    /// What there is to show, all of it: `items`, but for older messages that wait for the
+    /// reader's hand (`handMoves`).
+    @ObservationIgnored private var whole: [TimelineItem] = []
+    /// Whether the reader moves the conversation with a finger, or it still moves from that
+    /// (`ScrollWatched`). Older messages that come in just then wait until it stands still:
+    /// iOS puts the conversation back where the finger has it, so what was read went down by
+    /// the height of what came above it, and the reader up by as much
+    /// (`HoldsThePlaceRead`). All else is shown as it comes.
+    @ObservationIgnored var handMoves = false {
+        didSet { if handMoves != oldValue { letIn() } }
+    }
+    /// The scroll view iOS has for the conversation (`ScrollFound`), to be asked whether a
+    /// finger rests on it: SwiftUI tells of one only once it moves. By then it is late: iOS
+    /// goes on from where the conversation was as the finger touched it, so older messages
+    /// that came between the two took the reader up by their height all the same.
+    @ObservationIgnored weak var scroll: UIScrollView?
+    /// Whether the reader's hand is on the conversation, or moved it a moment ago.
+    private var underHand: Bool { handMoves || scroll?.isTracking == true }
+    /// Looks whether a finger that rests on the conversation has gone, while something waits
+    /// for it: nothing tells of that where it never moved.
+    @ObservationIgnored private var fingerWatched: Task<Void, Never>?
+    /// Whether a message is looked for (`goTo`): what comes is then shown as it comes.
+    @ObservationIgnored var seeking = false {
+        didSet { if seeking != oldValue { letIn() } }
+    }
+    /// Whether older messages wait so.
+    @ObservationIgnored private var olderWaits = false
+    /// Whether the start of the room was reached while older messages wait: said with them, for
+    /// the spinner over the messages goes then, which moves what is under it too.
+    @ObservationIgnored private var startWaits = false
     /// Whether the start of the timeline is among `told`.
     @ObservationIgnored private var hasStart = false
     /// Whether the changes stopped fitting `told` (which should never be): the whole list is
@@ -172,6 +207,12 @@ final class Conversation {
         return ProcessInfo.processInfo.arguments.contains("--timeline-late") ? .milliseconds(600) : nil
     }()
     private static var fails = ProcessInfo.processInfo.environment["SMALTINO_TIMELINE_FAILS"] != nil
+    /// And with `SMALTINO_OLDER_LATE`, each page of older messages comes that many seconds late.
+    private static let olderLate: Duration? =
+        ProcessInfo.processInfo.environment["SMALTINO_OLDER_LATE"].flatMap(Double.init).map { .seconds($0) }
+    /// And with `SMALTINO_OLDER_TWICE`, two pages for each one asked, 0.3 seconds apart: as where
+    /// one that this device has already is followed by the next from the server.
+    private static let olderTwice = ProcessInfo.processInfo.environment["SMALTINO_OLDER_TWICE"] != nil
     #endif
 
     /// Opens the room as it goes on; or, with `at`, a part of it around that message
@@ -272,6 +313,7 @@ final class Conversation {
         do {
             let live = at == nil && thread == nil
             lost = false
+            startWaits = false
             timelines += 1
             let mine = timelines
             let heard = TimelineChangesHeard { [weak self] changes in
@@ -281,7 +323,7 @@ final class Conversation {
                     // Count every batch, including any that could not be applied.
                     if let n = self.batchesWhileWaiting { self.batchesWhileWaiting = n + 1 }
                     #endif
-                    let before = self.items
+                    let before = self.whole
                     let after: [TimelineItem]
                     if !self.lost, let set = setInPlace(changes, to: &self.told, shown: before) {
                         // Only items set in their places, each shown as the one before it
@@ -357,22 +399,67 @@ final class Conversation {
     /// Shows `items`, and keeps what the page reads of them (above) up with them. (The line
     /// above what is new is looked for only where it may have moved: not where only other
     /// items were set in their places.)
-    private func show(_ items: [TimelineItem], lineMoved: Bool = true) {
+    private func show(_ all: [TimelineItem], lineMoved: Bool = true) {
+        whole = all
+        let below = underHand && !seeking ? withoutOlder(all) : nil
+        olderWaits = below != nil
+        if olderWaits { watchFinger() }
+        let items = below ?? all
         // (More items over the first message that was shown: older ones, loaded above it.)
         if items.count > self.items.count, let first = self.items.firstIndex(where: { $0.message != nil }),
            let moved = items.firstIndex(where: { $0.id == self.items[first].id }), moved > first {
             grewAbove = Date()
+            // (Not the first message itself: it may lose its day and its sender to what comes.)
+            standing.older(but: self.items[...first].map(\.id))
         }
         self.items = items
         if isEmpty != items.isEmpty { isEmpty = items.isEmpty }
         if count != items.count { count = items.count }
         let last = items.last?.id
-        if lastId != last { lastId = last }
+        if lastId != last {
+            lastId = last
+            grewBelow = Date()
+        }
         let message = items.last { $0.message != nil }?.id
         if newest != message { newest = message }
         guard lineMoved else { return }
         let line = items.first { if case .readMarker = $0 { true } else { false } }?.id
         if newLine != line { newLine = line }
+    }
+
+    /// `all`, without what came above the first message that is shown now, which stands under
+    /// what it stood under: older messages, loaded while the reader's hand moves the
+    /// conversation (`handMoves`). Nil where nothing came above it.
+    private func withoutOlder(_ all: [TimelineItem]) -> [TimelineItem]? {
+        guard let first = items.firstIndex(where: { $0.message != nil }),
+              let now = all.firstIndex(where: { $0.id == items[first].id }), now > first else { return nil }
+        let under = all[now...]
+        // (A line above it that stands elsewhere now is not shown twice.)
+        return items[..<first].filter { line in !under.contains { $0.id == line.id } } + under
+    }
+
+    /// Shows what waited for the reader's hand, once nothing keeps it waiting.
+    private func letIn() {
+        guard !underHand || seeking else { return watchFinger() }
+        if olderWaits { show(whole) }
+        if startWaits {
+            startWaits = false
+            // (Not where the timeline began anew meanwhile, after a gap.)
+            if hasStart || opened.at != nil || opened.thread != nil { atStart = true }
+        }
+    }
+
+    /// Lets in what waits once the finger that rests on the conversation has gone. (Once it
+    /// moves the conversation, `handMoves` tells when that is over.)
+    private func watchFinger() {
+        guard !handMoves, fingerWatched == nil else { return }
+        fingerWatched = Task { [weak self] in
+            while self?.scroll?.isTracking == true, self?.handMoves == false {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            self?.fingerWatched = nil
+            if self?.handMoves == false { self?.letIn() }
+        }
     }
 
     #if DEBUG
@@ -426,6 +513,13 @@ final class Conversation {
     func older() async {
         while let timeline, !loading, !atStart {
             loading = true
+            #if DEBUG
+            if let late = Self.olderLate { try? await Task.sleep(for: late) }
+            if Self.olderTwice {
+                _ = try? await timeline.paginateBackwards(count: 30)
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            #endif
             let start = try? await timeline.paginateBackwards(count: 30)
             loading = false
             // (Opened anew meanwhile: the timeline asked is gone, and what it said is not of
@@ -437,7 +531,12 @@ final class Conversation {
             // now (`open`), and opened anew only where it came back before it was open.)
             guard timeline === self.timeline else { continue }
             olderFailed = start == nil
-            if let start { atStart = start }
+            if start == true, underHand, !seeking {
+                startWaits = true
+                watchFinger()
+            } else if let start {
+                atStart = start
+            }
             return
         }
     }
@@ -824,6 +923,8 @@ struct RoomView: View {
             } action: { stackEnd.stack($0) }
             // (So that it can be told which messages are in sight: ConversationFurniture.swift.)
             .modifier(MessagesInSight())
+            .coordinateSpace(.named(StackPlaces.stack))
+            .background { ScrollFound(conversation: conversation) }
             .padding(.leading, MessageMeasure.inset.leading)
             // In a thread leave the way down its own space beside the messages. Keep it
             // even at the end so showing the button never rewraps the conversation.
@@ -1852,6 +1953,7 @@ private struct ConversationRows: View {
                 }
             }
             .modifier(Arrives(now: conversation.justCame(item.id)))
+            .modifier(StandsAt(id: item.id, standing: conversation.standing))
         }
         // Who sent a message is in doubt, or someone's identity changed (Shields.swift).
         .environment(\.messageShields, shields(in: items))
