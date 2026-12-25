@@ -556,6 +556,23 @@ test("the picture that is looked at is shown in the conversation and forwarded, 
     "com.famedly.app.forwarded": expect.objectContaining({ room_id: kiln, event_id: second }),
   })]);
   await expect(chooser(page)).toHaveCount(0);
+  // The reader is where they were: among the files, the conversation at its latest message.
+  await expect(files.getByRole("button", { name: /^first[.]png/ })).toBeVisible();
+  await expect(messages(page).getByText("said since, 70", { exact: true })).toBeInViewport();
+  await expect(marked).toHaveCount(0);
+
+  // Its words corrected since the files were listed: it is the same picture, and goes as it is now.
+  const now = { msgtype: "m.image", body: "a glaze, corrected", filename: "second.png", url, info: { mimetype: "image/png", w: 64, h: 48 } };
+  await sendRaw(token, kiln, { ...now, body: "* a glaze, corrected", "m.new_content": now, "m.relates_to": { rel_type: "m.replace", event_id: second } });
+  await files.getByRole("button", { name: /^first[.]png/ }).click();
+  await next();
+  await action(page, "Forward").click();
+  await chooser(page).getByRole("checkbox", { name: `Shed ${run}` }).check();
+  await chooser(page).getByRole("button", { name: "Forward to 1 conversation" }).click();
+  await expect.poll(() => pictures(token, shed)).toEqual([
+    expect.objectContaining({ body: "a glaze, corrected", filename: "second.png", url }), // (the newest first)
+    expect.objectContaining({ body: "second.png", url }),
+  ]);
 
   // Deleted while it is asked where to: it is not forwarded any more.
   // (The files are still open beside the conversation.)
@@ -564,7 +581,7 @@ test("the picture that is looked at is shown in the conversation and forwarded, 
   await chooser(page).getByRole("checkbox", { name: `Shed ${run}` }).check();
   await redact(token, kiln, first);
   await expect(chooser(page)).toHaveCount(0);
-  expect(await pictures(token, shed)).toHaveLength(1);
+  expect(await pictures(token, shed)).toHaveLength(2);
 });
 
 test("what is looked at is forwarded from a room beyond the first page of rooms, until one is no longer in it", async ({ browser }) => {
