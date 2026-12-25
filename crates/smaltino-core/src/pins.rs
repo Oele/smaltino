@@ -33,8 +33,11 @@ use crate::{
     ignored::Ignored,
 };
 
-/// How many pinned messages are fetched to be listed: the latest pinned ones.
+/// How many pinned messages are listed: the latest pinned ones.
 const LISTED: usize = 50;
+/// How many are fetched at most to find those: one that was deleted stays pinned at the server,
+/// and is not listed.
+const LOOKED_AT: usize = 4 * LISTED;
 /// How many of them are fetched at the same time.
 const AT_ONCE: usize = 8;
 /// How often, and how long apart, it is looked whether what this device holds of a pinned
@@ -162,10 +165,11 @@ impl App {
         // Where the server cannot be asked, as far as this device knows nothing is pinned.
         let pinned = self.pinned_ids(room_id).await.unwrap_or_default();
         let left = (pinned.into_iter().rev()).filter(|id| !on_their_way.deleted.contains(id));
-        let messages = stream::iter(left.take(LISTED))
+        let messages = stream::iter(left.take(LOOKED_AT))
             .map(|id| listed(&room, id, &on_their_way.corrections, &self.ignored))
             .buffered(AT_ONCE)
             .filter_map(future::ready)
+            .take(LISTED)
             .collect()
             .await;
         Ok(Pins {

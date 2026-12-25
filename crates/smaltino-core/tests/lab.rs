@@ -14290,6 +14290,68 @@ async fn a_late_answer_about_pins_cannot_undo_a_new_pin() {
     assert_eq!(ids(app.pins(&room).await.unwrap()), [red, green, blue]);
 }
 
+/// Deleted messages that are still pinned take no place in the list from an older pin that
+/// stands: more of them than the list is long, pinned after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_pin_is_listed_under_many_deleted_ones() {
+    use serde_json::json;
+
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("oldpin{}", common::run());
+    register(&lab, &name, "oldpin-secret-1").await;
+    // (All of it before this device is there: it learns of the deletions with the messages.)
+    let http = reqwest::Client::new();
+    let access = api_login(&lab, &name, "oldpin-secret-1").await;
+    let alias = format!("oldpin{}", common::run());
+    let room = api_create_public_room(&lab, &access, "Shelf", &alias).await;
+    let old = api_say_id(&http, &lab, &access, &room, "the oldest pin").await;
+    let mut pinned = vec![old.clone()];
+    for n in 0..51 {
+        let gone = api_say_id(&http, &lab, &access, &room, &format!("gone {n}")).await;
+        http.put(format!(
+            "{lab}/_matrix/client/v3/rooms/{room}/redact/{gone}/{n}"
+        ))
+        .bearer_auth(&access)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        pinned.push(gone);
+    }
+    http.put(format!(
+        "{lab}/_matrix/client/v3/rooms/{room}/state/m.room.pinned_events/"
+    ))
+    .bearer_auth(&access)
+    .json(&json!({"pinned": pinned}))
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap();
+    let (app, _sub, mut rooms) = syncing(&store, &lab, &name, "oldpin-secret-1").await;
+    wait_for(&mut rooms, "the shelf in the list", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let mut listed = Vec::new();
+    for _ in 0..100 {
+        let pins = app.pins(&room).await.unwrap().messages;
+        listed = pins.into_iter().map(|pin| pin.event_id).collect();
+        if listed == [old.clone()] {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("the older pin alone is listed: {} are", listed.len());
+}
+
 /// Asks for what came before until `done` holds, as a view does with a timeline that the
 /// SDK emptied; whether it came to hold.
 async fn paginate_until(
@@ -18788,11 +18850,65 @@ async fn a_rooms_files_are_listed_latest_first() {
             unreachable!()
         };
         assert_eq!(ida.media(source).await.unwrap(), PICTURE);
+        // Words put under it later, and corrected, are listed with it as they are now; the
+        // file is the one it was.
+        let slip = found.files[1].event_id.clone();
+        for words in ["slip, first firing", "slip, second firing"] {
+            correct(&ida, &room, &slip, words).await;
+        }
+        let mut now = found.files[1].body.clone();
+        for _ in 0..50 {
+            let files = ida.room_files(&room, None).await.unwrap().files;
+            assert_eq!(files.len(), 2, "a correction is no file: {files:?}");
+            now = files[1].body.clone();
+            if matches!(&now, EventBody::Media { text, .. } if text == "slip, second firing") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let EventBody::Media {
+            text,
+            filename,
+            source: same,
+            ..
+        } = &now
+        else {
+            unreachable!()
+        };
+        assert_eq!(text, "slip, second firing", "encrypted: {encrypted}");
+        assert_eq!(filename, "slip.png");
+        assert_eq!(same, source);
         // Asked further back, there is nothing older.
         if let Some(more) = found.more.as_deref() {
             assert_eq!(ida.room_files(&room, Some(more)).await.unwrap().files, []);
         }
     }
+}
+
+/// Corrects what the message `event` in `room` says to `words`, and waits until that is sent.
+async fn correct(app: &App, room: &str, event: &str, words: &str) {
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = app.open_timeline(room, on_items).await.unwrap();
+    let says = |items: &Vec<TimelineItem>, wanted: Option<&str>| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(sent),
+                body: EventBody::Media { text, .. },
+                ..
+            } if sent == event && wanted.is_none_or(|words| text == words) => Some(id.clone()),
+            _ => None,
+        })
+    };
+    let id = wait_for(&mut items, "the message to correct", |items| {
+        says(items, None)
+    })
+    .await;
+    timeline.edit(&id, words).await.unwrap();
+    wait_for(&mut items, "the message corrected", |items| {
+        says(items, Some(words))
+    })
+    .await;
 }
 
 /// Sends a picture, some words and a sound into `room`, one after another, and waits until

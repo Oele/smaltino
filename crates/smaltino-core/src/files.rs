@@ -4,12 +4,14 @@
 //! They are asked of the homeserver, a page of the room's history at a time. An unencrypted
 //! room's history is asked for its files only; of an encrypted room the server cannot tell
 //! a file from a message, so its messages are fetched, decrypted here, and the files kept.
-//! What this device cannot decrypt is left out.
+//! What this device cannot decrypt is left out. A file is listed as its message says it now:
+//! the server sends the latest correction of a message (its caption's) along with it.
 
 use std::collections::HashMap;
 
 use matrix_sdk::{
-    deserialized_responses::TimelineEvent,
+    check_validity_of_replacement_events,
+    deserialized_responses::{TimelineEvent, UnsignedDecryptionResult, UnsignedEventLocation},
     room::MessagesOptions,
     ruma::{
         OwnedUserId,
@@ -18,9 +20,10 @@ use matrix_sdk::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
             room::message::{MessageType, Relation},
         },
+        serde::Raw,
     },
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{App, EventBody, Person, Result, search::server_can_read, timeline::describe_msgtype};
 
@@ -128,7 +131,8 @@ fn file_of(event: &TimelineEvent) -> Option<(String, OwnedUserId, u64, EventBody
     if matches!(message.content.relates_to, Some(Relation::Replacement(_))) {
         return None;
     }
-    let msgtype = &message.content.msgtype;
+    let corrected = corrected(event);
+    let msgtype = corrected.as_ref().unwrap_or(&message.content.msgtype);
     if !matches!(
         msgtype,
         MessageType::Image(_)
@@ -145,4 +149,42 @@ fn file_of(event: &TimelineEvent) -> Option<(String, OwnedUserId, u64, EventBody
         message.origin_server_ts.0.into(),
         body,
     ))
+}
+
+/// What a message says after its latest correction, where one came along with it that counts:
+/// its sender's own, and encrypted where the message was. The conversation says it that way.
+fn corrected(event: &TimelineEvent) -> Option<MessageType> {
+    #[derive(Deserialize)]
+    struct Unsigned {
+        #[serde(rename = "m.relations")]
+        relations: Relations,
+    }
+    #[derive(Deserialize)]
+    struct Relations {
+        #[serde(rename = "m.replace")]
+        replace: Raw<AnySyncTimelineEvent>,
+    }
+    let correction = (event.raw().get_field::<Unsigned>("unsigned").ok()??)
+        .relations
+        .replace;
+    let encryption = (event.kind.unsigned_encryption_map())
+        .and_then(|along| along.get(&UnsignedEventLocation::RelationsReplace))
+        .and_then(UnsignedDecryptionResult::encryption_info);
+    check_validity_of_replacement_events(
+        event.raw(),
+        event.encryption_info().map(|info| &**info),
+        &correction,
+        encryption.map(|info| &**info),
+    )
+    .ok()?;
+    let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+        SyncMessageLikeEvent::Original(correction),
+    )) = correction.deserialize().ok()?
+    else {
+        return None;
+    };
+    match correction.content.relates_to {
+        Some(Relation::Replacement(replacement)) => Some(replacement.new_content.msgtype),
+        _ => None,
+    }
 }
