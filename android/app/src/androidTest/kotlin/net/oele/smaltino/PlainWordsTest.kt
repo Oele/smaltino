@@ -6,6 +6,7 @@ import android.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
@@ -120,13 +121,14 @@ class PlainWordsTest : AppTest() {
         shot("plain-words-pictures")
 
         // By itself, and moved on to.
-        app.onAllNodes(tile)[0].performSemanticsAction(SemanticsActions.OnClick)
+        // (By its name: the latest message is the first in the tree, and nothing comes after that one.)
+        app.onNode(hasContentDescription(t("Picture: {name}", "name" to "the top shelf"))).performSemanticsAction(SemanticsActions.OnClick)
         val large = SemanticsMatcher("a picture by itself") { node ->
             node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.endsWith(t("{name}, full size").removePrefix("{name}")) }
         }
         waitFor("a picture by itself", large)
         named("by itself", listOf(t("{name}, full size", "name" to "the top shelf")), said(large))
-        app.onNodeWithContentDescription(t("Next picture or video")).performClick()
+        app.onNodeWithContentDescription(t("Next picture or video")).assertIsEnabled().performClick()
         waitUntil("the next one") { said(large).let { it.size == 1 && "shelf" !in it.single() } }
         named("the next one", listOf(t("{name}, full size", "name" to hidden)), said(large))
         val move = hasContentDescription(hidden) or hasContentDescription("look: the pot is red")
