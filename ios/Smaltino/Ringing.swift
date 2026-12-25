@@ -189,6 +189,9 @@ final class Ringing {
     @discardableResult
     private func join(_ roomId: String, as session: Session, on call: UUID? = nil) async -> Bool {
         Push.shared.opened = roomId
+        // Past the step after signing in, should it still be open (DeviceCheckView.swift): the call's
+        // own screen lies over the rooms, which go on saying that this device is not verified.
+        session.confirming = false
         // (Right after a start of the app its rooms can still be on their way.)
         let until = Date().addingTimeInterval(10)
         var room = session.rooms.first { $0.id == roomId }
