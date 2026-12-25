@@ -24,7 +24,7 @@ use crate::{
     Error, Result,
     ring_end::sticky_event,
     rings::now_ms,
-    rooms::{ROOM_CALL_SLOT_IDS, typed_sticky_memberships},
+    rooms::{ROOM_CALL_SLOT_IDS, slot_state_of, typed_sticky_memberships},
 };
 
 /// Only an active canonical membership from the sender of this particular ring
@@ -71,6 +71,24 @@ pub(crate) async fn can_answer_stably(
     }
 
     Ok(stable_room(room).await? && active())
+}
+
+/// Whether the user may start a call in `room`, or join one, by the room's power levels as
+/// this device holds them, for the apps to offer it or not. As [`must_start_stably`] decides
+/// it with what the server says at that moment: where the existing membership is refused, a
+/// stable one can still do, in an unencrypted room whose call slot is open. (What the
+/// homeserver can do is not asked here: at worst a call is offered that cannot be.) Power
+/// levels that are not known say nothing against it.
+pub(crate) async fn may_call(room: &Room) -> bool {
+    let Ok(levels) = room.power_levels().await else {
+        return true;
+    };
+    let own = room.own_user_id();
+    levels.user_can_send_state(own, StateEventType::CallMember)
+        || (levels
+            .user_can_send_message(own, MessageLikeEventType::from(sticky::STABLE_EVENT_TYPE))
+            && matches!(room.encryption_state(), EncryptionState::NotEncrypted)
+            && slot_state_of(room, ROOM_CALL_SLOT_IDS[0]).await == vermiculatum::SlotState::Open)
 }
 
 /// Start in the existing format unless current room authorization makes it

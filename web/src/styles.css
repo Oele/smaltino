@@ -1081,6 +1081,7 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
    many as there are, centred. Editing and copying the link are at the header's end. */
 .room-info-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-xs); margin: var(--space-xs) 0; }
 .room-info-actions:empty { display: none; }
+.room-info-note { margin: 0 0 var(--space-s); text-align: center; }
 /* With both call buttons and Invite, leave space for the round icons and their labels. */
 .room-info-actions:has(> :nth-child(5)) { display: flex; flex-wrap: wrap; justify-content: center; }
 .room-info-actions:has(> :nth-child(5)) > .head-action { flex: 1 0 5rem; }

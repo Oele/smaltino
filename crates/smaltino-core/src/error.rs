@@ -160,7 +160,8 @@ impl std::fmt::Display for Error {
             Self::NotTheAnswer => t("that address is not the answer to this sign-in"),
             Self::Recovery(e) => e.to_string(),
             Self::RequestVerification(e) => e.to_string(),
-            Self::Call(e) => t_with("the call: {problem}", &[("problem", e)]),
+            // (By itself: the apps say what it was about, "The call ended: …".)
+            Self::Call(e) => e.clone(),
             Self::SignOut(e) => t_with("failed to log out: {problem}", &[("problem", e)]),
             Self::NoAnswer => t("the server did not answer in time"),
             Self::NoIdentity => t("this account has no identity to verify against yet"),

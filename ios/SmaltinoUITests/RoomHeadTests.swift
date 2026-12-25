@@ -174,6 +174,20 @@ final class RoomHeadTests: RoomTest {
         XCTAssertFalse(element("edit-room").exists, "no editing for a member")
         shot("room-head")
 
+        // Jon keeps calls to the moderators: none is offered any more, and it says why. Then
+        // everybody may again.
+        let levels = try await jon.state("m.room.power_levels", in: roomId) ?? [:]
+        var kept = levels
+        kept["events"] = (levels["events"] as? [String: Any] ?? [:]).merging(["org.matrix.msc3401.call.member": 50]) { $1 }
+        try await jon.setState("m.room.power_levels", kept, in: roomId)
+        XCTAssertTrue(element("no-call").waitForExistence(timeout: 30), "why there is no call")
+        XCTAssertEqual(element("no-call").label, "You don’t have permission to start a call in this room.")
+        XCTAssertEqual(shownHeads(), ["head-mute", "invite", "head-share"], "no call in the head")
+        shot("room-head-no-call")
+        try await jon.setState("m.room.power_levels", levels, in: roomId)
+        XCTAssertTrue(element("head-call").waitForExistence(timeout: 30), "the call offered again")
+        XCTAssertFalse(element("no-call").exists)
+
         // Muted from the head: the choice under it follows, and the server keeps it; the
         // button becomes Unmute.
         element("head-mute").tap()

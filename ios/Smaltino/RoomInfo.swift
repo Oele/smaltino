@@ -327,6 +327,14 @@ struct RoomInfoView: View {
                             : AnyLayout(HStackLayout(spacing: Space.m))
                         layout { marks }
                         headActions.padding(.top, Space.s)
+                        // (Said where the call would be, else it would only seem forgotten.)
+                        if let room, room.membership == .joined, !room.isSpace, !room.mayCall, !suspended {
+                            Text(t("You don’t have permission to start a call in this room."))
+                                .font(.bodySmall)
+                                .foregroundStyle(Theme.onSurfaceVariant)
+                                .multilineTextAlignment(.center)
+                                .accessibilityIdentifier("no-call")
+                        }
                     }
                     .frame(maxWidth: .infinity)
                 }

@@ -1630,7 +1630,6 @@
   "the stored session is not valid: {problem}": "la sesión guardada no es válida: {problem}",
   "what this device kept of the sign-in is not there any more": "lo que este dispositivo guardó del inicio de sesión ya no está",
   "that address is not the answer to this sign-in": "esa dirección no es la respuesta a este inicio de sesión",
-  "the call: {problem}": "la llamada: {problem}",
   "failed to log out: {problem}": "no se pudo cerrar la sesión: {problem}",
   "the server did not answer in time": "el servidor no respondió a tiempo",
   "this account has no identity to verify against yet": "esta cuenta aún no tiene una identidad con la que verificar",

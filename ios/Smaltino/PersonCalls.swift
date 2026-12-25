@@ -5,7 +5,8 @@ import SwiftUI
 // the page of whoever is looked at. As Android's ui/Calls.kt and ui/RoomDetails.kt (`PersonCalls`)
 // and the web's CallBar.tsx and PersonPanel.tsx.
 
-/// The call a room offers, if any: none while the app is in it, nor to a suspended account.
+/// The call a room offers, if any: none while the app is in it, nor to a suspended account, nor
+/// where the room keeps calls to others.
 enum RoomCall: Equatable {
     /// Begun for all of the room, or joined.
     case start, join
@@ -13,7 +14,7 @@ enum RoomCall: Equatable {
     case person(String)
 
     @MainActor static func offer(_ room: RoomSummary, in session: Session) -> RoomCall? {
-        guard session.account == .usable, room.membership == .joined, !room.isSpace,
+        guard session.account == .usable, room.mayCall, !room.isSpace,
               Calls.shared.state?.roomId != room.id || Calls.shared.state?.over == true else { return nil }
         if !room.inCall.isEmpty { return .join }
         // Whom a call there would reach, and nobody but them: as the core says it, and looks at
@@ -114,6 +115,9 @@ extension Calls {
             try? await Task.sleep(for: .milliseconds(100))
         }
         guard wanted(account, since: before) else { return .dropped }
+        guard watch.room?.mayCall != false else {
+            throw ClientError.Failed(message: t("You don’t have permission to start a call in this room."))
+        }
         return .ready { [self] in
             openRoom(id)
             Task {

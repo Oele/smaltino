@@ -474,6 +474,16 @@ fun RoomDetailsScreen(
                         add(HeadAction(Drawing.Share, t("Share"), "head-share") { share() })
                     },
                 )
+                // (Said where the call would be, else it would only seem forgotten.)
+                if (room.membership == Membership.JOINED && !room.isSpace && !room.mayCall && !suspended) {
+                    Text(
+                        t("You don’t have permission to start a call in this room."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = Space.l).padding(bottom = Space.s).testTag("no-call"),
+                    )
+                }
                 HorizontalDivider()
             }
             val members = details?.members.orEmpty()

@@ -347,6 +347,10 @@ export function RoomInfoPanel({
             {details?.can_invite && !suspended && <HeadAction icon="invite" label={t("Invite")} onClick={onInvite} />}
             <HeadAction icon="share" label={t("Share")} onClick={share} />
           </div>
+          {/* (Said where the call would be among them, else it would only seem forgotten.) */}
+          {room.membership === "joined" && !room.may_call && !suspended && (
+            <p className="muted small room-info-note">{t("You don’t have permission to start a call in this room.")}</p>
+          )}
           {problem && <ErrorText text={problem} assertive />}
           {/* The pages behind it, each a row with its drawing that ends in a chevron (the
               people's after how many are banned), as on Android; under them what is done

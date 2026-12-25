@@ -238,6 +238,9 @@ pub struct RoomSummary {
     /// Who can be called here by voice or by video: the other one of an encrypted conversation
     /// of two, with nobody else in it or invited (`person_calls.rs`).
     pub call_partner: Option<String>,
+    /// Whether the user may start a call here, or join the one there is: the room's power
+    /// levels can keep that to some members. False in a room the user is not in.
+    pub may_call: bool,
     /// The room that replaced this one in an upgrade, if one did: this one is no longer used.
     pub replaced_by: Option<String>,
     /// The room this one replaced in an upgrade, where the user is in it: its earlier
@@ -793,6 +796,7 @@ async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) ->
             .filter(|other| crate::person_calls::callable(room, other))
             .map(ToString::to_string),
         direct_with: direct_with.map(|other| other.to_string()),
+        may_call: state == RoomState::Joined && crate::call_answer::may_call(room).await,
         replaced_by: room.successor_room().map(|s| s.room_id.to_string()),
         // Where the old room says so too: any room can name any other as the one it
         // replaced, and only the old room's admins can say which replaced it.

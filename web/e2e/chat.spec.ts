@@ -23477,8 +23477,28 @@ test("a call going on in a room shows on the room and in it", async ({ browser }
   await conversationOpen(b);
   await expect(b.locator(".call-bar")).toHaveCount(0);
 
-  // Two members alone do not turn an ordinary encrypted room into a DM.
+  // The room keeps calls to its moderators, as any does that says nothing of them: none is
+  // offered to Ben, and its info says why.
   const header = b.locator(".room > header");
+  const calls = /^(Start a call|Join the call|Voice call|Video call)$/;
+  const refused = "You don’t have permission to start a call in this room.";
+  await expect(header.getByRole("button", { name: "Search", exact: true })).toBeVisible();
+  await expect(header.getByRole("button", { name: calls })).toHaveCount(0);
+  const info = await roomInfo(b);
+  const head = info.getByRole("group", { name: "Room actions" });
+  await expect(info.getByText(refused)).toBeVisible();
+  await expect(head.getByRole("button", { name: "Call", exact: true })).toHaveCount(0);
+
+  // Everybody may, from now on: offered at once, to the info that is open too.
+  const levels = await roomState(token, room, "m.room.power_levels");
+  await sendState(token, room, "m.room.power_levels", "", {
+    ...levels,
+    events: { ...(levels!.events as Record<string, number>), "org.matrix.msc3401.call.member": 0 },
+  });
+  await expect(head.getByRole("button", { name: "Call", exact: true })).toHaveAttribute("title", "Start a call");
+  await expect(info.getByText(refused)).toHaveCount(0);
+  await info.getByRole("button", { name: "Close", exact: true }).click();
+  // Two members alone do not turn an ordinary encrypted room into a DM.
   await expect(header.getByRole("button", { name: "Start a call" })).toHaveCount(1);
   await expect(header.getByRole("button", { name: /^(Voice call|Video call)$/ })).toHaveCount(0);
 
@@ -23503,10 +23523,15 @@ test("a call going on in a room shows on the room and in it", async ({ browser }
   await expect(row(b, /Firing/).getByRole("img", { name: "A call is going on" })).toBeVisible();
   await expect(header.getByRole("button", { name: "Join the call" })).toHaveCount(1);
   await expect(header.getByRole("button", { name: "Start a call" })).toHaveCount(0);
-  const info = await roomInfo(b);
-  const head = info.getByRole("group", { name: "Room actions" });
+  await roomInfo(b);
   await expect(head.getByRole("button", { name: "Join", exact: true })).toHaveAttribute("title", "Join the call");
   await info.getByRole("button", { name: "Close", exact: true }).click();
+
+  // Kept to the moderators again while she is in it: said still, and no way in offered.
+  await sendState(token, room, "m.room.power_levels", "", levels!);
+  await expect(header.getByRole("button", { name: calls })).toHaveCount(0);
+  await expect(b.locator(".call-bar .banner-text")).toHaveText(`${ann.name} is in a call here.`);
+  await expect(b.getByRole("button", { name: "Join the call" })).toHaveCount(0);
 
   // She leaves it, and nothing says there is a call any more.
   await put({});

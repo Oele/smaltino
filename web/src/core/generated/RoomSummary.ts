@@ -26,6 +26,11 @@ direct_with: string | null,
  */
 call_partner: string | null, 
 /**
+ * Whether the user may start a call here, or join the one there is: the room's power
+ * levels can keep that to some members. False in a room the user is not in.
+ */
+may_call: boolean, 
+/**
  * The room that replaced this one in an upgrade, if one did: this one is no longer used.
  */
 replaced_by: string | null, 
