@@ -32,6 +32,10 @@
 #                                     for it and clears away again: three in the main
 #                                     checkout, two in one beside it. SMALTINO_IOS_WORKERS=N
 #                                     says otherwise (1: one after the other).
+#                                     It goes in rounds of some 60 tests, an xcodebuild each
+#                                     (scripts/ios-rounds.py), whose results are put together
+#                                     at the end. SMALTINO_IOS_ROUND=N says otherwise (0: all
+#                                     in one).
 #                                     SMALTINO_IOS_ITERATIONS=N runs what was chosen N times
 #                                     over, for a test that fails now and then; a test that
 #                                     failed is not run again.
@@ -278,23 +282,56 @@ run_tests() {
     # The tests' pictures of the screen go to a folder on the Mac (the simulator
     # writes to the Mac's disk) and come here: .lab/ios/shots-SERVER/.
     shots="$mac_home/$copy/ios/build/shots-$server"
-    on_mac rm -rf "ios/build/results-$server.xcresult" "$shots"
+    on_mac sh -c "rm -rf ios/build/results-$server.xcresult ios/build/results-$server.*.xcresult '$shots'"
     # TEST_RUNNER_X reaches the tests as X. What Xcode keeps of a run for itself goes to a
     # folder of the run's own (ios/build/run-SERVER): in ios/build two runs would write the
     # same file (TestResults/metadata.db), and without a folder named each run leaves a new
     # one in ~/Library/Developer/Xcode/DerivedData.
-    on_mac env TEST_RUNNER_SMALTINO_LAB="$url" TEST_RUNNER_SMALTINO_SHOTS="$shots" TEST_RUNNER_SMALTINO_SFU="$sfu" \
-        TEST_RUNNER_SMALTINO_RESTARTS="$([ "$server" != restarts ] || echo 1)" \
-        TEST_RUNNER_SMALTINO_APPLE="$([ "$server" = asaroton ] && echo "${SMALTINO_IOS_APPLE:-}")" \
-        TEST_RUNNER_SMALTINO_PROXY="http://localhost:${proxy##*:}" \
-        TEST_RUNNER_SMALTINO_OAUTH_LAB="$oauth" \
-        TEST_RUNNER_SMALTINO_MAS="$mas" \
-        TEST_RUNNER_SMALTINO_A11Y="${SMALTINO_IOS_A11Y:-}" \
-        TEST_RUNNER_SMALTINO_STORE_SHOTS="${SMALTINO_STORE_SHOTS:-}" \
-        xcodebuild test-without-building -xctestrun "$xctestrun" \
-        -destination "platform=iOS Simulator,name=$name" -derivedDataPath "ios/build/run-$server" \
-        -resultBundlePath "ios/build/results-$server.xcresult" -quiet "${workers[@]}" "${only[@]}" "${iterations[@]}" 2>&1 \
-        | tee "${nightly_log[@]}" > "$log" || status=1
+    # The whole suite goes in rounds, an xcodebuild each. One over all of it grows by some 60 MB
+    # a test: 13 GB after 220 of them, when the Mac swapped and every test took twice as long
+    # (2026-12-25), and in the night before it ended by itself with 230 still to go.
+    local rounds=("${only[*]}") round=0 words told parts=()
+    if [ -z "${SMALTINO_IOS_TEST:-}" ] && [ "${SMALTINO_IOS_ROUND:-60}" != 0 ]; then
+        mapfile -t rounds < <(python3 scripts/ios-rounds.py "${SMALTINO_IOS_ROUND:-60}")
+        [ ${#rounds[@]} -gt 0 ] || { echo "ios-$server: no rounds" >&2; return 1; }
+    fi
+    : | tee "${nightly_log[@]}" > "$log"
+    for words in "${rounds[@]}"; do
+        round=$((round + 1))
+        # (Names of classes and tests: no spaces in them.)
+        read -ra told <<< "$words"
+        [ ${#rounds[@]} -eq 1 ] || echo "ios-$server: round $round of ${#rounds[@]}, $(date +%T)"
+        on_mac env TEST_RUNNER_SMALTINO_LAB="$url" TEST_RUNNER_SMALTINO_SHOTS="$shots" TEST_RUNNER_SMALTINO_SFU="$sfu" \
+            TEST_RUNNER_SMALTINO_RESTARTS="$([ "$server" != restarts ] || echo 1)" \
+            TEST_RUNNER_SMALTINO_APPLE="$([ "$server" = asaroton ] && echo "${SMALTINO_IOS_APPLE:-}")" \
+            TEST_RUNNER_SMALTINO_PROXY="http://localhost:${proxy##*:}" \
+            TEST_RUNNER_SMALTINO_OAUTH_LAB="$oauth" \
+            TEST_RUNNER_SMALTINO_MAS="$mas" \
+            TEST_RUNNER_SMALTINO_A11Y="${SMALTINO_IOS_A11Y:-}" \
+            TEST_RUNNER_SMALTINO_STORE_SHOTS="${SMALTINO_STORE_SHOTS:-}" \
+            xcodebuild test-without-building -xctestrun "$xctestrun" \
+            -destination "platform=iOS Simulator,name=$name" -derivedDataPath "ios/build/run-$server" \
+            -resultBundlePath "ios/build/results-$server.$round.xcresult" -quiet "${workers[@]}" "${told[@]}" "${iterations[@]}" 2>&1 \
+            | tee -a "${nightly_log[@]}" >> "$log" || status=1
+        if on_mac xcrun xcresulttool get test-results summary \
+            --path "ios/build/results-$server.$round.xcresult" > /dev/null 2>&1; then
+            parts+=("ios/build/results-$server.$round.xcresult")
+        else
+            echo "ios-$server: round $round of ${#rounds[@]} left no results that can be read" | tee -a "${nightly_log[@]}" "$log" >&2
+            status=1
+        fi
+    done
+    # One bundle in the end, whichever way it went.
+    if [ ${#parts[@]} -eq 1 ]; then
+        on_mac mv "${parts[0]}" "ios/build/results-$server.xcresult" || status=1
+    elif [ ${#parts[@]} -gt 1 ]; then
+        if on_mac xcrun xcresulttool merge --output-path "ios/build/results-$server.xcresult" "${parts[@]}" > /dev/null; then
+            on_mac rm -rf "${parts[@]}"
+        else
+            echo "ios-$server: the rounds' results could not be put together" >&2
+            status=1
+        fi
+    fi
     kill "$way" "$PROXY_PID" 2> /dev/null || true
     wait "$way" "$PROXY_PID" 2> /dev/null || true
     # A run in which no test ran is no pass: xcodebuild says nothing of a SMALTINO_IOS_TEST

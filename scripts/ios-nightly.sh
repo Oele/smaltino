@@ -220,6 +220,8 @@ done
     else verdict=clean; fi
     echo "iOS nightly $day $began-$ended, $commit: $verdict"
     printf '%s\n' "${lines[@]}"
+    # (Tests that a round took with it have no line of their own above.)
+    grep -hE "^ios-[a-z]+: (round [0-9]+ of [0-9]+ left no results|the rounds' results)" "$log" || true
     [ "$status" -eq 0 ] || { echo "last lines of $log:"; tail -5 "$log" | sed 's/^/  /'; }
 } > "$out/latest.txt.new" && mv "$out/latest.txt.new" "$out/latest.txt"
 cp "$out/latest.txt" "$out/$day.txt"
