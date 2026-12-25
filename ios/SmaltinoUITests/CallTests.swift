@@ -665,7 +665,18 @@ final class CallTests: RoomTest {
             return try XCTUnwrap(read?["access_token"] as? String, "bob's access token")
         }
 
-        // Bob's homeserver hears nothing of him: she waits for him, in the call still.
+        // Ann's homeserver hears nothing of her: her call goes on, and bob waits for her. (Hers
+        // first: just back herself, her app takes some seconds longer to hear that he hung up.)
+        let annsCut = try await cutOff(tokenThatJoined(roomId, at: proxy))
+        try await atBob.eventually("ann waited for, at bob", seconds: 60, in: self) { atBob.state?.away.contains { $0.userId == mine.userId } == true }
+        try await Task.sleep(for: .seconds(5))
+        XCTAssertTrue(element("call-screen").exists, "ann's call goes on")
+        XCTAssertEqual(atBob.state?.members.count, 2, "the call goes on for bob")
+        Self.removeRule(proxy, annsCut)
+        try await atBob.eventually("ann back in it, at bob", seconds: 60, in: self) { atBob.state?.away.isEmpty == true && atBob.state?.members.count == 2 }
+        try await says(told, "In the call with Bob Lark.", "and bob at ann's")
+
+        // Now bob's of him: she waits for him, in the call still.
         let bobsCut = try await cutOff(token(of: bob.client.session()))
         let waiting = element("call-waiting")
         try await eventually("waiting for bob", seconds: 60) { waiting.exists && waiting.label == "Waiting for Bob Lark…" }
@@ -677,16 +688,6 @@ final class CallTests: RoomTest {
         XCTAssertTrue(value(of: told).contains("heard"), "bob heard still")
         Self.removeRule(proxy, bobsCut)
         try await says(told, "In the call with Bob Lark.", "bob back in it")
-
-        // Now ann's of her: her call goes on, and bob waits for her.
-        let annsCut = try await cutOff(tokenThatJoined(roomId, at: proxy))
-        try await atBob.eventually("ann waited for, at bob", seconds: 60, in: self) { atBob.state?.away.contains { $0.userId == mine.userId } == true }
-        try await Task.sleep(for: .seconds(5))
-        XCTAssertTrue(element("call-screen").exists, "ann's call goes on")
-        XCTAssertEqual(atBob.state?.members.count, 2, "the call goes on for bob")
-        Self.removeRule(proxy, annsCut)
-        try await atBob.eventually("ann back in it, at bob", seconds: 60, in: self) { atBob.state?.away.isEmpty == true && atBob.state?.members.count == 2 }
-        try await says(told, "In the call with Bob Lark.", "and bob at ann's")
         XCTAssertFalse(atBob.saidLeft, "nobody said to have left, at bob")
 
         // He hangs up: that is the end of it for her too, at once.

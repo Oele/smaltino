@@ -1569,7 +1569,19 @@ class CallsTest : AppTest() {
             waitUntil("ann heard, at bob") { atBob.last().heard.isNotEmpty() }
             waitUntil("the call's notification") { inNotification() }
 
-            // Bob's homeserver hears nothing of him: she waits for him, in the call still.
+            // Ann's homeserver hears nothing of her: her call goes on, and bob waits for her. (Hers
+            // first: just back herself, her app takes some seconds longer to hear that he hung up.)
+            cutOff(account.everyone().single())
+            app.waitUntil(60_000) { atBob.last().away.any { it.userId == ann } }
+            Thread.sleep(5000)
+            app.onNodeWithTag("call-screen").assertIsDisplayed()
+            assertTrue("the call goes on for Android", inNotification())
+            assertTrue("the call goes on for bob: ${atBob.last()}", !atBob.last().over && atBob.last().members.size == 2)
+            letGo()
+            waitUntil("ann back in it, at bob") { atBob.last().let { it.away.isEmpty() && it.members.size == 2 } }
+            waitFor("and bob at ann's", named)
+
+            // Now bob's of him: she waits for him, in the call still.
             cutOff(bob)
             val waiting = t("Waiting for {name}…", "name" to "Bob Lark")
             app.waitUntil(60_000) { app.onAllNodes(hasTestTag("call-waiting") and hasText(waiting)).fetchSemanticsNodes().isNotEmpty() }
@@ -1582,17 +1594,6 @@ class CallsTest : AppTest() {
             assertTrue("bob heard still, at ann", Calls.state.value?.heard?.isNotEmpty() == true)
             letGo()
             waitFor("bob back in it", named)
-
-            // Now ann's of her: her call goes on, and bob waits for her.
-            cutOff(account.everyone().single())
-            app.waitUntil(60_000) { atBob.last().away.any { it.userId == ann } }
-            Thread.sleep(5000)
-            app.onNodeWithTag("call-screen").assertIsDisplayed()
-            assertTrue("the call goes on for Android", inNotification())
-            assertTrue("the call goes on for bob: ${atBob.last()}", !atBob.last().over && atBob.last().members.size == 2)
-            letGo()
-            waitUntil("ann back in it, at bob") { atBob.last().let { it.away.isEmpty() && it.members.size == 2 } }
-            waitFor("and bob at ann's", named)
             assertTrue("nobody said to have left, at bob", atBob.none { it.left != null })
 
             // He hangs up: she is told at once that he left, or her call is over with his already.
