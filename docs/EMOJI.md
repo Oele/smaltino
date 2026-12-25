@@ -67,6 +67,31 @@ To use a pack yourself in another room, open **Room info → Emoji and stickers*
 in its original room and turn on **Use in every room** for that pack. This keeps
 one copy of the pack and adds it to your picker across rooms.
 
+## Make, change and delete a room's packs
+
+If you may change a room's emoji and stickers, **Room info → Emoji and
+stickers** has more to it. Others in the room don't see these buttons.
+
+- **New pack** makes a pack without pictures. Give it a name of at most 80
+  characters. A picture that stands for the pack, a credit of at most 200
+  characters, and what the pack is for (emoji, stickers or both) are optional.
+  A room can hold several packs side by side. Only those who may change the
+  room's packs see one with nothing in it.
+- **Add pictures** puts one or more pictures into a pack, each named after its
+  file. If the pack has that name already, the new one gets `_2`, `_3` and so
+  on.
+- **Edit pack** changes the name, picture, credit and use. The pictures in it
+  stay. If you change what a pack is for, that goes for all its pictures, also
+  for one that another app had marked otherwise.
+- **Delete pack**, in the same form, removes the pack for everyone in the room,
+  after asking you. Messages that were sent with its pictures keep them, and
+  the pictures stay on the server. Matrix can't take a pack out of a room's
+  history: an empty entry stays in its place.
+
+A pack's own picture is not encrypted, like the pictures in it. It can be a
+PNG, GIF, JPEG or WebP. One larger than 1 MiB or 1,024 pixels on a side is made
+smaller before it is uploaded, and no longer moves if it did.
+
 ## Save a pack as a ZIP
 
 For a room pack, open **Room info → Emoji and stickers** and choose

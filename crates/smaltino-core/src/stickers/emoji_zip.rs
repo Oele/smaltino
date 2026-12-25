@@ -24,6 +24,10 @@ const MAX_ENTRIES: usize = 2048;
 const MAX_IMAGES: usize = 1000;
 const MAX_SIDE: u32 = 1024;
 const MAX_PIXELS: u64 = 24 * MIB as u64;
+/// The longer side of a pack's own picture made from a larger one, and how large that may be.
+const FACE_SIDE: u32 = 512;
+const MAX_PHOTO_SIDE: u32 = 10_000;
+const MAX_PHOTO_MEMORY: u64 = 160 * MIB as u64;
 const MANIFESTS: [&str; 2] = ["pack.json", "meta.json"];
 
 /// An in-memory image selection. The supplied name is never opened as a path.
@@ -67,7 +71,7 @@ struct Picture {
     height: u32,
 }
 
-fn unique_name(base: String, used: &mut HashSet<String>) -> String {
+pub(super) fn unique_name(base: String, used: &mut HashSet<String>) -> String {
     if used.insert(base.to_ascii_lowercase()) {
         return base;
     }
@@ -361,6 +365,59 @@ fn read_names(manifest: usize, bytes: &[u8]) -> Option<Names> {
         let mut reader = serde_json::Deserializer::from_str(index.emojis?.get());
         serde::Deserializer::deserialize_seq(&mut reader, ReadNames).ok()
     }
+}
+
+/// The kind of one picture that stands by itself, within what one emoji may be.
+pub(super) fn kind_of_one(bytes: &[u8]) -> Result<&'static str> {
+    let mut pixels = MAX_PIXELS;
+    if bytes.len() > MIB {
+        return Err(Error::BadEmojiZip);
+    }
+    match picture(bytes, &mut pixels)? {
+        Some((format, _, _)) => Ok(format.to_mime_type()),
+        None => Err(Error::BadEmojiZip),
+    }
+}
+
+/// A picture to stand for a pack, with its kind: as it is within what one emoji may be, and
+/// brought down to `FACE_SIDE` where it is larger, as a photo is. What is over the limits
+/// for that, or is none of the four kinds, is refused before it is read whole.
+pub(super) fn pack_face(bytes: Vec<u8>) -> Result<(&'static str, Vec<u8>)> {
+    if let Ok(mime) = kind_of_one(&bytes) {
+        return Ok((mime, bytes));
+    }
+    if bytes.len() > MAX_ARCHIVE {
+        return Err(Error::BadEmojiZip);
+    }
+    let format = image::guess_format(&bytes).map_err(|_| Error::BadEmojiZip)?;
+    if !matches!(
+        format,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP
+    ) {
+        return Err(Error::BadEmojiZip);
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_PHOTO_SIDE);
+    limits.max_image_height = Some(MAX_PHOTO_SIDE);
+    limits.max_alloc = Some(MAX_PHOTO_MEMORY);
+    let mut reader = ImageReader::with_format(Cursor::new(&bytes), format);
+    reader.limits(limits);
+    let small = reader
+        .decode()
+        .map_err(|_| Error::BadEmojiZip)?
+        .thumbnail(FACE_SIDE, FACE_SIDE);
+    // (JPEG has no clear parts.)
+    let (small, format) = if small.color().has_alpha() {
+        (small.into_rgba8().into(), ImageFormat::Png)
+    } else {
+        (small.into_rgb8().into(), ImageFormat::Jpeg)
+    };
+    let small: image::DynamicImage = small;
+    let mut made = Cursor::new(Vec::new());
+    small
+        .write_to(&mut made, format)
+        .map_err(|_| Error::BadEmojiZip)?;
+    Ok((format.to_mime_type(), made.into_inner()))
 }
 
 fn checked_picture(
@@ -674,6 +731,48 @@ mod tests {
         assert_eq!(images[1].name, "party-cat");
         assert_eq!(images[1].mime, "image/gif");
         assert_eq!((images[1].width, images[1].height), (1, 1));
+    }
+
+    #[test]
+    fn a_larger_picture_for_a_pack_is_brought_down_and_a_vast_one_refused() {
+        // One that may be an emoji goes as it is, byte for byte.
+        assert_eq!(
+            pack_face(PNG.to_vec()).unwrap(),
+            ("image/png", PNG.to_vec())
+        );
+        let written = |image: image::DynamicImage, format| {
+            let mut bytes = Cursor::new(Vec::new());
+            image.write_to(&mut bytes, format).unwrap();
+            bytes.into_inner()
+        };
+        let photo = written(image::DynamicImage::new_rgb8(3000, 2000), ImageFormat::Jpeg);
+        let (mime, small) = pack_face(photo).unwrap();
+        assert_eq!((mime, kind_of_one(&small).unwrap()), ("image/jpeg", mime));
+        let small = image::load_from_memory(&small).unwrap();
+        assert_eq!((small.width(), small.height()), (512, 341));
+        // Its clear parts stay clear.
+        let drawing = written(image::DynamicImage::new_rgba8(1500, 1500), ImageFormat::Png);
+        let (mime, small) = pack_face(drawing).unwrap();
+        assert_eq!(mime, "image/png");
+        let small = image::load_from_memory(&small).unwrap().into_rgba8();
+        assert_eq!((small.width(), small.get_pixel(9, 9).0[3]), (512, 0));
+        // A small file that says it is vast is not unfolded.
+        let vast = written(image::DynamicImage::new_luma8(10_001, 8), ImageFormat::Png);
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec();
+        for refused in [vast, svg, Vec::new(), vec![0; MAX_ARCHIVE + 1]] {
+            assert!(matches!(pack_face(refused), Err(Error::BadEmojiZip)));
+        }
+    }
+
+    #[test]
+    fn a_picture_for_a_pack_keeps_to_the_limits_of_an_emoji() {
+        assert_eq!(kind_of_one(PNG).unwrap(), "image/png");
+        let mut large = PNG.to_vec();
+        large.resize(MIB + 1, 0);
+        let svg: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg'/>";
+        for refused in [&large[..], svg, b"", &PNG[..PNG.len() / 2]] {
+            assert!(matches!(kind_of_one(refused), Err(Error::BadEmojiZip)));
+        }
     }
 
     #[test]

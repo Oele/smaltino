@@ -166,9 +166,9 @@ export function RoomInfoPanel({
     developer: t("Developer tools"),
     packs: t("Emoji and stickers"),
   };
-  // The packs of pictures the room holds, for the row that leads to them: only where it
-  // holds any. (Asked again whenever the info is back from a page.)
-  const { packs } = useRoomPacks(client, room.id, page === "info" ? 1 : 0);
+  // The packs of pictures the room holds, for the row that leads to them: where it holds
+  // any, or the user may make one. (Asked again whenever the info is back from a page.)
+  const { held: packs } = useRoomPacks(client, room.id, page === "info" ? 1 : 0);
   // As on Android: everyone in it and invited, once all are known.
   const people = !details ? t("People") : !details.members_complete ? t("People (loading…)") : t("People ({size})", { size: details.members.length });
   // A conversation of two is about the other person, as Element X has it: their Matrix ID
@@ -414,13 +414,13 @@ export function RoomInfoPanel({
               <ListRow title={t("Show the threads")} headline={t("Threads")} leading={{ icon: "thread" }} trailing="chevron" onClick={() => setPage("threads")} />
             )}
             {/* The room's own emoji and stickers (MSC2545), how many packs at the row's end:
-                only where it holds any (RoomPacks.tsx). */}
-            {packs && packs.length > 0 && (
+                where it holds any, or for who may make one (RoomPacks.tsx). */}
+            {packs && (packs.packs.length > 0 || packs.may_change) && (
               <ListRow
                 title={t("Show the emoji and stickers")}
                 headline={t("Emoji and stickers")}
                 leading={{ icon: "sticker" }}
-                trailing={{ chevron: String(packs.length) }}
+                trailing={{ chevron: String(packs.packs.length) }}
                 onClick={() => setPage("packs")}
               />
             )}

@@ -2067,11 +2067,57 @@ impl Client {
             .map_err(js_error)
     }
 
-    /// Resolves to a list of `ImagePack`: the packs a room holds itself, each with all its
-    /// pictures (emoji and stickers alike), for its info.
+    /// Resolves to `HeldPacks`: the packs a room holds itself, each with all its pictures
+    /// (emoji and stickers alike), for its info, and whether the user may change them.
     #[wasm_bindgen(js_name = roomPacks)]
     pub async fn room_packs(&self, room_id: String) -> Result<JsValue, JsError> {
         to_js(&self.app.room_packs(&room_id).await.map_err(js_error)?)
+    }
+
+    /// Makes a pack in a room, as `PackDetails` says, with no pictures yet; resolves to its
+    /// key.
+    #[wasm_bindgen(js_name = makePack)]
+    pub async fn make_pack(&self, room_id: String, details: JsValue) -> Result<String, JsError> {
+        let details = serde_wasm_bindgen::from_value(details).map_err(shape_error)?;
+        self.app
+            .make_pack(&room_id, details)
+            .await
+            .map_err(js_error)
+    }
+
+    /// Uploads a picture to stand for a pack; resolves to its `mxc://` address, for
+    /// `PackDetails`.
+    #[wasm_bindgen(js_name = uploadPackPicture)]
+    pub async fn upload_pack_picture(
+        &self,
+        room_id: String,
+        bytes: Vec<u8>,
+    ) -> Result<String, JsError> {
+        self.app
+            .upload_pack_picture(&room_id, bytes)
+            .await
+            .map_err(js_error)
+    }
+
+    /// Changes what a pack says of itself (`PackDetails`), not its pictures.
+    #[wasm_bindgen(js_name = changePack)]
+    pub async fn change_pack(
+        &self,
+        room_id: String,
+        key: String,
+        details: JsValue,
+    ) -> Result<(), JsError> {
+        let details = serde_wasm_bindgen::from_value(details).map_err(shape_error)?;
+        self.app
+            .change_pack(&room_id, &key, details)
+            .await
+            .map_err(js_error)
+    }
+
+    /// Deletes a pack of a room, for everyone.
+    #[wasm_bindgen(js_name = deletePack)]
+    pub async fn delete_pack(&self, room_id: String, key: String) -> Result<(), JsError> {
+        self.app.delete_pack(&room_id, &key).await.map_err(js_error)
     }
 
     /// Uploads a picture into a pack of a room; resolves to the name it got there.
@@ -2091,6 +2137,26 @@ impl Client {
         let usage = serde_wasm_bindgen::from_value(usage).map_err(shape_error)?;
         self.app
             .add_to_pack(&room_id, &key, &name, &mime, bytes, width, height, usage)
+            .await
+            .map_err(js_error)
+    }
+
+    /// Uploads a picture into a pack of a room, beside those that are there: a name that is
+    /// taken gets a number. Resolves to the name it got.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = fillPack)]
+    pub async fn fill_pack(
+        &self,
+        room_id: String,
+        key: String,
+        name: String,
+        mime: String,
+        bytes: Vec<u8>,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Result<String, JsError> {
+        self.app
+            .fill_pack(&room_id, &key, &name, &mime, bytes, width, height)
             .await
             .map_err(js_error)
     }

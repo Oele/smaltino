@@ -914,6 +914,101 @@ final class PickerTests: RoomTest {
         }
     }
 
+    /// Whoever may change a room's packs makes one, with nothing in it; puts a picture in, says
+    /// anew what it is, and deletes it, which is asked first.
+    func testARoomsPackIsMadeFilledDescribedAndDeleted() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "pam\(run)"
+        let mine = try await lab.register(me, "pam-secret-1", signedIn: true)
+        let room = "Kiln \(run)"
+        let roomId = try await mine.createRoom(named: room, invite: [])
+        try await mine.send("the kiln is cooling", to: roomId)
+        // The packs the room holds, by what was last put under each key (a deleted one is empty),
+        // and what a pack says of itself.
+        func held() async throws -> [[String: Any]] {
+            var seen: Set<String> = []
+            return try await mine.events(in: roomId)
+                .filter { $0["type"] as? String == "m.room.image_pack" && seen.insert($0["state_key"] as? String ?? "").inserted }
+                .compactMap { $0["content"] as? [String: Any] }.filter { !$0.isEmpty }
+        }
+        func said(_ pack: [String: Any]?) -> [String: Any] { pack?["pack"] as? [String: Any] ?? [:] }
+
+        signIn(lab, me, "pam-secret-1")
+        touch(app.buttons["room \(room)"], until: message("the kiln is cooling"), "the room")
+        touch(app.buttons["room-title"], until: element("threads-row"), "the room's info")
+        // There for who may make a pack, though the room has none yet.
+        XCTAssertTrue(element("packs-row").waitForExistence(timeout: 30), "the way to the room's emoji and stickers")
+        touch(element("packs-row"), until: element("pack-new"), "the way to make a pack")
+        XCTAssertTrue(app.staticTexts["This room has no emoji or stickers of its own."].waitForExistence(timeout: 10))
+        shot("packs-none")
+        touch(element("pack-new"), until: element("pack-name"), "the form")
+        XCTAssertFalse(element("pack-form-save").isEnabled, "a pack has a name")
+        write("Glazes", in: "pack-name")
+        // (Done puts the keyboard away, which stands over what comes below.)
+        write("Drawn by the club\n", in: "pack-credit")
+        reach(element("pack-use-emoji"), "what the pack is for")
+        element("pack-use-emoji").tap()
+        shot("pack-new")
+        element("pack-form-save").tap()
+        let pack = element("room-pack")
+        XCTAssertTrue(pack.waitForExistence(timeout: 30), "the pack, empty")
+        XCTAssertTrue(pack.label.contains("Glazes"), pack.label)
+        XCTAssertTrue(pack.label.contains("No pictures yet · Emoji · Drawn by the club"), pack.label)
+        XCTAssertFalse(element("pack-everywhere").exists, "nothing in it to take along")
+        let first = try await held()
+        XCTAssertEqual(first.count, 1)
+        XCTAssertEqual(said(first.first)["display_name"] as? String, "Glazes")
+        XCTAssertEqual(said(first.first)["attribution"] as? String, "Drawn by the club")
+        XCTAssertEqual(said(first.first)["usage"] as? [String], ["emoticon"])
+
+        // A picture from the library, chosen in iOS's own picker.
+        XCTAssertEqual(element("packs-notice").label, "Pack pictures are not encrypted. The server can see them.")
+        let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        tap(element("pack-add"), until: photo, "the photos of the library")
+        photo.tap()
+        let done = app.buttons["Add"].exists ? app.buttons["Add"] : app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10), "the picker's button to add what was chosen")
+        done.tap()
+        XCTAssertTrue(element("pack-picture").waitForExistence(timeout: 60), "the picture in the pack")
+        shot("packs-keeper")
+
+        // Said anew, with a picture that stands for it. What is in it stays.
+        reach(element("pack-edit"), "the way to change it")
+        touch(element("pack-edit"), until: element("pack-name"), "the form, filled in")
+        XCTAssertEqual(element("pack-name").value as? String, "Glazes")
+        write(" and slips\n", in: "pack-name")
+        chooseLibraryPhoto(after: element("pack-picture-pick"))
+        XCTAssertTrue(element("pack-picture-remove").waitForExistence(timeout: 30), "a picture chosen")
+        reach(element("pack-use-both"), "what the pack is for")
+        element("pack-use-both").tap()
+        shot("pack-edit")
+        element("pack-form-save").tap()
+        try await eventually("the pack as it is said to be now") {
+            let now = try await held().first
+            return (said(now)["display_name"] as? String)?.contains("and slips") == true
+                && (said(now)["avatar_url"] as? String)?.hasPrefix("mxc://") == true
+                && (now?["images"] as? [String: Any])?.count == 1
+        }
+
+        // Deleted, asked first.
+        XCTAssertTrue(element("pack-name").waitForNonExistence(timeout: 30), "the form gone")
+        reach(element("pack-edit"), "the way to change it")
+        touch(element("pack-edit"), until: element("pack-name"), "the form again")
+        reach(element("pack-delete"), "the way to delete it")
+        element("pack-delete").tap()
+        let asked = app.alerts.firstMatch
+        XCTAssertTrue(asked.waitForExistence(timeout: 10), "asked first")
+        XCTAssertTrue(asked.staticTexts["The pack goes for everyone in this room. Messages sent with its pictures keep them."].exists)
+        shot("pack-delete")
+        let before = try await held()
+        XCTAssertEqual(before.count, 1, "nothing goes before the answer")
+        asked.buttons["Delete"].tap()
+        XCTAssertTrue(app.staticTexts["This room has no emoji or stickers of its own."].waitForExistence(timeout: 30))
+        let after = try await held()
+        XCTAssertTrue(after.isEmpty, "gone for everyone")
+    }
+
     /// GIFs from Giphy, where the build was given a key: searched for, and the one chosen is
     /// fetched and lies ready above the box, to be sent as a picture. (The tests never call
     /// Giphy: started with `--giphy-stand-in` the app answers for it itself, with one small

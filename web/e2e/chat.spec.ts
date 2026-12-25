@@ -27427,6 +27427,117 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   expect(saved).toEqual(["emoji.zip", "emoji.zip", "emoji.zip"]);
 });
 
+test("a room's packs are made empty, described, filled and deleted by who may change them", async ({ browser }) => {
+  const run = runId();
+  const keeper = await register(`packkeeper${run}`);
+  const guest = await register(`packguest${run}`);
+  const token = await apiToken(keeper);
+  const theirs = await apiToken(guest);
+  const roomName = `Glaze club ${run}`;
+  const room = await createPlainRoom(token, roomName, [guest]);
+  await joinRoom(theirs, room);
+  const page = await openPage(browser);
+  await signIn(page, keeper);
+  await openRow(page, roomName);
+  // A row for who may make a pack, though there is none yet.
+  const row = (await roomInfo(page)).getByRole("button", { name: /^Emoji and stickers/ });
+  await row.click();
+  const packs = page.getByRole("complementary", { name: "Emoji and stickers" });
+  await expect(packs).toContainText("This room has no emoji or stickers of its own.");
+
+  // New, with nothing in it: its name is needed, and as long as may be.
+  await packs.getByRole("button", { name: "New pack" }).click();
+  const form = page.getByRole("dialog", { name: "New pack" });
+  await expect(form.getByLabel("Name", { exact: true })).toBeFocused();
+  await expect(form.getByRole("button", { name: "Make" })).toBeDisabled();
+  await expect(form).toContainText("Pack pictures are not encrypted. The server can see them.");
+  await form.getByLabel("Name", { exact: true }).fill("x".repeat(90));
+  await expect(form.getByLabel("Name", { exact: true })).toHaveValue("x".repeat(80));
+  await form.getByLabel("Name", { exact: true }).fill("Glazes");
+  await form.getByLabel("Credit (optional)").fill("Drawn by the club");
+  await form.getByRole("radio", { name: "Emoji", exact: true }).check();
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/pack-new.png" });
+  await form.getByRole("button", { name: "Make" }).click();
+  await expect(form).toHaveCount(0);
+  const glazes = packs.getByRole("region", { name: "Glazes" });
+  await expect(glazes).toContainText("No pictures yet · Emoji · Drawn by the club");
+  await expect(glazes.getByRole("switch")).toHaveCount(0);
+
+  // A second beside it.
+  await packs.getByRole("button", { name: "New pack" }).click();
+  await form.getByLabel("Name", { exact: true }).fill("Bowls");
+  await form.getByRole("button", { name: "Make" }).click();
+  await expect(packs.getByRole("region", { name: "Bowls" })).toBeVisible();
+
+  // Pictures in the first, from its own row.
+  const png = readFileSync(PICTURE);
+  await expect(glazes.getByRole("button", { name: "Add pictures" })).toBeEnabled();
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), glazes.getByRole("button", { name: "Add pictures" }).click()]);
+  await chooser.setFiles([
+    { name: "celadon.png", mimeType: "image/png", buffer: png },
+    { name: "ash white.png", mimeType: "image/png", buffer: png },
+  ]);
+  await expect(glazes.getByRole("listitem")).toHaveText([":ash_white:", ":celadon:"]);
+  await expect(packs.getByRole("region", { name: "Bowls" })).toContainText("No pictures yet");
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/packs-keeper.png" });
+
+  // Described anew, with a picture of its own; its emoji stay.
+  await glazes.getByRole("button", { name: "Edit pack" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit pack" });
+  await expect(edit.getByLabel("Name", { exact: true })).toHaveValue("Glazes");
+  await expect(edit.getByRole("radio", { name: "Emoji", exact: true })).toBeChecked();
+  await edit.getByLabel("Picture (optional)").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("no picture") });
+  await expect(edit.getByRole("alert")).toHaveText("notes.txt is not a picture.");
+  await edit.getByLabel("Picture (optional)").setInputFiles({ name: "face.png", mimeType: "image/png", buffer: png });
+  await expect(edit.getByRole("button", { name: "Remove picture" })).toBeVisible();
+  await edit.getByLabel("Name", { exact: true }).fill("Glazes and slips");
+  await edit.getByRole("radio", { name: "Emoji and stickers" }).check();
+  if (process.env.SHOTS) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: "../.lab/shots/pack-edit-dark.png" });
+    await page.emulateMedia({ colorScheme: "light" });
+  }
+  await edit.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(edit).toHaveCount(0);
+  const slips = packs.getByRole("region", { name: "Glazes and slips" });
+  await expect(slips).toContainText("2 pictures · Drawn by the club");
+  await expect(slips.locator("img.pack-face")).toBeVisible();
+  await expect(slips.getByRole("listitem")).toHaveCount(2);
+
+  // The other sees the pack with something in it, and nothing to change it by.
+  const other = await openPage(browser);
+  await signIn(other, guest);
+  await openRow(other, roomName);
+  await (await roomInfo(other)).getByRole("button", { name: /^Emoji and stickers/ }).click();
+  const seen = other.getByRole("complementary", { name: "Emoji and stickers" });
+  await expect(seen.getByRole("region")).toHaveCount(1);
+  await expect(seen.getByRole("region", { name: "Glazes and slips" })).toContainText("2 pictures · Drawn by the club");
+  for (const name of ["New pack", "Add pictures", "Edit pack"]) await expect(seen.getByRole("button", { name })).toHaveCount(0);
+
+  // Deleted, once that is made sure of.
+  await slips.getByRole("button", { name: "Edit pack" }).click();
+  await edit.getByRole("button", { name: "Delete pack" }).click();
+  const sure = page.getByRole("alertdialog", { name: "Delete Glazes and slips?" });
+  await expect(sure).toContainText("The pack goes for everyone in this room.");
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/pack-delete.png" });
+  await sure.getByRole("button", { name: "Cancel" }).click();
+  await expect(slips).toBeVisible();
+  await slips.getByRole("button", { name: "Edit pack" }).click();
+  await edit.getByRole("button", { name: "Delete pack" }).click();
+  await sure.getByRole("button", { name: "Delete" }).click();
+  await expect(sure).toHaveCount(0);
+  await expect(slips).toHaveCount(0);
+  await expect(packs.getByRole("region", { name: "Bowls" })).toBeVisible();
+
+  // On a narrow window with large text, the form is whole.
+  if (process.env.SHOTS) {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.addStyleTag({ content: "html { font-size: 200%; }" });
+    await packs.getByRole("region", { name: "Bowls" }).getByRole("button", { name: "Edit pack" }).click();
+    await page.screenshot({ path: "../.lab/shots/pack-edit-narrow-large.png" });
+  }
+});
+
 test("a ZIP preview and the imported room pack use the names from both manifests", async ({ browser }) => {
   const run = runId();
   const owner = await register(`zipnames${run}`);
