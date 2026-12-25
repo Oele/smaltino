@@ -26,6 +26,7 @@ use vermiculatum_matrix_sdk::SfuAccess;
 
 use crate::{
     App, Callback, Error, Result, Subscription,
+    call_away::{CallAway, Waiting},
     gestures::{self, Gestures, Heard, Wanted},
     rings::{AUDIO, Rung, VIDEO, heard_of, in_two, now_ms},
     rooms::{call_members_as_read, in_call, membership_since},
@@ -168,7 +169,12 @@ pub enum CallUpdate {
     },
     /// The devices in the call now, longest in it first.
     Members {
+        /// Also whoever is waited for (`away`): they are in the call for whoever looks at it.
         members: Vec<CallMember>,
+        /// Those of them whose membership of the call the homeserver has ended while the SFU
+        /// has them still, as when it did not hear from them for a while: to be said so, that
+        /// they are waited for. They are back soon, or gone from the list (`call_away.rs`).
+        away: Vec<CallAway>,
         /// Of those who were in the call with this device (other people than the user), the
         /// one who left it last, if anyone has. With nobody else in it, the call is then not
         /// waiting for anyone to come: the apps say who left, not that they are calling. In
@@ -223,6 +229,8 @@ enum Asked {
     /// The SFU of the member that goes by this id, if it has one we can get into.
     SfuOf(String, oneshot::Sender<Result<Option<CallSfu>>>),
     Gesture(Wanted, oneshot::Sender<Result<()>>),
+    /// Not asked but told: whom the SFU has.
+    AtSfu(Option<Vec<String>>),
     Leave,
 }
 
@@ -258,6 +266,17 @@ impl CallHandle {
         answered
             .await
             .map_err(|_| Error::Call(crate::words::t("the call is over")))?
+    }
+
+    /// Tells whom the SFU has besides this device: all of them, by the identities they go by
+    /// there (those of [`CallMember::identities`]), at every change; `None` while this device
+    /// is not connected to it itself, and cannot know. With more than one SFU, those of all.
+    ///
+    /// Someone whose membership of the call goes while the SFU has them is waited for, rather
+    /// than gone ([`CallUpdate::Members`], `call_away.rs`): a short silence of theirs, or of the
+    /// homeserver, ends no call that both sides still hear each other in.
+    pub fn at_sfu(&self, identities: Option<Vec<String>>) {
+        let _ = self.asked.send(Asked::AtSfu(identities));
     }
 
     /// Raises our hand, or lowers it. It is up, as the listener is told
@@ -506,17 +525,24 @@ impl App {
                 let look_in = company
                     .as_ref()
                     .map(|company| company.next_look.saturating_duration_since(Instant::now()));
+                let away_in = seen
+                    .waiting
+                    .next_look()
+                    .map(|at| at.saturating_duration_since(Instant::now()));
                 tokio::select! {
                     () = sleep(settles_in.unwrap_or_default()), if settles_in.is_some() => {
                         pass_on(&mut held, &on_update);
                     }
                     () = sleep(look_in.unwrap_or_default()), if look_in.is_some() => {
                         if let Some(company) = company.as_mut()
-                            && company.look(&seen.members, &room).await
+                            && company.look(&seen.present(), &room).await
                         {
                             tracing::debug!("the other left the call of two: leaving it too");
                             break call.leave().await.err().map(|e| e.to_string());
                         }
+                    }
+                    () = sleep(away_in.unwrap_or_default()), if away_in.is_some() => {
+                        seen.look(&room, &own, company.as_mut(), &mut held).await;
                     }
                     () = sleep(shown_for.unwrap_or_default()), if shown_for.is_some() => {}
                     Some(heard) = to_hear.recv() => {
@@ -603,6 +629,10 @@ impl App {
                             let _ = answer.send(found);
                         }
                         Some(Asked::Gesture(wanted, answer)) => wanting.push_back((wanted, Some(answer))),
+                        Some(Asked::AtSfu(identities)) => {
+                            seen.waiting.at_sfu(identities);
+                            seen.look(&room, &own, company.as_mut(), &mut held).await;
+                        }
                         // Asked to leave, or the handle was dropped.
                         Some(Asked::Leave) | None => break call.leave().await.err().map(|e| problem_of(&e)),
                     },
@@ -753,10 +783,10 @@ impl Company {
     /// look later all the same. Two looks a second apart still end the call: it ends up to
     /// a second sooner, not on less.
     ///
-    /// Not sooner on the SFU's word that they left as well, which the media layer hears:
-    /// one whose connection breaks for a while is gone from the SFU, and their membership
-    /// ended by their homeserver (its delayed leave), in the same moment, and they come
-    /// back to both.
+    /// Not sooner on the SFU's word that they left as well ([`CallHandle::at_sfu`]): one whose
+    /// connection breaks for a while is gone from the SFU, and their membership ended by their
+    /// homeserver (its delayed leave), in the same moment, and they come back to both. While the
+    /// SFU has them still, they are not lost at all (`call_away.rs`).
     fn lost(&mut self) {
         self.had = true;
         if self.gone_for == 0 {
@@ -784,8 +814,8 @@ impl Company {
     }
 
     /// Looks whether the other is in the call: in the call's own list of who is in it
-    /// (vermiculatum's, `members`), or in the room's, which reads what the call could not
-    /// (yet). True once both have said for [`GONE_FOR_LOOKS`] looks that they are gone,
+    /// (vermiculatum's, and whoever is waited for: `members`), or in the room's, which reads
+    /// what the call could not (yet). True once both have said for [`GONE_FOR_LOOKS`] looks that they are gone,
     /// after they were there: the call is to end.
     ///
     /// The one whose ring was answered here is there before they are seen: their membership
@@ -1012,6 +1042,7 @@ async fn someone_else_in_call(room: &matrix_sdk::Room) -> bool {
 /// apps, with who left it last, and when it goes.
 struct Held {
     members: Vec<CallMember>,
+    away: Vec<CallAway>,
     left: Option<CallLeaver>,
     until: Instant,
 }
@@ -1021,6 +1052,7 @@ fn pass_on(held: &mut Option<Held>, on_update: &Callback<CallUpdate>) {
     if let Some(held) = held.take() {
         on_update(CallUpdate::Members {
             members: held.members,
+            away: held.away,
             left: held.left,
         });
     }
@@ -1032,13 +1064,20 @@ fn pass_on(held: &mut Option<Held>, on_update: &Callback<CallUpdate>) {
 #[derive(Default)]
 struct Seen {
     members: Vec<Member>,
+    /// Who else is in it for the apps, though not in that list: their membership is away, and
+    /// the SFU has them still.
+    waiting: Waiting,
     left: Option<CallLeaver>,
 }
 
 impl Seen {
-    /// The call's list is `now`: who left it is noted, the other one of a call of two gone
-    /// from it is looked for again at once ([`Company::lost`]), and the list waits to go to
-    /// the apps ([`hold`]).
+    /// Everybody in the call, whoever is waited for among them.
+    fn present(&self) -> Vec<Member> {
+        self.waiting.with(&self.members)
+    }
+
+    /// The call's list is `now`: who left it is noted, unless they are waited for, and the
+    /// apps are to be told ([`Self::changed`]).
     async fn change(
         &mut self,
         mut now: Vec<Member>,
@@ -1057,10 +1096,45 @@ impl Seen {
                 None => {} // Media remains usable while the room history is unavailable.
             }
         }
+        let before = self.present();
+        self.waiting
+            .change(&self.members, &now, own_user, room)
+            .await;
+        self.members = now;
+        self.changed(&before, room, own, company, held).await;
+    }
+
+    /// Looks whether whoever is waited for is to be waited for still.
+    async fn look(
+        &mut self,
+        room: &matrix_sdk::Room,
+        own: &(Option<String>, Option<String>),
+        company: Option<&mut Company>,
+        held: &mut Option<Held>,
+    ) {
+        let before = self.present();
+        if self.waiting.look(room).await {
+            self.changed(&before, room, own, company, held).await;
+        }
+    }
+
+    /// Who is in the call is no longer `before`: who left it is noted, the other one of a call
+    /// of two gone from it is looked for again at once ([`Company::lost`]), and the list waits
+    /// to go to the apps ([`hold`]).
+    async fn changed(
+        &mut self,
+        before: &[Member],
+        room: &matrix_sdk::Room,
+        own: &(Option<String>, Option<String>),
+        company: Option<&mut Company>,
+        held: &mut Option<Held>,
+    ) {
+        let own_user = own.0.as_deref().unwrap_or_default();
+        let now = self.present();
         let confirmed = company
             .as_ref()
             .is_none_or(|company| company.waiting.is_none());
-        if let Some(gone) = gone_from(&self.members, &now, own_user).filter(|_| confirmed) {
+        if let Some(gone) = gone_from(before, &now, own_user).filter(|_| confirmed) {
             let name = room
                 .get_member_no_sync(&gone)
                 .await
@@ -1074,13 +1148,12 @@ impl Seen {
         }
         if let Some(company) = company
             && confirmed
-            && self.members.iter().any(|m| m.user_id != own_user)
+            && before.iter().any(|m| m.user_id != own_user)
             && !now.iter().any(|m| m.user_id != own_user)
         {
             company.lost();
         }
-        hold(&now, own, self.left.clone(), held);
-        self.members = now;
+        hold(&now, self.waiting.said(), own, self.left.clone(), held);
     }
 }
 
@@ -1097,6 +1170,7 @@ fn gone_from(before: &[Member], now: &[Member], own_user: &str) -> Option<OwnedU
 /// The list of who is in the call `now`, as the apps are to be told once it has settled.
 fn hold(
     now: &[Member],
+    away: Vec<CallAway>,
     own: &(Option<String>, Option<String>),
     left: Option<CallLeaver>,
     held: &mut Option<Held>,
@@ -1123,6 +1197,7 @@ fn hold(
         .map_or_else(|| Instant::now() + MEMBERS_SETTLE, |held| held.until);
     *held = Some(Held {
         members: told,
+        away,
         left,
         until,
     });

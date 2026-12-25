@@ -21,6 +21,7 @@ mod app;
 mod bidi;
 mod bundled;
 mod call_answer;
+mod call_away;
 mod call_items;
 mod calls;
 mod commands;
@@ -102,6 +103,7 @@ pub mod words;
 pub use announcements::Announcement;
 pub use app::{App, StoreConfig, SyncState};
 pub use bundled::{BundledPreview, OutgoingPreview};
+pub use call_away::CallAway;
 pub use call_items::CallStanding;
 pub use calls::{
     CallEmoji, CallHandle, CallKey, CallLeaver, CallMember, CallSfu, CallStatus, CallUpdate,

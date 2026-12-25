@@ -3078,6 +3078,15 @@ impl Call {
         in_runtime(async move { Ok(self.handle()?.sfu_of(&member_id).await?) }).await
     }
 
+    /// Tells whom the SFU has besides this device, by the identities they go by there: all of
+    /// them, at every change; none while this device is not connected to it itself. Someone
+    /// whose membership goes while the SFU has them is waited for (`CallUpdate::Members`).
+    pub fn at_sfu(&self, identities: Option<Vec<String>>) {
+        if let Ok(handle) = self.handle() {
+            handle.at_sfu(identities);
+        }
+    }
+
     /// Raises our hand in the call, or lowers it.
     pub async fn set_hand(self: Arc<Self>, raised: bool) -> Result<(), ClientError> {
         in_runtime(async move { Ok(self.handle()?.set_hand(raised).await?) }).await

@@ -328,3 +328,195 @@ async fn a_call_of_two_waits_for_the_other_after_the_homeserver_was_out_of_reach
         "a real leave should hang up"
     );
 }
+
+/// The other in the call, by the identity they go by on an SFU that a token service lets them
+/// into (which a transport has to name, for them to have one).
+const AT_SFU: &str = "@other:example.org:SAME-DEVICE";
+
+fn in_the_call_at_an_sfu() -> Value {
+    let mut content = in_the_call();
+    content["foci_preferred"] =
+        json!([{"type":"livekit","livekit_service_url":"https://sfu.example.org"}]);
+    content
+}
+
+/// A call of two in which the other's membership is about to go, with who is in it so far.
+struct Two {
+    server: MockServer,
+    room: Room,
+    own: (Option<String>, Option<String>),
+    company: super::Company,
+    seen: Seen,
+    held: Option<Held>,
+}
+
+impl Two {
+    async fn talking() -> Self {
+        let (server, room) = old_room().await;
+        let (_, company) = beginning(&room, None).await;
+        let mut company = company.expect("a new call of two");
+        company.waiting = None;
+        let own = (
+            Some(room.own_user_id().to_string()),
+            Some("MINE".to_owned()),
+        );
+        let mut two = Self {
+            server,
+            room,
+            own,
+            company,
+            seen: Seen::default(),
+            held: None,
+        };
+        two.seen.waiting.at_sfu(Some(vec![AT_SFU.to_owned()]));
+        two.member("$in", &in_the_call_at_an_sfu()).await;
+        assert_eq!(two.told(), (1, 0, false));
+        assert!(!two.ends().await);
+        two
+    }
+
+    /// Their membership is `content` from now on.
+    async fn member(&mut self, event_id: &str, content: &Value) {
+        let event = membership_of_the_other(event_id, content);
+        synced(&self.server, &self.room, event, event_id).await;
+        let now = members(&self.room).await;
+        self.seen
+            .change(
+                now,
+                &self.room,
+                &self.own,
+                Some(&mut self.company),
+                &mut self.held,
+            )
+            .await;
+    }
+
+    /// The app tells whom the SFU has.
+    async fn at_sfu(&mut self, identities: Option<&[&str]>) {
+        self.seen
+            .waiting
+            .at_sfu(identities.map(|all| all.iter().map(|&one| one.to_owned()).collect()));
+        self.look().await;
+    }
+
+    async fn look(&mut self) {
+        self.seen
+            .look(
+                &self.room,
+                &self.own,
+                Some(&mut self.company),
+                &mut self.held,
+            )
+            .await;
+    }
+
+    /// What the apps are told: how many are in the call, how many of them are waited for, and
+    /// whether someone is said to have left it.
+    fn told(&self) -> (usize, usize, bool) {
+        let held = self.held.as_ref().expect("a list for the apps");
+        (held.members.len(), held.away.len(), held.left.is_some())
+    }
+
+    async fn ends(&mut self) -> bool {
+        self.company.look(&self.seen.present(), &self.room).await
+    }
+}
+
+/// The homeserver has not heard from the other for a while and ends their membership, while the
+/// SFU has them still: they stay in the call, waited for, and it goes on. Once they are back it
+/// is as before. They are no member of the call meanwhile, for whatever goes by that.
+#[tokio::test]
+async fn someone_the_sfu_has_still_is_waited_for() {
+    let mut two = Two::talking().await;
+    two.member("$lapsed", &json!({})).await;
+    assert_eq!(two.seen.members, [] as [Member; 0], "no member of the call");
+    assert_eq!(two.told(), (1, 0, false), "not said yet");
+    for _ in 0..3 {
+        assert!(!two.ends().await, "hung up on someone who is still there");
+    }
+    let looked = two.seen.waiting.next_look().expect("a look to come");
+    tokio::time::sleep(looked.saturating_duration_since(Instant::now())).await;
+    two.look().await;
+    assert_eq!(two.told(), (1, 1, false), "waited for");
+    // Our own connection to the SFU shakes: whether they are there is not known then, and says
+    // nothing.
+    two.at_sfu(None).await;
+    assert_eq!(two.told(), (1, 1, false), "waited for still");
+    assert!(!two.ends().await);
+
+    two.at_sfu(Some(&[AT_SFU])).await;
+    two.member("$back", &in_the_call_at_an_sfu()).await;
+    assert_eq!(two.seen.members.len(), 1);
+    assert_eq!(two.told(), (1, 0, false), "back");
+    assert_eq!(two.seen.waiting.next_look(), None, "nobody to look for");
+}
+
+/// Whoever hangs up leaves the SFU too: the call of two ends then, two looks later, whichever of
+/// the two is heard of first.
+#[tokio::test]
+async fn someone_gone_from_the_sfu_too_has_left() {
+    for sfu_first in [true, false] {
+        let mut two = Two::talking().await;
+        if sfu_first {
+            two.at_sfu(Some(&[])).await;
+            assert_eq!(two.told(), (1, 0, false), "a member all the same");
+            two.member("$left", &json!({})).await;
+        } else {
+            two.member("$left", &json!({})).await;
+            two.at_sfu(Some(&["@someone:example.org:ELSE"])).await;
+        }
+        assert_eq!(two.told(), (0, 0, true), "left, the SFU first: {sfu_first}");
+        assert!(
+            two.company.next_look <= Instant::now(),
+            "looked for at once"
+        );
+        assert!(!two.ends().await);
+        assert!(two.ends().await, "a real departure should hang up");
+    }
+}
+
+/// While we are not connected to the SFU ourselves, a membership that goes is a leave, as it
+/// was before the SFU was asked.
+#[tokio::test]
+async fn without_word_from_the_sfu_a_leave_is_a_leave() {
+    let mut two = Two::talking().await;
+    two.at_sfu(None).await;
+    two.member("$left", &json!({})).await;
+    assert_eq!(two.told(), (0, 0, true));
+    assert!(!two.ends().await);
+    assert!(two.ends().await);
+}
+
+/// Whoever is removed from the room is gone from its call, whatever the SFU says: also when that
+/// comes while they are waited for.
+#[tokio::test]
+async fn someone_removed_from_the_room_is_not_waited_for() {
+    let removed = json!({"type":"m.room.member","sender":"@me:example.org","state_key":OTHER,
+        "event_id":"$removed","origin_server_ts":20,"content":{"membership":"ban"}});
+    // Removed first.
+    let mut two = Two::talking().await;
+    synced(&two.server, &two.room, removed.clone(), "removed").await;
+    two.member("$lapsed", &json!({})).await;
+    assert_eq!(two.told(), (0, 0, true), "removed, then their membership");
+    // Waited for first.
+    let mut two = Two::talking().await;
+    two.member("$lapsed", &json!({})).await;
+    assert_eq!(two.told(), (1, 0, false));
+    synced(&two.server, &two.room, removed, "removed").await;
+    two.look().await;
+    assert_eq!(two.told(), (0, 0, true), "removed while waited for");
+}
+
+/// Nobody is waited for without end.
+#[tokio::test]
+async fn waiting_ends_after_a_while() {
+    let mut two = Two::talking().await;
+    two.member("$lapsed", &json!({})).await;
+    two.seen.waiting.waited_since(
+        Instant::now()
+            .checked_sub(crate::call_away::WAIT_AT_MOST)
+            .unwrap(),
+    );
+    two.look().await;
+    assert_eq!(two.told(), (0, 0, true));
+}

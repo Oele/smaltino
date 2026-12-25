@@ -2491,6 +2491,16 @@ impl Call {
         )?)
     }
 
+    /// Tells whom the SFU has besides this device, by the identities they go by there: all of
+    /// them, at every change; null while this device is not connected to it itself. Someone
+    /// whose membership goes while the SFU has them is waited for (`CallUpdate`, "members").
+    #[wasm_bindgen(js_name = atSfu)]
+    pub fn at_sfu(&self, identities: Option<Vec<String>>) {
+        if let Some(handle) = self.handle.borrow().as_ref() {
+            handle.at_sfu(identities);
+        }
+    }
+
     /// Raises our hand in the call, or lowers it.
     #[wasm_bindgen(js_name = setHand)]
     pub async fn set_hand(&self, raised: bool) -> Result<(), JsError> {
