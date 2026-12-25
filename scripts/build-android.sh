@@ -35,7 +35,7 @@ cd "$(dirname "$0")/.."
 # How long this run took goes into .lab/rounds.log.
 . scripts/timing.sh
 trap 'timing_note $?' EXIT
-profile=release
+profile=mobile
 only=
 flavor=${SMALTINO_ANDROID_FLAVOR:-website}
 minified=${SMALTINO_ANDROID_MINIFIED:-}
@@ -109,7 +109,7 @@ python3 scripts/licences.py android "$generated/assets/licences.json" --flavor "
 # A build for a phone knows which version it is and where newer ones are published
 # (scripts/publish-android.sh). The update URL is kept in local release configuration.
 version=()
-if [ "$profile" = release ]; then
+if [ "$profile" != dev ]; then
     code=$(scripts/mobile-build-number.sh)
     version=("-Psmaltino.versionCode=$code" "-Psmaltino.versionName=$(git rev-parse --short HEAD)")
     [ ! -s .lab/android/updates-url ] || version+=("-Psmaltino.updates=$(cat .lab/android/updates-url)")
