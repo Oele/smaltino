@@ -28,7 +28,7 @@ function showFocused({ currentTarget }: FocusEvent<HTMLButtonElement>) {
 
 // Attach only when the latest choice changes or the row returns after search.
 // Toggling a chip off by keyboard must leave that focused button in view.
-function showLatest(button: HTMLButtonElement | null) {
+export function showLatest(button: HTMLButtonElement | null) {
   if (!button) return;
   const focused = button.parentElement?.querySelector("button:focus-visible");
   if (!focused || focused === button) button.scrollIntoView({ block: "nearest", inline: "nearest" });

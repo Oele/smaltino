@@ -1702,9 +1702,9 @@ export class Client {
     return listen("subscribeOwnLists", listener);
   }
 
-  /** Makes a list with these conversations in it; its name comes back as it is kept. */
-  makeOwnList(name: string, roomIds: string[]): Promise<string> {
-    return this.call("makeOwnList", [name, roomIds]);
+  /** Makes a list with nothing in it yet; its name comes back as it is kept. */
+  makeOwnList(name: string): Promise<string> {
+    return this.call("makeOwnList", [name]);
   }
 
   /** Gives a list another name; it comes back as it is kept. */

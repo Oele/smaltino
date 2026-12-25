@@ -1,7 +1,7 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "./Button";
 import { Chip } from "./Choices";
-import { inTheRow } from "./ConversationFilters";
+import { inTheRow, showLatest } from "./ConversationFilters";
 import { ContextMenu, type MenuPoint, menuPoint } from "./ContextMenu";
 import type { Client, OwnList, RoomSummary } from "./core";
 import { ConfirmDialog, Dialog } from "./Dialog";
@@ -29,16 +29,49 @@ import { SearchField, TextInput } from "./TextInput";
 const LONGEST_NAME = 60;
 
 /** The user's own lists, in their order; none until they are known. */
-export function useOwnLists(client: Client): OwnList[] | undefined {
+function useOwnLists(client: Client): OwnList[] | undefined {
   const [lists, setLists] = useState<OwnList[]>();
   useEffect(() => client.onOwnLists(setLists), [client]);
   return lists;
 }
 
-/** The IDs of a list's conversations: the same array for as long as they are the same, so that what follows them is not begun anew. */
-export function useRoomsOf(list: OwnList | undefined): string[] | undefined {
-  const ids = list?.room_ids.join("\n");
-  return useMemo(() => (ids === undefined ? undefined : ids ? ids.split("\n") : []), [ids]);
+/** The lists, and which of them is shown in place of all conversations, if one is. */
+interface ChosenList {
+  lists: OwnList[] | undefined;
+  list: OwnList | undefined;
+  /** The IDs of its conversations: the same array for as long as they are the same, so that what follows them is not begun anew. */
+  ids: string[] | undefined;
+  /** This choice, whatever the list is called and holds meanwhile. */
+  key: number | undefined;
+  choose: (name: string | undefined) => void;
+  /** Has a list that was renamed here stay the one that is shown. */
+  renamed: (from: string, to: string) => void;
+}
+
+/** Which of the user's own lists is shown. One that is gone, or that another device renamed, is no longer. */
+export function useChosenList(client: Client): ChosenList {
+  const lists = useOwnLists(client);
+  // (Its new name, and the one before for as long as the core has yet to tell of the new one.)
+  const [choice, setChoice] = useState<{ names: string[]; key: number }>();
+  const choices = useRef(0);
+  const list = choice?.names.map((name) => lists?.find((l) => l.name === name)).find((l) => l !== undefined);
+  const joined = list?.room_ids.join("\n");
+  const ids = useMemo(() => (joined === undefined ? undefined : joined ? joined.split("\n") : []), [joined]);
+  // (One that was just made is not there yet, and stays chosen.)
+  const seen = useRef<number>(undefined);
+  useEffect(() => {
+    if (!choice) return;
+    if (list) seen.current = choice.key;
+    else if (seen.current === choice.key) setChoice(undefined);
+  }, [choice, list]);
+  return {
+    lists,
+    list,
+    ids,
+    key: list && choice?.key,
+    choose: (name) => setChoice(name === undefined ? undefined : { names: [name], key: ++choices.current }),
+    renamed: (from, to) => setChoice((was) => (was?.names[0] === from ? { ...was, names: [to, from] } : was)),
+  };
 }
 
 /** What was asked for from a list's menu, or from "New list". */
@@ -46,31 +79,33 @@ type Asked = { what: "new" } | { what: "edit" | "delete"; list: OwnList };
 
 /**
  * The chips of the lists and of a new one, to stand among the filters; and what is asked from
- * them, over the page. `chosen` is the name of the one that is shown, if one is.
+ * them, over the page.
  */
-export function useListChips({ client, lists, chosen, onChoose, onSaid }: {
-  client: Client;
-  lists: OwnList[] | undefined;
-  chosen: string | undefined;
-  onChoose: (name: string | undefined) => void;
-  onSaid: (text: string) => void;
-}): { chips: ReactNode; more: ReactNode; over: ReactNode; edit: (list: OwnList) => void } {
+export function useListChips(client: Client, { lists, list: now, choose, renamed }: ChosenList, onSaid: (text: string) => void): {
+  chips: ReactNode;
+  /** The way to what can be done with the list that is shown. */
+  more: ReactNode;
+  over: ReactNode;
+  edit: (list: OwnList) => void;
+  /** Brings the chosen list's chip back into view, where the row was scrolled to a filter. */
+  toChosen: () => void;
+} {
+  const chosenChip = useRef<HTMLButtonElement>(null);
+  const [holdChosen] = useState(() => (button: HTMLButtonElement | null) => {
+    chosenChip.current = button;
+    showLatest(button);
+  });
   const [menu, setMenu] = useState<{ list: OwnList; at: MenuPoint }>();
   const [asked, setAsked] = useState<Asked>();
-  // Whether the list that is edited was the one shown: the core tells of its new name before the dialog is done.
-  const [shownThen, setShownThen] = useState(false);
+  const chosen = now?.name;
   const names = (lists ?? []).map((l) => l.name);
-  const edit = (list: OwnList) => {
-    setShownThen(list.name === chosen);
-    setAsked({ what: "edit", list });
-  };
+  const edit = (list: OwnList) => setAsked({ what: "edit", list });
   const move = (name: string, by: number) => {
     const at = names.indexOf(name);
     const order = names.filter((n) => n !== name);
     order.splice(at + by, 0, name);
     client.orderOwnLists(order).catch((e) => onSaid(errorWords(e)));
   };
-  const now = lists?.find((l) => l.name === chosen);
   const chips = lists && (
     <>
       {lists.map((list) => (
@@ -80,8 +115,9 @@ export function useListChips({ client, lists, chosen, onChoose, onSaid }: {
           chosen={list.name === chosen}
           className="own-list"
           title={list.name}
-          {...inTheRow(list.name === chosen)}
-          onClick={() => onChoose(list.name === chosen ? undefined : list.name)}
+          {...inTheRow(false)}
+          ref={list.name === chosen ? holdChosen : undefined}
+          onClick={() => choose(list.name === chosen ? undefined : list.name)}
           onContextMenu={(e) => {
             const at = menuPoint(e);
             if (at) setMenu({ list, at });
@@ -127,19 +163,10 @@ export function useListChips({ client, lists, chosen, onChoose, onSaid }: {
         />
       )}
       {asked?.what === "new" && (
-        <EditList client={client} onClose={() => setAsked(undefined)} onDone={(name) => (setAsked(undefined), onChoose(name))} />
+        <EditList client={client} onClose={() => setAsked(undefined)} onDone={(name) => (setAsked(undefined), choose(name))} />
       )}
       {asked?.what === "edit" && (
-        <EditList
-          client={client}
-          list={asked.list}
-          onClose={() => setAsked(undefined)}
-          onDone={(name) => {
-            setAsked(undefined);
-            // (It stays the one that is shown, under its new name.)
-            if (shownThen) onChoose(name);
-          }}
-        />
+        <EditList client={client} list={asked.list} onRenamed={renamed} onClose={() => setAsked(undefined)} onDone={() => setAsked(undefined)} />
       )}
       {asked?.what === "delete" && (
         <ConfirmDialog
@@ -152,7 +179,7 @@ export function useListChips({ client, lists, chosen, onChoose, onSaid }: {
       )}
     </>
   );
-  return { chips, more, over, edit };
+  return { chips, more, over, edit, toChosen: () => showLatest(chosenChip.current) };
 }
 
 const nameOf = (room: RoomSummary) => room.name || t("Unnamed room");
@@ -166,10 +193,11 @@ const listable = (room: RoomSummary) => room.membership === "joined" && !room.is
  * is while it is ticked or not. Only what was ticked or not here is changed: what the list
  * holds that has not been shown stays.
  */
-export function EditList({ client, list, begun = [], onDone, onClose }: {
+function EditList({ client, list, begun = [], onRenamed, onDone, onClose }: {
   client: Client;
   list?: OwnList;
   begun?: string[];
+  onRenamed?: (from: string, to: string) => void;
   /** Called with its name, as it is kept. */
   onDone: (name: string) => void;
   onClose: () => void;
@@ -177,6 +205,8 @@ export function EditList({ client, list, begun = [], onDone, onClose }: {
   // What it held as this opened: the order of the rows goes by that.
   const [held] = useState(() => list?.room_ids ?? begun);
   const [name, setName] = useState(list?.name ?? "");
+  // What it is called at the server, once it is there: trying again after a part of it failed goes on from that.
+  const kept = useRef(list?.name);
   const [sought, setSought] = useState("");
   const [query, setQuery] = useState("");
   useEffect(() => {
@@ -209,14 +239,18 @@ export function EditList({ client, list, begun = [], onDone, onClose }: {
     setBusy(true);
     setProblem(undefined);
     try {
-      const on = [...changed].filter(([, chosen]) => chosen).map(([id]) => id);
-      if (!list) {
-        const kept = held.filter((id) => ticked(id));
-        return onDone(await client.makeOwnList(name, [...kept, ...on]));
+      const was = kept.current;
+      if (was === undefined) kept.current = await client.makeOwnList(name);
+      else if (name !== was) {
+        kept.current = await client.renameOwnList(was, name);
+        onRenamed?.(was, kept.current);
       }
-      const kept = name === list.name ? name : await client.renameOwnList(list.name, name);
-      if (changed.size > 0) await client.chooseInOwnList(kept, [...changed.keys()], on);
-      onDone(kept);
+      const now = kept.current ?? name;
+      // (A new one holds nothing yet of what it begins with.)
+      const shown = list ? [...changed.keys()] : [...new Set([...held, ...changed.keys()])];
+      const chosen = shown.filter(ticked);
+      if (list ? shown.length > 0 : chosen.length > 0) await client.chooseInOwnList(now, shown, chosen);
+      onDone(now);
     } catch (e) {
       setProblem(errorWords(e));
       setBusy(false);
@@ -224,7 +258,7 @@ export function EditList({ client, list, begun = [], onDone, onClose }: {
   }
 
   const rows = (rooms: RoomSummary[], label: string) => (
-    <ul className="outset" aria-label={label}>
+    <ul aria-label={label}>
       {rooms.map((r) => (
         <li key={r.id}>
           <ListRow
@@ -251,7 +285,7 @@ export function EditList({ client, list, begun = [], onDone, onClose }: {
       {waiting ? (
         <LoadingInline words={t("Loading your conversations…")} />
       ) : (
-        <div className="forward-to">
+        <div className="forward-to outset">
           {first.length > 0 && (
             <>
               <SectionHeader title={t("In this list")} />
@@ -290,22 +324,23 @@ export function EditList({ client, list, begun = [], onDone, onClose }: {
 export function RoomLists({ client, room, onClose }: { client: Client; room: RoomSummary; onClose: () => void }) {
   const lists = useOwnLists(client);
   const [making, setMaking] = useState(false);
-  // Ticks on their way to the server, by the list's name.
-  const [underway, setUnderway] = useState<ReadonlyMap<string, boolean>>(new Map());
+  // What was ticked or not here, by the list's name, until the lists have it.
+  const [wanted, setWanted] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [problem, setProblem] = useState<string>();
+  const holds = (list: OwnList) => list.room_ids.includes(room.id);
+  useEffect(() => {
+    setWanted((was) => {
+      const left = [...was].filter(([name, on]) => lists?.some((l) => l.name === name && l.room_ids.includes(room.id) !== on));
+      return left.length === was.size ? was : new Map(left);
+    });
+  }, [lists, room.id]);
   const put = (name: string, on: boolean) => {
-    if (underway.has(name)) return;
-    const without = (was: ReadonlyMap<string, boolean>) => new Map([...was].filter(([other]) => other !== name));
-    setUnderway((was) => new Map(was).set(name, on));
+    setWanted((was) => new Map(was).set(name, on));
     setProblem(undefined);
-    client.chooseInOwnList(name, [room.id], on ? [room.id] : []).then(
-      // (The lists as they are now come a moment after the answer.)
-      () => setTimeout(() => setUnderway(without), 300),
-      (e) => {
-        setProblem(errorWords(e));
-        setUnderway(without);
-      },
-    );
+    client.chooseInOwnList(name, [room.id], on ? [room.id] : []).catch((e) => {
+      setProblem(errorWords(e));
+      setWanted((was) => new Map([...was].filter(([other]) => other !== name)));
+    });
   };
   if (making) return <EditList client={client} begun={[room.id]} onClose={() => setMaking(false)} onDone={() => setMaking(false)} />;
   return (
@@ -323,7 +358,7 @@ export function RoomLists({ client, room, onClose }: { client: Client; room: Roo
                 supporting={list.room_ids.length === 1 ? t("1 conversation") : t("{n} conversations", { n: list.room_ids.length })}
                 leading={{
                   check: {
-                    checked: underway.get(list.name) ?? list.room_ids.includes(room.id),
+                    checked: wanted.get(list.name) ?? holds(list),
                     onChange: (on) => put(list.name, on),
                     label: list.name,
                   },

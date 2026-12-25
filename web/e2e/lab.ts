@@ -253,6 +253,12 @@ export async function setAccountData(token: string, userId: string, type: string
   await call("PUT", `/user/${encodeURIComponent(userId)}/account_data/${encodeURIComponent(type)}`, content, token);
 }
 
+/** The tags the account has on a room at the server, by name. */
+export async function roomTags(token: string, userId: string, roomId: string): Promise<string[]> {
+  const path = `/user/${encodeURIComponent(userId)}/rooms/${encodeURIComponent(roomId)}/tags`;
+  return Object.keys((await call<{ tags: Record<string, unknown> }>("GET", path, undefined, token)).tags).sort();
+}
+
 export async function joinedRooms(token: string): Promise<string[]> {
   return (await call<{ joined_rooms: string[] }>("GET", "/joined_rooms", undefined, token)).joined_rooms;
 }

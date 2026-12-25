@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import { ALL_CONVERSATIONS, KnownRooms, useScopedRooms } from "./known-rooms";
-import { useListChips, useOwnLists, useRoomsOf } from "./OwnLists";
+import { useChosenList, useListChips } from "./OwnLists";
 import { RoomMenu } from "./RoomMenu";
 import { APP_LINK, shareApp } from "./projectSite";
 import { Ringing } from "./Ringing";
@@ -410,27 +410,21 @@ function Conversations({
   const viewFilters = searching ? ALL_CONVERSATIONS : filters;
   const unfiltered = viewFilters.length === 0;
   // One of the user's own lists, chosen beside the filters: its conversations, whatever space is chosen.
-  const ownLists = useOwnLists(client);
-  const [listName, setListName] = useState<string>();
-  const ownList = ownLists?.find((l) => l.name === listName);
-  const listIds = useRoomsOf(ownList);
-  // (Gone, or renamed on another device: no longer chosen.)
-  useEffect(() => {
-    if (listName !== undefined && ownLists && !ownList) setListName(undefined);
-  }, [listName, ownLists, ownList]);
-  const scope = searching ? undefined : listIds ?? spaceIds;
+  const chosenList = useChosenList(client);
+  const ownList = chosenList.list;
+  const scope = searching ? undefined : chosenList.ids ?? spaceIds;
   // The space whose rooms the list holds: none while a list of the user's own is shown.
   const shownSpace = ownList ? undefined : space;
   const showSpace = (id: string | undefined) => {
-    setListName(undefined);
+    chosenList.choose(undefined);
     setSpace(id);
   };
   const showAll = () => {
     setFilters(ALL_CONVERSATIONS);
-    setListName(undefined);
+    chosenList.choose(undefined);
   };
   const nameQuery = searching ? query : "";
-  const { list: visible, watch } = useScopedRooms(client, true, viewFilters, scope, nameQuery);
+  const { list: visible, watch } = useScopedRooms(client, true, viewFilters, scope, nameQuery, searching ? undefined : chosenList.key);
   const sections = unfiltered || viewFilters.includes("invitations") ? ONE_LIST : MATCHES;
   const inList = visible?.rooms;
   // Paging All also discovers older spaces in the background room inventory.
@@ -534,7 +528,7 @@ function Conversations({
   const [joining, setJoining] = useState<{ address: string; eventId?: string }>();
   // A join that failed after what asked for it was closed is said over whatever is shown now.
   const overAll = useToasts();
-  const listChips = useListChips({ client, lists: ownLists, chosen: ownList?.name, onChoose: setListName, onSaid: overAll.say });
+  const listChips = useListChips(client, chosenList, overAll.say);
   // Someone a link leads to, outside a conversation of theirs (LinkedPerson.tsx); and a
   // link from outside that leads nowhere in Matrix, which is said.
   const [linkedPerson, setLinkedPerson] = useState<string>();
@@ -1038,7 +1032,7 @@ function Conversations({
             !narrowed && !unfiltered ? (
               // A filter that leaves nothing: said so, with the way back to all of them (in the
               // space chosen, if one is), as Element X has it.
-              <EmptyState size="page" icon="filter" text={t("No conversations match this filter.")} action={{ label: t("Show all"), onClick: showAll }} />
+              <EmptyState size="page" icon="filter" text={t("No conversations match this filter.")} action={{ label: t("Show all"), onClick: () => (setFilters(ALL_CONVERSATIONS), listChips.toChosen()) }} />
             ) : ownList && !narrowed ? (
               <EmptyState size="page" icon="room" text={t("Nothing in this list yet.")} action={{ label: t("Choose conversations"), onClick: () => listChips.edit(ownList) }} />
             ) : narrowed || space ? (
@@ -1348,7 +1342,7 @@ function Conversations({
           client={client}
           kind={starting}
           spaces={spaces.map((s) => ({ id: s.id, name: s.name || t("Unnamed space") }))}
-          inSpace={space}
+          inSpace={shownSpace}
           onClose={() => setStarting(undefined)}
           onOpened={(roomId) => {
             setStarting(undefined);
