@@ -869,9 +869,11 @@ async fn space_settings_keep_message_levels_and_require_current_membership() {
     } else {
         Role::Admin
     };
+    changes.topic = Role::Admin;
     app.set_levels(&space, initial, changes).await.unwrap();
     let saved = app.room_settings(&space).await.unwrap().levels;
-    assert_eq!(saved.invite, changes.invite);
+    assert_eq!((saved.invite, saved.topic), (changes.invite, Role::Admin));
+    assert_eq!((saved.name, saved.avatar), (initial.name, initial.avatar));
     assert_eq!((saved.say, saved.delete), (initial.say, initial.delete));
 
     app.set_room_name(&space, "Studio").await.unwrap();
@@ -887,6 +889,7 @@ async fn space_settings_keep_message_levels_and_require_current_membership() {
             app.set_room_topic(&space, "Hidden").await,
             app.set_joining(&space, Joining::Invited).await,
             app.set_levels(&space, saved, initial).await,
+            app.reset_levels(&space).await,
         ] {
             assert!(matches!(result, Err(Error::ParentalControl)));
         }
@@ -949,4 +952,24 @@ async fn setting_one_role_leaves_the_other_levels_alone() {
     assert_eq!(after["events"]["m.room.topic"], 60);
     assert_eq!(after["events"]["m.room.name"], 50);
     assert_eq!(app.room_settings(&room).await.unwrap().levels, wanted);
+
+    // Put back, that level goes too, and the topic's with it; a level that the page does not
+    // show, and who has which role, stay. (A server may leave out what is the usual.)
+    app.reset_levels(&room).await.unwrap();
+    let (_, reset) = state(&lab, &at, &room, kind, "").await;
+    let level = |what: &str, usual: i64| reset[what].as_i64().unwrap_or(usual);
+    assert_eq!((level("kick", 50), level("invite", 0)), (50, 0));
+    assert_eq!(level("state_default", 50), 50);
+    for what in ["m.room.name", "m.room.topic", "m.room.avatar"] {
+        assert_eq!(
+            reset["events"][what].as_i64().unwrap_or(50),
+            50,
+            "{what}: {reset}"
+        );
+    }
+    assert_eq!(reset["users"], after["users"]);
+    assert_eq!(
+        reset["events"]["m.room.tombstone"],
+        after["events"]["m.room.tombstone"]
+    );
 }

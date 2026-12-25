@@ -154,8 +154,8 @@ struct ParentalSettings: View {
         } footer: {
             // What it does: said as what would happen while it is off, as what happens while it is on.
             Text(parental.enabled
-                ? t("Parental control is on: on this device, only the rooms and the people allowed here are shown, and only they can call or send notifications. Invitations from anyone else are not shown. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code.")
-                : t("When parental control is on, only the rooms and the people allowed are shown on this device, and only they can call or send notifications. Invitations from anyone else are not shown then. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code."))
+                ? t("Parental control is on: on this device, only the rooms and the people allowed here are shown, and only they can call or send notifications. Invitations from anyone else are not shown. New conversations, joining rooms, inviting and searching messages are switched off, and these settings ask for the code.")
+                : t("When parental control is on, only the rooms and the people allowed are shown on this device, and only they can call or send notifications. Invitations from anyone else are not shown then. New conversations, joining rooms, inviting and searching messages are switched off, and these settings ask for the code."))
                 .formNote()
                 .accessibilityIdentifier("parental-means")
         }
@@ -199,7 +199,7 @@ private struct ParentalCodeWizard: View {
     private var title: String {
         switch step {
         case 1: t("Choose a code")
-        case 2: t("Type the code again")
+        case 2: t("Confirm code")
         default: t("The code is set")
         }
     }

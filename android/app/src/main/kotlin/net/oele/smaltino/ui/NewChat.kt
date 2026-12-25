@@ -1,5 +1,7 @@
 package net.oele.smaltino.ui
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.t
 import androidx.compose.ui.text.style.TextAlign
@@ -534,10 +536,16 @@ private fun JoinRoom(
                     leading = Leading.Picture(client, room.id, room.avatarUrl, name),
                     trailing = Trailing.Control {
                         if (room.joined) {
-                            TextButton(onClick = { onOpen(room.id) }) { Text(t("Open")) }
+                            TextButton(
+                                onClick = { onOpen(room.id) },
+                                modifier = Modifier.semantics { contentDescription = t("Open: {name}", "name" to name) },
+                            ) { Text(t("Open")) }
                         } else {
                             // Joining: filled, wherever a room is offered to join.
-                            Button(onClick = { onJoin(room.alias ?: room.id) }) { Text(t("Join")) }
+                            Button(
+                                onClick = { onJoin(room.alias ?: room.id) },
+                                modifier = Modifier.semantics { contentDescription = t("Join: {name}", "name" to name) },
+                            ) { Text(t("Join")) }
                         }
                     },
                 )

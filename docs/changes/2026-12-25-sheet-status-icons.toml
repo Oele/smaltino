@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "The icons at the top of the screen stay readable when the colours change while a sheet is open."
+nl = "De pictogrammen boven in het scherm blijven leesbaar als de kleuren wisselen terwijl een venster open is."
+es = "Los iconos de la parte superior siguen siendo legibles si cambian los colores con una ventana abierta."

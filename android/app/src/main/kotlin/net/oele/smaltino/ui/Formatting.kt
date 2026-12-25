@@ -3,15 +3,23 @@ package net.oele.smaltino.ui
 // The formatting bar over the box: Markdown marks put around what is selected (or at the
 // cursor), which the core makes into formatting when the message goes. A mark already
 // around the selection is taken away again. As on the web (formatting.ts), mark for mark.
+// Markdown has none for underlining: that is the element Matrix has for it, which the core
+// leaves out of the message's plain text (underline.rs).
 
 /** What the bar offers. */
-enum class Mark { BOLD, ITALIC, STRIKE, CODE, LINK, QUOTE, BULLETS, NUMBERS }
+enum class Mark { BOLD, ITALIC, UNDERLINE, STRIKE, CODE, LINK, QUOTE, BULLETS, NUMBERS }
 
 /** The words of the box after a mark, and what is selected then. */
 data class Marked(val text: String, val start: Int, val end: Int)
 
 /** The marks put around words. */
-private val AROUND = mapOf(Mark.BOLD to "**", Mark.ITALIC to "_", Mark.STRIKE to "~~", Mark.CODE to "`")
+private val AROUND = mapOf(
+    Mark.BOLD to ("**" to "**"),
+    Mark.ITALIC to ("_" to "_"),
+    Mark.UNDERLINE to ("<u>" to "</u>"),
+    Mark.STRIKE to ("~~" to "~~"),
+    Mark.CODE to ("`" to "`"),
+)
 
 /** `text` with `mark` applied to what lies between `start` and `end`. */
 fun marked(text: String, start: Int, end: Int, mark: Mark): Marked {
@@ -19,8 +27,8 @@ fun marked(text: String, start: Int, end: Int, mark: Mark): Marked {
     if (around != null) {
         // Code over several lines is a block of its own.
         val fenced = mark == Mark.CODE && '\n' in text.substring(start, end)
-        val open = if (fenced) "```\n" else around
-        val close = if (fenced) "\n```" else around
+        val open = if (fenced) "```\n" else around.first
+        val close = if (fenced) "\n```" else around.second
         val opened = start >= open.length && text.substring(start - open.length, start) == open
         val closed = end + close.length <= text.length && text.substring(end, end + close.length) == close
         if (opened && closed) {

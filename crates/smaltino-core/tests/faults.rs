@@ -9861,6 +9861,81 @@ async fn read_receipts_switched_off_are_private_at_once() {
     );
 }
 
+/// The first message of a thread stands at its head, but is read in the conversation: no read
+/// receipt of the thread names it. Synapse refuses one that does (400), and the SDK sent one
+/// for a thread that nobody had answered in, and for one whose only answers were the reader's
+/// own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_threads_first_message_gets_no_receipt_of_the_thread() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let (reader_name, asker_name) = (format!("firstreader{run}"), format!("firstasker{run}"));
+    register(&lab, &reader_name, "first-secret-1").await;
+    register(&lab, &asker_name, "first-secret-1").await;
+    let (reader, _reader_sub, mut reader_rooms) =
+        syncing(&store, proxy.url(), &reader_name, "first-secret-1").await;
+    let (asker, _asker_sub, mut asker_rooms) =
+        syncing(&store, &lab, &asker_name, "first-secret-1").await;
+    let room = shared_room(
+        &lab,
+        (&asker, &mut asker_rooms),
+        (&reader, &mut reader_rooms),
+    )
+    .await;
+    let first = say(&asker, &room, "who has the big kiln?").await;
+    let (on_items, mut reader_items) = channel::<Vec<TimelineItem>>();
+    let thread = reader.open_thread(&room, &first, on_items).await.unwrap();
+    wait_for(
+        &mut reader_items,
+        "the first message at the reader's",
+        |items| has_text(items, "who has the big kiln?"),
+    )
+    .await;
+    let receipts = json!({
+        "method": "POST", "path": "/receipt/m.read", "token": token(&reader), "bodies": true,
+    });
+
+    // No answers yet; then only one of the reader's own.
+    thread
+        .mark_as_read()
+        .await
+        .expect("a thread without answers");
+    thread.send_text("I do").await.unwrap();
+    wait_for(&mut reader_items, "their own answer, sent", |items| {
+        event_id_of(items, "I do").filter(|id| id.starts_with('$'))
+    })
+    .await;
+    thread.mark_as_read().await.expect("only an own answer");
+
+    // An answer of someone else is read in the thread, as ever.
+    let (on_items, _asker_items) = channel::<Vec<TimelineItem>>();
+    let at_asker = asker.open_thread(&room, &first, on_items).await.unwrap();
+    at_asker.send_text("until Friday?").await.unwrap();
+    let answer = wait_for(&mut reader_items, "the answer at the reader's", |items| {
+        event_id_of(items, "until Friday?")
+    })
+    .await;
+    thread
+        .mark_as_read()
+        .await
+        .expect("an answer of someone else");
+    let sent = proxy.log_settled(&receipts).await;
+    let named = |event: &str| {
+        let ends = format!("/{}", event.trim_start_matches('$'));
+        move |p: &&Passed| p.path.replace("%24", "$").replace('$', "").ends_with(&ends)
+    };
+    assert_eq!(sent.iter().filter(named(&first)).count(), 0, "{sent:#?}");
+    let read = sent.iter().find(named(&answer)).expect("the answer read");
+    assert_eq!(read.status, Some(200), "{read:?}");
+    assert!(
+        read.body.as_ref().is_some_and(|body| body.contains(&first)),
+        "read in its thread: {read:?}"
+    );
+}
+
 fn all_private(sent: &[Passed], count: usize, what: &str) {
     assert_eq!(sent.len(), count, "{what}");
     assert!(

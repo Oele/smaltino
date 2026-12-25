@@ -1,7 +1,9 @@
 package net.oele.smaltino
 
 import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -20,14 +22,18 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -46,6 +52,8 @@ import net.oele.smaltino.ui.CallDevices
 import net.oele.smaltino.ui.DraftCard
 import net.oele.smaltino.ui.Drawing
 import net.oele.smaltino.ui.IncomingCall
+import net.oele.smaltino.ui.PanelTile
+import net.oele.smaltino.ui.PhotoPromptRow
 import net.oele.smaltino.ui.RingCard
 import net.oele.smaltino.ui.RoundButtons
 import net.oele.smaltino.ui.RoundDrawnButton
@@ -204,6 +212,79 @@ class LargeTextTest {
             assertEquals("$name: on one line", 1, layout(name).lineCount)
             assertTrue("$name: within the panel: $button, $panel", button.left >= panel.left - 1.dp && button.right <= panel.right + 1.dp)
             assertTrue("$name: at most half the line: $button", button.width <= panel.width / 2)
+        }
+    }
+
+    /** The website's denied tile and Play's fallback picker share the space beside the camera. */
+    @Test
+    fun thePhotoPromptFitsBesideTheCameraAtTwiceTheTextSize() {
+        val labels = listOf("Show recent photos here", "Choose photos and videos")
+        var label by mutableStateOf(labels.first())
+        var width by mutableStateOf(320.dp)
+        var scale by mutableStateOf(1f)
+        val clicks = mutableListOf<String>()
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Box(Modifier.fillMaxSize().testTag("viewport")) {
+                        Column(Modifier.width(width).testTag("panel")) {
+                            PhotoPromptRow(
+                                camera = { modifier ->
+                                    PanelTile(Drawing.Photo, "Take a photo", modifier.testTag("camera")) { clicks.add("camera") }
+                                },
+                                label = label,
+                                tag = "prompt",
+                            ) { clicks.add("prompt") }
+                        }
+                    }
+                }
+            }
+        }
+        for (size in listOf(1f, 2f)) for (panel in listOf(320.dp, 360.dp)) for (name in labels) {
+            compose.runOnIdle {
+                scale = size
+                width = panel
+                label = name
+                clicks.clear()
+            }
+            val row = bounds("panel")
+            val camera = bounds("camera")
+            val prompt = bounds("prompt")
+            val text = layout(name)
+            val what = "$name at $size in $panel"
+            assertEquals(what, minOf(panel, bounds("viewport").width).value, row.width.value, 1f)
+            assertEquals(what, size, text.layoutInput.density.fontScale, 0f)
+            assertEquals(what, 96f, camera.width.value, 1f)
+            assertEquals(what, 96f, camera.height.value, 1f)
+            assertTrue(what, camera.right < prompt.left && prompt.right <= row.right)
+            if (size == 1f) {
+                assertEquals(what, 96f, prompt.height.value, 1f)
+            } else {
+                assertTrue(what, text.lineCount > 1 && prompt.height > camera.height)
+                assertEquals(what, Int.MAX_VALUE, text.layoutInput.maxLines)
+            }
+            assertTrue(what, !text.didOverflowHeight && (0 until text.lineCount).none { text.isLineEllipsized(it) })
+            assertEquals(what, name.length, text.getLineEnd(text.lineCount - 1, visibleEnd = true))
+            val node = compose.onNode(hasText(name), useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode()
+            val tile = compose.onNodeWithTag("prompt").fetchSemanticsNode()
+            val visible = node.boundsInRoot.intersect(tile.boundsInRoot)
+            // Semantics can rebuild a short centred label at the full available width.
+            // Compare each glyph in pixels at the measured centre, as in FieldsTest.
+            assertEquals(what, TextAlign.Center, text.layoutInput.style.textAlign)
+            val shift = (text.size.width - text.multiParagraph.width) / 2f
+            for ((index, letter) in name.withIndex()) {
+                if (letter.isWhitespace()) continue
+                val glyph = text.getBoundingBox(index).translate(node.positionInRoot).translate(shift, 0f)
+                assertTrue(
+                    "$what letter '$letter' at $index has bounds $glyph outside $visible",
+                    !glyph.isEmpty && glyph.left >= visible.left - 1f && glyph.right <= visible.right + 1f &&
+                        glyph.top >= visible.top - 1f && glyph.bottom <= visible.bottom + 1f,
+                )
+            }
+            for (tag in listOf("camera", "prompt")) {
+                compose.onNodeWithTag(tag).assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
+            }
+            compose.runOnIdle { assertEquals(what, listOf("camera", "prompt"), clicks) }
         }
     }
 

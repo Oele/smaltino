@@ -1543,6 +1543,27 @@ When it can go: when a release of matrix-sdk-ui takes the senders' profiles anew
 member list was loaded, or `receive_all_members` reports the changes of who goes by which name
 as a sync does (the three tests pass without the change).
 
+## matrix-sdk-ui 0.21.0 + no receipt of a thread for its first message
+
+Ours, added on 2026-12-25, in `TimelineController::should_send_receipt`
+(`src/timeline/controller/mod.rs`); about 20 lines in `matrix-sdk-ui.patch`. No issue about it
+upstream was looked for yet; not reported.
+
+A thread's timeline shows the message it hangs under at its head, but that message is in the
+main timeline, and read there. The SDK pointed a read receipt with the thread's `thread_id` at
+it in two cases: marked as read while the thread had no answers (yet: before they were loaded
+too), and while its latest one was the reader's own, where the SDK looks back for the latest
+message of someone else. Synapse answers such a receipt with HTTP 400, so that marking the
+thread as read failed. Now such a receipt is not sent; with only answers of the reader's own the
+receipt goes to the latest of those where the thread is marked as read, as it does in a room.
+The main timeline's receipt for the same message goes as ever.
+
+Tested by `a_threads_first_message_gets_no_receipt_of_the_thread`
+(`crates/smaltino-core/tests/faults.rs`), which counts at the lab proxy: without the change it
+failed on Synapse with that 400.
+
+When it can go: when that test passes without the change.
+
 ## Gone with the move to 0.21.0
 
 On 2026-12-18 these changes went, as 0.21.0 has each of them as we had taken it over (and as

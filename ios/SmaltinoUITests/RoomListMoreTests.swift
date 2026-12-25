@@ -73,10 +73,20 @@ final class RoomListMoreTests: RoomListTest {
         XCTAssertFalse(roomFilter("Rooms").isSelected)
         clearRoomFilters()
         XCTAssertTrue(join.waitForExistence(timeout: 30))
+        // Joined, it is in the list, and at once no longer offered: also while the space, asked
+        // again, does not answer.
+        var again: Int?
+        if let proxy { again = try await spaceRule(proxy, ["action": "hold", "path": "/hierarchy", "times": 1, "seconds": 60], in: self) }
         tap(join, until: message("dipped twice"), "the room, joined")
         try await eventually("in the room, as the server has it") { try await yke.joined(in: glazeId).contains(mine.userId) }
         back()
         XCTAssertTrue(inGlaze.waitForExistence(timeout: 30), "the joined room among the space's")
+        if let proxy, let again {
+            try await eventually("the space's rooms asked for again") { try await spaceHolding(proxy, again) }
+            XCTAssertTrue(join.waitForNonExistence(timeout: 5), "not offered while it is in the list")
+            XCTAssertTrue(inGlaze.exists, "in the list while the space is asked")
+            try await spaceNoMore(proxy, again)
+        }
         XCTAssertTrue(join.waitForNonExistence(timeout: 30), "nothing left to join")
         XCTAssertFalse(inElsewhere.exists, "the space still narrows the list down")
 

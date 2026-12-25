@@ -1865,6 +1865,13 @@ impl Client {
             .map_err(js_error)
     }
 
+    /// Puts what it takes to do each thing in a room back to what it usually takes. Who has
+    /// which role stays.
+    #[wasm_bindgen(js_name = resetLevels)]
+    pub async fn reset_levels(&self, room_id: String) -> Result<(), JsError> {
+        self.app.reset_levels(&room_id).await.map_err(js_error)
+    }
+
     /// Gives someone in a room a role: a `Role`.
     #[wasm_bindgen(js_name = setRole)]
     pub async fn set_role(

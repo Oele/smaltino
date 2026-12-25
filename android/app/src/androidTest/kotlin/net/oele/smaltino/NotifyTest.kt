@@ -17,8 +17,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.Role as Kind
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasTestTag
@@ -1418,6 +1422,21 @@ class NotifyTest : AppTest() {
         assertEquals(listOf("notification"), uses)
     }
 
+    /** The two sets of radio buttons show the same choices. Each button also names its own group. */
+    private fun hearingChoices(oneToOne: Notifying, groups: Notifying) {
+        fun check(tag: String, scope: String, chosen: Notifying) {
+            for ((value, words) in listOf(Notifying.ALL to t("All messages"), Notifying.MENTIONS to t("Mentions and keywords"))) {
+                val chip = hasText(words) and hasAnyAncestor(hasTestTag(tag))
+                waitFor("$words in $scope", chip and isEnabled() and SemanticsMatcher.expectValue(SemanticsProperties.Selected, chosen == value))
+                val config = app.onNode(chip).fetchSemanticsNode().config
+                assertEquals(Kind.RadioButton, config[SemanticsProperties.Role])
+                assertEquals(listOf(t("{choice}, {scope}", "choice" to words, "scope" to scope)), config[SemanticsProperties.ContentDescription])
+            }
+        }
+        check("hearing-one-to-one", t("Conversations of two"), oneToOne)
+        check("hearing-groups", t("Groups"), groups)
+    }
+
     /**
      * "Stay connected" is a service that Android leaves running, with a notification that
      * says so, for as long as the user wants it and is signed in. Google Play's build has
@@ -1448,7 +1467,9 @@ class NotifyTest : AppTest() {
         // What is heard of across the account: groups only for mentions and keywords, and a
         // keyword of one's own; kept on the server, where another device of the account
         // finds them.
+        hearingChoices(Notifying.ALL, Notifying.ALL)
         app.onNode(hasText(t("Mentions and keywords")) and hasAnyAncestor(hasTestTag("hearing-groups"))).performScrollTo().performClick()
+        hearingChoices(Notifying.ALL, Notifying.MENTIONS)
         app.onNodeWithTag("keyword-entry").performScrollTo().performTextReplacement("kiln")
         // A touch on "Add" can be lost while the screen settles after the choice above: the
         // word then still stood in the box, unlisted, and the test waited a minute for
@@ -1470,9 +1491,17 @@ class NotifyTest : AppTest() {
         assertEquals(androidx.compose.ui.semantics.Role.Button, chip.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Role))
         assertEquals(listOf(t("Remove {name}", "name" to "kiln")), chip.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription))
         val other = peer("quin$run", "quin-secret-1")
-        waitUntil("the same on another device") {
+        fun heardOnOther(oneToOne: Notifying): Boolean {
             val heard = runBlocking { other.hearing() }
-            heard.groups == Notifying.MENTIONS && heard.keywords == listOf("kiln")
+            return heard.oneToOne == oneToOne && heard.groups == Notifying.MENTIONS && heard.keywords == listOf("kiln")
+        }
+        waitUntil("the same on another device") { heardOnOther(Notifying.ALL) }
+        // Change just the other group, then restore it. Both choices can be the same.
+        val direct = hasAnyAncestor(hasTestTag("hearing-one-to-one"))
+        for ((words, choice) in listOf(t("Mentions and keywords") to Notifying.MENTIONS, t("All messages") to Notifying.ALL)) {
+            app.onNode(hasText(words) and direct).performScrollTo().performClick()
+            hearingChoices(choice, Notifying.MENTIONS)
+            waitUntil("$words for conversations of two on the other device") { heardOnOther(choice) }
         }
         // A typeface of one's choice for conversations, from the list that drops down: put
         // to use at once and kept; then Roboto, and back to Inter, which they come in.

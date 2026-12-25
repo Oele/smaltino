@@ -29,6 +29,7 @@ final class ComposerTests: RoomTest {
 
         tap(element("attach"), until: element("attach-formatting"), "the panel behind the plus")
         tap(element("attach-formatting"), until: element("format-bar"), "the formatting bar")
+        XCTAssertTrue(element("format-close").isHittable, "its cross in sight, beside the marks")
         composer.tap()
         composer.typeText("glaze the kiln")
         // The bar stands between the box and the keyboard.
@@ -47,6 +48,9 @@ final class ComposerTests: RoomTest {
         element("format-strike").tap()
         try await eventually("struck through") { typed() == "~~glaze~~ the kiln" }
         element("format-strike").tap()
+        element("format-underline").tap()
+        try await eventually("underlined") { typed() == "<u>glaze</u> the kiln" }
+        element("format-underline").tap()
         element("format-code").tap()
         try await eventually("code") { typed() == "`glaze` the kiln" }
         element("format-code").tap()
@@ -73,6 +77,27 @@ final class ComposerTests: RoomTest {
             try await cal.events(in: roomId).contains { formattedBody($0).contains("fire it <strong>slowly</strong>") }
         }
         XCTAssertTrue(message("fire it slowly").waitForExistence(timeout: 30), "and shown formatted here: the marks gone")
+
+        // Underlined: not in the plain text; to correct it, there again with its marks.
+        composer.tap()
+        composer.typeText("quench it")
+        selectFirstWord(of: composer)
+        element("format-underline").tap()
+        try await eventually("underlined again") { typed() == "<u>quench</u> it" }
+        app.buttons["send"].tap()
+        try await eventually("sent underlined, in words without marks") {
+            try await cal.events(in: roomId).contains {
+                formattedBody($0) == "<u>quench</u> it" && ($0["content"] as? [String: Any])?["body"] as? String == "quench it"
+            }
+        }
+        let quench = message("quench it")
+        XCTAssertTrue(quench.waitForExistence(timeout: 30), "and here")
+        shot("underlined")
+        press(quench, until: app.buttons["Edit"], "what can be done with it")
+        app.buttons["Edit"].tap()
+        try await eventually("its words with the marks") { typed() == "<u>quench</u> it" }
+        element("draft-cancel").tap()
+        try await eventually("an empty box") { typed().isEmpty || typed() == composer.placeholderValue }
 
         // Lists and a quotation are made of lines: the line the cursor is on, or every line
         // that what is selected touches.

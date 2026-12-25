@@ -1,5 +1,6 @@
 import { t } from "./i18n";
 import { useCallback, useEffect, useId, useState } from "react";
+import { useSuspended } from "./account";
 import type { Client, History, Joining, Levels, Role, RoomSettings } from "./core";
 import { Button } from "./Button";
 import { ConfirmDialog } from "./Dialog";
@@ -51,7 +52,15 @@ const ROLES: [Role, string][] = [
   ["admin", t("Admins only")],
 ];
 
-const LEVELS: [keyof Levels, string][] = [
+/** What describes a room, each of which can take a role of its own. */
+const DESCRIBING: [keyof Levels, string][] = [
+  ["name", t("Change name")],
+  ["topic", t("Change topic")],
+  ["avatar", t("Change picture")],
+];
+
+/** (`describe` stands for the three above, as long as one role goes for all of them.) */
+const LEVELS: [keyof Levels | "describe", string][] = [
   ["say", t("Write messages")],
   ["invite", t("Invite people")],
   ["remove", t("Remove people")],
@@ -62,7 +71,7 @@ const LEVELS: [keyof Levels, string][] = [
 ];
 
 /** Nobody writes in a space: what goes for messages says nothing there. */
-const OF_MESSAGES: (keyof Levels)[] = ["say", "delete"];
+const OF_MESSAGES = ["say", "delete"];
 
 /**
  * The two pages a room's settings are on, as Element X has them: who may come in and read,
@@ -96,7 +105,11 @@ export function RoomSettingsSection({
   const [address, setAddress] = useState("");
   const [encrypting, setEncrypting] = useState(false);
   const [upgrading, setUpgrading] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
+  const suspended = useSuspended();
   const levels = useId();
+  const advancedHead = useId();
   const joiningHead = useId();
   const historyHead = useId();
   const load = useCallback(
@@ -142,27 +155,62 @@ export function RoomSettingsSection({
   const typed = address.trim();
   const shown = { ...settings, ...asked };
   if (part === "roles") {
+    const fixed = busy || !settings.may_set_levels;
+    // Each a select (Choices.tsx): three values, each a few words, in a form.
+    const choice = (what: string, label: string, sets: (keyof Levels)[]) => {
+      const [now, ...others] = new Set(sets.map((one) => shown.levels[one]));
+      const same = now !== undefined && others.length === 0;
+      return (
+        <Select
+          key={what}
+          label={label}
+          value={same ? now : ""}
+          // Roles that differ are chosen one by one, under "Advanced": one for all of them
+          // would undo what was chosen there.
+          options={same ? ROLES.map(([value, name]) => ({ value, label: name })) : [{ value: "", label: t("Different roles") }]}
+          disabled={fixed || !same}
+          onChange={(role) => {
+            const levels = { ...settings.levels, ...Object.fromEntries(sets.map((one) => [one, role])) };
+            change(client.setLevels(roomId, settings.levels, levels), { levels });
+          }}
+        />
+      );
+    };
     return (
       <div className="room-settings" aria-busy={busy}>
         {problem && <ErrorText text={problem} assertive />}
         {/* Who may do what, under its header in the primary, as a group of settings has it. */}
-        <fieldset disabled={busy || !settings.may_set_levels} aria-labelledby={levels}>
+        <fieldset disabled={fixed} aria-labelledby={levels}>
           <SectionHeader className="outset" id={levels} title={t("Who may…")} tone="primary" atTop />
-          {/* Each a select (Choices.tsx): three values, each a few words, in a form. */}
-          {LEVELS.filter(([what]) => !space || !OF_MESSAGES.includes(what)).map(([what, label]) => (
-            <Select
-              key={what}
-              label={label}
-              value={shown.levels[what]}
-              options={ROLES.map(([value, name]) => ({ value, label: name }))}
-              disabled={busy || !settings.may_set_levels}
-              onChange={(role) => {
-                const levels = { ...settings.levels, [what]: role };
-                change(client.setLevels(roomId, settings.levels, levels), { levels });
-              }}
-            />
-          ))}
+          {LEVELS.filter(([what]) => !space || !OF_MESSAGES.includes(what)).map(([what, label]) =>
+            choice(what, label, what === "describe" ? DESCRIBING.map(([one]) => one) : [what]),
+          )}
         </fieldset>
+        {/* (Beside the fields, not in them: also who may change nothing opens it, to look.) */}
+        <SectionHeader className="outset" id={advancedHead} title={t("Advanced")} tone="primary" expanded={advanced} onFold={() => setAdvanced((open) => !open)} />
+        {advanced && (
+          <fieldset disabled={fixed} aria-labelledby={advancedHead}>
+            {DESCRIBING.map(([what, label]) => choice(what, label, [what]))}
+          </fieldset>
+        )}
+        {!space && settings.may_set_levels && !suspended && (
+          <ListRow className="outset" wrap leading={{ icon: "again" }} headline={t("Reset permissions")} disabled={busy} onClick={() => setResetting(true)} />
+        )}
+        {resetting && (
+          <ConfirmDialog
+            title={t("Reset permissions?")}
+            text={t("Everyone will be able to write and invite people. The other actions shown here will require a moderator or admin. People keep their roles.")}
+            action={t("Reset permissions")}
+            lockWhileBusy
+            onConfirm={() =>
+              client.resetLevels(roomId).then(() => {
+                setResetting(false);
+                change(Promise.resolve());
+              })
+            }
+            onCancel={() => setResetting(false)}
+          />
+        )}
       </div>
     );
   }

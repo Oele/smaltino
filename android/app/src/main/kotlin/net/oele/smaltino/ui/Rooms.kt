@@ -505,8 +505,11 @@ fun RoomsScreen(
                 }
             }
             val moreOnBasePage = shownSpace == null && ownList == null && filters.isEmpty() && list?.hasMore == true
+            // (Not one that the list has as joined by now: the space is asked again for that,
+            // which takes a moment, and it would stand in both.)
             val more = if (filters.isEmpty() && shownSpace != null) {
-                inSpace?.rooms.orEmpty().filter { !it.joined }
+                val joined = (list?.rooms.orEmpty() + listed).filter { it.membership == Membership.JOINED }.mapTo(HashSet()) { it.id }
+                inSpace?.rooms.orEmpty().filter { !it.joined && it.id !in joined }
             } else emptyList()
             // Whether what the chosen space holds is not known: asked for, or not to be had.
             val spaceUnknown = shownSpace != null && (askingSpace || spaceFailed)
@@ -742,9 +745,15 @@ fun RoomsScreen(
                                     trailing = Trailing.Control {
                                         // (By its ID, for which the core has the ways in: its address is what
                                         // the room says of itself, and may lead elsewhere.)
-                                        Button(enabled = !join.joining && !LocalSuspended.current, onClick = {
-                                            join.join(name, ask = { client.join(room.id) }, onFailed = { spaceProblem = it }, onJoined = onOpen)
-                                        }) { Text(if (join.joining) t("Joining…") else t("Join")) }
+                                        Button(
+                                            enabled = !join.joining && !LocalSuspended.current,
+                                            onClick = {
+                                                join.join(name, ask = { client.join(room.id) }, onFailed = { spaceProblem = it }, onJoined = onOpen)
+                                            },
+                                            modifier = Modifier.semantics {
+                                                contentDescription = if (join.joining) t("Joining…") else t("Join: {name}", "name" to name)
+                                            },
+                                        ) { Text(if (join.joining) t("Joining…") else t("Join")) }
                                     },
                                 )
                             }

@@ -61,7 +61,7 @@ class ParentalTest : AppTest() {
         accountTab("settings")
         // Off, it says what it would do once it is on.
         val saidOff = t(
-            "When parental control is on, only the rooms and the people allowed are shown on this device, and only they can call or send notifications. Invitations from anyone else are not shown then. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code.",
+            "When parental control is on, only the rooms and the people allowed are shown on this device, and only they can call or send notifications. Invitations from anyone else are not shown then. New conversations, joining rooms, inviting and searching messages are switched off, and these settings ask for the code.",
         )
         waitFor("what it does, said for when it is on", hasText(saidOff))
         app.onNodeWithTag("parental-setup").performScrollTo().performClick()
@@ -92,7 +92,7 @@ class ParentalTest : AppTest() {
         app.onNodeWithTag("parental-on").performScrollTo().performClick()
         waitFor("switched on", on)
         val saidOn = t(
-            "Parental control is on: on this device, only the rooms and the people allowed here are shown, and only they can call or send notifications. Invitations from anyone else are not shown. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code.",
+            "Parental control is on: on this device, only the rooms and the people allowed here are shown, and only they can call or send notifications. Invitations from anyone else are not shown. New conversations, joining rooms, inviting and searching messages are switched off, and these settings ask for the code.",
         )
         waitFor("what it does, now that it is on", hasText(saidOn))
 
@@ -133,6 +133,7 @@ class ParentalTest : AppTest() {
         // The search finds conversations by name, only those allowed; no messages tab.
         app.onNodeWithTag("search-open").performClick()
         waitFor("the search", hasTestTag("search"))
+        waitFor("the hint names only conversations", hasTestTag("search") and hasContentDescription(t("Search conversations")))
         app.onNodeWithTag("search").performTextReplacement("$run")
         waitFor("the class by its name", hasTestTag("chat $school"))
         assertTrue("not the other room", app.onAllNodes(hasText("Elsewhere $run")).fetchSemanticsNodes().isEmpty())

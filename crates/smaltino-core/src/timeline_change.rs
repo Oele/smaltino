@@ -428,6 +428,7 @@ mod tests {
             emoji_only: false,
             words: None,
             links: None,
+            typed: None,
             shield: None,
             shared_by: None,
             link_preview: crate::BundledPreview::Absent,

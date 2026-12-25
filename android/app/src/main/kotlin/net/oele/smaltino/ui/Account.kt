@@ -1247,6 +1247,8 @@ private fun HearingSettings(client: Client) {
                 Chip(
                     name,
                     onClick = { if (chosen != how) change { client.setDefaultHearing(oneToOne, how) } },
+                    // The same two under each heading: a screen reader hears which it is of.
+                    modifier = Modifier.semantics { contentDescription = t("{choice}, {scope}", "choice" to name, "scope" to title) },
                     chosen = chosen == how,
                     radio = true,
                     enabled = !busy,
@@ -2122,7 +2124,6 @@ private fun PictureChoices(client: Client, sought: Boolean = false) {
             }
         }
     }
-    val choices = listOf(ShowMedia.ALWAYS to t("Always"), ShowMedia.PRIVATE_ROOMS to t("In private rooms"), ShowMedia.NEVER to t("Never"))
     GroupHeader(t("Show pictures and videos"))
     Column(Modifier.bringIntoViewRequester(inSight).padding(bottom = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
         Quiet(
@@ -2134,14 +2135,7 @@ private fun PictureChoices(client: Client, sought: Boolean = false) {
         )
         // (While nothing is kept, the one shown chosen is the default: touched again, it is
         // kept, and the offer of the choice goes: MediaOffer.kt.)
-        Segmented(
-            rules.media,
-            choices,
-            { act { client.setMediaShown(it) } },
-            Modifier.testTag("show-media"),
-            tag = { "show-media-${it.name.lowercase()}" },
-            again = !rules.mediaChosen,
-        )
+        MediaChoices(rules.media, again = !rules.mediaChosen) { act { client.setMediaShown(it) } }
     }
     Setting(
         t("Pictures in invitations"),
@@ -2154,6 +2148,21 @@ private fun PictureChoices(client: Client, sought: Boolean = false) {
         "invite-pictures",
     ) { on -> act { client.setInvitePictures(on) } }
     problem?.let { ErrorText(it) }
+}
+
+/** Whose pictures show by themselves; "In private rooms" on two lines where one is too narrow for it. */
+@Composable
+internal fun MediaChoices(value: ShowMedia, again: Boolean = false, onChoose: (ShowMedia) -> Unit) {
+    val choices = listOf(ShowMedia.ALWAYS to t("Always"), ShowMedia.PRIVATE_ROOMS to t("In private rooms"), ShowMedia.NEVER to t("Never"))
+    Segmented(
+        value,
+        choices,
+        onChoose,
+        Modifier.testTag("show-media"),
+        tag = { "show-media-${it.name.lowercase()}" },
+        again = again,
+        wrapLabels = true,
+    )
 }
 
 /**
@@ -2999,9 +3008,9 @@ private fun ParentalSettings(client: Client, parental: Parental, rooms: List<Roo
         // What it does: said as what would happen while it is off, as what
         // happens while it is on.
         if (parental.enabled) {
-            Note(t("Parental control is on: on this device, only the rooms and the people allowed here are shown, and only they can call or send notifications. Invitations from anyone else are not shown. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code."))
+            Note(t("Parental control is on: on this device, only the rooms and the people allowed here are shown, and only they can call or send notifications. Invitations from anyone else are not shown. New conversations, joining rooms, inviting and searching messages are switched off, and these settings ask for the code."))
         } else {
-            Note(t("When parental control is on, only the rooms and the people allowed are shown on this device, and only they can call or send notifications. Invitations from anyone else are not shown then. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code."))
+            Note(t("When parental control is on, only the rooms and the people allowed are shown on this device, and only they can call or send notifications. Invitations from anyone else are not shown then. New conversations, joining rooms, inviting and searching messages are switched off, and these settings ask for the code."))
         }
         if (!parental.hasCode) {
             Button(onClick = { settingCode = true }, modifier = Modifier.padding(vertical = Space.s).testTag("parental-setup")) {

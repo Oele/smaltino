@@ -120,7 +120,8 @@ fn link_in(word: &str) -> Option<(&str, String)> {
         .find("https://")
         .or_else(|| word.find("http://"))
         .or_else(|| www_at(word))?;
-    let mut link = &word[start..];
+    // (No address has a `<` in it: there the mark that ends an underlining begins.)
+    let mut link = word[start..].split('<').next().unwrap_or_default();
     // A Markdown link, `[words](address)`, ends at its bracket; so does `<address>`.
     if start > 0 {
         let closing = match word.as_bytes()[start - 1] {
@@ -636,6 +637,11 @@ mod tests {
             Some("https://example.org".into())
         );
         assert_eq!(link("http://localhost/x"), None);
+        // Underlined, as it is typed: the mark is no part of it.
+        assert_eq!(
+            link("<u>https://example.org/kiln</u>"),
+            Some("https://example.org/kiln".into())
+        );
         assert_eq!(
             link("https://user@example.org/x"),
             Some("https://user@example.org/x".into())

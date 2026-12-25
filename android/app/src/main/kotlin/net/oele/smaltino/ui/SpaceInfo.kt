@@ -616,7 +616,9 @@ private fun SpaceRoomRow(
                     // (By its ID, for which the core has the ways in: its address is what the room
                     // says of itself, and may lead elsewhere.)
                     onClick = { join.join(name, ask = { client.join(room.id) }, onFailed = onFailed, onJoined = onJoined) },
-                    modifier = Modifier.semantics { contentDescription = t("Join: {name}", "name" to name) }.testTag("space-join"),
+                    modifier = Modifier.semantics {
+                        contentDescription = if (join.joining) t("Joining…") else t("Join: {name}", "name" to name)
+                    }.testTag("space-join"),
                 ) { Text(if (join.joining) t("Joining…") else t("Join")) }
             }
         },

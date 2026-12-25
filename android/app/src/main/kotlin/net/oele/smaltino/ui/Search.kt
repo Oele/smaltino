@@ -1,5 +1,6 @@
 package net.oele.smaltino.ui
 
+import androidx.compose.ui.semantics.contentDescription
 import net.oele.smaltino.t
 import android.content.Context
 import androidx.activity.compose.BackHandler
@@ -318,7 +319,13 @@ fun SearchScreen(
                     { search.text = it },
                     if (everywhere) t("Search") else t("Search this conversation"),
                     "search",
-                    Modifier.focusedAtOnce(search.text.isEmpty()),
+                    Modifier.focusedAtOnce(search.text.isEmpty()).semantics {
+                        // Empty, it says what it searches, apart from the heading "Search" and, beside
+                        // the list, the button of that name. With words in it, those are read.
+                        if (everywhere && search.text.isEmpty()) {
+                            contentDescription = if (messagesToo) t("Search chats and messages") else t("Search conversations")
+                        }
+                    },
                 )
                 // Chats or messages, once something is typed: segmented, as on iOS and the web.
                 if (search.text.isNotEmpty() && messagesToo) {

@@ -9,8 +9,10 @@ import android.os.ParcelFileDescriptor
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -159,6 +161,14 @@ class WideTest : AppTest() {
         Thread.sleep(1000)
         shot("wide-empty")
 
+        // Both the action and the field remain on screen in two panes.
+        val launcher = hasTestTag("search-open") and hasContentDescription(t("Search"))
+        app.onNode(launcher).performClick()
+        waitFor("the search beside the list", hasTestTag("search") and hasContentDescription(t("Search chats and messages")))
+        app.onNode(launcher).assertIsDisplayed()
+        app.onNode(hasContentDescription(t("Back"))).performClick()
+        waitUntil("the search closed") { !shownNow(hasTestTag("search")) }
+
         // A room chosen opens beside the list, which stays, with that room lit; the room's bar
         // has no way back to the list, which is in sight.
         app.onNode(hasText("Kiln rota") and inList).performClick()
@@ -167,6 +177,12 @@ class WideTest : AppTest() {
         waitFor("the list still there", hasText("Glaze notes") and inList)
         waitFor("the room lit in the list", hasText("Kiln rota") and inList and isSelected())
         assertTrue("no way back to the list", !shownNow(hasContentDescription(t("Back to rooms"))))
+        // The list and the conversation each have a search button, by names of their own.
+        val inRoom = hasContentDescription(t("Search this conversation")) and hasClickAction() and
+            hasAnyAncestor(hasTestTag("detail-pane"))
+        app.onNode(inRoom).assertIsDisplayed()
+        app.onNode(hasContentDescription(t("Search")) and hasClickAction()).assertIsDisplayed()
+        app.onNode(launcher and inList).assertIsDisplayed()
         shotInEach("wide")
 
         // Another takes its place; the light moves with it.

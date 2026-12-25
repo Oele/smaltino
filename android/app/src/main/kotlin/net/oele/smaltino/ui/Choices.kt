@@ -4,8 +4,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.collapse
@@ -44,6 +47,7 @@ import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -142,7 +146,9 @@ private val DOWN = 24.dp
  * One of a few fixed choices, 2-4 short words seen at once, that applies when touched:
  * Material's segmented buttons, 40 high (touched over 48), fully round at the ends, outlined,
  * as wide as each other; the chosen one on the secondary container in its on-colour, with no
- * tick; its words in label-large on one line. To a screen reader a group of radio buttons,
+ * tick; its words in label-large on one line. With [wrapLabels] a label may take a second
+ * line, which fills those 40 (larger text makes each as high as two lines of it). To a screen
+ * reader a group of radio buttons,
  * named [label] where nothing above names it; the arrows of a keyboard go from one to the next.
  * [tag] gives each its test tag. It fills its width unless [fill] is false (then as wide as its
  * words need).
@@ -168,6 +174,7 @@ fun <T> Segmented(
     enabled: Boolean = true,
     fill: Boolean = true,
     again: Boolean = false,
+    wrapLabels: Boolean = false,
 ) {
     val named = if (label != null) Modifier.semantics { contentDescription = label } else Modifier
     if (largeText) {
@@ -186,6 +193,7 @@ fun <T> Segmented(
         }
         return
     }
+    val high = if (wrapLabels) with(LocalDensity.current) { MaterialTheme.typography.labelLarge.lineHeight.toDp() * 2 } else 0.dp
     SingleChoiceSegmentedButtonRow(
         modifier
             .then(if (fill) Modifier.fillMaxWidth() else Modifier)
@@ -196,11 +204,15 @@ fun <T> Segmented(
                 selected = option == value,
                 onClick = { if (option != value || again) onChoose(option) },
                 shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                modifier = tag?.let { Modifier.testTag(it(option)) } ?: Modifier,
+                modifier = (tag?.let { Modifier.testTag(it(option)) } ?: Modifier).heightIn(min = high),
                 enabled = enabled,
                 // Without the tick: room for "Systeem" on a narrow device.
                 icon = {},
-                label = { Text(words, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                contentPadding = if (wrapLabels) PaddingValues(horizontal = Space.xs) else SegmentedButtonDefaults.ContentPadding,
+                label = {
+                    if (wrapLabels) Text(words, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+                    else Text(words, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
             )
         }
     }
