@@ -15,10 +15,12 @@ export const CONTACT_ADDRESS = "hello@smaltino.org";
 /** The public app invitation contains no information about the sender or their conversations. */
 export const APP_LINK = "https://smaltino.org/";
 
+export const shareApp = (signal: AbortSignal) => shareLink(APP_LINK, signal);
+
 /** Open the native sheet during the click. Cancellation leaves the clipboard alone. */
-export async function shareApp(signal: AbortSignal): Promise<"copied" | "failed" | undefined> {
+export async function shareLink(url: string, signal: AbortSignal): Promise<"copied" | "failed" | undefined> {
   if (signal.aborted) return;
-  const data = { url: APP_LINK };
+  const data = { url };
   try {
     if (typeof navigator.share === "function" && (!navigator.canShare || navigator.canShare(data))) {
       await navigator.share(data);
@@ -29,7 +31,7 @@ export async function shareApp(signal: AbortSignal): Promise<"copied" | "failed"
   }
   if (signal.aborted) return;
   try {
-    await navigator.clipboard.writeText(APP_LINK);
+    await navigator.clipboard.writeText(url);
     return "copied";
   } catch {
     return "failed";

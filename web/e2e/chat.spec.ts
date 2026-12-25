@@ -24086,6 +24086,97 @@ async function groupForProfile(a: Page, ann: User, ben: User, ours: string, thei
   return { room, profile };
 }
 
+test("sharing a person offers only their Matrix link and respects cancellation", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`shareann${run}`);
+  const ben = await register(`shareben${run}`);
+  const theirs = await apiToken(ben);
+  const a = await openPage(browser);
+  await allowClipboard(a);
+  await signIn(a, ann);
+  const clipboard = () => a.evaluate(() => navigator.clipboard.readText());
+  await a.evaluate(() => navigator.clipboard.writeText("before"));
+  // Capture what would reach the native sheet without handing anything to a recipient.
+  const sheet = await a.evaluateHandle(() => {
+    const offers: ShareData[] = [];
+    let reject: () => void;
+    Object.defineProperty(navigator, "canShare", { configurable: true, value: () => true });
+    Object.defineProperty(navigator, "share", {
+      configurable: true,
+      value: async (data: ShareData) => {
+        offers.push(data);
+        if (offers.length === 1) throw new DOMException("Cancelled", "AbortError");
+        if (offers.length === 3) await new Promise<void>((_, fail) => {
+          reject = () => fail(new Error("No longer open"));
+        });
+      },
+    });
+    return { offers, fail: () => reject() };
+  });
+  const { room, profile } = await groupForProfile(a, ann, ben, await apiToken(ann), theirs);
+  const share = profile.getByRole("button", { name: "Share", exact: true });
+  await expect(profile.getByRole("radiogroup", { name: "Role" })).toBeVisible();
+  await expect(share).toBeEnabled();
+  expect(await sheet.evaluate((s) => s.offers)).toEqual([]);
+  if (process.env.SMALTINO_MEDIA_SHOTS) {
+    for (const scheme of ["light", "dark"] as const) {
+      await a.emulateMedia({ colorScheme: scheme });
+      await a.screenshot({ path: `${process.env.SMALTINO_MEDIA_SHOTS}/person-share-${scheme}.png` });
+    }
+    await a.emulateMedia({ colorScheme: null });
+  }
+  await share.click();
+  await expect(share).toBeEnabled();
+  expect(await sheet.evaluate((s) => s.offers)).toEqual([{ url: `https://matrix.to/#/${ben.userId}` }]);
+  expect(await clipboard()).toBe("before");
+  await expect(profile.getByText("Link copied.")).toHaveCount(0);
+  await expect(profile.getByRole("alert")).toHaveCount(0);
+  await profile.getByRole("button", { name: "Close" }).click();
+
+  // A mention can have an unrelated label and query. Only the decoded ID is shared,
+  // with the slash, plus and literal percent encoded once, even on a server with a port.
+  const server = ben.userId.slice(ben.userId.indexOf(":") + 1);
+  const id = `@clay+red/50%_-.~:${server}`;
+  const link = `https://matrix.to/#/@clay+red%2f50%25_-.~:${server}?via=elsewhere.invalid`;
+  const event = await sendRaw(theirs, room, {
+    msgtype: "m.text", body: "Another name", format: "org.matrix.custom.html",
+    formatted_body: `<a href="${link}">Another name</a>`,
+  });
+  await messages(a).locator(`li.message[data-event-id="${event}"]`).getByRole("link").click();
+  const mentioned = a.getByRole("complementary").filter({ has: a.getByText(id, { exact: true }) });
+  const offer = mentioned.getByRole("button", { name: "Share", exact: true });
+  await offer.click();
+  await expect(offer).toBeEnabled();
+  expect(await sheet.evaluate((s) => s.offers)).toEqual([
+    { url: `https://matrix.to/#/${ben.userId}` },
+    { url: `https://matrix.to/#/@clay%2Bred%2F50%25_-.~:${server}` },
+  ]);
+  expect(await clipboard()).toBe("before");
+
+  // A native sheet failing after the profile was closed cannot overwrite the clipboard.
+  await offer.click();
+  await expect(offer).toBeDisabled();
+  await mentioned.getByRole("button", { name: "Close" }).click();
+  await expect(mentioned).toHaveCount(0);
+  await sheet.evaluate((s) => s.fail());
+  expect(await clipboard()).toBe("before");
+
+  // Where no sheet exists, the person opened from outside offers to copy the same URL.
+  const noSheet = () => { Object.defineProperty(navigator, "share", { configurable: true, value: undefined }); };
+  await a.evaluate(noSheet);
+  await a.addInitScript(noSheet);
+  await a.goto(`/#/${ben.userId}`);
+  const linked = a.getByRole("dialog", { name: ben.name, exact: true });
+  await expect(linked.getByRole("button", { name: "Message", exact: true })).toBeEnabled();
+  const copy = linked.getByRole("button", { name: "Copy link" });
+  await expect(copy).toBeEnabled();
+  expect(await clipboard()).toBe("before");
+  await copy.click();
+  await expect(linked.getByRole("status")).toHaveText("Link copied.");
+  expect(await clipboard()).toBe(`https://matrix.to/#/${ben.userId}`);
+  expect(a.context().pages()).toHaveLength(1);
+});
+
 /** Where there is no conversation with them yet: what a call does first is said, before anyone is invited. */
 async function inviteAndCall(a: Page, name: string) {
   const question = a.getByRole("alertdialog", { name: `Call ${name}?` });

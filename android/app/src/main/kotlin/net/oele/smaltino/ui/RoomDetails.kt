@@ -3,6 +3,7 @@ package net.oele.smaltino.ui
 import androidx.compose.animation.AnimatedContent
 import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.t
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -1139,7 +1140,7 @@ private fun PersonDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(Space.s),
             ) {
-                OwnPicture(client, member.userId, member.avatarUrl ?: stood?.avatarUrl, name)
+                PersonLinkRow(member.userId, { open }) { OwnPicture(client, member.userId, member.avatarUrl ?: stood?.avatarUrl, name) }
                 Text(name, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
                 // Their Matrix ID, which a long press selects to copy: as the account's own
                 // facts are (Account.kt), and as the web and iOS have it. In a container of
@@ -1326,6 +1327,43 @@ private fun notHere(space: Boolean, banned: Boolean, reason: String?): String = 
     reason == null -> if (space) t("Banned from this space.") else t("Banned from this room.")
     space -> t("Banned from this space. Reason: {reason}", "reason" to reason)
     else -> t("Banned from this room. Reason: {reason}", "reason" to reason)
+}
+
+/**
+ * Someone's picture between the two ways to share who they are: the link to them copied, or
+ * handed to what the device offers for it. Their Matrix ID and nothing else, not the room nor
+ * the words they were opened from. Not while parental control holds. As on iOS
+ * (`PersonSharing`) and the web (personShare.tsx).
+ */
+@Composable
+internal fun PersonLinkRow(userId: String, open: () -> Boolean, picture: @Composable () -> Unit) {
+    if (LocalParentalLock.current) return picture()
+    val context = LocalContext.current
+    val link = remember(userId) { personLink(userId) }
+    val told = remember(userId) { mutableStateOf<Told?>(null) }
+    fun copy() {
+        if (!open()) return
+        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(t("Link"), link))
+        told.value = Told(t("Link copied."))
+    }
+    fun share() {
+        if (!open()) return
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
+        try {
+            context.startActivity(Intent.createChooser(send, null))
+        } catch (_: ActivityNotFoundException) {
+            told.value = Told(t("That did not work."), failed = true)
+        }
+    }
+    // (What was done is said over the picture's foot: nothing moves for it.)
+    Box(contentAlignment = Alignment.BottomCenter) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            DrawnButton(Drawing.Link, t("Copy link"), ::copy, Modifier.testTag("person-copy-link"))
+            picture()
+            DrawnButton(Drawing.Share, t("Share"), ::share, Modifier.testTag("person-share"))
+        }
+        Toast(told)
+    }
 }
 
 /**

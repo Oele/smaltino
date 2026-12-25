@@ -229,6 +229,7 @@ struct PersonPage: View {
         .surfaces()
         .navigationTitle(t("About {name}", ["name": name]))
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(PersonSharing(userId: userId))
         .modifier(CallsPerson(session: session, person: userId, name: name, asked: $calling, problem: $problem, done: done))
         .task(id: member.membership) {
             standing = try? await client.standing(roomId: roomId, userId: userId)
@@ -401,5 +402,51 @@ extension EnvironmentValues {
     var showPerson: (String) -> Void {
         get { self[ShowPersonKey.self] }
         set { self[ShowPersonKey.self] = newValue }
+    }
+}
+
+/// Sharing someone, in the bar over who they are: the link to them copied, or handed to what the
+/// device offers for it, as a room's is from its info (RoomInfo.swift). Their Matrix ID and
+/// nothing else, not the room nor the words they were opened from. Not while parental control
+/// holds. As on Android (`PersonLinkRow`) and the web (personShare.tsx).
+struct PersonSharing: ViewModifier {
+    /// Whose; nil where nobody is known by the address.
+    let userId: String?
+    @State private var copied: UUID?
+
+    /// (The ID is one part of the link, with a slash or a percent sign in it escaped.)
+    private var link: URL? {
+        let plain = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~@:")
+        guard !ParentalControl.shared.locked, let userId, userId.hasPrefix("@"),
+              let escaped = userId.addingPercentEncoding(withAllowedCharacters: plain) else { return nil }
+        return URL(string: "https://matrix.to/#/" + escaped)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar {
+                if let link {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        HStack(spacing: 0) {
+                            Button {
+                                UIPasteboard.general.string = link.absoluteString
+                                copied = UUID()
+                            } label: { Image(systemName: "link") }
+                                .accessibilityLabel(t("Copy link"))
+                                .accessibilityIdentifier("person-copy-link")
+                            ShareLink(item: link) { Image(systemName: "square.and.arrow.up") }
+                                .accessibilityLabel(t("Share"))
+                                .accessibilityIdentifier("person-share")
+                        }
+                        .buttonStyle(RoomBarButtonStyle())
+                    }
+                }
+            }
+            .toast(copied == nil ? nil : t("Link copied."), id: "person-link-copied")
+            .task(id: copied) {
+                guard copied != nil else { return }
+                try? await Task.sleep(for: .seconds(4))
+                if !Task.isCancelled { copied = nil }
+            }
     }
 }

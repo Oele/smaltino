@@ -34,6 +34,8 @@ final class PersonTests: RoomTest {
         touch(element("member \(me)"), until: element("person-name"), "my own page")
         XCTAssertFalse(element("person-voice-call").exists, "no calling myself")
         XCTAssertFalse(element("person-video-call").exists)
+        XCTAssertTrue(element("person-share").waitForExistence(timeout: 10), "my own address can be shared too")
+        XCTAssertEqual(element("person-copy-link").label, "Copy link")
         back()
         XCTAssertTrue(element("people-search").waitForExistence(timeout: 30), "the people again")
 

@@ -109,6 +109,7 @@ import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.MessageLink
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.em
+import java.util.Locale
 
 /**
  * An address in running text: with `http://` or `https://`, or written from `www.` on with a
@@ -147,9 +148,20 @@ private fun linkTo(address: String, links: TextLinkStyles, follow: ((String) -> 
 private const val MENTION = "https://matrix.to/#/@"
 private const val MENTION_BEFORE_ID = "https://matrix.to/#/"
 
-/** Who a mention's address names: what follows "#/", up to anything after the ID. */
-private fun personIn(address: String) =
-    Uri.decode(address.removePrefix(MENTION_BEFORE_ID)).substringBefore('?').substringBefore('/')
+/**
+ * Who a mention's address names: what follows "#/", up to anything after the ID. (Split before
+ * it is decoded: an escaped slash is part of the ID.)
+ */
+internal fun personIn(address: String): String =
+    Uri.decode(address.removePrefix(MENTION_BEFORE_ID).substringBefore('?').substringBefore('/'))
+
+/** The link to someone: their ID as one part of it, with a slash or a percent sign in it escaped. */
+internal fun personLink(userId: String): String = MENTION_BEFORE_ID + buildString {
+    for (byte in userId.encodeToByteArray()) {
+        val c = (byte.toInt() and 0xFF).toChar()
+        if (c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "-._~@:") append(c) else append("%%%02X".format(Locale.ROOT, c.code))
+    }
+}
 
 /** A mention in the formatting, with its words: whatever they are, the person's name goes there. */
 private val MENTION_LINK = Regex("""<a\b([^>]*?)\bhref="(https://matrix\.to/#/@[^"]*)"([^>]*)>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
