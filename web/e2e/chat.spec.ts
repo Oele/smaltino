@@ -24440,7 +24440,7 @@ for (const [n, named] of SFU_NAMED.entries()) {
     await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
 
     // Ann calls, and Ben answers.
-    await a.getByRole("button", { name: "Start a call" }).click();
+    await a.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
     const hers = a.locator(".in-call-bar");
     await expect(hers).toContainText("Nobody else is yet", { timeout: 30_000 });
     expect(atAnn.asked, "the routes Ann's call asked").toEqual(named.asked);
@@ -24496,7 +24496,7 @@ test("a call is answered from the step after signing in", async ({ browser, brow
 
   const page = await openPage(browser);
   await signInToConfirm(page, una);
-  await a.getByRole("button", { name: "Start a call" }).click();
+  await a.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
   const hers = a.locator(".in-call-bar");
   await expect(hers).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
   test.skip(await hers.getByText(/The call ended/).isVisible(), "this homeserver offers no calls");
@@ -24535,7 +24535,7 @@ test("a call rings although the homeserver was away as the ring was sent", async
 
   let lost = 0;
   await a.context().route(/\/_matrix\/client\/[^/]+\/keys\/claim/, (route) => (lost++ === 0 ? route.abort("connectionreset") : route.continue()));
-  await a.getByRole("button", { name: "Start a call" }).click();
+  await a.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
   await expect(a.locator(".in-call-bar")).toContainText("Nobody else is yet", { timeout: 30_000 });
   const ringing = b.getByRole("alert").filter({ hasText: `${ann.name} is calling` });
   await expect(ringing).toBeVisible({ timeout: 30_000 });
