@@ -799,11 +799,27 @@ impl Own<'_> {
 
     /// All there is, asked of the server.
     async fn read(&self) -> Result<Places> {
+        let me = self.0.user_id().ok_or(Error::NotSignedIn)?;
         let old = self.kept_there(OWN_BEFORE).await?;
+        let mut rooms: Vec<OwnedRoomId> = self
+            .rooms()
+            .iter()
+            .map(|room| room.room_id().to_owned())
+            .collect();
+        // One that another device made may not have come here by sync yet, as on a device that
+        // was signed in a moment ago.
+        let on = self.kept_there(EVERYWHERE).await?;
+        let on = on.as_ref().and_then(|on| on.get("rooms")?.as_object());
+        rooms.extend(
+            on.into_iter()
+                .flat_map(Map::keys)
+                .filter_map(|id| RoomId::parse(id).ok())
+                .filter(|id| self.0.get_room(id).is_none()),
+        );
         let mut held = Vec::new();
-        for room in self.rooms() {
-            match self.state(room.room_id()).await {
-                Ok(state) => held.extend(Held::read(room.room_id(), &state, room.own_user_id())),
+        for room in rooms {
+            match self.state(&room).await {
+                Ok(state) => held.extend(Held::read(&room, &state, me)),
                 // Left on another device a moment ago.
                 Err(e) if is_refused(&e) => {}
                 Err(e) => return Err(e),

@@ -728,6 +728,14 @@ async fn two_devices_that_each_make_a_room_end_with_one() {
             .all(|room| room.room_id != late)
     );
     assert!(find(&ada.list.borrow(), &late).is_none());
+
+    // A device signed in a moment ago, which knows no rooms yet, makes no room either.
+    let (new, _handle, _list) = syncing(&ada.store, &lab, &ada.name, PASSWORD).await;
+    new.put_in_own_pack(vec![image("sieve")], None, PackUse::Both)
+        .await
+        .unwrap();
+    let all = ["clay", "cup", "cup_2", "kiln", "oven", "sieve", "wheel"];
+    assert_eq!(ada.settled(&all).await, left);
 }
 
 /// An older version of this app, and an app that knows only the names of before, go on beside
