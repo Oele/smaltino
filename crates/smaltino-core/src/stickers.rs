@@ -705,7 +705,8 @@ impl App {
     }
 
     /// The original pictures of one pack, including stickers, for saving outside the app.
-    /// No room and an empty key select the user's own pack, all of it, wherever it is kept. Room members need no edit rights.
+    /// No room and an empty key select the user's own pack, all of it. Room members need no edit
+    /// rights.
     pub async fn export_emoji_zip(&self, room_id: Option<&str>, key: &str) -> Result<Vec<u8>> {
         let room = room_id.map(|id| self.room(id)).transpose()?;
         self.check_pack_export(room.as_ref())?;
@@ -724,11 +725,7 @@ impl App {
                 return Err(Error::NoSuchPack);
             }
             // It may have changed since the last sync.
-            let own = self.packs().own_there().await?;
-            if own.is_empty() {
-                return Err(Error::NoSuchPack);
-            }
-            own.as_one()
+            self.packs().own_there().await?.ok_or(Error::NoSuchPack)?
         };
 
         // Validate every source before downloading the first. A bad picture must

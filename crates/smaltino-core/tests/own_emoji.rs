@@ -507,6 +507,7 @@ async fn a_move_that_stops_anywhere_loses_nothing_and_goes_on() {
     ];
     for (n, (what, rule)) in steps.into_iter().enumerate() {
         eprintln!("== {what}");
+        let started = std::time::Instant::now();
         let proxy = Proxy::start(&lab);
         let old = old_pack(&["cup", "kiln"]);
         let ada = one(&lab, &format!("stop{n}"), Some(proxy.url()), Some(&old)).await;
@@ -532,7 +533,7 @@ async fn a_move_that_stops_anywhere_loses_nothing_and_goes_on() {
         // One that is taken out is gone, or the user hears that it is not.
         let stopped = proxy.add(&rule).await;
         let removed = ada.app.remove_from_own_pack("cup").await;
-        eprintln!("taken out: {removed:?}");
+        eprintln!("{:?}, taken out: {removed:?}", started.elapsed());
         proxy.remove(stopped).await;
         let has_cup = ada.shown().await.0.contains(&"cup".to_owned());
         assert_eq!(has_cup, removed.is_err(), "{what}: {removed:?}");
@@ -811,6 +812,8 @@ async fn a_room_that_is_gone_is_made_anew() {
     ada.put("wheel").await.unwrap();
     let third = ada.settled(&["kiln", "wheel"]).await;
     assert_ne!(third, second);
+    // (Synapse gives the maker of a room no right to change what it upgraded to version 11 from
+    // one of version 12: that one is no place for the pack, and another is made.)
     eprintln!(
         "the upgrade's own room is the one: {}",
         third == upgraded["replacement_room"]

@@ -33,13 +33,16 @@ use matrix_sdk::{
     config::RequestConfig,
     deserialized_responses::RawAnySyncOrStrippedState,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedUserId, RoomId, UserId,
+        MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedUserId, RoomId, RoomVersionId, UserId,
         api::client::{
             membership::leave_room,
             room::create_room::v3::{Request as CreateRoomRequest, RoomPreset},
             state::{get_state_events, send_state_event},
         },
-        events::{AnyStateEvent, GlobalAccountDataEventType, StateEventType},
+        events::{
+            AnyStateEvent, GlobalAccountDataEventType, StateEventType,
+            room::power_levels::{RoomPowerLevels, RoomPowerLevelsSource},
+        },
         serde::{Base64, Raw},
     },
     sleep::sleep,
@@ -554,12 +557,12 @@ impl Shelf {
 }
 
 /// A room of the user's own emoji, as the server has it. Where there are several, the first
-/// of them in this order is the one that counts, on every device: one that was not replaced
-/// by another (an upgraded room) before one that was, then the one made first, by the time
+/// of them in this order is the one that counts, on every device: one that can go on before one
+/// that was replaced by another (an upgraded room) or that the user may not write in, then the one made first, by the time
 /// the server gave it, and of two made at the same moment the one with the lowest ID.
 #[derive(Debug)]
 struct Held {
-    replaced: bool,
+    closed: bool,
     made: MilliSecondsSinceUnixEpoch,
     room: OwnedRoomId,
     shelf: Shelf,
@@ -567,13 +570,14 @@ struct Held {
 
 impl Held {
     fn order(&self) -> (bool, MilliSecondsSinceUnixEpoch, &RoomId) {
-        (self.replaced, self.made, &self.room)
+        (self.closed, self.made, &self.room)
     }
 
     /// The room with this state, unless the server knows better than this device: that `me` is
     /// no longer in it, or no longer alone.
     fn read(room: &RoomId, state: &[Raw<AnyStateEvent>], me: &UserId) -> Option<Self> {
         let (mut made, mut replaced, mut joined) = (None, false, false);
+        let (mut rules, mut levels) = (None, RoomPowerLevelsSource::None);
         for event in state {
             let Some(kind) = event.get_field::<String>("type").ok().flatten() else {
                 continue;
@@ -582,13 +586,22 @@ impl Held {
             match kind.as_str() {
                 "m.room.create" => {
                     let sender = event.get_field::<OwnedUserId>("sender").ok()??;
-                    if sender != me || content()?.get("type")?.as_str()? != ROOM_TYPE {
+                    let content = content()?;
+                    if sender != me || content.get("type")?.as_str()? != ROOM_TYPE {
                         return None;
                     }
                     made = Some(made_at(event));
+                    let version = content.get("room_version").and_then(Value::as_str);
+                    let version = RoomVersionId::try_from(version.unwrap_or("1")).ok();
+                    rules = version.and_then(|version| version.rules());
                 }
                 "m.room.tombstone" => {
                     replaced = content().is_some_and(|c| c.get("replacement_room").is_some());
+                }
+                "m.room.power_levels" => {
+                    if let Ok(Some(content)) = event.get_field("content") {
+                        levels = RoomPowerLevelsSource::Original(content);
+                    }
                 }
                 "m.room.member" => {
                     let content = content()?;
@@ -604,8 +617,13 @@ impl Held {
             }
         }
         joined.then_some(())?;
+        // (A server that upgrades a room may leave its maker without the right to change it.)
+        let may_write = rules.is_none_or(|rules| {
+            RoomPowerLevels::new(levels, &rules.authorization, [me.to_owned()])
+                .user_can_send_state(me, StateEventType::from(PACK))
+        });
         Some(Self {
-            replaced,
+            closed: replaced || !may_write,
             made: made?,
             room: room.to_owned(),
             shelf: Shelf::read(state),
@@ -632,6 +650,28 @@ struct Places {
 }
 
 impl Places {
+    fn as_one(&self) -> Option<Value> {
+        let whole = self.whole();
+        if whole.is_empty() {
+            return None;
+        }
+        let mut one = whole.as_one();
+        let images = one.get_mut("images")?.as_object_mut()?;
+        let held = self.chosen.iter().chain(&self.others);
+        let contents = held.flat_map(|held| held.shelf.packs.values());
+        for content in contents.chain(&self.old) {
+            for (name, entry) in emptied(content)
+                .get("images")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+            {
+                images.entry(name).or_insert_with(|| entry.clone());
+            }
+        }
+        Some(one)
+    }
+
     /// Whether a place that is to be put away has one of these pictures, by address.
     fn elsewhere(&self, urls: &HashSet<String>) -> bool {
         let mut elsewhere = Whole::default();
@@ -779,7 +819,7 @@ impl Own<'_> {
         }
         held.sort_by(|a, b| a.order().cmp(&b.order()));
         let mut held = held.into_iter().peekable();
-        let chosen = held.next_if(|first| !first.replaced);
+        let chosen = held.next_if(|first| !first.closed);
         Ok(Places {
             chosen,
             others: held.collect(),
@@ -1082,9 +1122,11 @@ impl Packs<'_> {
         Own(self.0).here().await
     }
 
-    /// The same, asked of the server.
-    pub(super) async fn own_there(&self) -> Result<Whole> {
-        Ok(Own(self.0).read().await?.whole())
+    /// The same, asked of the server and as one pack: none where there is no picture. What is
+    /// among them that this app does not know as a picture stands in it too, since who saves
+    /// the pack is to have all of it or hear that it cannot be had.
+    pub(super) async fn own_there(&self) -> Result<Option<Value>> {
+        Ok(Own(self.0).read().await?.as_one())
     }
 }
 
@@ -1178,8 +1220,8 @@ mod tests {
     };
 
     use super::{
-        Held, PACK_BYTES, PACK_PICTURES, PICTURES_AT_MOST, ROOM_TYPE, SEAL, Shelf, Whole, copy_of,
-        emptied, hidden, switched, take_old,
+        Held, PACK_BYTES, PACK_PICTURES, PICTURES_AT_MOST, Places, ROOM_TYPE, SEAL, Shelf, Whole,
+        copy_of, emptied, hidden, switched, take_old,
     };
     use crate::stickers::{EMOTICON, PACK, PACK_BEFORE, PackUse, Packs, STICKER, tests::signed_in};
 
@@ -1468,6 +1510,30 @@ mod tests {
         assert_eq!((whole.len(), whole.name.as_deref()), (1, Some("Tools")));
     }
 
+    /// Who saves the pack has all of it, or hears that it cannot be had: what is no picture that
+    /// this app knows is not passed over.
+    #[test]
+    fn a_pack_to_save_has_what_is_no_picture_too() {
+        let mut old = pack(PackUse::Both, &[("cup", "cup")]);
+        let places = |old: &Value| Places {
+            chosen: None,
+            others: Vec::new(),
+            old: Some(old.clone()),
+        };
+        assert_eq!(
+            places(&old).as_one().unwrap()["images"]
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
+        old["images"]["broken"] = json!({"url": "bad"});
+        let one = places(&old).as_one().unwrap();
+        assert_eq!(one["images"]["broken"], json!({"url": "bad"}));
+        assert!(one["images"]["cup"].is_object());
+        assert!(places(&json!({})).as_one().is_none());
+    }
+
     #[test]
     fn a_room_is_switched_on_once_and_others_stay_on_the_list() {
         let mine = room_id!("!mine:example.org");
@@ -1501,7 +1567,7 @@ mod tests {
         let mine = created_by("@me:example.org", ROOM_TYPE, 5);
         let member = |who: &str, is: &str| state("m.room.member", who, &json!({"membership": is}));
         let joined = member("@me:example.org", "join");
-        assert!(read(&[mine.clone(), joined.clone()]).is_some_and(|held| !held.replaced));
+        assert!(read(&[mine.clone(), joined.clone()]).is_some_and(|held| !held.closed));
         assert!(
             read(&[
                 mine.clone(),
@@ -1538,7 +1604,22 @@ mod tests {
         ]);
         let later = read(&[created_by("@me:example.org", ROOM_TYPE, 9), joined]);
         let (upgraded, later) = (upgraded.unwrap(), later.unwrap());
-        assert!(upgraded.replaced && later.order() < upgraded.order());
+        // So does one in which the user may not write.
+        let levels = |mine: u32| {
+            let users = json!({"users": {"@me:example.org": mine}});
+            read(&[
+                created_by("@me:example.org", ROOM_TYPE, 5),
+                state(
+                    "m.room.member",
+                    "@me:example.org",
+                    &json!({"membership": "join"}),
+                ),
+                state("m.room.power_levels", "", &users),
+            ])
+            .unwrap()
+        };
+        assert!(!levels(100).closed && levels(0).closed);
+        assert!(upgraded.closed && later.order() < upgraded.order());
     }
 
     /// Has the client know rooms with this state, by what the user is in each.
