@@ -113,6 +113,7 @@ final class Session {
                 self.tellWatches(list)
             }
         })
+        client.setScansCodes(can: canScanCodes())
         trust = [
             client.subscribeSecurity(listener: SecurityHeard { [weak self] security in
                 onMain { self?.security = security }

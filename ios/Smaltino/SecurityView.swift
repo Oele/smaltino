@@ -324,7 +324,8 @@ private struct Secret: View {
     }
 }
 
-/// The steps of comparing emoji with another device of the same account, or with a person.
+/// The steps of verifying another device of the same account, or a person: by a code that one
+/// shows and the other scans, or by comparing emoji.
 struct ComparisonView: View {
     let session: Session
     let verified: Bool
@@ -358,6 +359,29 @@ struct ComparisonView: View {
                 Quiet(t("Nothing appearing there?"))
                 Button(t("Ask again")) { attempt { try await client.requestVerification() } }
             }
+            cancel
+        case let .choosing(code, canScan):
+            ChoiceView(client: client, code: code, canScan: canScan, party: party, attempt: attempt)
+            cancel
+        case .weScanned:
+            Text(t("It worked.")).font(.titleLarge).accessibilityIdentifier("verification-scanned")
+            Text(party.map { t("{name} can now confirm that on their device.", ["name": $0.name]) }
+                 ?? t("Now confirm that on your other device."))
+            cancel
+        case .theyScanned:
+            Text(party.map { t("The code was scanned. Does {name}'s device say that it worked?", ["name": $0.name]) }
+                 ?? t("The code was scanned. Does your other device say that it worked?"))
+                .accessibilityIdentifier("verification-question")
+            Answers {
+                Button(t("No")) { attempt { try await client.denyCodeScanned() } }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("verification-no")
+                Button(t("Yes")) { attempt { try await client.confirmCodeScanned() } }
+                    .buttonStyle(.filledPrimary)
+                    .accessibilityIdentifier("verification-yes")
+            }
+        case .finishing:
+            LoadingInline(words: party.map { t("Waiting for {name}'s device…", ["name": $0.name]) } ?? t("Waiting for your other device…"), inset: false)
             cancel
         case .starting:
             LoadingInline(words: t("Getting ready to compare…"), inset: false)
@@ -426,5 +450,66 @@ struct ComparisonView: View {
         }
         return t("A verified device of your account offers to verify this one: {device} ({id}). Accept if you asked for that there just now.",
                  ["device": deviceName ?? "unnamed", "id": deviceId])
+    }
+}
+
+/// The choice between a code and the emoji: the code to show, where the other device can scan
+/// one; the camera, where it shows one; and the emoji a step away.
+private struct ChoiceView: View {
+    let client: Client
+    let code: Data?
+    let canScan: Bool
+    let party: Party?
+    let attempt: (@escaping @MainActor () async throws -> Void) -> Void
+
+    @State private var scanning = false
+    /// What the scanner says, once a code that has nothing to do with this was scanned.
+    @State private var words: String?
+
+    var body: some View {
+        Text(asked).accessibilityIdentifier("verification-choice")
+        if let code {
+            QrCodeView(code: code, label: t("QR code to verify with")).frame(maxWidth: .infinity)
+        }
+        if canScan {
+            Button(t("Scan a code")) { scan() }
+                .buttonStyle(.filledPrimary)
+                .accessibilityIdentifier("verification-scan")
+                .sheet(isPresented: $scanning) { QrScanner(words: words) { scanned($0) } }
+        }
+        if party != nil { Quiet(t("Not in the same place? Compare emoji over a call.")) }
+        Button(t("Compare emoji instead")) { attempt { try await client.compareEmojiInstead() } }
+            .buttonStyle(.borderedPrimary)
+            .accessibilityIdentifier("verification-emoji")
+    }
+
+    /// With the camera; or, for the tests, the picture handed in.
+    private func scan() {
+        guard let picture = QrStandIn.picture else {
+            words = nil
+            scanning = true
+            return
+        }
+        attempt { _ = try await client.scanVerificationCode(code: QrStandIn.read(picture)) }
+    }
+
+    private func scanned(_ bytes: Data) {
+        attempt {
+            guard try await !client.scanVerificationCode(code: bytes) else { return }
+            // (None of this after all: the camera goes on.)
+            words = t("That is not a code to verify with. Scan the one the other device shows")
+            scanning = true
+        }
+    }
+
+    /// What to do with the code on screen, and with the other side's where there is one to scan.
+    private var asked: String {
+        if let party {
+            let who = ["name": party.name]
+            if code != nil, canScan { return t("Have {name} scan this code, or scan the one on their device.", who) }
+            return code != nil ? t("Have {name} scan this code with their device.", who) : t("Scan the code on {name}'s device.", who)
+        }
+        if code != nil, canScan { return t("Scan this code with your other device, or scan the one it shows.") }
+        return code != nil ? t("Scan this code with your other device.") : t("Scan the code your other device shows.")
     }
 }
