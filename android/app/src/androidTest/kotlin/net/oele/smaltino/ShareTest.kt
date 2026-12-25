@@ -96,7 +96,7 @@ class ShareTest : AppTest() {
         val kiln = joined("Kiln", false)
         val shed = joined("Shed", true)
         try {
-            signIn("ida$run", "ida-secret-1")
+            signInAnotherDevice("ida$run", "ida-secret-1")
             waitFor("the kiln", hasText("Kiln"))
             waitFor("the shed", hasText("Shed"))
             check(kiln, shed)

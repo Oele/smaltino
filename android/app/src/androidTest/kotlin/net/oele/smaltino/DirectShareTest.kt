@@ -97,7 +97,7 @@ class DirectShareTest : AppTest() {
         try {
             val secret = "Only the potters know"
             runBlocking { timeline.sendText(secret) }
-            signIn("ida$run", "ida-secret-1")
+            signInAnotherDevice("ida$run", "ida-secret-1")
             waitFor("the invitation", hasText("Shed"))
             waitFor("the last message", hasText(secret, substring = true))
             waitUntil("the one conversation of these that may be") { names == listOf("Kiln") }
@@ -157,7 +157,7 @@ class DirectShareTest : AppTest() {
             elsewhere.createRoom("Kiln", emptyList(), false, null)
             peer("ben$run", "ben-secret-1").createRoom("Studio", emptyList(), false, null)
         }
-        signIn("ida$run", "ida-secret-1")
+        signInAnotherDevice("ida$run", "ida-secret-1")
         waitFor("Ida's room", hasText("Kiln"))
         waitUntil("the conversation there") { names == listOf("Kiln") }
         var old = shortcuts.single().id
@@ -186,7 +186,7 @@ class DirectShareTest : AppTest() {
         accountTab("profile")
         app.onNodeWithTag("add-account").performScrollTo().performClick()
         waitFor("the form", hasTestTag("server"))
-        signIn("ben$run", "ben-secret-1")
+        signInAnotherDevice("ben$run", "ben-secret-1")
         waitFor("Ben's room", hasText("Studio"))
         waitUntil("Ben's alone") { names == listOf("Studio") }
         asked(old, "Studio")
@@ -206,7 +206,7 @@ class DirectShareTest : AppTest() {
         register("ida$run", "ida-secret-1")
         val elsewhere = peer("ida$run", "ida-secret-1")
         runBlocking { elsewhere.createRoom("Kiln", emptyList(), false, null) }
-        signIn("ida$run", "ida-secret-1")
+        signInAnotherDevice("ida$run", "ida-secret-1")
         waitFor("Ida's room", hasText("Kiln"))
         waitUntil("the conversation there") { names == listOf("Kiln") }
         val old = shortcuts.single().id
