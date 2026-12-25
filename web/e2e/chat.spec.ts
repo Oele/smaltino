@@ -287,8 +287,7 @@ function localDatabases(page: Page): Promise<string[]> {
 
 /**
  * The names of the leases written in the browser's key stores: the SDK's locks between the
- * processes that share a store, a page's core and the service worker. (Their contents are
- * encrypted; the names are not.)
+ * processes that share a store. (Their contents are encrypted; the names are not.)
  */
 function keyStoreLeases(page: Page): Promise<string[]> {
   return page.evaluate(async () => {
@@ -5880,9 +5879,12 @@ test("only one tab uses the session at a time", async ({ browser }) => {
   await expect(messages(first).getByText(`${bob.name} joined`)).toBeVisible();
   await say(first, "from the first tab");
   await expect(messages(b).getByText("from the first tab")).toBeVisible();
-  // The core's lock on the key store is written in the browser's database, where the
-  // service worker finds it (it was never kept there before SDK #7580).
-  await expect.poll(() => keyStoreLeases(first)).toContain("cross_process_lock");
+  // The core holds its stores by the browser's own lock, which the service worker asks for too
+  // before it opens them (public/sw.js); the SDK's lock, which it would write in the database
+  // twenty times a second, is not there.
+  const held = () => first.evaluate(async () => ((await navigator.locks.query()).held ?? []).map((lock) => lock.name));
+  await expect.poll(held).toContain("smaltino.stores");
+  expect(await keyStoreLeases(first)).toEqual([]);
 
   // A second tab of the same browser: it does not sign in, it explains.
   const second = await openPage(browser, first);
@@ -11764,9 +11766,9 @@ test("a Slack emoji ZIP can be imported by another admin after retrying a failed
   await expect(picker.getByRole("button", { name: ":party-cat:" })).toBeVisible();
 });
 
-for (const [kind, content] of [
-  ["a cleared", {}],
-  ["an empty emoji-only", { pack: { usage: ["emoticon"] }, images: {} }],
+for (const [kind, content, takesStickers] of [
+  ["a cleared", {}, true],
+  ["an empty emoji-only", { pack: { usage: ["emoticon"] }, images: {} }, false],
 ] as const) {
   test(`a Slack emoji ZIP can be imported with ${kind} default pack`, async ({ browser }) => {
     const owner = await register(`potter${runId()}`);
@@ -11783,8 +11785,9 @@ for (const [kind, content] of [
     const adding = page.getByRole("dialog", { name: "Add emoji" });
     const open = adding.getByRole("button", { name: "Import ZIP" });
     await expect(open).toBeVisible();
-    // Permission to create a new pack doesn't make the old one a sticker target.
-    await expect(adding.getByRole("radio", { name: /Everyone in this room/ })).toBeDisabled();
+    // Permission to create a new pack doesn't make one for emoji alone a target for stickers.
+    // One that was deleted is: adding to it makes it again.
+    await expect(adding.getByRole("radio", { name: /Everyone in this room/ })).toBeEnabled({ enabled: takesStickers });
     await open.click();
     const dialog = page.getByRole("dialog", { name: "Import ZIP" });
     await dialog.getByLabel("ZIP file").setInputFiles(resolve("../tests/fixtures/emoji.zip"));
@@ -12414,7 +12417,8 @@ test("developer mode shows what a message and a room are made of", async ({ brow
   const words = "made of json";
   await say(a, words);
   const message = messages(a).getByText(words);
-  await expect(message).toBeVisible();
+  // (On its way, its menu has only what can be copied of it, and stays so.)
+  await expect(messages(a).getByRole("listitem").filter({ hasText: words }).getByRole("img", { name: "Sent" })).toBeVisible();
   const menu = a.getByRole("menu", { name: "Message actions" });
   // Not offered until developer mode is on.
   await expect(async () => {
@@ -19737,11 +19741,14 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   // (The room's ID, of two lines, under "Advanced", is measured on its own, below.)
   const info = panel.locator(".room-info-rows .list-row").filter({ hasNotText: "Room ID" });
   await expect(panel.getByRole("radio", { name: "Default (All messages)", exact: true })).toHaveAttribute("aria-checked", "true");
+  // (Of the server, whether she may make packs there: the row comes with its answer.)
+  await expect(panel.getByRole("button", { name: "Emoji and stickers" })).toBeVisible();
   expect(await lined(info, edge, 56, ["Report room", "Leave room"], "the room's info")).toEqual([
     "People (2)",
     "Polls",
     "Files",
     "Threads",
+    "Emoji and stickers",
     "Security & privacy",
     "Roles & permissions",
     "Default (All messages)",
@@ -19911,7 +19918,7 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   await expect(head.locator(".list-row-headline")).toHaveCSS("font-weight", "600");
   // (Read or not as the server has it by now: the room was opened.)
   expect((await lined(roomMenu.locator('[role^="menuitem"]'), menuEdge, 48, ["Report room", "Leave room"], "the room's menu")).join(" | ")).toMatch(
-    /^Add to favourites \| Mark as low priority \| Mark as (un)?read \| Default \(All messages\) \| All messages \| Mentions only \| Mute \| Report room \| Leave room$/,
+    /^Add to favourites \| Mark as low priority \| Lists… \| Mark as (un)?read \| Default \(All messages\) \| All messages \| Mentions only \| Mute \| Report room \| Leave room$/,
   );
   const header = roomMenu.locator(".section-header");
   await expect(header).toHaveText("Notifications");

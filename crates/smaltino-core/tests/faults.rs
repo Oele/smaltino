@@ -2786,7 +2786,8 @@ async fn a_device_is_given_its_name_once_and_no_chosen_name_is_replaced() {
     let proxy = Proxy::start(&lab);
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
-    let (user, password) = (format!("noor{}", common::run()), "noor-secret-1");
+    // (A name no other test of this program takes: a second one of the same run is refused.)
+    let (user, password) = (format!("pien{}", common::run()), "pien-secret-1");
     register(&lab, &user, password).await;
     let signed_in = async |name: &str| {
         App::login(&store, proxy.url(), &user, password, name)
