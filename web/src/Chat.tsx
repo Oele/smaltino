@@ -134,6 +134,8 @@ export function Chat({
         else if (next.stage === "idle") setPerson(undefined);
       }),
     ];
+    // In development builds only: a browser that a test gave a camera (see `Comparison`).
+    if (import.meta.env.DEV && "smaltinoHasCamera" in window) void client.setScansCodes(true);
     void client.startSync();
     return () => stop.forEach((s) => s());
   }, [client]);

@@ -2174,6 +2174,124 @@ test("a new device is verified by comparing emoji with a trusted one", async ({ 
   await expect(messages(a2).getByText("note to self")).toBeVisible();
 });
 
+/**
+ * Gives a page a camera, before it is opened: a browser has none to scan with, and shows codes
+ * only. What the camera would read is handed in with `scan`, as in the test of signing in by a
+ * QR code (development builds only).
+ */
+const giveCamera = (page: Page) => page.addInitScript(() => Object.assign(window, { smaltinoHasCamera: true }));
+const scan = (page: Page, code: string) =>
+  page.evaluate((c) => (window as unknown as { smaltinoScanQr(code: number[]): void }).smaltinoScanQr(c.split(",").map(Number)), code);
+
+// A browser shows a code and does not scan; the new device, which has a camera, scans it. The
+// browser's user is asked whether the other device says it worked, and nothing else ends it.
+test("a new device is verified by the code that a signed-in browser shows", async ({ browser }) => {
+  const run = runId();
+  const alice = await register(`codealice${run}`);
+  const a = await openPage(browser);
+  await signIn(a, alice);
+  await expect(a.getByRole("button", { name: "Set up recovery" })).toBeVisible();
+
+  const a2 = await openPage(browser);
+  await giveCamera(a2);
+  await signInToConfirm(a2, alice);
+  await a2.getByRole("button", { name: "Verify with another device" }).click();
+  const respond = a.getByRole("button", { name: "Respond" });
+  await expect(async () => {
+    if (!(await respond.isVisible())) await a2.getByRole("button", { name: "Ask again" }).click();
+    await expect(respond).toBeVisible({ timeout: 5000 });
+  }).toPass();
+  await respond.click();
+  const dialog = a.getByRole("dialog");
+  const code = dialog.getByRole("img", { name: "QR code to verify with" });
+  // (Asked again meanwhile, the request on screen is a new one: whichever is there.)
+  await expect(async () => {
+    const accept = a.getByRole("button", { name: "Accept", exact: true });
+    if (await accept.isVisible()) await accept.click();
+    await expect(code).toBeVisible({ timeout: 5000 });
+  }).toPass();
+  await expect(dialog.getByRole("status")).toHaveText("Scan this code with your other device.");
+  await expect(dialog.getByRole("button", { name: "Compare emoji instead" })).toBeVisible();
+  // The other shows none, as a browser cannot scan it; and the emoji begin on neither.
+  await expect(a2.getByRole("main").getByRole("status")).toHaveText("Scan the code your other device shows.");
+  await expect(a2.getByRole("img", { name: "QR code to verify with" })).toHaveCount(0);
+
+  await scan(a2, (await code.getAttribute("data-code"))!);
+  await expect(a2.getByRole("main").getByRole("status")).toHaveText("It worked. Now confirm that on your other device.");
+  await expect(dialog.getByRole("status")).toHaveText("The code was scanned. Does your other device say that it worked?");
+  // The code is gone from the page, and nobody is let in yet.
+  await expect(code).toHaveCount(0);
+  await expect(a.locator("[data-code]")).toHaveCount(0);
+  await expect(a2.locator(".chat")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Yes" }).click();
+  for (const page of [a, a2]) {
+    await expect(page.getByRole(page === a ? "dialog" : "main").getByRole("status")).toContainText("verified each other");
+    await page.getByRole("button", { name: "Continue" }).click();
+  }
+  await expect(a2.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  await expect(a2.getByRole("button", { name: "Set up recovery" })).toBeVisible();
+  await expect(a2.getByRole("button", { name: "Verify", exact: true })).toHaveCount(0);
+});
+
+// Two people whose devices both have a camera: each shows a code. "No" to the question ends it
+// for both, with why; and the emoji are a step away from the code.
+test("another person's code: no ends it for both, and the emoji are a step away", async ({ browser }) => {
+  const run = runId();
+  const rosa = await register(`coderosa${run}`);
+  const sven = await register(`codesven${run}`);
+  const r = await openPage(browser);
+  const s = await openPage(browser);
+  for (const page of [r, s]) await giveCamera(page);
+  await signIn(r, rosa);
+  await signIn(s, sven);
+  await startNew(r, "Chat with someone");
+  await r.getByLabel("Who do you want to talk to?").fill(sven.userId);
+  await r.getByRole("button", { name: sven.userId }).click();
+  await expandSection(s, "Invites");
+  await row(s, /Invitation from/).click();
+  await s.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(messages(r).getByText(`${sven.name} joined`)).toBeVisible();
+  await roomInfo(r, "People");
+  await r.getByRole("list", { name: "People" }).getByRole("listitem").filter({ hasText: sven.userId }).click();
+  const about = r.getByRole("complementary", { name: `About ${sven.name}` });
+  const rDialog = r.getByRole("dialog", { name: `Verify ${sven.name}` });
+  const sDialog = s.getByRole("dialog", { name: `Verify ${rosa.name}` });
+  const ask = async () => {
+    await about.getByRole("button", { name: "Verify", exact: true }).click();
+    await s.getByRole("button", { name: "Respond" }).click();
+    await sDialog.getByRole("button", { name: "Accept", exact: true }).click();
+    await expect(sDialog.getByRole("img", { name: "QR code to verify with" })).toBeVisible();
+    await expect(rDialog.getByRole("img", { name: "QR code to verify with" })).toBeVisible();
+    await expect(rDialog.getByRole("status")).toHaveText(`Have ${sven.name} scan this code, or scan the one on their device.`);
+    await expect(rDialog).toContainText("Not in the same place? Compare emoji over a call.");
+  };
+
+  await ask();
+  await scan(r, (await sDialog.getByRole("img", { name: "QR code to verify with" }).getAttribute("data-code"))!);
+  await expect(rDialog.getByRole("status")).toHaveText(`It worked. ${sven.name} can now confirm that on their device.`);
+  await expect(sDialog.getByRole("status")).toHaveText(`The code was scanned. Does ${rosa.name}'s device say that it worked?`);
+  await sDialog.getByRole("button", { name: "No", exact: true }).click();
+  await expect(sDialog.getByRole("status")).toHaveText(
+    "The verification was called off here. The other device does not say that it worked: another one may have scanned the code.",
+  );
+  await expect(rDialog.getByRole("status")).toHaveText(
+    `The verification was called off by ${sven.name}. The two do not match: someone may be in between.`,
+  );
+  await sDialog.getByRole("button", { name: "Close" }).last().click();
+  await rDialog.getByRole("button", { name: "Close" }).last().click();
+
+  await ask();
+  await sDialog.getByRole("button", { name: "Compare emoji instead" }).click();
+  const emoji = (page: Page) => page.getByRole("list", { name: "Emoji to compare" }).getByRole("listitem");
+  await expect(emoji(r)).toHaveCount(7);
+  await expect(emoji(s)).toHaveCount(7);
+  await expect(r.locator("[data-code]")).toHaveCount(0);
+  await r.getByRole("button", { name: "They match" }).click();
+  await s.getByRole("button", { name: "They match" }).click();
+  await expect(rDialog).toContainText(`you and ${sven.name} have verified each other`);
+  await expect(sDialog).toContainText(`you and ${rosa.name} have verified each other`);
+});
+
 test("reply attachments retain their target on cancel and retry, and share a single caption", async ({ browser }) => {
   const user = await register(`iris${runId()}`);
   const token = await apiToken(user);
