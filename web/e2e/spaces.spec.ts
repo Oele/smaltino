@@ -123,7 +123,7 @@ test("a large space comes in parts, and what cannot be had is said and asked for
     parts.asked.push(from);
     if (parts.shut) return route.fulfill(refusal("Not now."));
     if (from === "2" && parts.fail) return route.fulfill(refusal("Not the rest."));
-    const first = from ? 41 : 2;
+    const first = from ? 42 : 2;
     const response = await route.fetch({ url: route.request().url().replace(/&?from=[^&]*/, "") });
     const { rooms } = (await response.json()) as { rooms: { room_id: string; children_state: unknown[] }[] };
     const children = Array.from({ length: 80 }, (_, n) => ({ type: "m.space.child", state_key: `!made${n + 1}:${server}`, sender: ada.userId, origin_server_ts: 1, content: { via: [server] } }));
@@ -153,7 +153,7 @@ test("a large space comes in parts, and what cannot be had is said and asked for
   parts.fail = false;
   await dialog.getByRole("button", { name: "Try again" }).click();
   await expect(rooms).toHaveCount(80);
-  await expect(rooms.filter({ hasText: /^R?Room 40/ })).toHaveCount(1);
+  await expect(rooms.filter({ hasText: /^R?Room 41/ })).toHaveCount(1);
   expect(parts.asked).toEqual([null, null, "2", "2"]);
 });
 
