@@ -13,6 +13,12 @@ import { SectionHeader } from "./SectionHeader";
 // left before the last question, which says what cannot be undone: which rooms take an
 // invitation to come back to, and which nobody can run any more.
 
+/**
+ * How long the last question stands there before it can be answered, in milliseconds: its
+ * "Leave" can come where "Next" was, and the second press of a double one is no answer.
+ */
+const SETTLED = 500;
+
 /** What it costs to leave a room, with the other rooms that are left too. */
 export interface Costs {
   /** Nobody else is in it: there is no way back. */
@@ -114,6 +120,15 @@ export function LeaveSpace({
 
   const own = leaving && costsOf(leaving.space, chosen);
   const step = stuck ? "stuck" : asking && leaving ? "asking" : "choosing";
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    if (step !== "asking") return;
+    const timer = setTimeout(() => setSettled(true), SETTLED);
+    return () => {
+      clearTimeout(timer);
+      setSettled(false);
+    };
+  }, [step]);
   const title = {
     stuck: t("You are still in {name}", { name }),
     asking: ticked.length === 1 ? t("Leave {name} and 1 room?", { name }) : t("Leave {name} and {n} rooms?", { name, n: ticked.length }),
@@ -153,7 +168,7 @@ export function LeaveSpace({
             </>
           )}
           {rooms.length > 0 && (
-            <div className="public-rooms outset" role="group" aria-labelledby="leaving-rooms">
+            <div className="outset" role="group" aria-labelledby="leaving-rooms">
               {rooms.length > 1 && (
                 <ListRow
                   headline={t("All of them ({n})", { n: rooms.length })}
@@ -174,7 +189,9 @@ export function LeaveSpace({
           )}
         </>
       )}
-      <span className="dialog-actions">
+      {/* The rooms scroll with the whole dialog. While they are chosen the answers stay in sight
+          under them; that of the last question comes after all it is about, never over more. */}
+      <span className={step === "choosing" && rooms.length > 0 ? "dialog-actions staying" : "dialog-actions"}>
         {stuck ? (
           <>
             <Button kind="text" onClick={onClose}>
@@ -198,6 +215,7 @@ export function LeaveSpace({
             {/* With rooms ticked, a last question first, which names what cannot be undone. */}
             {step === "choosing" && ticked.length > 0 ? (
               <Button
+                key="next"
                 kind="text"
                 onClick={() => {
                   setProblem(undefined);
@@ -207,7 +225,7 @@ export function LeaveSpace({
                 {t("Next")}
               </Button>
             ) : (
-              <Button kind="text" danger disabled={busy || !leaving} onClick={() => void leave()}>
+              <Button key="leave" kind="text" danger disabled={busy || !leaving || (step === "asking" && !settled)} onClick={() => void leave()}>
                 {busy ? t("Leaving…") : t("Leave")}
               </Button>
             )}
@@ -238,7 +256,7 @@ function Consequences({ rooms, chosen }: { rooms: LeavingRoom[]; chosen: Readonl
     [t("You can come back"), all.filter((r) => !r.costs.gone && !r.costs.invited && !r.costs.onlyAdmin).map((r) => r.room)],
   ];
   return (
-    <div className="public-rooms outset">
+    <div className="outset">
       {groups
         .filter(([, inIt]) => inIt.length > 0)
         .map(([title, inIt]) => (

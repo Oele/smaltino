@@ -1,24 +1,31 @@
 package net.oele.smaltino.ui
 
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.DividerDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
@@ -73,6 +80,12 @@ private fun costWords(room: LeavingRoom, costs: Costs): String = listOfNotNull(
 
 /** The steps of the dialog: which rooms, the last question, and what could not be left. */
 private enum class Step { CHOOSING, ASKING, STUCK }
+
+/**
+ * How long the last question stands there before it can be answered, in milliseconds: its
+ * "Leave" comes where "Next" was, and the second touch of a double one is no answer.
+ */
+private const val SETTLED = 500L
 
 /** Asks whether to leave [space], and which of its rooms with it. */
 @Composable
@@ -157,6 +170,14 @@ internal fun LeaveSpaceDialog(
         asking && told != null -> Step.ASKING
         else -> Step.CHOOSING
     }
+    // Where each step's list stands, and whether there is more of it than is in sight.
+    val at = remember(step) { LazyListState() }
+    val more by remember(at) { derivedStateOf { at.canScrollForward } }
+    var settled by remember(step, more) { mutableStateOf(false) }
+    LaunchedEffect(step, more) {
+        delay(SETTLED)
+        settled = true
+    }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         modifier = Modifier.testTag("leave-space-dialog"),
@@ -171,7 +192,15 @@ internal fun LeaveSpaceDialog(
             )
         },
         text = {
-            LazyColumn(Modifier.fillMaxWidth().testTag("leave-space-rooms")) {
+            // (A line over the buttons while there is more of the list under them.)
+            val line = MaterialTheme.colorScheme.outlineVariant
+            LazyColumn(
+                Modifier.fillMaxWidth().testTag("leave-space-rooms").drawWithContent {
+                    drawContent()
+                    if (more) drawLine(line, Offset(0f, size.height), Offset(size.width, size.height), DividerDefaults.Thickness.toPx())
+                },
+                state = at,
+            ) {
                 when {
                     over != null -> {
                         val left = over.left.size
@@ -238,7 +267,12 @@ internal fun LeaveSpaceDialog(
                     },
                     modifier = Modifier.testTag("leave-space-next"),
                 ) { Text(t("Next")) }
-                else -> DangerTextButton(onClick = ::leave, enabled = !busy && told != null, modifier = Modifier.testTag("leave-space-confirm")) {
+                // The last question is answered at the end of what it is about: until then, on to the rest.
+                step == Step.ASKING && more -> TextButton(
+                    onClick = { scope.launch { at.animateScrollBy(at.layoutInfo.viewportSize.height * 0.8f) } },
+                    modifier = Modifier.testTag("leave-space-more"),
+                ) { Text(t("Show more")) }
+                else -> DangerTextButton(onClick = ::leave, enabled = !busy && told != null && (step != Step.ASKING || settled), modifier = Modifier.testTag("leave-space-confirm")) {
                     Text(if (busy) t("Leaving…") else t("Leave"))
                 }
             }

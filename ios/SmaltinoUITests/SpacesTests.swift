@@ -145,8 +145,9 @@ final class SpacesTests: RoomTest {
         tap(leave, until: element("leave-too Clay"), "what else can be left")
         element("leave-too Clay").tap()
         element("leave-too Kiln").tap()
-        let confirm = app.buttons["leave-space-confirm"]
+        let confirm = element("leave-space-confirm")
         tap(next, until: element("leave-named Clay"), "the last question")
+        reach(confirm, "the answer, after all it is about")
         confirm.tap()
         let stuck = element("not-left Clay")
         XCTAssertTrue(stuck.waitForExistence(timeout: 30), "the room that was not left")
@@ -164,6 +165,7 @@ final class SpacesTests: RoomTest {
         XCTAssertFalse(element("leave-too Kiln").exists, "left already")
         tap(next, until: element("leave-named Clay"), "the last question")
         XCTAssertTrue(showing("Leave Studio and 1 room?").exists)
+        reach(confirm, "the answer, after all it is about")
         confirm.tap()
         XCTAssertTrue(showing("You left Studio.").waitForExistence(timeout: 30), "that it was left")
         XCTAssertTrue(app.buttons["space Studio"].waitForNonExistence(timeout: 30), "the space gone from above the list")
@@ -361,27 +363,47 @@ final class SpacesTests: RoomTest {
         let ben = try await lab.register("ben\(run)", "ben-secret-1", signedIn: true)
         let long = "Wheel throwing on Thursday evenings"
         var rooms: [String] = []
-        for name in [long, "Glaze"] { rooms.append(try await ben.createRoom(named: name, invite: [mine.userId])) }
+        for name in [long, "Clay", "Glaze", "Kiln", "Shop floor", "Tools", "Bookings"] { rooms.append(try await ben.createRoom(named: name, invite: [mine.userId])) }
         let studio = try await ben.createSpace(named: "Studio for hand-built pottery", invite: [mine.userId], children: rooms)
         for id in rooms + [studio] { try await mine.join(id) }
 
-        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        // At the usual size first, the last question about all of them.
         signIn(lab, me, "ira-secret-1")
+        openSpace("Studio for hand-built pottery")
+        let leave = element("leave-space")
+        let all = element("leave-all")
+        let next = app.buttons["leave-space-next"]
+        let confirm = element("leave-space-confirm")
+        reach(leave, "leaving it")
+        tap(leave, until: all, "the rooms to tick")
+        shot("leave-space-many")
+        all.tap()
+        tap(next, until: element("leave-named Bookings"), "the last question")
+        settle()
+        shotInEach("leave-space-asked-many")
+        reach(confirm, "the answer, after all it is about")
+        shot("leave-space-answer-many")
+
+        app.terminate()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
         openSpace("Studio for hand-built pottery")
         settle()
         shotInEach("space-page-large")
-        let leave = element("leave-space")
         reach(leave, "leaving it")
         shot("space-ways-large")
         tap(leave, until: element("leave-space-question"), "the question")
-        let glaze = element("leave-too Glaze")
-        reach(glaze, "the last of its rooms")
+        reach(all, "all of its rooms")
         shotInEach("leave-space-large")
-        glaze.tap()
-        tap(app.buttons["leave-space-next"], until: app.buttons["leave-space-confirm"], "the last question")
+        all.tap()
+        next.tap()
+        XCTAssertTrue(next.waitForNonExistence(timeout: 30), "the last question")
         settle()
         shotInEach("leave-space-asked-large")
-        XCTAssertTrue(app.buttons["leave-space-confirm"].isHittable, "the answer, within reach")
+        reach(confirm, "the answer, after all it is about")
+        XCTAssertTrue(confirm.isEnabled)
+        settle()
+        shot("leave-space-answer-large")
     }
 
     /// Tells the lab proxy a rule (scripts/lab-proxy.py), taken away as the test ends.

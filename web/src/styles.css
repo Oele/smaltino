@@ -1057,6 +1057,9 @@ audio.player { width: min(100%, 320px); }
 .room-info-topic { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 /* A long topic: its first three lines, until "Show more" under it unfolds the rest. */
 .room-info-topic.folded { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+/* (The "…" after a line that is centred stands past where the line would end, by up to half its
+   own width: Chrome centres the line without it. Cut off there, one dot was left of it.) */
+.room-info-head .room-info-topic.folded { margin-inline: -0.75em; padding-inline: 0.75em; }
 .room-info-head .mark { display: inline-flex; align-items: center; gap: var(--space-xs); margin: 0; }
 .room-info-head .mark .icon { width: 0.875rem; height: 0.875rem; }
 /* Its address under its name, in the size of someone's Matrix ID under theirs: a click copies
@@ -1118,6 +1121,11 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
 /* What is left along with a space, by name; and what could not be left, each with why. */
 .leaving-names { list-style: none; margin: 0; padding: 0 var(--space-l); display: grid; gap: var(--space-xs); overflow-wrap: anywhere; }
 .dialog-body > .leaving-names { padding: 0; gap: var(--space-m); }
+/* The answers of a dialog whose choices can be longer than the window (LeaveSpace.tsx): they
+   stay in sight at its foot, under a line, and the choices scroll away beneath them; one that
+   the keyboard comes to is not left under them. */
+.dialog-actions.staying { position: sticky; bottom: 0; z-index: 1; margin: 0 calc(-1 * var(--space-xl)) calc(-1 * var(--space-xl)); padding: var(--space-m) var(--space-xl) var(--space-xl); border-top: 1px solid var(--md-sys-color-outline-variant); background: var(--md-sys-color-surface-container-high); }
+dialog:has(> .dialog-body > .staying) { scroll-padding-bottom: 6rem; }
 /* The files sent into the room: rows of two lines with a small picture, or a drawing of what
    it is on a ground of its own (ListRow.tsx); under the words, the way to its message. */
 .room-files { list-style: none; padding: 0; display: grid; }

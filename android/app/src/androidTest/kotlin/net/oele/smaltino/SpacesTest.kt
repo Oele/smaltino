@@ -95,6 +95,18 @@ class SpacesTest : AppTest() {
         app.onNode(matcher).performClick()
     }
 
+    /** Goes on to the end of what the last question is about: only there it can be answered. */
+    private fun toTheAnswer() = waitUntil("the answer, after all it is about") {
+        val there = !gone(hasTestTag("leave-space-confirm") and isEnabled())
+        if (!there) runCatching { app.onNodeWithTag("leave-space-more").performClick() }
+        there
+    }
+
+    private fun answer() {
+        toTheAnswer()
+        app.onNodeWithTag("leave-space-confirm").performClick()
+    }
+
     private fun openSpace(name: String) {
         val chip = hasText(name) and hasAnyAncestor(hasContentDescription(t("Spaces")))
         waitFor("$name above the list", chip)
@@ -202,7 +214,7 @@ class SpacesTest : AppTest() {
         val refused = refuse("/rooms/[^/]*${clay.drop(1).substringBefore(':')}[^/]*/leave", "Stay here.")
         app.onNodeWithTag("leave-space-next").performClick()
         waitFor("the last question", hasText("Leave Studio and 2 rooms?"))
-        app.onNodeWithTag("leave-space-confirm").performClick()
+        answer()
         waitFor("that the space was not left", hasText("You are still in Studio"))
         waitFor("which was not", hasTestTag("not-left"))
         waitFor("why", hasText("Stay here.", substring = true))
@@ -216,7 +228,7 @@ class SpacesTest : AppTest() {
         waitFor("Glaze not", box("Glaze") and isOff())
         app.onNodeWithTag("leave-space-next").performClick()
         waitFor("the last question", hasText("Leave Studio and 1 room?"))
-        app.onNodeWithTag("leave-space-confirm").performClick()
+        answer()
         waitFor("that it was left", hasText("You left Studio."))
         waitUntil("the list, without the space") { gone(hasTestTag("space-title") or hasContentDescription("Spaces")) }
         waitFor("still in Glaze", hasText("Glaze"))
@@ -407,8 +419,19 @@ class SpacesTest : AppTest() {
         runBlocking {
             val studio = mine.createSpace(name, listOf(ben))
             other.joinRoom(studio)
-            for (room in listOf("Wheel throwing on Thursday evenings", "Glaze")) other.joinRoom(mine.createRoom(room, listOf(ben), false, studio))
+            for (room in listOf("Wheel throwing on Thursday evenings", "Clay", "Glaze", "Kiln", "Shop floor", "Tools", "Bookings")) other.joinRoom(mine.createRoom(room, listOf(ben), false, studio))
         }
+        // At the usual size first, the last question about all of them.
+        openSpace(name)
+        choose("space-home", hasTestTag("leave-space"))
+        waitFor("the rooms to tick", hasTestTag("leave-all"))
+        shotInEach("leave-space-many")
+        choose("leave-space-rooms", hasTestTag("leave-all"))
+        app.onNodeWithTag("leave-space-next").performClick()
+        waitFor("the last question", hasTestTag("leave-named"))
+        shotInEach("leave-space-asked-many")
+        toTheAnswer()
+        shot("leave-space-answer-many")
         try {
             fontScale(2f)
             startAgain()
@@ -419,9 +442,15 @@ class SpacesTest : AppTest() {
             waitFor("the rooms to tick", hasTestTag("leave-all"))
             shotInEach("leave-space-large")
             choose("leave-space-rooms", hasTestTag("leave-room-too") and hasText("Glaze"))
+            choose("leave-space-rooms", hasTestTag("leave-all"))
             app.onNodeWithTag("leave-space-next").performClick()
             waitFor("the last question", hasTestTag("leave-named"))
+            waitFor("the way on to the rest of it", hasTestTag("leave-space-more"))
+            assertTrue("no answer beside only a part of it", gone(hasTestTag("leave-space-confirm")))
             shotInEach("leave-space-asked-large")
+            toTheAnswer()
+            waitFor("the last of them", hasTestTag("leave-named") and hasText("Wheel throwing on Thursday evenings"))
+            shot("leave-space-answer-large")
             app.onNodeWithText("Back").performClick()
             waitFor("the rooms again", hasTestTag("leave-space-next"))
             app.onNodeWithText("Cancel").performClick()

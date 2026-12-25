@@ -205,12 +205,24 @@ test("leaving a space leaves what was ticked, after a last question, and names w
     attempts.push(id);
     return id === shop && refused ? route.fulfill(refusal("Stay here.")) : route.continue();
   });
-  await first.getByRole("button", { name: "Next" }).click();
+  // (A second press of a double one is no answer to the question that comes.)
+  await first.getByRole("button", { name: "Next" }).dblclick();
   const last = page.getByRole("alertdialog", { name: "Leave Studio and 3 rooms?" });
   const group = (title: RegExp) => last.locator("section").filter({ has: page.getByRole("heading", { name: title }) }).getByRole("listitem");
   await expect(group(/^No way back/)).toHaveText(["Books"]);
   await expect(group(/^Only an invitation/)).toHaveText(["Shop"]);
   await expect(group(/^You can come back/)).toHaveText(["Studio", "Wheel"]);
+  // In a low window the answer comes after everything it is about, so that nothing of it is
+  // out of sight beside it.
+  const answer = last.getByRole("button", { name: "Leave", exact: true });
+  await expect(answer).toBeInViewport({ ratio: 1 });
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 360, height: 300 });
+  await expect(answer).not.toBeInViewport();
+  await last.evaluate((dialog) => dialog.scrollTo(0, dialog.scrollHeight));
+  await expect(answer).toBeInViewport({ ratio: 1 });
+  await expect(group(/^You can come back/).last()).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize(size);
   await last.getByRole("button", { name: "Back" }).click();
   await expect(box(/Wheel/)).toBeChecked();
   expect(attempts).toEqual([]);

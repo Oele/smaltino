@@ -98,7 +98,7 @@ struct LeaveSpaceSheet: View {
             .accessibilityIdentifier("leave-space-question")
     }
 
-    /// The button that leaves: the only one that does.
+    /// The button that leaves the space by itself; with rooms ticked the last question has its own.
     private var leave: some View {
         Button(busy ? t("Leaving…") : t("Leave"), role: .destructive, action: go)
             .tint(Theme.error)
@@ -166,7 +166,9 @@ struct LeaveSpaceSheet: View {
         return words.isEmpty ? peopleCount(room.members) : words.joined(separator: " ")
     }
 
-    /// What is about to be left, by what that costs: a room can cost more than one thing.
+    /// What is about to be left, by what that costs: a room can cost more than one thing. The
+    /// button that leaves comes after all of it, not in the bar: nothing of it is then out of
+    /// sight beside the answer.
     private var lastQuestion: some View {
         let every: [LeavingRoom] = (leaving.map { [$0.space] } ?? []) + ticked
         let all: [(LeavingRoom, Costs)] = every.map { ($0, Costs($0, chosen: chosen)) }
@@ -191,12 +193,18 @@ struct LeaveSpaceSheet: View {
                 }
                 .raised()
             }
+            Section {
+                ListRow(busy ? t("Leaving…") : t("Leave"), leading: .icon("rectangle.portrait.and.arrow.right"),
+                        density: .oneLine, highlight: .card, danger: true, action: go)
+                    .accessibilityIdentifier("leave-space-confirm")
+            }
+            .raised()
+            .disabled(busy)
         }
         .surfaces()
         .navigationTitle(t("Leave space"))
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(busy)
-        .toolbar { ToolbarItem(placement: .confirmationAction) { leave } }
     }
 
     /// What could not be left, each with why; the user is still in the space, to try again.
