@@ -3806,6 +3806,37 @@ private fun Modifier.leavingOffers(least: Int, own: Dp): Modifier = layout { mea
     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
 }
 
+/** Without the pick at [index], if it is still [item]: the same sticker picked twice is one instance, there twice. */
+internal fun <T> List<T>.withoutPick(index: Int, item: T): List<T> = filterIndexed { at, pick -> at != index || pick !== item }
+
+/** What lies above the box to be sent: its name as shown there, and what its cross is called. */
+internal data class AttachmentLabel(val name: String, val remove: String)
+
+/**
+ * The names of what is laid ready, in the order shown above the box: the [files], then the
+ * [stickers]. The cross of one alone is "Remove"; of several, "Remove" and which. Where two
+ * read alike (the same sticker picked twice, "photo.jpg" from two folders) all are numbered,
+ * so that one that is itself called "wave (1)" stays apart too. As the web and iOS have it.
+ */
+internal fun attachmentLabels(files: List<Attachment>, stickers: List<PackImage>): List<AttachmentLabel> {
+    // An app that hands over a file can give a path for its name, or signs that turn the line
+    // around: neither shown nor read.
+    fun unsafe(c: Char) = c == '/' || c == '\\' || c.isISOControl() || c == '\u061C' ||
+        c == '\u200E' || c == '\u200F' || c in '\u2028'..'\u202E' || c in '\u2066'..'\u2069'
+    // (Soft hyphens and breaks of no width do not tell two names apart. Joiners stay: they are part of emoji.)
+    fun unseen(c: Char) = c == '\u00AD' || c == '\u200B' || c == '\uFEFF'
+    fun name(text: String) = text.takeUnless { it.any(::unsafe) }?.filterNot(::unseen)?.trim()?.takeIf { it.isNotEmpty() }
+    val names = files.map { name(it.filename) ?: t("file") } +
+        stickers.map { name(it.body) ?: name(it.name) ?: t("picture") }
+    if (names.size < 2) return names.map { AttachmentLabel(it, t("Remove")) }
+    val spaces = Regex("\\p{Z}+")
+    val read = names.map { java.text.Normalizer.normalize(it, java.text.Normalizer.Form.NFC).lowercase().replace(spaces, " ") }
+    val numbered = read.toSet().size != names.size
+    return names.mapIndexed { index, text ->
+        AttachmentLabel(text, t("Remove {name}", "name" to if (numbered) "$text (${index + 1})" else text))
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun Composer(
@@ -4301,6 +4332,7 @@ private fun Composer(
     // (A recording goes by itself, from its own row: [RecordedPreview].)
     val filesToSend = if (draft is Draft.Edit) emptyList() else picked.filter { it.voice == null }
     val stickersToSend = if (draft is Draft.New) pickedStickers else emptyList()
+    val labels = remember(filesToSend, stickersToSend) { attachmentLabels(filesToSend, stickersToSend) }
     // The link a preview would be of, and whether its preview comes by itself: in a room the
     // homeserver can read anyway, or where the user let it see links from encrypted rooms.
     val linkNow = remember(text) { firstLink(text) }
@@ -4371,7 +4403,8 @@ private fun Composer(
                 }
             }
         }
-        for (file in filesToSend) {
+        for ((index, file) in filesToSend.withIndex()) {
+            val label = labels[index]
             Row(
                 Modifier.fillMaxWidth().padding(start = Space.l, end = Space.xs),
                 verticalAlignment = Alignment.CenterVertically,
@@ -4391,17 +4424,18 @@ private fun Composer(
                     }
                 }
                 Text(
-                    "${file.filename} (${fileSize(file.bytes.size.toLong())})",
+                    "${label.name} (${fileSize(file.bytes.size.toLong())})",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                DrawnButton(Drawing.Close, t("Remove"), onClick = { picked = picked.filter { it !== file } })
+                DrawnButton(Drawing.Close, label.remove, onClick = { picked = picked.filter { it !== file } })
             }
         }
-        for (sticker in stickersToSend) {
+        for ((index, sticker) in stickersToSend.withIndex()) {
+            val label = labels[filesToSend.size + index]
             Row(
                 Modifier.fillMaxWidth().padding(start = Space.l, end = Space.xs).testTag("picked-sticker"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -4409,14 +4443,14 @@ private fun Composer(
             ) {
                 PackPicture(client, sticker, Modifier.size(40.dp))
                 Text(
-                    sticker.body,
+                    label.name,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                DrawnButton(Drawing.Close, t("Remove"), onClick = { pickedStickers = pickedStickers.filter { it !== sticker } })
+                DrawnButton(Drawing.Close, label.remove, onClick = { pickedStickers = pickedStickers.withoutPick(index, sticker) })
             }
         }
         recording?.let { going ->

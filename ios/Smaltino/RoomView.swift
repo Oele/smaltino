@@ -705,7 +705,7 @@ struct RoomView: View {
     @State private var photos: [PhotosPickerItem] = []
     @State private var choosingFiles = false
     /// The stickers to go with the next message, laid ready as the files are.
-    @State private var pickedStickers: [PackImage] = []
+    @State private var pickedStickers: [PickedSticker] = []
     /// The photo just taken with the device's camera, offered above the box (JustTaken.swift).
     @State private var justTaken = JustTaken()
     /// A hold on the box: where the cursor stands in it, and the ways to write into it.
@@ -806,7 +806,7 @@ struct RoomView: View {
         // (What lies ready above the box waits with its conversation, a thread's apart.)
         let ready = LaidReady.of(draftPlace(roomId, thread: thread), for: session.userId)
         _picked = State(initialValue: ready.files)
-        _pickedStickers = State(initialValue: ready.stickers)
+        _pickedStickers = State(initialValue: ready.stickers.map(PickedSticker.init))
     }
 
     /// The room, as the conversation shows it: only its own changes are heard here, not every
@@ -1109,7 +1109,7 @@ struct RoomView: View {
             // account was signed out.)
             let lying = picked
             if let said = endRecording(told: false), AccountsHere.userIdsIfOpen()?.contains(session.userId) != false {
-                LaidReady.keep(lying + [said], pickedStickers, in: draftPlace(roomId, thread: thread), for: session.userId)
+                LaidReady.keep(lying + [said], pickedStickers.map(\.image), in: draftPlace(roomId, thread: thread), for: session.userId)
             }
         }
         .modifier(EndsRecording(going: recording != nil) { endRecording() })
@@ -1194,7 +1194,12 @@ struct RoomView: View {
     private var sendableFiles: [Picked] { draft.isEdit ? [] : picked.filter { $0.attachment.voice == nil } }
     /// The voice message that was recorded here and waits to be listened to, sent or deleted.
     private var recorded: Picked? { draft.isEdit ? nil : picked.first { $0.attachment.voice != nil } }
-    private var sendableStickers: [PackImage] { draft.isNew ? pickedStickers : [] }
+    private var sendableStickers: [PickedSticker] { draft.isNew ? pickedStickers : [] }
+
+    /// Keeps what lies ready above the box with this conversation's draft (LaidReady.swift).
+    private func keepReady() {
+        LaidReady.keep(picked, pickedStickers.map(\.image), in: draftPlace(roomId, thread: thread), for: session.userId)
+    }
 
     /// What was sent and could not go, given back to the box of this conversation.
     private func giveBack(_ one: GivenBack.Unsent) {
@@ -1218,7 +1223,7 @@ struct RoomView: View {
             if draft.isNew, words.trimmed.isEmpty, picked.isEmpty { draft = one.draft }
             picked.insert(contentsOf: one.files, at: min(cameBack.files, picked.count))
             cameBack.files += one.files.count
-            pickedStickers.insert(contentsOf: one.stickers, at: min(cameBack.stickers, pickedStickers.count))
+            pickedStickers.insert(contentsOf: one.stickers.map(PickedSticker.init), at: min(cameBack.stickers, pickedStickers.count))
             cameBack.stickers += one.stickers.count
             guard !one.text.isEmpty else { continue }
             let now = draft.isEdit ? aside : words
@@ -1236,7 +1241,7 @@ struct RoomView: View {
         let originalWords = words
         let text = words.trimmed
         let files = sendableFiles
-        let stickers = sendableStickers
+        let stickers = sendableStickers.map(\.image)
         guard !text.isEmpty || !files.isEmpty || !stickers.isEmpty else { return }
         let what = draft
         let named = mentions
@@ -1441,7 +1446,7 @@ struct RoomView: View {
             Drafts.keep(words, in: place, for: session.userId)
             Drafts.keep(mentions, in: place, for: session.userId)
         }
-        LaidReady.keep(picked, pickedStickers, in: place, for: session.userId)
+        keepReady()
         onAt(nil)
     }
 
@@ -1537,9 +1542,7 @@ struct RoomView: View {
                 if !sendableFiles.isEmpty || !sendableStickers.isEmpty {
                     PickedRow(picked: sendableFiles, stickers: sendableStickers, session: session,
                               remove: { gone in picked.removeAll { $0.id == gone.id } },
-                              removeSticker: { gone in
-                                  if let at = pickedStickers.firstIndex(of: gone) { pickedStickers.remove(at: at) }
-                              })
+                              removeSticker: { gone in pickedStickers.removeAll { $0.id == gone.id } })
                 } else if recording == nil && recorded == nil {
                     // The preview of the link written, to go along with the words (BoxPreview.swift).
                     BoxPreviewCard(session: session, box: boxPreview, automatic: previewsByThemselves) {
@@ -1586,7 +1589,7 @@ struct RoomView: View {
                             session: session, roomId: roomId, onlyEmoji: !draft.isNew,
                             emoji: { hand.insert($0) },
                             sticker: {
-                                pickedStickers.append($0)
+                                pickedStickers.append(PickedSticker(image: $0))
                                 picking = false
                             },
                             gif: {
@@ -1622,10 +1625,10 @@ struct RoomView: View {
         .task {
             let back = await LaidReady.restored(draftPlace(roomId, thread: thread), for: session.userId)
             if !back.files.isEmpty { picked = back.files.filter { one in !picked.contains { $0.id == one.id } } + picked }
-            if !back.stickers.isEmpty { pickedStickers = back.stickers + pickedStickers }
+            if !back.stickers.isEmpty { pickedStickers = back.stickers.map(PickedSticker.init) + pickedStickers }
         }
-        .onChange(of: picked.map(\.id)) { LaidReady.keep(picked, pickedStickers, in: draftPlace(roomId, thread: thread), for: session.userId) }
-        .onChange(of: pickedStickers) { LaidReady.keep(picked, pickedStickers, in: draftPlace(roomId, thread: thread), for: session.userId) }
+        .onChange(of: picked.map(\.id)) { keepReady() }
+        .onChange(of: pickedStickers.map(\.id)) { keepReady() }
         // What was sent from here and could not go (GivenBack.swift).
         .onChange(of: GivenBack.shared.given(to: draftPlace(roomId, thread: thread), for: session.userId), initial: true) { takeBack() }
         .sheet(isPresented: Binding(get: { commands != nil }, set: { if !$0 { commands = nil } })) {

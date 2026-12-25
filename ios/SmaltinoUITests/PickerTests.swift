@@ -1123,6 +1123,83 @@ final class PickerTests: RoomTest {
         }
     }
 
+    /// One sticker twice, with a different one between them whose name already ends in a number.
+    func testTakingOutTheLastStickerLeavesTheFirstInPlace() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "rue\(run)"
+        let mine = try await lab.register(me, "rue-secret-1", signedIn: true)
+        let sol = try await lab.register("sol\(run)", "sol-secret-1", signedIn: true)
+        let room = "Letters \(run)"
+        let roomId = try await sol.createRoom(named: room, invite: [mine.userId])
+        let first = try await sol.uploadMedia(pngOf(.systemBlue), mime: "image/png", named: "a.png")
+        let middle = try await sol.uploadMedia(pngOf(.systemOrange), mime: "image/png", named: "b.png")
+        let variant = "a\u{AD} \u{200B}\u{FEFF}(1)"
+        try await sol.setState("im.ponies.room_emotes", [
+            "pack": ["display_name": "Letters"],
+            "images": [
+                "blue": ["url": first, "body": "A"],
+                "orange": ["url": middle, "body": "A (1)"],
+                "variant": ["url": first, "body": variant],
+            ],
+        ], in: roomId)
+        try await sol.send("which letter?", to: roomId)
+        signIn(lab, me, "rue-secret-1")
+        accept(room, saying: "which letter?")
+
+        func pick(_ name: String) {
+            let tab = element("tab-Stickers")
+            tap(element("emoji-button"), until: tab, "the picker's tabs")
+            tab.tap()
+            let sticker = app.buttons.matching(NSPredicate(format: "identifier == 'sticker' AND label == %@", name)).firstMatch
+            XCTAssertTrue(sticker.waitForExistence(timeout: 30), name)
+            sticker.tap()
+            XCTAssertTrue(tab.waitForNonExistence(timeout: 10), "the picker gone")
+        }
+        // The label "Remove A (1)" changes hands as the queue grows and shrinks.
+        var plain: XCUIElement { app.buttons["Remove A"] }
+        var one: XCUIElement { app.buttons["Remove A (1)"] }
+        let two = app.buttons["Remove A (1) (2)"]
+        let three = app.buttons["Remove A (3)"]
+        func threeInOrder(_ last: XCUIElement) {
+            XCTAssertTrue(two.waitForExistence(timeout: 10))
+            XCTAssertTrue(one.waitForExistence(timeout: 10))
+            XCTAssertFalse(plain.exists)
+            XCTAssertLessThan(one.frame.midX, two.frame.midX)
+            if !last.isHittable { two.swipeLeft() }
+            XCTAssertTrue(last.isHittable)
+            XCTAssertLessThan(two.frame.midX, last.frame.midX)
+        }
+        func twoInOrder() {
+            XCTAssertTrue(plain.waitForExistence(timeout: 10))
+            XCTAssertTrue(one.waitForExistence(timeout: 10))
+            XCTAssertFalse(two.exists || three.exists)
+            XCTAssertLessThan(plain.frame.midX, one.frame.midX, "the first A stayed before A (1)")
+        }
+        pick("A")
+        XCTAssertTrue(plain.waitForExistence(timeout: 10))
+        pick("A (1)")
+        XCTAssertTrue(one.waitForExistence(timeout: 10))
+        XCTAssertTrue(plain.exists, "different names need no numbers")
+        pick("A")
+        threeInOrder(three)
+        shot("picked-sticker-names")
+        three.tap()
+        twoInOrder()
+        // The last two sound alike, though one has breaks in it that nobody sees.
+        pick(variant)
+        let alike = app.buttons["Remove a (1) (3)"]
+        threeInOrder(alike)
+        alike.tap()
+        XCTAssertTrue(alike.waitForNonExistence(timeout: 10))
+        twoInOrder()
+        one.tap()
+        XCTAssertTrue(one.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(plain.isHittable)
+        plain.tap()
+        XCTAssertTrue(element("picked-sticker").waitForNonExistence(timeout: 10))
+    }
+
     /// The name of the first emoji the picker shows.
     private func firstEmoji() -> String {
         app.buttons.matching(identifier: "emoji").firstMatch.label

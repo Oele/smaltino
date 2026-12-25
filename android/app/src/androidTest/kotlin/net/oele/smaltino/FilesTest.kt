@@ -1,6 +1,5 @@
 package net.oele.smaltino
 
-import android.content.ClipData
 import android.database.MatrixCursor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
@@ -42,6 +41,7 @@ import android.util.Base64
 import android.Manifest
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -1327,7 +1327,14 @@ class FilesTest : AppTest() {
         fun top(name: String) = app.onNode(hasText(name, substring = true)).fetchSemanticsNode().boundsInWindow.top
         fun inTheBox() = app.onNodeWithTag("composer").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
         fun shownAbove(tag: String) = app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
+        fun remove(name: String) = app.onNodeWithContentDescription(t("Remove {name}", "name" to name)).assertIsDisplayed().assertIsEnabled()
+        fun checkNames() {
+            remove("celadon.png")
+            remove("glaze.txt")
+            remove("wave")
+        }
         assertTrue("the picture above the file", top("celadon.png") < top("glaze.txt"))
+        checkNames()
         waitUntil("kept: a list, and the picture and the file") { laidReadyKept() == 1 to 2 }
 
         // A new start: all of it is there again, in order, the picture shown small.
@@ -1340,21 +1347,58 @@ class FilesTest : AppTest() {
         waitFor("the sticker", hasTestTag("picked-sticker"))
         assertTrue("the picture above the file still", top("celadon.png") < top("glaze.txt"))
         assertEquals("for the kiln", inTheBox())
+        checkNames()
 
-        // The file taken out (by the "Remove" in its row): gone after a new start too.
+        // The file taken out by name, still by the button in its own row.
         val glaze = app.onNode(hasText("glaze.txt", substring = true)).fetchSemanticsNode().boundsInWindow
-        val removes = app.onAllNodes(hasContentDescription(t("Remove"))).fetchSemanticsNodes()
-        val its = removes.indexOfFirst { it.boundsInWindow.center.y in glaze.top..glaze.bottom }
-        assertTrue("a way to take the file out", its >= 0)
-        app.onAllNodes(hasContentDescription(t("Remove")))[its].performClick()
+        val takeOut = remove("glaze.txt")
+        assertTrue("a way to take the file out", takeOut.fetchSemanticsNode().boundsInWindow.center.y in glaze.top..glaze.bottom)
+        takeOut.performClick()
         waitUntil("the file gone") { app.onAllNodes(hasText("glaze.txt", substring = true)).fetchSemanticsNodes().isEmpty() }
         waitUntil("kept: the picture alone") { laidReadyKept() == 1 to 1 }
+
+        // A file named like the sticker, and another whose name already has a number.
+        val files = ClipData.newRawUri("files", atHand("wave", byteArrayOf(1)))
+        files.addItem(ClipData.Item(atHand("wave (1)", byteArrayOf(2, 3))))
+        intending(hasAction(Intent.ACTION_GET_CONTENT))
+            .respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().apply { clipData = files }))
+        app.onNode(hasContentDescription(t("Attach"))).performClick()
+        app.onNodeWithTag("attach-files").performClick()
+        waitFor("the second file", hasText("wave (1) (2 B)"))
+        fun numbered() {
+            remove("celadon.png (1)")
+            remove("wave (2)")
+            remove("wave (1) (3)")
+            remove("wave (4)")
+        }
+        numbered()
+        waitUntil("the three files kept") { laidReadyKept() == 1 to 3 }
         LaidReadyKept.startedAnew()
         startAgain()
         waitFor("the conversation after another new start", hasTestTag("composer"))
         waitFor("the picture, named above the box", hasText("celadon.png", substring = true))
         waitFor("the sticker", hasTestTag("picked-sticker"))
         assertTrue("the file not back", app.onAllNodes(hasText("glaze.txt", substring = true)).fetchSemanticsNodes().isEmpty())
+        numbered()
+        remove("wave (2)").performClick()
+        waitFor("the sticker still there by its own name", hasTestTag("picked-sticker") and hasAnyDescendant(hasContentDescription(t("Remove {name}", "name" to "wave"))))
+        assertTrue("only the unnumbered file removed", app.onAllNodes(hasText("wave (1 B)")).fetchSemanticsNodes().isEmpty())
+        remove("wave (1)").performClick()
+        waitUntil("the two files gone") { laidReadyKept() == 1 to 1 }
+        remove("celadon.png")
+        remove("wave")
+
+        // The same sticker picked once more has a cross of its own, which takes out just that one.
+        app.onNode(hasContentDescription(t("Emoji"))).performClick()
+        waitFor("the picker back", hasTestTag("tab-Stickers"))
+        app.onNodeWithTag("tab-Stickers").performClick()
+        waitFor("the same sticker in the picker", hasTestTag("sticker"))
+        app.onNodeWithTag("sticker").performClick()
+        waitFor("the second copy in the box", hasContentDescription(t("Remove {name}", "name" to "wave (3)")))
+        remove("wave (2)")
+        remove("wave (3)").performClick()
+        waitFor("the first copy still there", hasContentDescription(t("Remove {name}", "name" to "wave")))
+        remove("celadon.png")
 
         // Sent as they would have been: the picture with the words under it, the sticker.
         // (Not `keyboardSettled`, which asks the first window: gone since the new start.)
@@ -1378,6 +1422,7 @@ class FilesTest : AppTest() {
         app.onNodeWithTag("attach-files").performClick()
         waitFor("the picture, named above the box", hasText("celadon.png", substring = true))
         waitUntil("kept again") { laidReadyKept() == 1 to 1 }
+        app.onNodeWithContentDescription(t("Remove")).assertIsDisplayed().assertIsEnabled()
         runBlocking { account.signOut() }
         waitFor("the sign-in form", signedOutBy)
         waitUntil("nothing kept after signing out") { laidReadyKept() == 0 to 0 }

@@ -301,35 +301,75 @@ func readPicked(_ url: URL) async -> Picked? {
 /// after when it came.
 func pictureName(_ ext: String) -> String { "IMG_\(stampFormat.string(from: .now)).\(ext)" }
 
+/// Picking the same sticker again gives it another place in the row, removable on its own.
+struct PickedSticker: Identifiable {
+    let id = UUID()
+    let image: PackImage
+}
+
+/// Stickers come first in the row. On a tie, number every action in that order so that
+/// even a name like "wave (1)" stays distinct. Keep paths out of both the row and its buttons.
+private func attachmentLabels(_ stickers: [PickedSticker], _ files: [Picked]) -> [(name: String, remove: String)] {
+    func name(_ text: String) -> String? {
+        // Reject path separators, controls, line separators and bidi controls. A joiner in
+        // an emoji sequence belongs to the name.
+        var visible = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x2F, 0x5C, 0...0x1F, 0x7F...0x9F, 0x061C, 0x200E, 0x200F, 0x2028...0x202E, 0x2066...0x2069:
+                return nil
+            case 0xAD, 0x200B, 0xFEFF:
+                // Invisible breaks and soft hyphens cannot distinguish two buttons.
+                continue
+            default: visible.append(scalar)
+            }
+        }
+        let trimmed = String(visible).trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+    let names = stickers.map { name($0.image.body) ?? name($0.image.name) ?? t("picture") }
+        + files.map { name($0.attachment.filename) ?? t("file") }
+    let keys = names.map { $0.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased() }
+    let numbered = Set(keys).count < names.count
+    return names.enumerated().map { index, text in
+        let spoken = numbered ? "\(text) (\(index + 1))" : text
+        return (text, t("Remove {name}", ["name": spoken]))
+    }
+}
+
 /// The files chosen for the next message, and the stickers, in a row above the box: each can
 /// be taken out again.
 struct PickedRow: View {
     let picked: [Picked]
-    var stickers: [PackImage] = []
+    var stickers: [PickedSticker] = []
     var session: Session?
     let remove: (Picked) -> Void
-    var removeSticker: (PackImage) -> Void = { _ in }
+    var removeSticker: (PickedSticker) -> Void = { _ in }
 
     var body: some View {
+        let labels = attachmentLabels(stickers, picked)
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.s) {
-                ForEach(Array(stickers.enumerated()), id: \.offset) { _, sticker in
+                ForEach(Array(stickers.enumerated()), id: \.element.id) { index, sticker in
                     HStack(spacing: Space.s) {
                         if let session {
-                            PackPicture(session: session, image: sticker).frame(width: 36, height: 36)
+                            PackPicture(session: session, image: sticker.image)
+                                .frame(width: 36, height: 36)
+                                .accessibilityHidden(true)
                         }
-                        Text(sticker.body).font(.bodySmall).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
+                        Text(labels[index].name).font(.bodySmall).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
                         Button { removeSticker(sticker) } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(InChat.onSurfaceVariant).touchArea()
                         }
-                        .accessibilityLabel(t("Remove {name}", ["name": sticker.body]))
+                        .accessibilityLabel(labels[index].remove)
                     }
                     .padding(Space.xs)
                     .background(RoundedRectangle(cornerRadius: Radius.s).fill(InChat.surfaceContainerHigh))
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("picked-sticker")
                 }
-                ForEach(picked) { one in
+                ForEach(Array(picked.enumerated()), id: \.element.id) { index, one in
+                    let label = labels[stickers.count + index]
                     HStack(spacing: Space.s) {
                         if let preview = one.preview {
                             Image(uiImage: preview).resizable().scaledToFill()
@@ -338,11 +378,11 @@ struct PickedRow: View {
                         } else {
                             Image(systemName: "doc").frame(width: 36, height: 36)
                         }
-                        Text(one.attachment.filename).font(.bodySmall).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
+                        Text(label.name).font(.bodySmall).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
                         Button { remove(one) } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(InChat.onSurfaceVariant).touchArea()
                         }
-                        .accessibilityLabel(t("Remove {name}", ["name": one.attachment.filename]))
+                        .accessibilityLabel(label.remove)
                     }
                     .padding(Space.xs)
                     .background(RoundedRectangle(cornerRadius: Radius.s).fill(InChat.surfaceContainerHigh))
