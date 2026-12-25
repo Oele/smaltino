@@ -289,7 +289,8 @@ private fun QrScreen(title: String, tag: String, step: QrStep?, onDismiss: () ->
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-                FullScreenDialogHeader(title, if (done) t("Close") else t("Cancel"), onDismiss)
+                // (The cross by a name of its own: a button at the foot says "Cancel", or "Close".)
+                FullScreenDialogHeader(title, if (done) t("Close QR sign-in") else t("Cancel QR sign-in"), onDismiss)
                 val stage = stageOf(step)
                 LinearProgressIndicator(
                     progress = { stage / STAGES.toFloat() },

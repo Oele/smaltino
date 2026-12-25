@@ -556,7 +556,13 @@ fun RoomScreen(
                                         onClick = action.start,
                                     )
                                 }.toTypedArray(),
-                                BarAction(Drawing.Search, t("Search"), tag = "search", onClick = onSearch).takeIf { here && !parental },
+                                // (Beside the list, whose own "Search" is then in sight too, it says of what.)
+                                BarAction(
+                                    Drawing.Search,
+                                    if (wideWindow()) t("Search this conversation") else t("Search"),
+                                    tag = "search",
+                                    onClick = onSearch,
+                                ).takeIf { here && !parental },
                             ),
                             large = large,
                             width = barWidth,
@@ -4679,7 +4685,8 @@ private fun Composer(
             emoji = {
                 DrawnButton(
                     Drawing.Emoji,
-                    t("Emoji"),
+                    // (Open, the picker has a tab of that name.)
+                    if (stickers) t("Close emoji picker") else t("Emoji"),
                     enabled = timeline != null,
                     onClick = {
                         if (!stickers) keyboard?.hide()

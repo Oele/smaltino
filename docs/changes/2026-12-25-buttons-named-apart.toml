@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "To a screen reader, buttons that look the same now say what they are of: which room to join, or what is searched."
+nl = "Voor een schermlezer zeggen knoppen die er hetzelfde uitzien nu waar ze over gaan: welke kamer, of wat er wordt doorzocht."
+es = "Para un lector de pantalla, los botones iguales dicen ahora de qué son: a qué sala unirse o qué se busca."

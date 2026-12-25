@@ -133,6 +133,7 @@ class ParentalTest : AppTest() {
         // The search finds conversations by name, only those allowed; no messages tab.
         app.onNodeWithTag("search-open").performClick()
         waitFor("the search", hasTestTag("search"))
+        waitFor("the hint names only conversations", hasTestTag("search") and hasContentDescription(t("Search conversations")))
         app.onNodeWithTag("search").performTextReplacement("$run")
         waitFor("the class by its name", hasTestTag("chat $school"))
         assertTrue("not the other room", app.onAllNodes(hasText("Elsewhere $run")).fetchSemanticsNodes().isEmpty())

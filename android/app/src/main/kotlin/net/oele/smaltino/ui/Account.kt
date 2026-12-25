@@ -1247,6 +1247,8 @@ private fun HearingSettings(client: Client) {
                 Chip(
                     name,
                     onClick = { if (chosen != how) change { client.setDefaultHearing(oneToOne, how) } },
+                    // The same two under each heading: a screen reader hears which it is of.
+                    modifier = Modifier.semantics { contentDescription = t("{choice}, {scope}", "choice" to name, "scope" to title) },
                     chosen = chosen == how,
                     radio = true,
                     enabled = !busy,

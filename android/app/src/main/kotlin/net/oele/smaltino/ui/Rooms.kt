@@ -742,9 +742,15 @@ fun RoomsScreen(
                                     trailing = Trailing.Control {
                                         // (By its ID, for which the core has the ways in: its address is what
                                         // the room says of itself, and may lead elsewhere.)
-                                        Button(enabled = !join.joining && !LocalSuspended.current, onClick = {
-                                            join.join(name, ask = { client.join(room.id) }, onFailed = { spaceProblem = it }, onJoined = onOpen)
-                                        }) { Text(if (join.joining) t("Joining…") else t("Join")) }
+                                        Button(
+                                            enabled = !join.joining && !LocalSuspended.current,
+                                            onClick = {
+                                                join.join(name, ask = { client.join(room.id) }, onFailed = { spaceProblem = it }, onJoined = onOpen)
+                                            },
+                                            modifier = Modifier.semantics {
+                                                contentDescription = if (join.joining) t("Joining…") else t("Join: {name}", "name" to name)
+                                            },
+                                        ) { Text(if (join.joining) t("Joining…") else t("Join")) }
                                     },
                                 )
                             }

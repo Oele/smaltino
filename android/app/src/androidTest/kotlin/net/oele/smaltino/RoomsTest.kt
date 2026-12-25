@@ -8,6 +8,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.ClipData
@@ -209,6 +210,15 @@ class RoomsTest : AppTest() {
         waitFor("what the + starts", hasTestTag("start-join"))
         app.onNodeWithTag("start-join").performClick()
         waitFor("the field for a room to join", hasTestTag("join-sought"))
+        // The buttons of the rooms the server lists all say "Join"; to a screen reader each says
+        // which room. (The lab's Synapse can list none.)
+        val join = hasText(t("Join")) and hasClickAction()
+        waitFor("public rooms or an empty directory", join or hasText(t("This server lists no public rooms.")))
+        for (button in app.onAllNodes(join).fetchSemanticsNodes()) {
+            val label = button.config[SemanticsProperties.ContentDescription].single()
+            val start = t("Join: {name}", "name" to "")
+            assertTrue("the room to join, not “$label”", label.startsWith(start) && label.length > start.length)
+        }
         typeAtOnce("join-sought", "#pottery:example.org")
         waitFor("the offer to join it by its address", hasText(t("Join {address}", "address" to "#pottery:example.org")))
         app.onNodeWithContentDescription(t("Back to rooms")).performClick()

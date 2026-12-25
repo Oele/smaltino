@@ -6,9 +6,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -359,9 +364,22 @@ class ActionsLookTest : AppTest() {
         waitFor("the conversation again", hasTestTag("composer"))
 
         // Her stickers: the pack in every room with a tick before the words, a plus over "Add".
+        val button = hasClickAction() and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        val openPicker = button and hasContentDescription(t("Emoji"))
+        val closePicker = button and hasContentDescription(t("Close emoji picker"))
+        val emojiTab = hasTestTag("tab-Emoji") and hasContentDescription(t("Emoji")) and
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+        app.onNode(openPicker).assertIsEnabled()
         touchUntil("the picker's tabs", hasContentDescription("Emoji"), hasTestTag("tab-Stickers"))
+        app.onNode(closePicker).assertIsEnabled().performClick()
+        waitUntil("closed with the composer button") { app.onAllNodes(hasTestTag("picker")).fetchSemanticsNodes().isEmpty() }
+        app.onNode(openPicker).assertIsEnabled()
+        touchUntil("the picker again", openPicker, hasTestTag("tab-Stickers"))
         app.onNodeWithTag("tab-Stickers").performClick()
         waitFor("the pack's sticker", hasTestTag("sticker"))
+        app.onNode(openPicker).assertDoesNotExist()
+        app.onNode(closePicker).assertIsEnabled()
+        app.onNode(emojiTab).assertIsNotSelected()
         waitFor("the pack in every room", hasTestTag("pack-everywhere"))
         waitFor("the way to add one", hasTestTag("sticker-add"))
         Thread.sleep(1500)
@@ -378,8 +396,12 @@ class ActionsLookTest : AppTest() {
         // (Back on the emoji: the picker keeps its tab for the app, and the tests after this one
         // look for what the emoji tab holds.)
         app.onNodeWithTag("tab-Emoji").performClick()
+        app.onNode(emojiTab).assertIsSelected()
+        app.onNode(closePicker).assertIsEnabled()
         back()
         waitUntil("the picker gone") { app.onAllNodes(hasTestTag("tab-Stickers")).fetchSemanticsNodes().isEmpty() }
+        app.onNode(openPicker).assertIsEnabled()
+        app.onNode(closePicker).assertDoesNotExist()
 
         // Ada's menu, by her name over what she said: Material's menu, its words in line,
         // also those of her roles, and taking her out and banning her in the error colour.
