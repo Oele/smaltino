@@ -276,11 +276,9 @@ class ConversationLookTest : AppTest() {
         waitFor("sem typing", hasText(t("{name} is typing…", "name" to "sem$run")))
         // (Measured at once: the line goes as what sem says comes in, or as its time runs out.)
         measuring("the typing line") { measure("the typing line in from the side", at(hasTestTag("typing")).left, 20f) }
-        runBlocking {
-            sems.sendText("One more thing.")
-            sems.sendText("And another.")
-        }
-        waitFor("the way down, with what came", hasTestTag("jump-latest-count") and hasText("2"))
+        // (More than the few from the end that need no way down.)
+        runBlocking { for (words in listOf("One more thing.", "And one beside it.", "Still not all.", "And another.")) sems.sendText(words) }
+        waitFor("the way down, with what came", hasTestTag("jump-latest-count") and hasText("4"))
         still("typing-and-jumps")
         runBlocking { sem.setTyping(room, false) }
         app.onNodeWithTag("jump-latest").performClick()
