@@ -71,10 +71,12 @@ enum CallNotification {
     /// under the title), in the thread of its room: opening the room takes it away. After
     /// the rings `earlier` (those missed there that the room's notification counted so far):
     /// "{n} missed calls", each ring counted once. With a sound the first time only: the
-    /// ring itself sounded, and a count that grows is the same notification said again.
+    /// ring itself sounded, and a count that grows is the same notification said again. A ring
+    /// that goes on from an earlier one (`Ring.goesOnFrom`: whoever called was gone for a
+    /// moment) is the same call: the earlier one is not counted beside it.
     static func sayMissed(_ ring: Ring, after earlier: [String] = [], in content: UNMutableNotificationContent,
                           for account: String?, several: Bool, shows: NotificationShows = .chosen) {
-        let rings = earlier.filter { $0 != ring.eventId } + [ring.eventId]
+        let rings = earlier.filter { $0 != ring.eventId && $0 != ring.goesOnFrom } + [ring.eventId]
         let (title, body) = missedCallWording(ring, count: rings.count, shows: shows)
         content.title = title
         content.body = body
@@ -92,15 +94,33 @@ enum CallNotification {
     }
 
     /// The room's missed calls as `standing` found them, kept on `content` (a "Missed call"
-    /// asked for at a ring's end), for the app to show them again should the ring not be
-    /// missed after all.
-    static func keep(_ standing: Standing, on content: UNMutableNotificationContent) {
-        guard let latest = standing.latest else { return }
-        let rings = standing.rings
+    /// asked for at the end of `ring`), for the app to show them again should the ring not be
+    /// missed after all. Not the ring it goes on from: that was not missed, then.
+    static func keep(_ standing: Standing, on content: UNMutableNotificationContent, before ring: Ring) {
+        let rings = standing.rings.filter { $0 != ring.goesOnFrom }
+        guard let latest = standing.latest, !rings.isEmpty else { return }
         content.userInfo[before] = [
-            "title": rings.count > 1 ? t("{n} missed calls", ["n": rings.count]) : t("Missed call"),
+            "title": missedTitle(rings.count),
             "subtitle": latest.subtitle, "body": latest.body, "rings": rings,
         ] as [String: Any]
+    }
+
+    private static func missedTitle(_ calls: Int) -> String {
+        calls > 1 ? t("{n} missed calls", ["n": calls]) : t("Missed call")
+    }
+
+    /// What the notification of missed calls `shown` says without the ring `eventId`, which goes
+    /// on after all (`Ring.goesOnFrom`): the others, quietly. Nil where it says no other.
+    static func without(_ eventId: String, _ shown: UNNotificationContent) -> UNMutableNotificationContent? {
+        let rings = (shown.userInfo[counted] as? [String] ?? []).filter { $0 != eventId }
+        guard let last = rings.last, let content = shown.mutableCopy() as? UNMutableNotificationContent else { return nil }
+        content.title = missedTitle(rings.count)
+        content.sound = nil
+        content.interruptionLevel = .passive
+        content.userInfo[ring] = last
+        content.userInfo[counted] = rings
+        content.userInfo[again] = true
+        return content
     }
 
     /// What `waiting` (a "Missed call" asked for at a ring's end, taken back) kept of the
