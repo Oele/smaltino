@@ -2122,7 +2122,6 @@ private fun PictureChoices(client: Client, sought: Boolean = false) {
             }
         }
     }
-    val choices = listOf(ShowMedia.ALWAYS to t("Always"), ShowMedia.PRIVATE_ROOMS to t("In private rooms"), ShowMedia.NEVER to t("Never"))
     GroupHeader(t("Show pictures and videos"))
     Column(Modifier.bringIntoViewRequester(inSight).padding(bottom = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
         Quiet(
@@ -2134,14 +2133,7 @@ private fun PictureChoices(client: Client, sought: Boolean = false) {
         )
         // (While nothing is kept, the one shown chosen is the default: touched again, it is
         // kept, and the offer of the choice goes: MediaOffer.kt.)
-        Segmented(
-            rules.media,
-            choices,
-            { act { client.setMediaShown(it) } },
-            Modifier.testTag("show-media"),
-            tag = { "show-media-${it.name.lowercase()}" },
-            again = !rules.mediaChosen,
-        )
+        MediaChoices(rules.media, again = !rules.mediaChosen) { act { client.setMediaShown(it) } }
     }
     Setting(
         t("Pictures in invitations"),
@@ -2154,6 +2146,21 @@ private fun PictureChoices(client: Client, sought: Boolean = false) {
         "invite-pictures",
     ) { on -> act { client.setInvitePictures(on) } }
     problem?.let { ErrorText(it) }
+}
+
+/** Whose pictures show by themselves; "In private rooms" on two lines where one is too narrow for it. */
+@Composable
+internal fun MediaChoices(value: ShowMedia, again: Boolean = false, onChoose: (ShowMedia) -> Unit) {
+    val choices = listOf(ShowMedia.ALWAYS to t("Always"), ShowMedia.PRIVATE_ROOMS to t("In private rooms"), ShowMedia.NEVER to t("Never"))
+    Segmented(
+        value,
+        choices,
+        onChoose,
+        Modifier.testTag("show-media"),
+        tag = { "show-media-${it.name.lowercase()}" },
+        again = again,
+        wrapLabels = true,
+    )
 }
 
 /**

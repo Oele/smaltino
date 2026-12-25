@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "On a narrow screen, \"In private rooms\" in the settings for pictures is no longer cut short."
+nl = "Op een smal scherm wordt \"In privékamers\" bij de instellingen voor foto's niet meer afgekapt."
+es = "En una pantalla estrecha, «En salas privadas» en los ajustes de imágenes ya no se corta."

@@ -190,7 +190,7 @@ struct AttachPanel: View {
                 allowTile
             }
             .padding(.horizontal, Space.l)
-            .frame(height: stripSide)
+            .frame(height: typeSize.isAccessibilitySize ? nil : stripSide)
         }
     }
 
@@ -226,22 +226,30 @@ struct AttachPanel: View {
     /// In the row's place where the photos are not the app's: a touch asks for them, or opens
     /// the app's settings where iOS will not ask again.
     private var allowTile: some View {
-        Button {
+        let large = typeSize.isAccessibilitySize
+        return Button {
             Task { await photos.allow() }
         } label: {
+            // At an accessibility size of text the drawing beside them left the words room for
+            // only "Sho…": there they have the tile's width, and the row grows with them.
             HStack(spacing: Space.m) {
-                Image(systemName: "photo.on.rectangle")
-                    .font(.titleLarge)
-                    .foregroundStyle(Theme.onSurfaceVariant)
-                    .accessibilityHidden(true)
+                if !large {
+                    Image(systemName: "photo.on.rectangle")
+                        .font(.titleLarge)
+                        .foregroundStyle(Theme.onSurfaceVariant)
+                        .accessibilityHidden(true)
+                }
                 Text(t("Show recent photos here"))
                     .font(.bodyMedium)
                     .foregroundStyle(Theme.onSurface)
                     .multilineTextAlignment(.leading)
-                Spacer(minLength: 0)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: large)
+                if !large { Spacer(minLength: 0) }
             }
             .padding(.horizontal, Space.l)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.vertical, large ? Space.s : 0)
+            .frame(maxWidth: .infinity, minHeight: stripSide, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: Radius.s).fill(Theme.surfaceContainerHigh))
             .contentShape(Rectangle())
         }

@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -317,27 +316,14 @@ private class Recent(private val canAttach: Boolean, access: PhotoAccess) : Phot
         }
         if (!fills) {
             // Not allowed (or not yet answered): the camera, and the way to allow them.
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = Space.l),
-                horizontalArrangement = Arrangement.spacedBy(Space.xs),
-            ) {
-                camera(Modifier.size(PANEL_TILE))
-                if (!answering) {
-                    PanelTile(
-                        Drawing.Gallery,
-                        t("Show recent photos here"),
-                        Modifier.weight(1f).height(PANEL_TILE).testTag("recent-allow"),
-                        words = true,
-                    ) {
-                        if (RecentMedia.refusedForGood(context)) {
-                            context.startActivity(
-                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        } else {
-                            ask()
-                        }
-                    }
+            PhotoPromptRow(camera, if (answering) null else t("Show recent photos here"), "recent-allow") {
+                if (RecentMedia.refusedForGood(context)) {
+                    context.startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                } else {
+                    ask()
                 }
             }
         } else if (grid) {

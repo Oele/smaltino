@@ -53,10 +53,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.width
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlin.math.abs
+import net.oele.smaltino.core.ShowMedia
 import net.oele.smaltino.ui.Appearance
 import net.oele.smaltino.ui.Brightness
 import net.oele.smaltino.ui.Chip
@@ -65,6 +67,7 @@ import net.oele.smaltino.ui.ChipSet
 import net.oele.smaltino.ui.DarkColors
 import net.oele.smaltino.ui.FieldKind
 import net.oele.smaltino.ui.LightColors
+import net.oele.smaltino.ui.MediaChoices
 import net.oele.smaltino.ui.SearchField
 import net.oele.smaltino.ui.SearchSize
 import net.oele.smaltino.ui.Segmented
@@ -578,6 +581,56 @@ class FieldsTest {
         assertEquals(true, compose.onNodeWithTag("seg-dark").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected))
         enterOn("seg-black")
         assertEquals("black", chosen)
+    }
+
+    @Test
+    fun mediaChoicesKeepTheirFullLabelsOnANarrowScreen() {
+        var chosen by mutableStateOf(ShowMedia.PRIVATE_ROOMS)
+        var scale by mutableStateOf(1f)
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Surface(color = MaterialTheme.colorScheme.background) {
+                        // A screen of 320 dp, with the settings page and card each inset by 16 dp.
+                        Column(Modifier.widthIn(max = 320.dp).padding(32.dp)) {
+                            MediaChoices(chosen) { chosen = it }
+                        }
+                    }
+                }
+            }
+        }
+        val labels = listOf("always" to t("Always"), "private_rooms" to t("In private rooms"), "never" to t("Never"))
+        fun checkLabels(selected: String) {
+            compose.waitForIdle()
+            val width = bounds("show-media").width
+            assertTrue("the choice fits the narrow card: $width", width <= 257.dp)
+            for ((option, words) in labels) {
+                val tag = "show-media-$option"
+                val button = compose.onNodeWithTag(tag).fetchSemanticsNode()
+                assertEquals(Role.RadioButton, button.config.getOrNull(SemanticsProperties.Role))
+                assertEquals("$tag selected", option == selected, button.config.getOrNull(SemanticsProperties.Selected))
+                assertTrue("$tag accessible label", hasText(words).matches(button))
+                // As high as each other (two lines of label-large), whichever of them takes both.
+                val high = with(Density(compose.density.density, scale)) { 20.sp.toDp() * 2 }
+                near(high, bounds(tag).height, "$tag drawn")
+                near(maxOf(48.dp, high), touchedHeight(tag), "$tag touched over")
+                // Semantics still carries the full string when the last word is drawn as an ellipsis.
+                val laid = mutableListOf<TextLayoutResult>()
+                compose.onNode(hasText(words) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
+                    .fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(laid)
+                val text = laid.single()
+                assertFalse("$tag clipped", text.hasVisualOverflow)
+                assertFalse("$tag cut short", (0 until text.lineCount).any { text.isLineEllipsized(it) })
+            }
+        }
+        checkLabels("private_rooms")
+        shot("choices-components-media-private")
+        compose.onNodeWithTag("show-media-never").performClick()
+        checkLabels("never")
+        shot("choices-components-media-never")
+        compose.runOnIdle { scale = 1.15f }
+        checkLabels("never")
+        shot("choices-components-media-larger-text")
     }
 
     @Test

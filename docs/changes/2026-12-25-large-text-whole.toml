@@ -1,0 +1,4 @@
+platforms = ["android", "ios"]
+en = "At large text, the way to show recent photos in the attach panel is shown whole."
+nl = "Bij grote tekst staat de knop om recente foto's in het bijlagepaneel te tonen er helemaal."
+es = "Con texto grande, el botón para mostrar las fotos recientes en el panel de adjuntos se ve entero."

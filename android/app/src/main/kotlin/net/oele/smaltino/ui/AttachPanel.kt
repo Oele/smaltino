@@ -300,12 +300,43 @@ internal fun RoundButton(drawing: Drawing, label: String, switched: Boolean?, mo
 }
 
 /**
- * A tile in the strip or the grid that is not a photo: the camera, the way to allow the
- * photos, the way to choose more. Its drawing alone with [label] as its name, or with
- * [words] its drawing over its label.
+ * Where there are no photos to show: the [camera]'s tile, and beside it what [label] says of
+ * them (none yet while Android asks). The camera's stays square; the other grows with its text.
  */
 @Composable
-internal fun PanelTile(drawing: Drawing, label: String, modifier: Modifier, words: Boolean = false, onClick: () -> Unit) {
+internal fun PhotoPromptRow(camera: @Composable (Modifier) -> Unit, label: String?, tag: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Space.l),
+        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+    ) {
+        camera(Modifier.size(PANEL_TILE))
+        if (label != null) {
+            PanelTile(
+                Drawing.Gallery,
+                label,
+                Modifier.weight(1f).heightIn(min = PANEL_TILE).testTag(tag),
+                words = true,
+                maxLines = lines(3),
+                onClick = onClick,
+            )
+        }
+    }
+}
+
+/**
+ * A tile in the strip or the grid that is not a photo: the camera, the way to allow the
+ * photos, the way to choose more. Its drawing alone with [label] as its name, or with
+ * [words] its drawing over its label, on [maxLines] at most.
+ */
+@Composable
+internal fun PanelTile(
+    drawing: Drawing,
+    label: String,
+    modifier: Modifier,
+    words: Boolean = false,
+    maxLines: Int = 3,
+    onClick: () -> Unit,
+) {
     val scheme = MaterialTheme.colorScheme
     Column(
         modifier
@@ -319,7 +350,7 @@ internal fun PanelTile(drawing: Drawing, label: String, modifier: Modifier, word
     ) {
         Icon(drawing.image, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
         if (words) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = scheme.onSurface, textAlign = TextAlign.Center, maxLines = 3)
+            Text(label, style = MaterialTheme.typography.labelMedium, color = scheme.onSurface, textAlign = TextAlign.Center, maxLines = maxLines)
         }
     }
 }
