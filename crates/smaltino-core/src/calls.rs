@@ -68,7 +68,7 @@ const GONE_FOR_LOOKS: u8 = 2;
 /// How long a call of two keeps waiting for the other, once this device reaches its
 /// homeserver again after it could not: the homeserver may have ended their membership by
 /// their delayed leave meanwhile, as it does when it has not heard from a device for a
-/// few seconds (vermiculatum's eight), and they put it back once they get through again:
+/// while ([`LEAVE_HELD_MS`]), and they put it back once they get through again:
 /// at their next try, three to five seconds apart (as this device puts its own back).
 /// Twice that, and a little more. A real leave then ends the call that much later.
 ///
@@ -77,6 +77,23 @@ const GONE_FOR_LOOKS: u8 = 2;
 /// the other's membership was back, and left; then the other read that leave and left too
 /// (the web's `@lab-restart` test, 2 of 8 runs, 8 December 2026).
 const BACK_AFTER_AN_OUTAGE: Duration = Duration::from_secs(12);
+
+/// For how long our homeserver holds the leave it is to send for this device (its delayed
+/// leave, MSC4140) without hearing from it, in milliseconds. It is started over every five
+/// seconds, so a silence of a little less than this, on our side or the homeserver's, ends
+/// no membership of ours: nobody is told anything, no key changes, and both go on hearing
+/// each other. Once it has gone out, a call of two with a smaltino at the other end waits for
+/// us (`call_away.rs`), but our key is replaced there meanwhile, and we hear nothing; other
+/// clients take us for gone.
+///
+/// It was vermiculatum's own eight seconds until 25 December 2026, which left three for
+/// whatever went wrong: a homeserver that was busy or restarted for ten ended every call on
+/// it. The price is that a device that dies in a call, or an app that is killed, stands in
+/// it for that much longer. For as long as the SFU takes to notice as well: livekit-server and
+/// musivum both let go of a device after some twenty seconds of silence (measured, 20.4 to
+/// 20.5 s), and until then its tile stands there anyway. Hanging up is not touched: it sends
+/// the leave at once.
+const LEAVE_HELD_MS: u64 = 20_000;
 
 /// Where our own membership in a call stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -413,6 +430,7 @@ impl App {
         let mut config = vermiculatum_matrix_sdk::default_config(&room)
             .await
             .map_err(|e| Error::Call(e.to_string()))?;
+        config.upkeep.delayed_leave_ms = LEAVE_HELD_MS;
         // The homeserver's SFU (MSC4143), asked for as vermiculatum's `join` asks when it is
         // told of no transports: at `/_matrix/client/v1/rtc/transports` as Matrix 1.20 has it,
         // else at the proposal's unstable route, else in the well-known
