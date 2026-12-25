@@ -746,6 +746,12 @@ pub trait ThemeChoiceListener: Send + Sync {
     fn on_change(&self, choice: smaltino_core::ThemeChoice);
 }
 
+/// Receives the user's own lists of conversations.
+#[uniffi::export(with_foreign)]
+pub trait OwnListsListener: Send + Sync {
+    fn on_change(&self, lists: Vec<smaltino_core::OwnList>);
+}
+
 /// Receives the Matrix IDs of those whose profile (and so perhaps their status) changed.
 #[uniffi::export(with_foreign)]
 pub trait ProfileChangesListener: Send + Sync {
@@ -1231,6 +1237,63 @@ impl Client {
             ))
         })
         .await
+    }
+
+    /// Tells `listener` the user's own lists of conversations, now and on every change, also of
+    /// what is unread in them.
+    pub async fn subscribe_own_lists(
+        self: Arc<Self>,
+        listener: Arc<dyn OwnListsListener>,
+    ) -> Arc<Subscription> {
+        in_runtime(async move {
+            Subscription::new(
+                self.app
+                    .subscribe_own_lists(Box::new(move |lists| listener.on_change(lists)))
+                    .await,
+            )
+        })
+        .await
+    }
+
+    /// Makes a list of the user's own with these conversations in it; its name comes back as
+    /// it is kept.
+    pub async fn make_own_list(
+        self: Arc<Self>,
+        name: String,
+        room_ids: Vec<String>,
+    ) -> Result<String, ClientError> {
+        in_runtime(async move { Ok(self.app.make_own_list(&name, room_ids).await?) }).await
+    }
+
+    /// Gives a list another name; it comes back as it is kept.
+    pub async fn rename_own_list(
+        self: Arc<Self>,
+        name: String,
+        to: String,
+    ) -> Result<String, ClientError> {
+        in_runtime(async move { Ok(self.app.rename_own_list(&name, &to).await?) }).await
+    }
+
+    /// Deletes a list; its conversations stay as they are.
+    pub async fn delete_own_list(self: Arc<Self>, name: String) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.delete_own_list(&name).await?) }).await
+    }
+
+    /// Puts the lists in this order.
+    pub async fn order_own_lists(self: Arc<Self>, names: Vec<String>) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.order_own_lists(names).await?) }).await
+    }
+
+    /// Has a list hold `chosen` of the conversations that were `shown` to choose from; the
+    /// others are left as they are.
+    pub async fn choose_in_own_list(
+        self: Arc<Self>,
+        name: String,
+        shown: Vec<String>,
+        chosen: Vec<String>,
+    ) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.choose_in_own_list(&name, shown, chosen).await?) })
+            .await
     }
 
     /// The ID of a room's first event at or after `timestamp` (milliseconds; 0 for its very

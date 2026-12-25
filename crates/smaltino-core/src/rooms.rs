@@ -626,7 +626,7 @@ impl StickyCalls {
 /// the device counted then is added once a later gap has made the SDK let go of it, so that
 /// a room long unread keeps its count without the server's. Looking at the room's events in
 /// memory is done only where the server says more than the device, or the filling gave up.
-async fn unread(room: &Room, gaps: &Filling) -> Counted {
+pub(crate) async fn unread(room: &Room, gaps: &Filling) -> Counted {
     let mut mine = Counted::of(room);
     if let Some(before) = gaps.counted_before_gap(room).await {
         mine.messages += before.messages;
