@@ -44,10 +44,12 @@ final class Session {
     /// again as it (`Again`); nothing more is asked of the server with this session.
     @ObservationIgnored var whenSignInAgain: (() -> Void)?
     @ObservationIgnored private var roomList: RoomListSubscription?
-    /// The rooms last noted for the extension for notifications (`noteRooms`), and whether
-    /// the list is narrowed to a search, which is not noted.
+    /// The rooms last noted for the extension for notifications (`noteRooms`).
     @ObservationIgnored private var noted: Set<String> = []
-    @ObservationIgnored private var finding = false
+    /// The rooms where something waited for the user when the list last came (`noteDone`).
+    @ObservationIgnored private var waiting: Set<String> = []
+    /// Since when the core is catching up with what came while the app slept.
+    @ObservationIgnored private var catchingUpSince: Date?
     @ObservationIgnored private var syncState: Subscription?
     @ObservationIgnored private var accountState: Subscription?
     @ObservationIgnored private var catchingUpHeard: Subscription?
@@ -110,6 +112,7 @@ final class Session {
                 self.hasMore = list.hasMore
                 self.listed = true
                 self.noteRooms(list.rooms)
+                self.noteDone(list)
                 self.tellWatches(list)
             }
         })
@@ -139,8 +142,11 @@ final class Session {
         catchingUpNow = now
         guard now else {
             catchingUp = false
+            if let since = catchingUpSince { doneWhileAway(before: since) }
+            catchingUpSince = nil
             return
         }
+        catchingUpSince = catchingUpSince ?? .now
         let said = catchingUpSaid
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
@@ -186,12 +192,44 @@ final class Session {
         Task { await client.stopSync() }
     }
 
+    /// Whether something waits in a room for the user: something unread, or an invitation for
+    /// its answer.
+    private static func waits(_ room: RoomSummary) -> Bool {
+        room.membership == .invited || room.unreadMessages > 0 || room.unreadNotifications > 0 || room.unreadMentions > 0
+    }
+
+    /// Where something waited and nothing does any more, it was read or answered, here or on
+    /// another device: what was announced of it goes, as on Android. A room gone from the
+    /// whole list was declined, withdrawn or left.
+    private func noteDone(_ list: RoomList) {
+        guard roomList != nil else { return }
+        let now = Set(list.rooms.filter(Self.waits).map(\.id))
+        let there = Set(list.rooms.map(\.id))
+        let done = waiting.subtracting(now).filter { there.contains($0) || !list.hasMore }
+        waiting = waiting.subtracting(done).union(now)
+        for roomId in done { CallNotifications.answered(roomId, account: userId) }
+        Push.shared.done(with: done, of: userId)
+    }
+
+    /// Caught up after a while away: what was announced meanwhile, before `then`, in a room
+    /// where nothing waits was read or answered on another device, and goes. (What was
+    /// announced later may be news the list does not have yet.)
+    private func doneWhileAway(before then: Date) {
+        Task { [weak self] in
+            guard let client = self?.client, await client.caughtUp() else { return }
+            // (The list hears of it a moment after.)
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, self.roomList != nil else { return }
+            Push.shared.done(with: Set(self.roomsUnheard.filter { !Self.waits($0) }.map(\.id)), of: self.userId, before: then)
+        }
+    }
+
     /// Notes which rooms this account is in, where the extension for notifications looks to
     /// guess whose a notification is (`AccountsHere.owners`): whenever that changes, but not
-    /// while the list is narrowed to a search, nor once the session has stopped.
+    /// once the session has stopped.
     /// And tells Siri their names (Siri.swift), which it then hears.
     private func noteRooms(_ rooms: [RoomSummary]) {
-        guard roomList != nil, !finding else { return }
+        guard roomList != nil else { return }
         Siri.learn(rooms, of: userId)
         let ids = Set(rooms.map(\.id))
         guard ids != noted else { return }
@@ -246,12 +284,6 @@ final class Session {
                 if list.hasMore { self.watchedOffPage?.showMore() }
             }
         })
-    }
-
-    /// Narrows the list to the rooms whose name holds `text`; empty brings all back.
-    func find(_ text: String) {
-        finding = !text.isEmpty
-        roomList?.find(text: text)
     }
 
     func showMore() { roomList?.showMore() }

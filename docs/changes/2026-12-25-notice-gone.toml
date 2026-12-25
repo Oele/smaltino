@@ -1,0 +1,4 @@
+platforms = ["web", "android", "ios"]
+en = "A notification disappears by itself once you read the message, or answer the invitation, on another device."
+nl = "Een melding verdwijnt vanzelf zodra je het bericht op een ander apparaat leest of de uitnodiging daar beantwoordt."
+es = "Una notificación desaparece sola cuando lees el mensaje, o respondes a la invitación, en otro dispositivo."

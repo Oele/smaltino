@@ -202,17 +202,28 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
                 }
             },
         )
-        // A room that has been read, here or on another device, is no longer announced:
-        // whether the app is on screen or not, and without a touch on the notification.
+        // A room that has been read, here or on another device, is no longer announced, nor an
+        // invitation that has been answered: whether the app is on screen or not, and without
+        // a touch on the notification.
         reading.remove(client)?.cancel()
         val had = HashSet<String>().also { unread[client] = it }
         val account = client.userId()
         reading[client] = client.subscribeRooms(
             object : RoomListListener {
                 override fun onUpdate(list: RoomList) = onMain {
+                    val there = HashSet<String>()
                     for (room in list.rooms) {
-                        val waiting = room.unreadMessages > 0u || room.unreadNotifications > 0u || room.unreadMentions > 0u
+                        there.add(room.id)
+                        // An invitation waits too: for its answer, which may be given on another device.
+                        val waiting = room.membership == Membership.INVITED ||
+                            room.unreadMessages > 0u || room.unreadNotifications > 0u || room.unreadMentions > 0u
                         if (waiting) had.add(room.id) else if (had.remove(room.id)) seen(room.id, account)
+                    }
+                    // Declined, withdrawn or left elsewhere: no longer in the list at all.
+                    if (!list.hasMore) {
+                        val gone = had.filter { it !in there }
+                        had.removeAll(gone.toSet())
+                        for (room in gone) seen(room, account)
                     }
                     // What is new, as iOS counts it for its icon: an invitation, something that
                     // notifies unread, or a room the user marked unread.

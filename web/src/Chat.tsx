@@ -24,7 +24,7 @@ import { RailRoom, RoomRow, UnreadBadge } from "./RoomRow";
 import { InvitationAnswers, InvitationReports } from "./Invitation";
 import { SectionHeader } from "./SectionHeader";
 import { NewChat, STARTING, type Starting } from "./NewChat";
-import { announce, announceMissed, attending, notifyDecided, notifyNotNow, type NotifyState, notifyState, onAttention, onNotifyChange, seen, takeMissed, turnOnNotifications } from "./notify";
+import { announce, announceMissed, attending, notifyDecided, notifyNotNow, type NotifyState, notifyState, onAttention, onNotifyChange, seen, takeMissed, takenElsewhere, turnOnNotifications } from "./notify";
 import { onNotificationOpen, roomAsked, startWebPush, stopWebPush } from "./webPush";
 import { followed, onOutsideLink, waitingLink } from "./outsideLink";
 import { JoinFailedLater } from "./joins";
@@ -632,7 +632,11 @@ function Conversations({
   }, [client, showingSecurity, renamed]);
 
   useEffect(() => {
-    const watching = client.watchRooms(setList);
+    const follow = takenElsewhere();
+    const watching = client.watchRooms((list) => {
+      setList(list);
+      follow(list);
+    });
     baseWatch.current = watching;
     return watching.stop;
   }, [client]);

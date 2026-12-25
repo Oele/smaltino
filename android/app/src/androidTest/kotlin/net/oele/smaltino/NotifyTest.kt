@@ -410,12 +410,49 @@ class NotifyTest : AppTest() {
      * the app signs in: they are there when it starts, and nothing of them is news there.
      */
     private fun joinedBefore(name: String, password: String, vararg rooms: String) {
+        val token = tokenOf(name, password)
+        for (room in rooms) send("POST", "/_matrix/client/v3/join/${URLEncoder.encode(room, "UTF-8")}", JSONObject(), token)
+    }
+
+    /** Signs a device of no app in as `name`, through the lab server's API: its token. */
+    private fun tokenOf(name: String, password: String): String {
         val login = JSONObject()
             .put("type", "m.login.password")
             .put("identifier", JSONObject().put("type", "m.id.user").put("user", name))
             .put("password", password)
-        val token = JSONObject(post("/_matrix/client/v3/login", login)).getString("access_token")
-        for (room in rooms) send("POST", "/_matrix/client/v3/join/${URLEncoder.encode(room, "UTF-8")}", JSONObject(), token)
+        return JSONObject(post("/_matrix/client/v3/login", login)).getString("access_token")
+    }
+
+    /**
+     * An invitation joined or declined on another device, or taken back by who sent it, asks
+     * for nothing any more: its notification goes, the app out of sight or not. One that still
+     * waits for an answer stays announced.
+     */
+    @Test
+    fun anInvitationAnsweredElsewhereIsNoLongerAnnounced() {
+        val ole = register("ole$run", "ole-secret-1")
+        register("pam$run", "pam-secret-1")
+        signIn("ole$run", "ole-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val pams = tokenOf("pam$run", "pam-secret-1")
+        val oles = tokenOf("ole$run", "ole-secret-1")
+        fun invited(name: String) = JSONObject(
+            send("POST", "/_matrix/client/v3/createRoom", JSONObject().put("name", name).put("invite", JSONArray().put(ole)), pams),
+        ).getString("room_id")
+        fun ask(room: String, what: String, body: JSONObject, token: String) =
+            send("POST", "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/$what", body, token)
+        fun announced() = shown().mapNotNull { it.second }.filter { it.startsWith("to ") }.toSet()
+        val rooms = listOf("Kiln", "Glaze", "Wheel", "Shelf").associateWith(::invited)
+        waitUntil("the four invitations announced") { announced() == setOf("to Kiln", "to Glaze", "to Wheel", "to Shelf") }
+
+        ask(rooms.getValue("Kiln"), "join", JSONObject(), oles)
+        waitUntil("the joined one gone") { announced() == setOf("to Glaze", "to Wheel", "to Shelf") }
+        ask(rooms.getValue("Glaze"), "leave", JSONObject(), oles)
+        waitUntil("the declined one gone") { announced() == setOf("to Wheel", "to Shelf") }
+        ask(rooms.getValue("Wheel"), "kick", JSONObject().put("user_id", ole), pams)
+        waitUntil("the withdrawn one gone") { announced() == setOf("to Shelf") }
+        goOnFor(2_000)
+        assertEquals("the one that waits", setOf("to Shelf"), announced())
     }
 
     /**
