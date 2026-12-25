@@ -209,13 +209,116 @@ final class MessageActionTests: RoomTest {
         element("action-report").tap()
         XCTAssertTrue(showing("Report this message?").waitForExistence(timeout: 15), "the question")
         XCTAssertTrue(showing("Nobody in the conversation is told.").exists, "what it means")
-        shot("reporting")
-        answer("too hot")
-        app.alerts.buttons["Report"].tap()
+        XCTAssertEqual(app.switches["report-ignore"].value as? String, "0", "nobody is ignored unasked")
+        write("too hot", in: "report-reason")
+        element("report-confirm").tap()
         XCTAssertTrue(showing("Reported.").waitForExistence(timeout: 30), "word that it was reported")
+        let ignored = try await me.ignored()
+        XCTAssertEqual(ignored, [], "reporting alone ignores nobody")
         try await me.send("a word of my own", to: roomId)
         press(message("a word of my own"), until: element("action-permalink"), "what can be done with one's own")
         XCTAssertFalse(element("action-report").exists, "one's own message is not reported")
+    }
+
+    /// One refused report, one accepted report whose ignore fails, then both accepted.
+    /// The proxy checks ordering and duplicates. The account itself says whom it ignores.
+    func testReportingCanAlsoIgnoreOnlyTheMessagesSender() async throws {
+        let lab = try Lab()
+        let proxy = try XCTUnwrap(labProxy(), "the lab proxy started by scripts/ios.sh test")
+        let run = Lab.run
+        let login = "uma\(run)"
+        let me = try await lab.register(login, "uma-secret-1", signedIn: true)
+        let ben = try await lab.register("ben\(run)", "ben-secret-1", signedIn: true)
+        let dee = try await lab.register("dee\(run)", "dee-secret-1", signedIn: true)
+        let room = "Glazes \(run)"
+        let roomId = try await me.createRoom(named: room, invite: [ben.userId, dee.userId])
+        try await ben.join(roomId)
+        try await dee.join(roomId)
+        let first = try await dee.send("the first glaze", to: roomId)
+        let second = try await dee.send("the second glaze", to: roomId)
+        let third = try await ben.send("the third glaze", to: roomId)
+
+        // Limit the two failures to this test's unique reason and account.
+        let reports = #"/rooms/[^/]+/report/[^/?]+"#
+        let ignores = "/user/[^/]*\(login)[^/]*/account_data/m\\.ignored_user_list"
+        func refuse(_ method: String, _ path: String, body: String) async throws {
+            let rule = try await askProxy(proxy, "POST", "/_proxy/rules", [
+                "method": method, "path": path, "body": body, "times": 1,
+                "action": "answer", "status": 403, "json": ["errcode": "M_FORBIDDEN", "error": "Not allowed"],
+            ]) as? [String: Any]
+            let id = try XCTUnwrap(rule?["id"] as? Int)
+            addTeardownBlock { _ = try? await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
+        }
+        try await refuse("POST", reports, body: "refuse \(run)")
+        try await refuse("PUT", ignores, body: "dee\(run)")
+
+        signIn(Lab(through: proxy), login, "uma-secret-1")
+        touch(app.buttons["room \(room)"], until: message("the third glaze"), "the conversation")
+        let ignore = app.switches["report-ignore"]
+        func prepare(_ words: String, sender: String) {
+            press(message(words), until: element("action-report"), "reporting offered")
+            tap(element("action-report"), until: ignore, "the report and its sender")
+            XCTAssertEqual(ignore.value as? String, "0")
+            XCTAssertTrue(ignore.label.contains("Also ignore this person"))
+            XCTAssertTrue(ignore.label.contains(sender), ignore.label)
+            ignore.tap()
+            XCTAssertEqual(ignore.value as? String, "1")
+        }
+
+        prepare("the first glaze", sender: dee.userId)
+        element("cancel").tap()
+        XCTAssertTrue(ignore.waitForNonExistence(timeout: 10))
+        tap(element("action-report"), until: ignore, "asking again after cancelling")
+        XCTAssertEqual(ignore.value as? String, "0")
+        ignore.tap()
+        XCTAssertEqual(ignore.value as? String, "1")
+        write("refuse \(run)", in: "report-reason")
+        element("report-confirm").tap()
+        let error = element("toast")
+        XCTAssertTrue(error.waitForExistence(timeout: 30))
+        XCTAssertFalse(error.label.contains("Reported"))
+        let before = try await me.ignored()
+        XCTAssertEqual(before, [])
+
+        prepare("the second glaze", sender: dee.userId)
+        element("report-confirm").tap()
+        let partial = "Reported, but this person could not be ignored."
+        XCTAssertTrue(showing(partial).waitForExistence(timeout: 30))
+        let after = try await me.ignored()
+        XCTAssertEqual(after, [])
+
+        prepare("the third glaze", sender: ben.userId)
+        shotLightAndDark("report-and-ignore")
+        write(" wrong colour ", in: "report-reason")
+        element("report-confirm").tap()
+        XCTAssertTrue(showing("Reported.").waitForExistence(timeout: 30))
+        try await eventually("only Ben ignored by Uma") { try await me.ignored() == [ben.userId] }
+        XCTAssertTrue(message("the third glaze").waitForNonExistence(timeout: 30))
+        XCTAssertTrue(message("the second glaze").waitForExistence(timeout: 15))
+
+        // Keep only requests for this room and account. Neither failure repeats the
+        // report, and there is no attempt to ignore anyone after the refused report.
+        let result = try await askProxy(proxy, "POST", "/_proxy/log", ["path": "\(reports)|\(ignores)", "bodies": true])
+        let requests = try XCTUnwrap(result as? [[String: Any]])
+        var actions: [String] = []
+        for request in requests {
+            let path = try XCTUnwrap(request["path"] as? String)
+            let decoded = try XCTUnwrap(URLComponents(string: path)?.path)
+            if request["method"] as? String == "POST", decoded.contains("/rooms/\(roomId)/report/") {
+                let status = try XCTUnwrap(request["status"] as? Int)
+                let body = try XCTUnwrap(request["body"] as? String)
+                let json = try JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+                let event = try XCTUnwrap(decoded.components(separatedBy: "/report/").last)
+                let reason = json?["reason"] as? String ?? ""
+                actions.append("report \(event) \(status) [\(reason)]")
+            } else if request["method"] as? String == "PUT",
+                      decoded.hasSuffix("/user/\(me.userId)/account_data/m.ignored_user_list") {
+                let status = try XCTUnwrap(request["status"] as? Int)
+                actions.append("ignore \(status)")
+            }
+        }
+        XCTAssertEqual(actions, ["report \(first) 403 [refuse \(run)]", "report \(second) 200 []", "ignore 403",
+                                 "report \(third) 200 [wrong colour]", "ignore 200"])
     }
 
     /// An ignore change on another device must reach the open list without a new
