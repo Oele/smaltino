@@ -184,8 +184,8 @@ final class TrustTests: AppTest {
         XCTAssertFalse(element("reset-identity").exists || app.buttons["sign out chosen"].exists, "nothing further, and nothing chosen")
         let suspect = element("device \(other.client.deviceId())")
         XCTAssertTrue(suspect.waitForExistence(timeout: 60), "that device, listed")
-        XCTAssertTrue(element("devices suspect").exists)
-        XCTAssertFalse(element("devices unverified").exists, "it is among the others no more")
+        XCTAssertEqual(element("devices suspect").label, "Where it was probably done")
+        XCTAssertLessThan(suspect.frame.minY, element("devices current").frame.minY, "that device stands before this one")
         shot("identity-replaced-no")
         if !suspect.isHittable { reach(suspect, "that device") }
         suspect.tap()
