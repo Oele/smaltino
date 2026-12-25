@@ -161,7 +161,7 @@ pub use status::Status;
 pub use stickers::{
     Brought, EmojiFile, EmojiPermissions, EmojiZipImage, EmojiZipPreview, HeldPacks, ImagePack,
     LinkedPacks, PackDetails, PackImage, PackUse, ServerEmoji, ServerEmojiGroup, ServerEmojiList,
-   
+    SignalPack, SignalSticker,
 };
 pub use subscription::{Callback, Subscription};
 pub use tending::{Notifying, Tending};

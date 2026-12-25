@@ -51,6 +51,7 @@ import type { EmojiZipPreview } from "./generated/EmojiZipPreview";
 import type { Brought } from "./generated/Brought";
 import type { ServerEmoji } from "./generated/ServerEmoji";
 import type { ServerEmojiList } from "./generated/ServerEmojiList";
+import type { SignalPack } from "./generated/SignalPack";
 import type { Joining } from "./generated/Joining";
 import type { SignInWays } from "./generated/SignInWays";
 import type { Levels } from "./generated/Levels";
@@ -200,6 +201,7 @@ export type {
   Brought,
   ServerEmoji,
   ServerEmojiList,
+  SignalPack,
   Joining,
   Levels,
   RoomSettings,
@@ -1571,6 +1573,21 @@ export class Client {
   /** Takes some of them along: into a new pack of a room, or into the user's own (no room). */
   bringServerEmoji(roomId: string | undefined, title: string, server: string, emoji: ServerEmoji[]): Promise<Brought> {
     return this.call("bringServerEmoji", [roomId, title, server, emoji]);
+  }
+
+  /** The sticker pack behind a link of Signal's, asked of it: it sees this browser's network address. */
+  signalPack(link: string): Promise<SignalPack> {
+    return this.call("signalPack", [link]);
+  }
+
+  /** The picture of one of its stickers. */
+  signalSticker(link: string, id: number): Promise<Uint8Array> {
+    return this.call("signalSticker", [link, id]);
+  }
+
+  /** Makes a pack of it: a new one of a room, or in the user's own (no room). */
+  bringSignalPack(roomId: string | undefined, title: string, link: string): Promise<Brought> {
+    return this.call("bringSignalPack", [roomId, title, link]);
   }
 
   /** Uploads a picture into a pack of a room; resolves to the name it got there. */

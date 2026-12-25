@@ -2,6 +2,7 @@ package net.oele.smaltino
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.util.Base64
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
@@ -9,6 +10,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isOn
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -26,6 +28,7 @@ import net.oele.smaltino.core.ImagePack
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -210,5 +213,62 @@ class PacksTest : AppTest() {
             }
             server.toldNobody()
         }
+    }
+
+    /** A sticker pack of Signal's, by its link: seen first, and then with me in every room, its author named. */
+    @Test
+    fun aStickerPackOfSignalsIsSeenAndThenTakenAlong() {
+        val store = "/stickers/0123456789abcdef0123456789abcdef"
+        val server = StandIn { SIGNAL.map { (file, locked) -> "$store/$file" to Base64.decode(locked, Base64.DEFAULT) }.toMap() }
+        server.use {
+            var room = ""
+            openPicker("signal$run", "Kiln", "tab-Stickers") { room = runBlocking { mine.createRoom("Kiln", emptyList(), false, null) } }
+            waitFor("the way in", hasTestTag("stickers-from-signal"))
+            app.onNodeWithTag("stickers-from-signal").performClick()
+            waitFor("the field for the link", hasTestTag("signal-link"))
+            app.onNodeWithTag("signal-link-ask").assertIsNotEnabled()
+            app.onNodeWithTag("signal-link").performTextReplacement("https://example.org/")
+            app.onNodeWithTag("signal-link-ask").performClick()
+            waitFor("no link of Signal's", hasText(t("that is not a link to a sticker pack of Signal"), substring = true, ignoreCase = true))
+            app.onNodeWithTag("signal-link").performTextReplacement(
+                "${server.address}/addstickers/#pack_id=0123456789abcdef0123456789abcdef&pack_key=${"a1".repeat(32)}",
+            )
+            shotInEach("signal-link")
+            assertTrue("nothing asked yet: ${server.asked}", server.asked.isEmpty())
+            app.onNodeWithTag("signal-link-ask").performClick()
+            waitFor("its title", hasTestTag("signal-title") and hasText("Clay cups"))
+            waitFor("its author", hasTestTag("signal-author") and hasText("Ada Potter", substring = true))
+            waitFor("a sticker", hasTestTag("signal-sticker") and hasContentDescription("\uD83D\uDC31"))
+            waitFor("its picture", hasTestTag("outside-picture"))
+            shotInEach("signal-stickers")
+            app.onNodeWithTag("outside-list").performScrollToNode(hasTestTag("outside-mine"))
+            waitFor("for myself, as it opens", hasTestTag("outside-mine") and isSelected())
+            app.onNodeWithTag("outside-add").performClick()
+            // (The third opens, and is no picture.)
+            waitFor("what could not be used", hasTestTag("outside-partly") and hasText(t("Added {added}. {left} could not be had or used.", "added" to 2, "left" to 1)))
+            app.onNodeWithTag("outside-close").performClick()
+            waitUntil("the dialog gone") { gone(hasTestTag("outside-partly")) }
+            waitFor("the stickers in my own pack", hasTestTag("sticker"))
+            val own = runBlocking { mine.imagePacks(room) }.first { it.roomId == null }
+            assertEquals(listOf("cat", "coffee"), own.images.map { it.name })
+            assertEquals("Ada Potter", own.attribution)
+            assertFalse(server.asked.isEmpty())
+            server.toldNobody()
+        }
+    }
+
+    private companion object {
+        /** `tests/fixtures/signal`: a pack locked as Signal's are, by the script beside it. */
+        val SIGNAL = mapOf(
+            "manifest.proto" to "C7I/Q/evtMHLBB5zdmtKFPI0yyjgp+s8aROm1jVViz/l14fJ7mHSrin9S0eGaaZYTVWigKu+7Rp0gAacpOcmA9VlIhapo73FiZN++QZNNPEuMB" +
+                "HkePyIFqbmhjmMagArDaEe4OtN2v/aouwr7ZUc2Q==",
+            "full/0" to "X+zrZv/IbzjZUnhsbWlseRNgEP/jGHstwAShfpo+BgLDTw1zMsjmkaI1lPWlydXxCZ5vomuK2Uu9+bUZ1I+Kq4Maj/bAhXQJyJt10eUZOhDL6u" +
+                "wQODSqQ0c9cV0dikcrhD+IuRmYMbHk5bCGWO83a6yiYgPLlFasB4mLWRty3Ixgqd3kiYdT0S/mqcqVY3R+UIyAd3DpFLCbcI7dsm0DQLac8lzh" +
+                "73F48Oh0DuzQJ/A=",
+            "full/1" to "a4ayc/80/OGda4BO/1o/V7cswq73WQR8deYFaJH56ai9p2Gabz7l1MsTRDso4pPwP+2AT5nKvw/iJAW1ksTcAaW0e5l5lqca9VuHO1ND2ll1KP" +
+                "rBZbQOTTfBlvHsqN3yAdMZ+Rp7sqv5oec2Vb10e1212TnuwjN/KocfEHu+MU7xXfpRapWvuHYCCuPgVOxGPlu/bB7GoMTwMLlAPjoWiRv8FdHI" +
+                "TAjHtv/YToKhBw0=",
+            "full/2" to "1HNeOiZeFu7gP1lxi5tdA/TuH85pXOili07zY6/QFe1O2uRUKuRxA+ndIeJE39PMOvTMJPTSX8JkzC4+Wk+h2g==",
+        )
     }
 }

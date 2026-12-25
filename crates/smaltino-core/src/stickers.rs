@@ -39,6 +39,7 @@ mod emoji_zip;
 mod linked;
 mod manage;
 mod mastodon;
+mod signal;
 mod spaces;
 pub use brought::Brought;
 pub use emoji_zip::{EmojiFile, EmojiZipImage, EmojiZipPreview};
@@ -46,6 +47,7 @@ pub use linked::LinkedPacks;
 use manage::{CREDIT_CHARS, NAME_CHARS, is_pack, picture_of, shown_line, use_of};
 pub use manage::{HeldPacks, PackDetails};
 pub use mastodon::{ServerEmoji, ServerEmojiGroup, ServerEmojiList};
+pub use signal::{SignalPack, SignalSticker};
 
 const PACK: &str = "m.room.image_pack";
 const PACK_BEFORE: &str = "im.ponies.room_emotes";

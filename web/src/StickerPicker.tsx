@@ -17,6 +17,7 @@ import {
   type PickerStops,
   UNDER_WAY_UP,
 } from "./pickerSize";
+import { SignalStickersDialog } from "./OutsidePacks";
 import { packOrigin, Sticker } from "./PackPicture";
 import { SavePack } from "./SavePack";
 import { Icon, IconButton } from "./Icon";
@@ -286,6 +287,7 @@ export function Picker({
   const [busy, setBusy] = useState(false);
   // A sticker to be taken out of its pack, once that is made sure of (as on Android).
   const [removing, setRemoving] = useState<{ pack: ImagePack; image: PackImage }>();
+  const [fromSignal, setFromSignal] = useState(false);
   const fail = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
   const load = useCallback(() => client.imagePacks(roomId).then(setPacks), [client, roomId]);
   useEffect(() => {
@@ -415,6 +417,17 @@ export function Picker({
       style={style}
     >
       <PickerHandle stop={stop} stops={stops} height={height} onDrag={setDragged} onRest={rest} />
+      {fromSignal && (
+        <SignalStickersDialog
+          client={client}
+          roomId={roomId}
+          onAdded={() => {
+            setFromSignal(false);
+            change(async () => undefined);
+          }}
+          onClose={() => setFromSignal(false)}
+        />
+      )}
       {tabs.length > 0 && (
         <div className="picker-tabs" role="tablist" aria-label={t("Emoji, GIFs and stickers")}>
           {tabs.map(([which, icon, name]) => (
@@ -438,6 +451,11 @@ export function Picker({
         {/* Once, before the packs that pictures can be added to: what is chosen goes up at once. */}
         {packs?.some(canEdit) && (
           <p className="muted small pack-notice" id={pictureNotice}>{t("Pack pictures are not encrypted. The server can see them.")}</p>
+        )}
+        {packs && (
+          <button type="button" className="link" disabled={busy} onClick={() => setFromSignal(true)}>
+            {t("Stickers from Signal")}
+          </button>
         )}
         {!packs ? (
           <LoadingInline words={t("Fetching the stickers…")} />

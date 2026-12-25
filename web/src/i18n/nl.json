@@ -1882,5 +1882,13 @@
   "the pictures no longer come; nothing was added": "de afbeeldingen komen niet meer binnen; er is niets toegevoegd",
   "none of these pictures could be had or used": "geen van deze afbeeldingen was op te halen of bruikbaar",
   "{server} does not tell which emoji it has": "{server} vertelt niet welke emoji er zijn",
-  "choose between 1 and {most} emoji": "kies tussen 1 en {most} emoji"
+  "choose between 1 and {most} emoji": "kies tussen 1 en {most} emoji",
+  "Stickers from Signal": "Stickers van Signal",
+  "Link to a sticker pack": "Link naar een stickerpakket",
+  "Signal's server sees your network address and which sticker pack it is. It is asked once you choose Show stickers.": "De server van Signal ziet je netwerkadres en om welk stickerpakket het gaat. Er wordt pas iets gevraagd als je Stickers tonen kiest.",
+  "Show stickers": "Stickers tonen",
+  "Importing stickers…": "Stickers importeren…",
+  "that is not a link to a sticker pack of Signal": "dat is geen link naar een stickerpakket van Signal",
+  "Signal does not have this sticker pack (any more)": "Signal heeft dit stickerpakket niet (meer)",
+  "this sticker pack does not open: the link may not be whole": "dit stickerpakket gaat niet open: misschien is de link niet compleet"
 }

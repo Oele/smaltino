@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,10 +59,11 @@ import net.oele.smaltino.backOnMain
 import net.oele.smaltino.core.Brought
 import net.oele.smaltino.core.ServerEmoji
 import net.oele.smaltino.core.ServerEmojiList
+import net.oele.smaltino.core.SignalPack
 import net.oele.smaltino.t
 
-// Pictures of other services made a pack here: the emoji of a Mastodon server.
-// Such a service sees who asks it (this device's network address), so each
+// Pictures of other services made a pack here: the emoji of a Mastodon server, and a sticker
+// pack of Signal's. Such a service sees who asks it (this device's network address), so each
 // dialog first says whom it will ask, and asks nothing before the button is pressed. Asking,
 // and all that is distrusted of the answer, is the core's (`outside.rs`). As the web's
 // OutsidePacks.tsx and iOS's OutsidePacks.swift.
@@ -470,5 +472,92 @@ private fun ServerEmojiTile(client: Client, emoji: ServerEmoji, chosen: Boolean,
         contentAlignment = Alignment.Center,
     ) {
         OutsidePicture(emoji.url, Modifier.size(28.dp)) { client.serverEmojiPicture(emoji.url) }
+    }
+}
+
+/** A sticker pack of Signal's, by the link that shares it: shown first, and made a pack here once that is wanted. */
+@Composable
+internal fun SignalStickersDialog(client: Client, roomId: String, onAdded: () -> Unit, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val asking = remember { Asking(scope) }
+    var link by rememberSaveable { mutableStateOf("") }
+    var pack by remember { mutableStateOf<SignalPack?>(null) }
+    var brought by remember { mutableStateOf<Brought?>(null) }
+    val title = t("Stickers from Signal")
+    val seen = pack
+    if (seen == null) {
+        AskOutside(
+            title = title,
+            label = t("Link to a sticker pack"),
+            typed = link,
+            onType = {
+                link = it
+                asking.forget()
+            },
+            placeholder = "https://signal.art/addstickers/#pack_id=…",
+            note = t("Signal's server sees your network address and which sticker pack it is. It is asked once you choose Show stickers."),
+            action = t("Show stickers"),
+            tag = "signal-link",
+            ready = link.isNotBlank(),
+            asking = asking,
+            onAsk = {
+                val asked = link
+                asking.attempt {
+                    val told = client.signalPack(asked)
+                    backOnMain { pack = told }
+                }
+            },
+            onDismiss = onDismiss,
+        )
+        return
+    }
+    val name = seen.title ?: t("Stickers")
+    val target = rememberTarget(client, roomId, name)
+    val done = brought
+    if (done != null) {
+        Partly(title, done, onAdded)
+        return
+    }
+    ShowOutside(
+        title = title,
+        cells = GridCells.Adaptive(64.dp),
+        another = t("Another link"),
+        ready = true,
+        target = target,
+        asking = asking,
+        adding = t("Importing stickers…"),
+        onAnother = {
+            pack = null
+            asking.forget()
+        },
+        onAdd = {
+            val room = if (target.inRoom) roomId else null
+            val called = target.title
+            asking.attempt {
+                val done = client.bringSignalPack(room, called, link)
+                backOnMain { if (done.leftOut > 0u) brought = done else onAdded() }
+            }
+        },
+        onDismiss = onDismiss,
+    ) {
+        item(key = "pack", span = { GridItemSpan(maxLineSpan) }) {
+            Column(Modifier.padding(bottom = Space.s)) {
+                Text(name, Modifier.testTag("signal-title").semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    listOfNotNull(pictureCount(seen.stickers.size), seen.author).joinToString(" · "),
+                    Modifier.testTag("signal-author"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        items(seen.stickers, key = { it.id.toLong() }) { sticker ->
+            Box(
+                Modifier.aspectRatio(1f).semantics { contentDescription = sticker.emoji ?: t("Sticker") }.testTag("signal-sticker"),
+                contentAlignment = Alignment.Center,
+            ) {
+                OutsidePicture("$link ${sticker.id}", Modifier.fillMaxSize().padding(Space.xxs)) { client.signalSticker(link, sticker.id) }
+            }
+        }
     }
 }

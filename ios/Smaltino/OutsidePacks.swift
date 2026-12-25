@@ -1,7 +1,7 @@
 import SwiftUI
 
-// Pictures of other services made a pack here: the emoji of a Mastodon server.
-// Such a service sees who asks it (this device's network address), so each
+// Pictures of other services made a pack here: the emoji of a Mastodon server, and a sticker
+// pack of Signal's. Such a service sees who asks it (this device's network address), so each
 // page first says whom it will ask, and asks nothing before the button is pressed. Asking,
 // and all that is distrusted of the answer, is the core's (`outside.rs`). As the web's
 // OutsidePacks.tsx and Android's OutsidePacks.kt.
@@ -316,6 +316,121 @@ struct AddServerEmoji: View {
             let done = try await session.client.bringServerEmoji(roomId: target.inRoom ? roomId : nil, title: target.title,
                                                                  server: list.server, emoji: emoji)
             if done.leftOut > 0 { brought = done } else { added() }
+        }
+    }
+}
+
+/// A sticker pack of Signal's, by the link that shares it: shown first, and made a pack here
+/// once that is wanted. A sheet of the composer's stickers (ComposerPicker.swift).
+struct AddSignalStickers: View {
+    let session: Session
+    let roomId: String
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var link = ""
+    @State private var pack: SignalPack?
+    @State private var target = Target(name: "")
+    @State private var busy = false
+    @State private var problem: String?
+    @State private var brought: Brought?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let brought {
+                    Section { Text(partly(brought)).accessibilityIdentifier("outside-partly") }.raised()
+                } else if let pack {
+                    seen(pack)
+                } else {
+                    AskSection(label: t("Link to a sticker pack"), prompt: "https://signal.art/addstickers/#pack_id=…",
+                               note: t("Signal's server sees your network address and which sticker pack it is. It is asked once you choose Show stickers."),
+                               id: "signal-link", busy: busy, typed: $link, ask: ask)
+                        .onChange(of: link) { problem = nil }
+                }
+                if let problem {
+                    Section { ErrorText(problem, id: "outside-problem") }.raised()
+                }
+            }
+            .surfaces()
+            .navigationTitle(t("Stickers from Signal"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if brought == nil { Button(t("Cancel")) { dismiss() }.disabled(busy && pack != nil).onGlass() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if brought != nil {
+                        SheetAnswer(title: t("Close"), id: "outside-close") { dismiss() }
+                    } else if pack != nil {
+                        SheetAnswer(title: t("Add"), id: "outside-add", enabled: !busy && target.ready, action: bring)
+                    } else {
+                        SheetAnswer(title: t("Show stickers"), id: "signal-link-ask", enabled: !link.trimmed.isEmpty && !busy, action: ask)
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled(busy && pack != nil)
+    }
+
+    @ViewBuilder private func seen(_ pack: SignalPack) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(pack.title ?? t("Stickers")).font(.titleMedium).accessibilityAddTraits(.isHeader).accessibilityIdentifier("signal-title")
+                Text([pictureCount(pack.stickers.count), pack.author].compactMap { $0 }.joined(separator: " · "))
+                    .formNote()
+                    .accessibilityIdentifier("signal-author")
+            }
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: Space.xs)], spacing: Space.xs) {
+                    ForEach(pack.stickers, id: \.id) { sticker in
+                        OutsidePicture(address: "\(sticker.id)") { [client = session.client, link] in try await client.signalSticker(link: link, id: sticker.id) }
+                            .frame(height: 64)
+                            .accessibilityElement()
+                            .accessibilityLabel(sticker.emoji ?? t("Sticker"))
+                            .accessibilityIdentifier("signal-sticker")
+                    }
+                }
+            }
+            .frame(height: listHeight)
+        }
+        .raised()
+        TargetSections(session: session, roomId: roomId, disabled: busy, target: $target)
+        if busy { Section { LoadingInline(words: t("Importing stickers…")) }.raised() }
+        Section {
+            Button(t("Another link")) {
+                self.pack = nil
+                problem = nil
+            }
+            .disabled(busy)
+            .accessibilityIdentifier("outside-another")
+        }
+        .raised()
+    }
+
+    private func attempt(_ what: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        problem = nil
+        Task {
+            do { try await what() } catch { problem = said(error) }
+            busy = false
+        }
+    }
+
+    private func ask() {
+        guard !link.trimmed.isEmpty else { return }
+        let asked = link
+        attempt {
+            let told = try await session.client.signalPack(link: asked)
+            target.name = told.title ?? t("Stickers")
+            pack = told
+        }
+    }
+
+    private func bring() {
+        attempt {
+            let done = try await session.client.bringSignalPack(roomId: target.inRoom ? roomId : nil, title: target.title, link: link)
+            if done.leftOut > 0 { brought = done } else { dismiss() }
         }
     }
 }

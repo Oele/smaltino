@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -137,7 +138,7 @@ fun Picker(
     onGif: (Attachment) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Told while an emoji is being added: its dialog has the keyboard, and the picker stays. */
+    /** Told while an emoji, or stickers, are being added: that dialog has the keyboard, and the picker stays. */
     onAddingEmoji: (Boolean) -> Unit = {},
     /** Told while one of its searches (emoji, GIFs) has the keyboard: the picker stays then too. */
     onSearching: (Boolean) -> Unit = {},
@@ -151,6 +152,7 @@ fun Picker(
     var busy by remember { mutableStateOf(false) }
     // Which picture is asked about, to take it out of its pack.
     var leaving by remember { mutableStateOf<Pair<ImagePack, PackImage>?>(null) }
+    var fromSignal by remember { mutableStateOf(false) }
     suspend fun load() {
         packs = client.imagePacks(roomId)
     }
@@ -300,6 +302,16 @@ fun Picker(
                 val all = packs
                 // Once, before the packs that pictures can be added to: what is chosen goes up at once.
                 if (all?.any { it.editableIn(roomId) } == true) PackPictureNotice()
+                if (all != null) {
+                    TextButton(
+                        onClick = {
+                            onAddingEmoji(true)
+                            fromSignal = true
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.testTag("stickers-from-signal"),
+                    ) { Text(t("Stickers from Signal")) }
+                }
                 when {
                     all == null -> if (problem == null) Text(t("Fetching the stickers…"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     all.isEmpty() -> Text(
@@ -418,6 +430,23 @@ fun Picker(
                 }
             }
           }
+        }
+    }
+    if (fromSignal) {
+        val done = {
+            fromSignal = false
+            onAddingEmoji(false)
+        }
+        key(client, roomId) {
+            SignalStickersDialog(
+                client,
+                roomId,
+                onAdded = {
+                    done()
+                    change {}
+                },
+                onDismiss = done,
+            )
         }
     }
     leaving?.let { (pack, image) ->

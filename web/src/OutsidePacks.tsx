@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { t } from "./i18n";
-import type { Brought, Client, ServerEmoji, ServerEmojiList } from "./core";
+import type { Brought, Client, ServerEmoji, ServerEmojiList, SignalPack } from "./core";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { folded } from "./emojiNames";
@@ -11,11 +11,12 @@ import { LoadingInline } from "./Loading";
 import { useMediaUrl } from "./media";
 import { NAME_LIMIT } from "./PackDialog";
 import { watchPictures, WhenNear } from "./PackPicture";
+import { pictureCount } from "./RoomPacks";
 import { SectionHeader } from "./SectionHeader";
 import { SearchField, TextInput } from "./TextInput";
 
-// Pictures of other services made a pack here: the emoji of a Mastodon server.
-// Such a service sees who asks it (the browser's network address), so each
+// Pictures of other services made a pack here: the emoji of a Mastodon server, and a sticker
+// pack of Signal's. Such a service sees who asks it (the browser's network address), so each
 // window first says whom it will ask, and asks nothing before the button is pressed. Asking,
 // and all that is distrusted of the answer, is the core's (`outside.rs`).
 
@@ -291,6 +292,78 @@ function ChooseServerEmoji({ client, roomId, list, onAgain, onAdded, onClose }: 
               })
             }
           >
+            {t("Add")}
+          </Button>
+        </span>
+      </div>
+    </Dialog>
+  );
+}
+
+/** A sticker pack of Signal's, by the link that shares it: shown first, and made a pack here once that is wanted. */
+export function SignalStickersDialog({ client, roomId, onAdded, onClose }: Outside) {
+  const [link, setLink] = useState("");
+  const { answer, asking, problem, ask, again, typing } = useAsking<SignalPack>();
+  if (answer) return <TakeSignalPack client={client} roomId={roomId} pack={answer} link={link} onAgain={again} onAdded={onAdded} onClose={onClose} />;
+  return (
+    <Dialog title={t("Stickers from Signal")} onClose={onClose}>
+      <form
+        className="stack add-emoji-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (link.trim() && !asking) void ask(() => client.signalPack(link));
+        }}
+      >
+        <TextInput label={t("Link to a sticker pack")} value={link} onChange={typing(setLink)} autoFocus autoComplete="off" placeholder="https://signal.art/addstickers/#pack_id=…" />
+        <p role="note">{t("Signal's server sees your network address and which sticker pack it is. It is asked once you choose Show stickers.")}</p>
+        {asking && <LoadingInline words={t("Asking the server…")} />}
+        {problem && <ErrorText text={problem} assertive />}
+        <span className="dialog-actions">
+          <Button kind="text" onClick={onClose}>
+            {t("Cancel")}
+          </Button>
+          <Button kind="text" type="submit" disabled={!link.trim() || asking}>
+            {t("Show stickers")}
+          </Button>
+        </span>
+      </form>
+    </Dialog>
+  );
+}
+
+function TakeSignalPack({ client, roomId, pack, link, onAgain, onAdded, onClose }: Outside & { pack: SignalPack; link: string; onAgain: () => void }) {
+  const name = pack.title ?? t("Stickers");
+  const target = useTarget({ client, roomId }, name);
+  const { sending, problem, brought, bring } = useBringing(onAdded);
+  const watch = useMemo(watchPictures, []);
+  const title = t("Stickers from Signal");
+  if (brought) return <Partly title={title} brought={brought} onAdded={onAdded} />;
+  return (
+    <Dialog title={title} onClose={onClose} page="found" back={{ label: t("Another link"), onClick: onAgain }} busy={sending}>
+      <div className="stack add-emoji-form">
+        <div>
+          <SectionHeader className="outset" title={name} level={3} atTop />
+          <p className="muted small room-pack-about">{[pictureCount(pack.stickers.length), pack.author].filter(Boolean).join(" · ")}</p>
+        </div>
+        <div className="emoji-list outside-emoji" role="group" aria-label={t("Pictures in {name}", { name })} tabIndex={0}>
+          <ul className="sticker-grid outside-stickers">
+            {pack.stickers.map((sticker) => (
+              <li key={sticker.id} aria-label={sticker.emoji ?? t("Sticker")}>
+                <WhenNear watch={watch}>
+                  <OutsidePicture client={client} address={`${link.trim()} ${sticker.id}`} load={() => client.signalSticker(link, sticker.id)} />
+                </WhenNear>
+              </li>
+            ))}
+          </ul>
+        </div>
+        {target.fields(sending)}
+        {sending && <LoadingInline words={t("Importing stickers…")} />}
+        {problem && <ErrorText text={problem} assertive />}
+        <span className="dialog-actions">
+          <Button kind="text" disabled={sending} onClick={onClose}>
+            {t("Cancel")}
+          </Button>
+          <Button kind="text" disabled={sending || !target.ready} onClick={() => void bring(() => client.bringSignalPack(target.into, target.title, link))}>
             {t("Add")}
           </Button>
         </span>

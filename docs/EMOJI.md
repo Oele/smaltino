@@ -157,7 +157,23 @@ does that for the list, but not every server does it for its pictures. If the
 browser gets no answer it may read, Smaltino says so. Then use the app on a
 device, or save the pictures and choose **Import pictures** or **Import ZIP**.
 
-Others made these emoji. Add them only if you may use them.
+## Stickers from Signal
+
+Under the stickers, choose **Stickers from Signal** and give the link to a
+sticker pack: `https://signal.art/addstickers/#pack_id=…`. Signal's server sees
+your network address and which pack it is, and gets nothing else about you.
+Nothing is asked before you choose **Show stickers**.
+
+You see the pack's title, its author and its stickers. Choose **Add** to have
+them with you in every room or, if you may change this room's packs, as a new
+pack for everyone in it. The author stays named as the pack's credit. Each
+sticker is called after its emoji, such as `:coffee:`.
+
+Signal keeps its packs locked, and the link holds the key. Smaltino opens the
+pack on your device. The stickers go to your homeserver **unlocked**, as all pack
+pictures do.
+
+Others made these emoji and stickers. Add them only if you may use them.
 
 ## Save a pack as a ZIP
 

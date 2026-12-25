@@ -227,3 +227,67 @@ test("the emoji of a Mastodon server are looked through, and those chosen go int
   await expect(b.getByRole("dialog").filter({ has: b.getByRole("tablist", PICKER) }).getByRole("button", { name: ":flame:" })).toBeVisible();
   expect(await packsOf(token, kiln)).toHaveLength(1);
 });
+
+test("a sticker pack of Signal's is shown by its link, and taken along", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`packssignal${run}`);
+  const name = `Kiln ${run}`;
+  await createPlainRoom(await apiToken(ada), name, []);
+  const page = await signIn(browser, ada);
+  // (No test asks Signal: this answers in its place, with a pack locked as Signal's are.)
+  const id = "0123456789abcdef0123456789abcdef";
+  const asked: string[] = [];
+  await page.context().route("https://cdn-ca.signal.org/**", (route) => {
+    const { pathname, search } = new URL(route.request().url());
+    asked.push(pathname + search);
+    const file = pathname.replace(`/stickers/${id}/`, "").replace("full/", "");
+    if (!/^(manifest\.proto|[012])$/.test(file)) return route.fulfill({ status: 404 });
+    return route.fulfill({ contentType: "application/octet-stream", body: readFileSync(new URL(`../../tests/fixtures/signal/${file}`, import.meta.url)) });
+  });
+  await openRoom(page, name);
+  let picker = await openPicker(page, "Stickers");
+  await picker.getByRole("button", { name: "Stickers from Signal" }).click();
+  const dialog = page.getByRole("dialog", { name: "Stickers from Signal" });
+  const link = dialog.getByLabel("Link to a sticker pack");
+  const show = dialog.getByRole("button", { name: "Show stickers" });
+  await expect(show).toBeDisabled();
+  await expect(dialog.getByRole("note")).toContainText("Signal's server sees your network address and which sticker pack it is.");
+  await link.fill("https://example.org/#pack_id=1");
+  await show.click();
+  await expect(dialog.getByRole("alert")).toContainText("that is not a link to a sticker pack of Signal");
+  expect(asked).toEqual([]);
+  // Opened with another key it does not open; the key itself is asked of nobody.
+  const whole = `https://signal.art/addstickers/#pack_id=${id}&pack_key=${"a1".repeat(32)}`;
+  await link.fill(whole.replace("a1a1", "b2b2"));
+  await show.click();
+  await expect(dialog.getByRole("alert")).toContainText("this sticker pack does not open: the link may not be whole");
+  await link.fill(whole);
+  await link.press("Enter");
+  await expect(dialog.getByRole("heading", { name: "Clay cups" })).toBeVisible();
+  await expect(dialog).toContainText("3 pictures · Ada Potter");
+  await expect(dialog.getByRole("listitem", { name: "🐱" }).locator("img")).toBeVisible();
+  await expect(dialog.getByRole("radio", { name: "Me, in every room" })).toBeChecked();
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  // (The third opens, and is no picture.)
+  await expect(dialog.getByRole("status").filter({ hasText: "Added" })).toHaveText("Added 2. 1 could not be had or used.");
+  await dialog.getByRole("button", { name: "Close" }).last().click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.getByRole("button", { name: "Send sticker: 🐱" })).toBeVisible();
+  await expect(picker).toContainText("Ada Potter");
+  for (const one of asked) expect(one).not.toContain("a1a1");
+
+  // Stickers only: not among the emoji.
+  await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+  await expect(picker.getByRole("button", { name: ":cat:" })).toHaveCount(0);
+  // The room's own way: a pack for everyone in it, under the name it has.
+  await page.keyboard.press("Escape");
+  picker = await openPicker(page, "Stickers");
+  await picker.getByRole("button", { name: "Stickers from Signal" }).click();
+  await link.fill(whole);
+  await show.click();
+  await dialog.getByRole("radio", { name: "Everyone in this room" }).check();
+  await expect(dialog.getByLabel("Pack name")).toHaveValue("Clay cups");
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await dialog.getByRole("button", { name: "Close" }).last().click();
+  await expect(picker.getByRole("group", { name: "Clay cups" }).getByRole("button", { name: "Send sticker: ☕" })).toBeVisible();
+});

@@ -64,7 +64,7 @@ private final class StandIn: @unchecked Sendable {
 /// room's own packs, and those behind a link, are PickerTests'.)
 ///
 /// Pictures: `packs-of-space`, `space-packs`, `emoji-server-asked`, `server-emoji`,
-/// `server-emoji-for-whom`.
+/// `server-emoji-for-whom`, `signal-link`, `signal-stickers`.
 final class PacksTests: RoomTest {
     /// Signs in as somebody with a room of their own, and opens its picker on `tab`.
     private func openPicker(_ name: String, tab: String) async throws -> (Someone, String) {
@@ -176,4 +176,50 @@ final class PacksTests: RoomTest {
         }
         for header in ["\r\ncookie:", "\r\nauthorization:", "\r\nreferer:"] { XCTAssertFalse(server.headers.contains(header), header) }
     }
+
+    /// A sticker pack of Signal's, by its link: seen first, and then with me in every room, its
+    /// author named.
+    func testAStickerPackOfSignalsIsSeenAndThenTakenAlong() async throws {
+        let server = try await StandIn()
+        defer { server.stop() }
+        let id = "0123456789abcdef0123456789abcdef"
+        for (file, locked) in signalPack { server.answer("/stickers/\(id)/\(file)", Data(base64Encoded: locked)!) }
+        _ = try await openPicker("signal", tab: "tab-Stickers")
+        touch(element("stickers-from-signal"), until: element("signal-link"), "the page for the link")
+        XCTAssertFalse(element("signal-link-ask").isEnabled, "no link yet")
+        writeAtOnce("\(server.address)/addstickers/#pack_id=\(id)&pack_key=\(String(repeating: "a1", count: 32))", in: "signal-link")
+        shot("signal-link")
+        XCTAssertEqual(server.asked, [], "nothing asked yet")
+        element("signal-link-ask").tap()
+        let title = element("signal-title")
+        XCTAssertTrue(title.waitForExistence(timeout: 30), "its title")
+        XCTAssertEqual(title.label, "Clay cups")
+        XCTAssertEqual(element("signal-author").label, "3 pictures · Ada Potter")
+        XCTAssertTrue(element("signal-sticker").waitForExistence(timeout: 30), "its stickers")
+        shot("signal-stickers")
+        XCTAssertTrue(element("outside-mine").isSelected, "for myself, as it opens")
+        element("outside-add").tap()
+        // (The third opens, and is no picture.)
+        let partly = element("outside-partly")
+        XCTAssertTrue(partly.waitForExistence(timeout: 60), "what could not be used")
+        XCTAssertEqual(partly.label, "Added 2. 1 could not be had or used.")
+        element("outside-close").tap()
+        let sticker = app.buttons.matching(NSPredicate(format: "identifier == 'sticker' AND label == '\u{1F431}'")).firstMatch
+        XCTAssertTrue(sticker.waitForExistence(timeout: 30), "the sticker in my own pack")
+        XCTAssertTrue(app.staticTexts["Ada Potter"].exists, "whom it is owed to")
+        for header in ["\r\ncookie:", "\r\nauthorization:", "\r\nreferer:"] { XCTAssertFalse(server.headers.contains(header), header) }
+    }
 }
+
+/// `tests/fixtures/signal`: a pack locked as Signal's are, by the script beside it.
+private let signalPack = [
+    "manifest.proto": "C7I/Q/evtMHLBB5zdmtKFPI0yyjgp+s8aROm1jVViz/l14fJ7mHSrin9S0eGaaZYTVWigKu+7Rp0gAacpOcmA9VlIhapo73FiZN++QZNNPEuMB"
+        + "HkePyIFqbmhjmMagArDaEe4OtN2v/aouwr7ZUc2Q==",
+    "full/0": "X+zrZv/IbzjZUnhsbWlseRNgEP/jGHstwAShfpo+BgLDTw1zMsjmkaI1lPWlydXxCZ5vomuK2Uu9+bUZ1I+Kq4Maj/bAhXQJyJt10eUZOhDL6u"
+        + "wQODSqQ0c9cV0dikcrhD+IuRmYMbHk5bCGWO83a6yiYgPLlFasB4mLWRty3Ixgqd3kiYdT0S/mqcqVY3R+UIyAd3DpFLCbcI7dsm0DQLac8lzh"
+        + "73F48Oh0DuzQJ/A=",
+    "full/1": "a4ayc/80/OGda4BO/1o/V7cswq73WQR8deYFaJH56ai9p2Gabz7l1MsTRDso4pPwP+2AT5nKvw/iJAW1ksTcAaW0e5l5lqca9VuHO1ND2ll1KP"
+        + "rBZbQOTTfBlvHsqN3yAdMZ+Rp7sqv5oec2Vb10e1212TnuwjN/KocfEHu+MU7xXfpRapWvuHYCCuPgVOxGPlu/bB7GoMTwMLlAPjoWiRv8FdHI"
+        + "TAjHtv/YToKhBw0=",
+    "full/2": "1HNeOiZeFu7gP1lxi5tdA/TuH85pXOili07zY6/QFe1O2uRUKuRxA+ndIeJE39PMOvTMJPTSX8JkzC4+Wk+h2g==",
+]

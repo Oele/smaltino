@@ -2220,6 +2220,35 @@ impl Client {
         to_js(&brought)
     }
 
+    /// Resolves to `SignalPack`: the sticker pack behind a link of Signal's, asked of it.
+    #[wasm_bindgen(js_name = signalPack)]
+    pub async fn signal_pack(&self, link: String) -> Result<JsValue, JsError> {
+        to_js(&self.app.signal_pack(&link).await.map_err(js_error)?)
+    }
+
+    /// The picture of one of its stickers.
+    #[wasm_bindgen(js_name = signalSticker)]
+    pub async fn signal_sticker(&self, link: String, id: u32) -> Result<Vec<u8>, JsError> {
+        self.app.signal_sticker(&link, id).await.map_err(js_error)
+    }
+
+    /// Makes a pack of it, a new one of a room or in one's own (`undefined`); resolves to
+    /// `Brought`.
+    #[wasm_bindgen(js_name = bringSignalPack)]
+    pub async fn bring_signal_pack(
+        &self,
+        room_id: Option<String>,
+        title: String,
+        link: String,
+    ) -> Result<JsValue, JsError> {
+        let brought = self
+            .app
+            .bring_signal_pack(room_id.as_deref(), &title, &link)
+            .await
+            .map_err(js_error)?;
+        to_js(&brought)
+    }
+
     /// Uploads a picture into a pack of a room; resolves to the name it got there.
     #[allow(clippy::too_many_arguments)]
     #[wasm_bindgen(js_name = addToPack)]

@@ -1,6 +1,6 @@
-//! Packs made of pictures that another service holds (`src/stickers/mastodon.rs`): the emoji of
-//! a Mastodon server. The service is a stand-in here, never a real one; the homeserver is the
-//! lab's.
+//! Packs made of pictures that another service holds (`src/stickers/mastodon.rs`,
+//! `signal.rs`): the emoji of a Mastodon server, and a sticker pack of Signal's. The service
+//! is a stand-in here, never a real one; the homeserver is the lab's.
 //!
 //! They run like the tests in `lab.rs`, when `SMALTINO_LAB_URL` is set.
 
@@ -105,6 +105,11 @@ async fn credit(app: &App, room: &str) -> Option<String> {
     packs.retain(|pack| !pack.images.is_empty());
     assert_eq!(packs.len(), 1);
     packs.remove(0).attribution
+}
+
+async fn own(app: &App, room: &str) -> ImagePack {
+    let packs = app.image_packs(room).await.unwrap();
+    packs.into_iter().find(|p| p.room_id.is_none()).unwrap()
 }
 
 /// The parental lock closes this as well: it is no way round it.
@@ -225,6 +230,80 @@ async fn emoji_of_a_mastodon_server_are_shown_first_and_go_into_a_pack() {
         assert!(app.server_emoji_picture(&every[0].url).await.is_err());
         let brought = app.bring_server_emoji(None, "", &at, every.clone());
         assert!(brought.await.is_err());
+    })
+    .await;
+    assert_eq!(asked(&server).await.len(), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sticker_pack_of_signals_is_shown_first_and_made_a_pack() {
+    let Some(lab) = lab_url() else { return };
+    let two = two(&lab, "signal").await;
+    let server = MockServer::start().await;
+    let pack = "0123456789abcdef0123456789abcdef";
+    let store = format!("/stickers/{pack}");
+    for (at, locked) in [
+        (
+            "manifest.proto",
+            &include_bytes!("../../../tests/fixtures/signal/manifest.proto")[..],
+        ),
+        ("full/0", include_bytes!("../../../tests/fixtures/signal/0")),
+        ("full/1", include_bytes!("../../../tests/fixtures/signal/1")),
+        ("full/2", include_bytes!("../../../tests/fixtures/signal/2")),
+    ] {
+        answers(&server, &format!("{store}/{at}"), bytes(locked)).await;
+    }
+    let link = format!(
+        "{}/addstickers/#pack_id={pack}&pack_key={}",
+        server.uri(),
+        "a1".repeat(32)
+    );
+
+    let shown = two.ben.signal_pack(&link).await.unwrap();
+    assert_eq!(shown.title.as_deref(), Some("Clay cups"));
+    assert_eq!(shown.author.as_deref(), Some("Ada Potter"));
+    let emoji: Vec<_> = shown.stickers.iter().map(|s| s.emoji.as_deref()).collect();
+    assert_eq!(emoji, [Some("☕"), Some("🐱"), Some("☕")]);
+    assert_eq!(asked(&server).await, [format!("{store}/manifest.proto")]);
+    let picture = two.ben.signal_sticker(&link, 1).await.unwrap();
+    assert!(picture.starts_with(b"\x89PNG"));
+    assert!(two.ben.signal_sticker(&link, 2).await.is_err());
+
+    let room = Some(&*two.room);
+    let refused = two.ben.bring_signal_pack(room, "Cups", &link).await;
+    assert!(matches!(refused, Err(Error::CannotAddEmoji)));
+    let done = two.ada.bring_signal_pack(room, "Cups", &link).await;
+    let done = done.unwrap();
+    assert_eq!((done.added, done.left_out), (2, 1));
+    let packs = of_rooms(&two.ben, &two.room).await;
+    assert_eq!(packs.len(), 1);
+    assert_eq!(packs[0].name, "Cups");
+    assert_eq!(names(&packs[0]), ["cat", "coffee"]);
+    assert_eq!(packs[0].images[0].body, "🐱");
+    // Its maker stays named.
+    let owed = credit(&two.ada, &two.room).await;
+    assert_eq!(owed.as_deref(), Some("Ada Potter"));
+    // Stickers, not emoji.
+    let emoji = two.ben.emoticon_packs(&two.room).await.unwrap();
+    assert!(emoji.iter().all(|pack| pack.room_id.is_none()));
+
+    let done = two.ben.bring_signal_pack(None, "", &link).await.unwrap();
+    assert_eq!((done.added, done.left_out), (2, 1));
+    let mine = own(&two.ben, &two.room).await;
+    assert_eq!(names(&mine), ["cat", "coffee"]);
+    assert_eq!(mine.attribution.as_deref(), Some("Ada Potter"));
+
+    let other = format!("{link}&x").replace("0123", "3210");
+    let unknown = two.ben.signal_pack(&other).await.unwrap_err();
+    assert_eq!(
+        unknown.to_string(),
+        "Signal does not have this sticker pack (any more)"
+    );
+    let before = asked(&server).await.len();
+    while_locked(&two.ben, &two.room, async || {
+        assert!(two.ben.signal_pack(&link).await.is_err());
+        assert!(two.ben.signal_sticker(&link, 0).await.is_err());
+        assert!(two.ben.bring_signal_pack(None, "", &link).await.is_err());
     })
     .await;
     assert_eq!(asked(&server).await.len(), before);

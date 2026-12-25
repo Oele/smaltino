@@ -1882,5 +1882,13 @@
   "the pictures no longer come; nothing was added": "las imágenes ya no llegan; no se añadió nada",
   "none of these pictures could be had or used": "ninguna de estas imágenes se pudo obtener o usar",
   "{server} does not tell which emoji it has": "{server} no dice qué emojis tiene",
-  "choose between 1 and {most} emoji": "elige entre 1 y {most} emojis"
+  "choose between 1 and {most} emoji": "elige entre 1 y {most} emojis",
+  "Stickers from Signal": "Stickers de Signal",
+  "Link to a sticker pack": "Enlace a un paquete de stickers",
+  "Signal's server sees your network address and which sticker pack it is. It is asked once you choose Show stickers.": "El servidor de Signal ve tu dirección de red y de qué paquete de stickers se trata. No se le pregunta nada hasta que eliges Mostrar stickers.",
+  "Show stickers": "Mostrar stickers",
+  "Importing stickers…": "Importando stickers…",
+  "that is not a link to a sticker pack of Signal": "eso no es un enlace a un paquete de stickers de Signal",
+  "Signal does not have this sticker pack (any more)": "Signal no tiene este paquete de stickers (o ya no lo tiene)",
+  "this sticker pack does not open: the link may not be whole": "este paquete de stickers no se abre: puede que el enlace no esté completo"
 }
