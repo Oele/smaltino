@@ -1492,7 +1492,7 @@ struct RoomView: View {
         .onChange(of: picked.map(\.id)) { LaidReady.keep(picked, pickedStickers, in: draftPlace(roomId, thread: thread), for: session.userId) }
         .onChange(of: pickedStickers) { LaidReady.keep(picked, pickedStickers, in: draftPlace(roomId, thread: thread), for: session.userId) }
         // What was sent from here and could not go (GivenBack.swift).
-        .onChange(of: GivenBack.shared.count(in: draftPlace(roomId, thread: thread), for: session.userId), initial: true) { takeBack() }
+        .onChange(of: GivenBack.shared.given(to: draftPlace(roomId, thread: thread), for: session.userId), initial: true) { takeBack() }
         .sheet(isPresented: Binding(get: { commands != nil }, set: { if !$0 { commands = nil } })) {
             CommandList(commands: commands ?? [])
         }
