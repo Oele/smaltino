@@ -659,6 +659,39 @@ struct MessagesInSight: ViewModifier {
     }
 }
 
+/// Behind the stack of messages: finds the scroll view that iOS has around them, for the
+/// conversation to ask it whether a finger rests on it (`Conversation.scroll`).
+struct ScrollFound: UIViewRepresentable {
+    let conversation: Conversation
+
+    func makeUIView(context: Context) -> Finder {
+        let finder = Finder()
+        finder.isUserInteractionEnabled = false
+        return finder
+    }
+
+    func updateUIView(_ finder: Finder, context: Context) {
+        finder.conversation = conversation
+        finder.find()
+    }
+
+    final class Finder: UIView {
+        weak var conversation: Conversation?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            find()
+        }
+
+        func find() {
+            guard window != nil else { return }
+            var above = superview
+            while let view = above, !(view is UIScrollView) { above = view.superview }
+            conversation?.scroll = above as? UIScrollView
+        }
+    }
+}
+
 /// On the scroll view of the messages: what the reader reads stays where it is as older
 /// messages load above it. With `defaultScrollAnchor(.bottom)` alone the conversation follows
 /// the latest at its end, and further up stands still for what comes below; but there it kept

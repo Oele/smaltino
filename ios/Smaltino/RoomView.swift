@@ -155,6 +155,16 @@ final class Conversation {
     @ObservationIgnored var handMoves = false {
         didSet { if handMoves != oldValue { letIn() } }
     }
+    /// The scroll view iOS has for the conversation (`ScrollFound`), to be asked whether a
+    /// finger rests on it: SwiftUI tells of one only once it moves. By then it is late: iOS
+    /// goes on from where the conversation was as the finger touched it, so older messages
+    /// that came between the two took the reader up by their height all the same.
+    @ObservationIgnored weak var scroll: UIScrollView?
+    /// Whether the reader's hand is on the conversation, or moved it a moment ago.
+    private var underHand: Bool { handMoves || scroll?.isTracking == true }
+    /// Looks whether a finger that rests on the conversation has gone, while something waits
+    /// for it: nothing tells of that where it never moved.
+    @ObservationIgnored private var fingerWatched: Task<Void, Never>?
     /// Whether a message is looked for (`goTo`): what comes is then shown as it comes.
     @ObservationIgnored var seeking = false {
         didSet { if seeking != oldValue { letIn() } }
@@ -388,8 +398,9 @@ final class Conversation {
     /// items were set in their places.)
     private func show(_ all: [TimelineItem], lineMoved: Bool = true) {
         whole = all
-        let below = handMoves && !seeking ? withoutOlder(all) : nil
+        let below = underHand && !seeking ? withoutOlder(all) : nil
         olderWaits = below != nil
+        if olderWaits { watchFinger() }
         let items = below ?? all
         // (More items over the first message that was shown: older ones, loaded above it.)
         if items.count > self.items.count, let first = self.items.firstIndex(where: { $0.message != nil }),
@@ -424,12 +435,25 @@ final class Conversation {
 
     /// Shows what waited for the reader's hand, once nothing keeps it waiting.
     private func letIn() {
-        guard !handMoves || seeking else { return }
+        guard !underHand || seeking else { return watchFinger() }
         if olderWaits { show(whole) }
         if startWaits {
             startWaits = false
             // (Not where the timeline began anew meanwhile, after a gap.)
             if hasStart || opened.at != nil || opened.thread != nil { atStart = true }
+        }
+    }
+
+    /// Lets in what waits once the finger that rests on the conversation has gone. (Once it
+    /// moves the conversation, `handMoves` tells when that is over.)
+    private func watchFinger() {
+        guard !handMoves, fingerWatched == nil else { return }
+        fingerWatched = Task { [weak self] in
+            while self?.scroll?.isTracking == true, self?.handMoves == false {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            self?.fingerWatched = nil
+            if self?.handMoves == false { self?.letIn() }
         }
     }
 
@@ -502,8 +526,9 @@ final class Conversation {
             // now (`open`), and opened anew only where it came back before it was open.)
             guard timeline === self.timeline else { continue }
             olderFailed = start == nil
-            if start == true, handMoves, !seeking {
+            if start == true, underHand, !seeking {
                 startWaits = true
+                watchFinger()
             } else if let start {
                 atStart = start
             }
@@ -893,6 +918,7 @@ struct RoomView: View {
             } action: { stackEnd.stack($0) }
             // (So that it can be told which messages are in sight: ConversationFurniture.swift.)
             .modifier(MessagesInSight())
+            .background { ScrollFound(conversation: conversation) }
             .padding(.leading, MessageMeasure.inset.leading)
             // In a thread leave the way down its own space beside the messages. Keep it
             // even at the end so showing the button never rewraps the conversation.
