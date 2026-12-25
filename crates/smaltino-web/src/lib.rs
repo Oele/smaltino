@@ -2486,6 +2486,20 @@ impl Client {
         to_js(&self.app.hearing().await.map_err(js_error)?)
     }
 
+    /// `on_change` is told, with a number, whenever a room's pinned messages are to be asked
+    /// for anew: another is pinned, or one of them was deleted or corrected, however far back.
+    #[wasm_bindgen(js_name = subscribePinChanges)]
+    pub fn subscribe_pin_changes(
+        &self,
+        room_id: &str,
+        on_change: Function,
+    ) -> Result<Subscription, JsError> {
+        self.app
+            .subscribe_pin_changes(room_id, callback(on_change))
+            .map(Subscription::new)
+            .map_err(js_error)
+    }
+
     /// Refresh pinned previews now and after changes to the ignore list.
     #[wasm_bindgen(js_name = subscribePinVisibility)]
     pub fn subscribe_pin_visibility(&self, on_update: Function) -> Subscription {

@@ -734,6 +734,12 @@ pub trait PinVisibilityListener: Send + Sync {
     fn on_update(&self, revision: u32);
 }
 
+/// Told whenever a room's pinned messages are to be asked for anew, with a number of its own.
+#[uniffi::export(with_foreign)]
+pub trait PinChangesListener: Send + Sync {
+    fn on_change(&self, number: u32);
+}
+
 /// Receives what the user hears of across the account, now and on every change.
 #[uniffi::export(with_foreign)]
 pub trait HearingListener: Send + Sync {
@@ -3088,6 +3094,22 @@ impl Client {
             Subscription::new(self.app.subscribe_pin_visibility(Box::new(move |revision| {
                 listener.on_update(revision);
             })))
+        })
+        .await
+    }
+
+    /// Tells `listener` whenever a room's pinned messages are to be asked for anew: another is
+    /// pinned, or one of them was deleted or corrected, however far back it lies.
+    pub async fn subscribe_pin_changes(
+        self: Arc<Self>,
+        room_id: String,
+        listener: Arc<dyn PinChangesListener>,
+    ) -> Result<Arc<Subscription>, ClientError> {
+        in_runtime(async move {
+            Ok(Subscription::new(self.app.subscribe_pin_changes(
+                &room_id,
+                Box::new(move |number| listener.on_change(number)),
+            )?))
         })
         .await
     }

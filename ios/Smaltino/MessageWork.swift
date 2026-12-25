@@ -95,9 +95,6 @@ final class MessageWork {
     /// Whether the conversation came on screen only just now, and may still be opening.
     var isOpening: Bool { opened.map { Date.now.timeIntervalSince($0) < 3 } ?? true }
 
-    /// How long ago the conversation came on screen.
-    var sinceOpened: TimeInterval { opened.map { Date.now.timeIntervalSince($0) } ?? 0 }
-
     /// Says what was done, for four seconds.
     func tell(_ words: String, onPins: Bool = false) {
         told = onPins ? nil : words
@@ -404,9 +401,16 @@ private final class PinVisibilityHeard: PinVisibilityListener, Sendable {
     func onUpdate(revision: UInt32) { changes.yield(revision) }
 }
 
+private final class PinChangesHeard: PinChangesListener, Sendable {
+    private let changes: AsyncStream<UInt32>.Continuation
+    init(_ changes: AsyncStream<UInt32>.Continuation) { self.changes = changes }
+    func onChange(number: UInt32) { changes.yield(number) }
+}
+
 /// The pinned messages of a conversation (`MessageWork.pins`), asked for as it opens, and asked
 /// again for whatever may have changed them: something said in the room, the list of them
-/// shown, one pinned or unpinned from here, someone ignored or heard again.
+/// shown, one pinned or unpinned from here, someone ignored or heard again, and what the core
+/// tells of them (another pinned elsewhere, one deleted or corrected far back).
 /// A modifier of its own, apart from `MessageWorking`:
 /// what it waits on changes with every message in the room, and that one's evaluation again
 /// hands the messages new ways to follow a link, which has every message evaluated again too.
@@ -416,11 +420,15 @@ private struct PinsAsked: ViewModifier {
     let roomId: String
     let conversation: Conversation
 
+    /// The latest the core told of the room's pinned messages.
+    @State private var changed: UInt32 = 0
+
     private var watch: RoomWatch { session.watch(roomId) }
+    private var joined: Bool { watch.room?.membership == .joined }
 
     /// What the pinned messages are asked again for.
     private var pinsKey: [String] {
-        ["\(watch.latestAt)", "\(work.showingPinned)", "\(work.pinChanges)", "\(watch.room?.membership == .joined)",
+        ["\(watch.latestAt)", "\(work.showingPinned)", "\(work.pinChanges)", "\(joined)", "\(changed)",
          work.pinVisibility.map { String($0) } ?? ""]
     }
 
@@ -435,26 +443,26 @@ private struct PinsAsked: ViewModifier {
                     work.updatePinVisibility(revision)
                 }
             }
+            // Which messages are pinned is part of the room's state, which the room list's sync
+            // does not bring: it comes with the room's own subscription, a moment after the
+            // conversation opens, and nothing need be said in the room after it. The core tells
+            // of it then, as of a pinned message deleted or corrected far back.
+            .task(id: "\(ObjectIdentifier(session)) \(roomId) \(joined)") {
+                guard joined else { return }
+                let (updates, changes) = AsyncStream.makeStream(of: UInt32.self, bufferingPolicy: .bufferingNewest(1))
+                guard let subscription = try? await session.client.subscribePinChanges(roomId: roomId, listener: PinChangesHeard(changes))
+                else { return }
+                defer { subscription.cancel() }
+                for await number in updates {
+                    guard !Task.isCancelled else { return }
+                    changed = number
+                }
+            }
             .onChange(of: conversation.deleted, initial: true) { _, events in work.pinsDeleted(events) }
             .task(id: pinsKey) {
                 work.open(session, roomId: roomId, conversation: conversation)
-                guard work.pinVisibility != nil, watch.room?.membership == .joined else { return }
+                guard work.pinVisibility != nil, joined else { return }
                 await work.askPins()
-                // Which messages are pinned is part of the room's state, which the room
-                // list's sync does not bring: it comes with the room's own subscription, a
-                // moment after the conversation opens, and nothing need be said in the room
-                // after it. Asked first, the room seems to keep nothing pinned, and the bar
-                // never came (MessageActionTests, the lab asaroton under load, 2026-11-24).
-                // So, while nothing is known to be pinned, asked again in the first half
-                // minute: a second after, then each time after a wait twice as long. (The
-                // core could say when the pinned ones change instead, as the SDK can.)
-                var wait = 1.0
-                while work.pins?.messages.isEmpty ?? true, work.sinceOpened + wait < 32, !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(wait))
-                    guard !Task.isCancelled else { return }
-                    await work.askPins()
-                    wait *= 2
-                }
             }
     }
 }

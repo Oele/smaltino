@@ -1408,6 +1408,14 @@ export class Client {
   }
 
   /**
+   * Tells when to ask for a room's pins again for what happened in it: another message is pinned,
+   * or one of them was deleted or corrected, however far back it lies.
+   */
+  onPinChanges(roomId: string, listener: (number: number) => void): () => void {
+    return listen("subscribePinChanges", listener, [roomId]);
+  }
+
+  /**
    * Has the homeserver wake this device through a push gateway; `account`, a tag of the app's
    * own for this account, comes back with every push through it. (A browser uses `setWebPusher`.)
    */

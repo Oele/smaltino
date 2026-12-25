@@ -214,6 +214,37 @@ test("a pinned message that is deleted is gone from the bar and the list at once
   await expect(pinList(page).getByRole("listitem")).toHaveCount(1);
 });
 
+// (Above what the conversation holds nothing shows that it changed: the bar kept the old words, and
+// a deleted message, until something was said in the room or the list was opened.)
+test("a pinned message far back that is corrected or deleted changes in the bar, with nothing said after it", async ({ browser }) => {
+  const run = runId();
+  const lea = await register(`pinfar${run}`);
+  const token = await apiToken(lea);
+  const name = `Kiln diary ${run}`;
+  const room = await createPlainRoom(token, name);
+  const kept = await text(token, room, "Never open it hot");
+  const old = await text(token, room, "The old firing schedule");
+  await pin(token, room, kept, old);
+  for (let day = 1; day <= 60; day += 1) await text(token, room, `day ${day} of the diary`);
+  const page = await openPage(browser);
+  await signIn(page, lea);
+  await openRow(page, name);
+  await expect(messages(page).getByText("day 60 of the diary")).toBeVisible();
+  await expect(preview(page)).toHaveAccessibleName(/^Pinned message 1 of 2 .*The old firing schedule$/);
+  await expect(messages(page).getByText("The old firing schedule")).toHaveCount(0);
+  await sendRaw(token, room, {
+    msgtype: "m.text",
+    body: "* The new firing schedule",
+    "m.new_content": { msgtype: "m.text", body: "The new firing schedule" },
+    "m.relates_to": { rel_type: "m.replace", event_id: old },
+  });
+  await expect(preview(page)).toHaveAccessibleName(/^Pinned message 1 of 2 .*The new firing schedule$/);
+  await redact(token, room, old);
+  await expect(preview(page)).toHaveAccessibleName(/^1 pinned message .*Never open it hot$/);
+  await redact(token, room, kept);
+  await expect(pinBar(page)).toHaveCount(0);
+});
+
 test("what is being read stays where it is as the pin bar comes and goes", async ({ browser }) => {
   const run = runId();
   const ida = await register(`pinstill${run}`);

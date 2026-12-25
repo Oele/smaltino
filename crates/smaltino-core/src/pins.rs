@@ -5,6 +5,8 @@
 use std::{
     collections::{HashMap, HashSet},
     future,
+    pin::pin,
+    time::Duration,
 };
 
 use futures_util::{StreamExt, stream};
@@ -20,11 +22,13 @@ use matrix_sdk::{
         },
     },
     send_queue::LocalEchoContent,
+    sleep::sleep,
 };
 use serde::Serialize;
+use tokio::sync::mpsc;
 
 use crate::{
-    App, Result,
+    App, Callback, Result, Subscription,
     announcements::{correction, correction_in, preview},
     ignored::Ignored,
 };
@@ -33,6 +37,11 @@ use crate::{
 const LISTED: usize = 50;
 /// How many of them are fetched at the same time.
 const AT_ONCE: usize = 8;
+/// How often, and how long apart, it is looked whether what this device holds of a pinned
+/// message has taken in a change of it: a moment after the change came, in all but a room
+/// where very much came at once.
+const TAKEN_IN_CHECKS: usize = 20;
+const TAKEN_IN_INTERVAL: Duration = Duration::from_millis(250);
 
 /// A pinned message, as much of it as a list needs.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -165,6 +174,54 @@ impl App {
         })
     }
 
+    /// Tells whenever [`App::pins`] says something else of a room for what happened in it:
+    /// another message is pinned, or one of them was deleted or corrected, also where that lies
+    /// far above what the conversation holds and nothing new is said in the room for it. With
+    /// each a number of its own. (Who is ignored: [`App::subscribe_pin_visibility`].)
+    pub fn subscribe_pin_changes(
+        &self,
+        room_id: &str,
+        on_change: Callback<u32>,
+    ) -> Result<Subscription> {
+        let room = self.room(room_id)?;
+        let client = self.client.clone();
+        Ok(Subscription::spawn(async move {
+            let (tell, mut told) = mpsc::unbounded_channel();
+            let _changes =
+                client.event_handler_drop_guard(client.add_room_event_handler(room.room_id(), {
+                    move |event: AnySyncMessageLikeEvent, room: Room| {
+                        if let Some(id) = changes(&event, &room)
+                            && (room.pinned_event_ids()).is_none_or(|pinned| pinned.contains(&id))
+                        {
+                            let _ = tell.send((id, event.event_id().to_owned()));
+                        }
+                        async {}
+                    }
+                }));
+            let mut now = pin!(room.pinned_event_ids_stream());
+            let mut held = room.pinned_event_ids();
+            let mut number = 0;
+            loop {
+                tokio::select! {
+                    next = now.next() => {
+                        let Some(next) = next else { return };
+                        // (The room says it with whatever else is new of it.)
+                        if held.as_ref() == Some(&next) {
+                            continue;
+                        }
+                        held = Some(next);
+                    }
+                    next = told.recv() => {
+                        let Some((id, change)) = next else { return };
+                        taken_in(&room, &id, &change).await;
+                    }
+                }
+                number += 1;
+                on_change(number);
+            }
+        }))
+    }
+
     /// Pins a message of a room, or takes it off the pinned ones. For those who may
     /// change the room's pinned messages; everyone in the room sees the change.
     ///
@@ -205,6 +262,40 @@ impl App {
             },
         );
         Ok(())
+    }
+}
+
+/// The message that `event` deletes or corrects.
+fn changes(event: &AnySyncMessageLikeEvent, room: &Room) -> Option<OwnedEventId> {
+    match event {
+        AnySyncMessageLikeEvent::RoomRedaction(redaction) => {
+            let rules = room.clone_info().room_version_rules_or_default().redaction;
+            redaction.redacts(&rules).map(ToOwned::to_owned)
+        }
+        AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(message)) => {
+            correction_in(&message.content).map(|(corrected, _)| corrected)
+        }
+        _ => None,
+    }
+}
+
+/// Waits until what this device holds of the pinned message `id` has its deletion, or the
+/// correction `change`: a list asked for before then would tell the old story once more.
+async fn taken_in(room: &Room, id: &EventId, change: &EventId) {
+    for _ in 0..TAKEN_IN_CHECKS {
+        let found = room
+            .load_or_fetch_event_with_relations(id, Some(vec![RelationType::Replacement]), None)
+            .await;
+        if let Ok((event, corrections)) = found
+            && (corrections
+                .iter()
+                .any(|one| one.event_id().as_deref() == Some(change))
+                || (event.raw().deserialize())
+                    .is_ok_and(|event: AnySyncTimelineEvent| event.is_redacted()))
+        {
+            return;
+        }
+        sleep(TAKEN_IN_INTERVAL).await;
     }
 }
 

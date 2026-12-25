@@ -13804,6 +13804,97 @@ async fn messages_are_pinned_and_unpinned() {
     pinned_on_a_fresh_device(&lab, &ilse, &ilse_name, &room, &hot, &rota).await;
 }
 
+/// A pinned message far above what a conversation holds is corrected, then deleted, and another
+/// is unpinned, all from another device: nothing new is said in the room for it, and the list
+/// over the conversation is told to be asked for anew each time, when what it is told has the
+/// change. (It kept the deleted message until something was said, or the list was opened.)
+#[tokio::test(flavor = "multi_thread")]
+async fn what_happens_to_a_pinned_message_far_back_is_told() {
+    let Some(lab) = lab_url() else { return };
+    let (dir, other_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let store = |dir: &tempfile::TempDir| StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("wiebe{}", common::run());
+    register(&lab, &name, "wiebe-secret-1").await;
+    let (wiebe, _sub, _rooms) = syncing(&store(&dir), &lab, &name, "wiebe-secret-1").await;
+    let room = (wiebe.create_room(Some("Kiln rota"), &[], false, None).await).unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = wiebe.open_timeline(&room, on_items).await.unwrap();
+    let sent = |items: &[TimelineItem], text: &str| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(event),
+                ..
+            } if text_of(item) == Some(text) => Some((id.clone(), event.clone())),
+            _ => None,
+        })
+    };
+    let mut pinned = Vec::new();
+    for text in ["the old rota", "never open it hot"] {
+        timeline.send_text(text).await.unwrap();
+        let (id, event) = wait_for(&mut items, text, |items| sent(items, text)).await;
+        wiebe.set_pinned(&room, &event, true).await.unwrap();
+        pinned.push((id, event));
+    }
+    let [(rota_item, rota), (_, hot)] = &pinned[..] else {
+        unreachable!()
+    };
+    for n in 0..40 {
+        timeline.send_text(&format!("load {n}")).await.unwrap();
+    }
+    wait_for(&mut items, "the last load sent", |items| {
+        sent(items, "load 39")
+    })
+    .await;
+
+    // The other device holds the latest few of the conversation, and both that are pinned.
+    let (other, _other_sub, mut other_rooms) =
+        syncing(&store(&other_dir), &lab, &name, "wiebe-secret-1").await;
+    wait_for(&mut other_rooms, "the room on the other device", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_there, mut there) = channel::<Vec<TimelineItem>>();
+    let _there = other.open_timeline(&room, on_there).await.unwrap();
+    wait_for(&mut there, "the latest there", |items| {
+        has_text(items, "load 39")
+    })
+    .await;
+    assert_eq!(has_text(&there.borrow(), "the old rota"), None);
+    let (on_change, mut told) = collecting::<u32>();
+    let _changes = other.subscribe_pin_changes(&room, on_change).unwrap();
+    pinned_come_to(&other, &room, &[hot.clone(), rota.clone()]).await;
+    // (Its own state of the room may come a moment later, and is told too.)
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut before = told.borrow().len();
+
+    let changes: [(&str, Vec<(&str, bool)>); 3] = [
+        (
+            "corrected",
+            vec![("never open it hot", false), ("the new rota", true)],
+        ),
+        ("deleted", vec![("never open it hot", false)]),
+        ("unpinned", vec![]),
+    ];
+    for (what, wanted) in changes {
+        match what {
+            "corrected" => timeline.edit(rota_item, "the new rota").await.unwrap(),
+            "deleted" => timeline.delete(rota_item).await.unwrap(),
+            _ => wiebe.set_pinned(&room, hot, false).await.unwrap(),
+        }
+        wait_for(&mut told, what, |told| (told.len() > before).then_some(())).await;
+        let listed = other.pins(&room).await.unwrap().messages;
+        let said: Vec<_> = (listed.iter())
+            .map(|one| (one.text.as_deref().unwrap_or_default(), one.edited))
+            .collect();
+        assert_eq!(said, wanted, "right after it was told of: {what}");
+        before = told.borrow().len();
+    }
+}
+
 /// Pins and unpins asked for at the same moment, as fast touches in an app can ask for
 /// them: each writes the room's whole list of pins, as read from the server first, so one
 /// that read the list before another had written it wrote that other change away (two of

@@ -338,12 +338,16 @@ export function RoomView({
       setPins(undefined);
       void reloadPins();
     });
+    // So does what happens to a pinned message far above what the conversation holds: deleted or
+    // corrected there, nothing new is said in the room. (What was shown stays until the answer.)
+    const stopChanges = client.onPinChanges(room.id, () => void reloadPins());
     return () => {
       watchingPins.current = false;
       pinChanges.current += 1;
       stop();
+      stopChanges();
     };
-  }, [client, room.membership, reloadPins]);
+  }, [client, room.id, room.membership, reloadPins]);
   useEffect(() => {
     if (room.membership === "joined") void reloadPins();
   }, [reloadPins, room.membership, happened, pinnedOpen]);

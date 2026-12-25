@@ -490,6 +490,36 @@ final class MessageActionTests: RoomTest {
         XCTAssertTrue(message("the kiln is cooling").isHittable, "the conversation as it was")
     }
 
+    /// Above what the conversation holds nothing shows that a pinned message changed: the bar
+    /// kept counting a deleted one, and the open list its old words, until something was said.
+    func testAPinFarBackThatIsCorrectedOrDeletedChangesAtOnce() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("fay\(run)", "fay-secret-1", signedIn: true)
+        let name = "Kiln diary \(run)"
+        let roomId = try await me.createRoom(named: name, invite: [])
+        let rule = try await me.send("never open it hot", to: roomId)
+        let old = try await me.send("the old firing schedule", to: roomId)
+        try await me.setState("m.room.pinned_events", ["pinned": [rule, old]], in: roomId)
+        for day in 1...60 { try await me.send("day \(day) of the diary", to: roomId) }
+        signIn(lab, "fay\(run)", "fay-secret-1")
+        touch(app.buttons["room \(name)"], until: message("day 60 of the diary"), "the conversation")
+        let bar = app.buttons["pinned-open"]
+        try await eventually("two of them") { bar.exists && bar.label == "2 pinned messages" }
+        let listed = app.buttons.matching(identifier: "pinned-message")
+        touch(bar, until: listed.firstMatch, "the list of pinned messages")
+        try await eventually("both listed") { listed.count == 2 }
+        try await me.correct(old, to: "the new firing schedule", in: roomId)
+        try await eventually("the corrected words") { listed.firstMatch.label.contains("the new firing schedule") }
+        try await me.delete(old, in: roomId)
+        try await eventually("only the other listed") { listed.count == 1 && listed.firstMatch.label.contains("never open it hot") }
+        app.buttons["pinned-close"].tap()
+        XCTAssertTrue(listed.firstMatch.waitForNonExistence(timeout: 15))
+        try await eventually("one of them") { bar.exists && bar.label == "1 pinned message" }
+        try await me.delete(rule, in: roomId)
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 20), "the bar gone with the last of them")
+    }
+
     /// What a room keeps pinned is listed for everyone, and gone to from the list, however
     /// far back; who may pins and unpins, from a message and from the list.
     func testPinnedMessagesAreListedGoneToPinnedAndUnpinned() async throws {

@@ -123,6 +123,35 @@ class PinnedBarTest : MadeRoomTest() {
         waitFor("the button", hasContentDescription(t("1 pinned message")))
     }
 
+    /**
+     * Above what the conversation holds nothing shows that a pinned message changed: the bar kept
+     * the old words, and a deleted message, until something was said or the list was opened.
+     */
+    @Test
+    fun aPinFarBackThatIsCorrectedOrDeletedChangesInTheBar() {
+        val name = "pia$run"
+        register(name, "pia-secret-1")
+        val room = MadeRoom("Kiln diary $run", tokenOf(name, "pia-secret-1"))
+        val kept = room.say("Never open it hot")
+        val old = room.say("The old firing schedule")
+        room.pin(kept, old)
+        for (day in 1..60) room.say("day $day of the diary")
+        signIn(name, "pia-secret-1")
+        openRoom("Kiln diary $run")
+        waitFor("the latest day", hasText("day 60 of the diary"))
+        previews(number(1, 2), "The old firing schedule")
+        room.send(
+            JSONObject().put("msgtype", "m.text").put("body", "* The new firing schedule")
+                .put("m.new_content", JSONObject().put("msgtype", "m.text").put("body", "The new firing schedule"))
+                .put("m.relates_to", JSONObject().put("rel_type", "m.replace").put("event_id", old)),
+        )
+        previews(number(1, 2), "The new firing schedule")
+        room.delete(old)
+        previews(t("1 pinned message"), "Never open it hot")
+        room.delete(kept)
+        waitUntil("the bar gone with the last of them") { !shown(hasTestTag("pinned-bar")) }
+    }
+
     @Test
     fun whatIsReadStaysWhereItIsAsTheBarComesAndGoes() {
         val name = "noa$run"

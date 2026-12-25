@@ -234,6 +234,7 @@ import kotlinx.coroutines.withContext
 import androidx.lifecycle.compose.LifecycleEventEffect
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.PinChangesListener
 import net.oele.smaltino.PinVisibilityListener
 import net.oele.smaltino.RoomDetailsListener
 import net.oele.smaltino.Timeline
@@ -398,7 +399,30 @@ fun RoomScreen(
             subscription.cancel()
         }
     }
-    LaunchedEffect(pinning, pinning.visibility, room.latest?.timestamp, showPinned, room.membership) {
+    // So does what happens to a pinned message far above what the conversation holds: deleted or
+    // corrected there, nothing new is said in the room. (What was shown stays until the answer.)
+    var pinChanges by remember(pinning) { mutableStateOf(0u) }
+    LaunchedEffect(pinning, room.membership) {
+        if (room.membership != Membership.JOINED) return@LaunchedEffect
+        val subscription = try {
+            client.subscribePinChanges(
+                room.id,
+                object : PinChangesListener {
+                    override fun onChange(number: UInt) = onMain {
+                        if (isActive) pinChanges = number
+                    }
+                },
+            )
+        } catch (_: ClientException) {
+            return@LaunchedEffect
+        }
+        try {
+            awaitCancellation()
+        } finally {
+            subscription.cancel()
+        }
+    }
+    LaunchedEffect(pinning, pinning.visibility, pinChanges, room.latest?.timestamp, showPinned, room.membership) {
         if (pinning.visibility != null && room.membership == Membership.JOINED) pinning.read()
     }
     // A refusal to change the pins is said where the user is when it comes: over their list
