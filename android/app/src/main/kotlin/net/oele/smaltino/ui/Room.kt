@@ -279,6 +279,9 @@ private const val OLDER_AGAIN_AT_MOST = 15_000L
 /** How long what a page of older messages brought is given to show before the next is asked for. */
 private const val OLDER_SHOWS_WITHIN = 300L
 
+/** How long what a run of changes holds is waited for as it opens or closes (milliseconds). */
+private const val LAID_OUT_WITHIN = 1_000L
+
 /** Messages by one person this close together are shown as one group. */
 private const val GROUP_WITHIN = 5 * 60 * 1000L
 
@@ -2366,20 +2369,29 @@ private fun Messages(
         openChanges = changes.turned(openChanges)
         if (changes.ids.any { it == marked }) marked = null
         if (line == null) return
+        val atEnd = following
         val index = line.index + if (opens) changes.ids.size else -changes.ids.size
-        if (!following) return state.requestScrollToItem(index, -line.offset)
-        state.requestScrollToItem(0)
-        if (!opens) return
-        // (Once they are laid out: until then the list says where the line stood before.)
-        val total = state.layoutInfo.totalItemsCount + changes.ids.size
+        if (atEnd) state.requestScrollToItem(0) else state.requestScrollToItem(index, -line.offset)
+        // (Looked at again once they are laid out. The list can be measured once more as it was
+        // before, which uses up what was asked of it; it then keeps the line by its key, and has
+        // what opened out of sight under the foot.)
+        val total = state.layoutInfo.totalItemsCount + if (opens) changes.ids.size else -changes.ids.size
         scope.launch {
-            snapshotFlow { state.layoutInfo.totalItemsCount }.first { it >= total }
-            val layout = state.layoutInfo
-            val now = layout.visibleItemsInfo.firstOrNull { it.key == changes.key }
-            val top = layout.viewportEndOffset - layout.afterContentPadding - line.size
-            if (now != null && now.offset <= top) return@launch
+            withTimeoutOrNull(LAID_OUT_WITHIN) {
+                snapshotFlow { state.layoutInfo.totalItemsCount }.first { if (opens) it >= total else it <= total }
+            } ?: return@launch
+            if (state.isScrollInProgress) return@launch
+            fun now() = state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == changes.key }
+            val place = latest.changes.entries.firstOrNull { it.value.key == changes.key }?.key ?: return@launch
+            if (!atEnd) {
+                if (now()?.offset != line.offset) state.scrollToItem(place, -line.offset)
+                return@launch
+            }
+            if (state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0) state.scrollToItem(0)
+            val top = state.layoutInfo.run { viewportEndOffset - afterContentPadding } - line.size
+            if (!opens || now().let { it != null && it.offset <= top }) return@launch
             following = false
-            state.scrollToItem(index, -top)
+            state.scrollToItem(place, -top)
         }
     }
     LazyColumn(
