@@ -118,3 +118,112 @@ test("the packs of a space are managed from its info, and offered in the rooms t
   await stickers.getByRole("button", { name: "In every room" }).click();
   await expect(stickers).toHaveCount(0);
 });
+
+/** Opens "Add emoji" from the picker beside the box. */
+async function addEmoji(page: Page): Promise<Locator> {
+  const picker = await openPicker(page, "Emoji");
+  await picker.getByRole("button", { name: "Add emoji" }).click();
+  return page.getByRole("dialog", { name: "Add emoji" });
+}
+
+const packsOf = async (token: string, room: string) =>
+  (await rawEvents(token, room))
+    .filter((e) => e.type === "m.room.image_pack")
+    .map((e) => e.content as { pack?: { display_name?: string; attribution?: string }; images?: Record<string, { url: string; body?: string }> });
+
+test("the emoji of a Mastodon server are looked through, and those chosen go into a pack", async ({ browser }) => {
+  const run = runId();
+  const [ada, ben] = [await register(`packstootada${run}`), await register(`packstootben${run}`)];
+  const token = await apiToken(ada);
+  const name = `Kiln ${run}`;
+  const kiln = await createPlainRoom(token, name, [ben]);
+  await joinRoom(await apiToken(ben), kiln);
+
+  // (No test asks a real server: these answer in its place.)
+  const asked: string[] = [];
+  const answerFor = async (page: Page) => {
+    await page.context().route("https://example.social/**", async (route) => {
+      const { pathname } = new URL(route.request().url());
+      asked.push(pathname);
+      const headers = await route.request().allHeaders();
+      for (const told of ["cookie", "authorization", "referer"]) expect(headers[told], told).toBeUndefined();
+      const emoji = (shortcode: string, category?: string) => ({ shortcode, category, url: `https://example.social/media/${shortcode}.png`, visible_in_picker: true });
+      if (pathname === "/api/v1/custom_emojis")
+        return route.fulfill({ json: [emoji("wave"), emoji("flame", "Clay"), emoji("bowl", "Clay"), emoji("gone", "Clay")] });
+      return pathname.endsWith("/gone.png") ? route.fulfill({ status: 404 }) : route.fulfill({ contentType: "image/png", body: PICTURE });
+    });
+    // One that does not let other websites ask, and one that is no server of the kind.
+    await page.context().route("https://closed.example/**", (route) =>
+      route.fulfill({ json: [], headers: { "access-control-allow-origin": "https://closed.example" } }),
+    );
+    await page.context().route("https://plain.example/**", (route) => route.fulfill({ status: 404 }));
+  };
+
+  const a = await signIn(browser, ada);
+  await answerFor(a);
+  await openRoom(a, name);
+  await (await addEmoji(a)).getByRole("button", { name: "From a Mastodon server" }).click();
+  const from = a.getByRole("dialog", { name: "Emoji of a Mastodon server" });
+  const field = from.getByLabel("Name of the server");
+  const show = from.getByRole("button", { name: "Show emoji" });
+  await expect(field).toBeFocused();
+  await expect(show).toBeDisabled();
+  await expect(from.getByRole("note")).toHaveText("The server you name sees your network address. It is asked once you choose Show emoji.");
+  await field.fill("closed.example");
+  await expect(from.getByRole("note")).toContainText("closed.example sees your network address");
+  await show.click();
+  await expect(from.getByRole("alert")).toContainText("your browser got no answer from closed.example that it may read");
+  await field.fill("plain.example");
+  await expect(from.getByRole("alert")).toHaveCount(0);
+  await show.click();
+  await expect(from.getByRole("alert")).toContainText("plain.example does not tell which emoji it has");
+  await field.fill("https://example.social/@ada");
+  await expect(from.getByRole("note")).toContainText("example.social sees your network address, and so does the server that keeps its pictures.");
+  expect(asked).toEqual([]);
+  await field.press("Enter");
+
+  const shown = a.getByRole("dialog", { name: "Emoji of example.social" });
+  await expect(shown.getByRole("heading", { level: 3 })).toHaveText(["Clay", "Other emoji", "For whom"]);
+  const add = shown.getByRole("button", { name: "Add", exact: true });
+  await expect(add).toBeDisabled();
+  await expect(shown.getByRole("button", { name: ":bowl:" }).locator("img")).toBeVisible();
+  // Searched, all that is found chosen, and one of them let go again.
+  await shown.getByRole("searchbox").fill("w");
+  await expect(shown.getByRole("button", { name: /^:/ })).toHaveCount(2);
+  await shown.getByRole("button", { name: "Choose all" }).click();
+  await expect(shown.getByRole("status")).toHaveText("2 chosen");
+  await shown.getByRole("searchbox").fill("");
+  await expect(shown.getByRole("button", { name: ":wave:" })).toHaveAttribute("aria-pressed", "true");
+  await shown.getByRole("button", { name: ":wave:" }).click();
+  await shown.getByRole("button", { name: ":gone:" }).click();
+  await expect(shown.getByRole("status")).toHaveText("2 chosen");
+  await expect(shown).toContainText("Pack pictures are not encrypted. The server can see them.");
+  await expect(shown).toContainText("Others made these pictures: add them only if you may use them.");
+  await shown.getByRole("radio", { name: "Everyone in this room" }).check();
+  await expect(shown.getByLabel("Pack name")).toHaveValue("example.social");
+  await shown.getByLabel("Pack name").fill("Clay things");
+  await add.click();
+  // The one that was gone is told of before the window goes.
+  await expect(shown.getByRole("status").filter({ hasText: "Added" })).toHaveText("Added 1. 1 could not be had or used.");
+  await shown.getByRole("button", { name: "Close" }).last().click();
+  await expect(a.getByRole("dialog").filter({ has: a.getByRole("tablist", PICKER) }).getByRole("group", { name: "Clay things" }).getByRole("button", { name: ":bowl:" })).toBeVisible();
+  const [pack] = await packsOf(token, kiln);
+  expect(pack?.pack).toMatchObject({ display_name: "Clay things", attribution: "example.social" });
+  expect(Object.keys(pack?.images ?? {})).toEqual(["bowl"]);
+  expect(pack?.images?.bowl?.url).toMatch(/^mxc:\/\//);
+
+  // Who may not change the room's packs has them for themselves, and is offered nothing else.
+  const b = await signIn(browser, ben);
+  await answerFor(b);
+  await openRoom(b, name);
+  await (await addEmoji(b)).getByRole("button", { name: "From a Mastodon server" }).click();
+  await b.getByLabel("Name of the server").fill("example.social");
+  await b.getByRole("button", { name: "Show emoji" }).click();
+  const theirs = b.getByRole("dialog", { name: "Emoji of example.social" });
+  await theirs.getByRole("button", { name: ":flame:" }).click();
+  await expect(theirs.getByRole("radio")).toHaveCount(0);
+  await theirs.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(theirs).toHaveCount(0);
+  await expect(b.getByRole("dialog").filter({ has: b.getByRole("tablist", PICKER) }).getByRole("button", { name: ":flame:" })).toBeVisible();
+  expect(await packsOf(token, kiln)).toHaveLength(1);
+});

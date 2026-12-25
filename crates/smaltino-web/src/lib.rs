@@ -2182,6 +2182,44 @@ impl Client {
         self.app.add_packs(&room_id, &keys).await.map_err(js_error)
     }
 
+    /// The name of the server that would be asked for its emoji, by what was typed so far
+    /// (`undefined` where that is no server's): asks nothing.
+    #[wasm_bindgen(js_name = emojiServer)]
+    pub fn emoji_server(&self, typed: &str) -> Option<String> {
+        self.app.emoji_server(typed)
+    }
+
+    /// Resolves to `ServerEmojiList`: the emoji of a Mastodon server, asked of it.
+    #[wasm_bindgen(js_name = serverEmoji)]
+    pub async fn server_emoji(&self, server: String) -> Result<JsValue, JsError> {
+        to_js(&self.app.server_emoji(&server).await.map_err(js_error)?)
+    }
+
+    /// The picture of one of them.
+    #[wasm_bindgen(js_name = serverEmojiPicture)]
+    pub async fn server_emoji_picture(&self, url: String) -> Result<Vec<u8>, JsError> {
+        self.app.server_emoji_picture(&url).await.map_err(js_error)
+    }
+
+    /// Takes some of them (`ServerEmoji[]`) along, into a new pack of a room or into one's
+    /// own (`undefined`); resolves to `Brought`.
+    #[wasm_bindgen(js_name = bringServerEmoji)]
+    pub async fn bring_server_emoji(
+        &self,
+        room_id: Option<String>,
+        title: String,
+        server: String,
+        emoji: JsValue,
+    ) -> Result<JsValue, JsError> {
+        let emoji = serde_wasm_bindgen::from_value(emoji).map_err(shape_error)?;
+        let brought = self
+            .app
+            .bring_server_emoji(room_id.as_deref(), &title, &server, emoji)
+            .await
+            .map_err(js_error)?;
+        to_js(&brought)
+    }
+
     /// Uploads a picture into a pack of a room; resolves to the name it got there.
     #[allow(clippy::too_many_arguments)]
     #[wasm_bindgen(js_name = addToPack)]

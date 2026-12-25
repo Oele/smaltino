@@ -132,6 +132,33 @@ people Smaltino doesn't look before you join. Then you can choose **Join and
 show packs** and pick the packs after that. If you leave the room, its packs
 are no longer offered to you.
 
+## Emoji of a Mastodon server
+
+In **Add emoji**, choose **From a Mastodon server** and give the server's name,
+such as `example.social`. That server sees your network address, and so does the
+server where it keeps its pictures, as when you visit its website. They get
+nothing else about you: no name, no account and no cookies. Nothing is asked
+before you choose **Show emoji**.
+
+You see the emoji in the server's own groups. Search them, and choose some or
+all, up to 1,000 at a time. They go with you into every room or, if you may
+change this room's packs, into a new pack for everyone in it. The pack names the
+server as its credit. Emoji that the server hides from its own picker are left
+out. Akkoma, Pleroma and GoToSocial servers that answer the same question work
+too.
+
+A picture can be a PNG, GIF, JPEG or WebP up to 1 MiB and 1,024 pixels on each
+side. You are told how many could not be had or used. Your own pack is one piece
+of what your account keeps, which holds about 200 pictures. For more, make a pack
+in a room of your own and turn on **Use in every room** for it.
+
+In a browser, a server can be asked only if it lets other websites ask. Mastodon
+does that for the list, but not every server does it for its pictures. If the
+browser gets no answer it may read, Smaltino says so. Then use the app on a
+device, or save the pictures and choose **Import pictures** or **Import ZIP**.
+
+Others made these emoji. Add them only if you may use them.
+
 ## Save a pack as a ZIP
 
 For a room pack, open **Room info → Emoji and stickers** and choose

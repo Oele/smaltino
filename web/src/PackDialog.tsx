@@ -11,7 +11,7 @@ import { SectionHeader } from "./SectionHeader";
 import { TextInput } from "./TextInput";
 
 /** As long as the core lets them be (stickers/manage.rs). */
-const NAME_LIMIT = 80;
+export const NAME_LIMIT = 80;
 const CREDIT_LIMIT = 200;
 
 /** What a pack can be for, in the order of the choice, by the word for it. */

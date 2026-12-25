@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json, value::RawValue};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use super::{EMOTICON, NAME_AT_MOST, PACK, pack_name};
+use super::{EMOTICON, NAME_AT_MOST, PACK, PackUse, pack_name};
 use crate::{App, Error, Result};
 
 const MIB: usize = 1024 * 1024;
@@ -63,12 +63,12 @@ pub struct EmojiZipPreview {
     pub skipped: u32,
 }
 
-struct Picture {
+pub(super) struct Picture {
     name: String,
-    mime: &'static str,
-    bytes: Vec<u8>,
-    width: u32,
-    height: u32,
+    pub(super) mime: &'static str,
+    pub(super) bytes: Vec<u8>,
+    pub(super) width: u32,
+    pub(super) height: u32,
 }
 
 pub(super) fn unique_name(base: String, used: &mut HashSet<String>) -> String {
@@ -367,6 +367,14 @@ fn read_names(manifest: usize, bytes: &[u8]) -> Option<Names> {
     }
 }
 
+/// One picture that stands by itself, looked at as one of a ZIP is.
+pub(super) fn one_picture(bytes: Vec<u8>) -> Result<Picture> {
+    if bytes.len() > MIB {
+        return Err(Error::BadEmojiZip);
+    }
+    checked_picture(String::new(), bytes, &mut { MAX_PIXELS }, 0)?.ok_or(Error::BadEmojiZip)
+}
+
 /// The kind of one picture that stands by itself, within what one emoji may be.
 pub(super) fn kind_of_one(bytes: &[u8]) -> Result<&'static str> {
     let mut pixels = MAX_PIXELS;
@@ -560,7 +568,12 @@ fn unpack(bytes: &[u8], mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)
 }
 
 // Leave room for the pack name, the homeserver's event envelope and signatures.
-fn packs(title: &str, uploaded: Vec<(String, Value)>) -> Result<Vec<Value>> {
+pub(super) fn packs(
+    title: &str,
+    credit: Option<&str>,
+    usage: PackUse,
+    uploaded: Vec<(String, Value)>,
+) -> Result<Vec<Value>> {
     const IMAGE_BUDGET: usize = 56 * 1024;
     let mut result = Vec::new();
     let mut images = Map::new();
@@ -571,7 +584,14 @@ fn packs(title: &str, uploaded: Vec<(String, Value)>) -> Result<Vec<Value>> {
         } else {
             format!("{title} ({})", result.len() + 1)
         };
-        result.push(json!({"pack":{"display_name":name, "usage":[EMOTICON]}, "images":images}));
+        let mut pack = json!({"display_name": name});
+        if let Some(credit) = credit {
+            pack["attribution"] = json!(credit);
+        }
+        if let Some(uses) = usage.written() {
+            pack["usage"] = uses;
+        }
+        result.push(json!({"pack": pack, "images": images}));
     };
     for (name, value) in uploaded {
         // Names contain only ASCII letters, digits, '-' and '_', so no escaping.
@@ -693,7 +713,7 @@ impl App {
             .try_collect::<Vec<_>>()
             .await?;
         let room = self.room(room_id)?;
-        for content in packs(title, uploaded)? {
+        for content in packs(title, None, PackUse::Emoji, uploaded)? {
             self.write_pack(
                 room.room_id(),
                 PACK,
@@ -1101,7 +1121,7 @@ mod tests {
                     )
                 })
                 .collect();
-            let parts = packs("Animals", uploaded).unwrap();
+            let parts = packs("Animals", None, PackUse::Emoji, uploaded).unwrap();
             assert_eq!(parts.len(), if length == 20 { 2 } else { 3 });
             assert_eq!(parts[0]["pack"]["display_name"], "Animals");
             assert_eq!(parts[1]["pack"]["display_name"], "Animals (2)");

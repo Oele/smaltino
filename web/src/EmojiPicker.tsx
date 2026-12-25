@@ -12,6 +12,7 @@ import { Dialog } from "./Dialog";
 import { IconButton } from "./Icon";
 import { ListRow } from "./ListRow";
 import { AddLinkedPacks } from "./LinkedPacks";
+import { ServerEmojiDialog } from "./OutsidePacks";
 import { SectionHeader } from "./SectionHeader";
 import { readFile } from "./media";
 import { keepOwnList, ownList } from "./emojiKept";
@@ -421,7 +422,7 @@ function folderPictures(files: FileList) {
  */
 function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
   const [source, setSource] = useState<ImportSource>();
-  const [linked, setLinked] = useState(false);
+  const [elsewhere, setElsewhere] = useState<"link" | "server">();
   const [picture, setPicture] = useState<{ mime: string; bytes: Uint8Array; width?: number; height?: number }>();
   const [name, setName] = useState("");
   const [forWhom, setForWhom] = useState<"mine" | "room">("mine");
@@ -478,7 +479,8 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
     }
   };
   const mayImport = permissions?.may_import;
-  if (linked) return <AddLinkedPacks client={client} onAdded={onAdded} onClose={onClose} />;
+  if (elsewhere === "link") return <AddLinkedPacks client={client} onAdded={onAdded} onClose={onClose} />;
+  if (elsewhere === "server") return <ServerEmojiDialog client={client} roomId={roomId} onAdded={onAdded} onClose={onClose} />;
   if (source && mayImport) return <ImportEmoji source={source} client={client} roomId={roomId} onAdded={onAdded} onClose={onClose} />;
   return (
     <Dialog title={t("Add emoji")} onClose={onClose}>
@@ -555,8 +557,11 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
             </>
           )}
           {/* Whole packs of another room, for oneself: whoever may not add any here has this too. */}
-          <Button kind="text" disabled={busy} onClick={() => setLinked(true)}>
+          <Button kind="text" disabled={busy} onClick={() => setElsewhere("link")}>
             {t("Packs from a link")}
+          </Button>
+          <Button kind="text" disabled={busy} onClick={() => setElsewhere("server")}>
+            {t("From a Mastodon server")}
           </Button>
         </span>
         <span className="dialog-actions">

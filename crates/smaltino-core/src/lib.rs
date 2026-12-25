@@ -52,6 +52,7 @@ mod live_locations;
 mod media;
 mod oauth;
 mod one_line;
+mod outside;
 mod own_lists;
 mod parental;
 mod pause;
@@ -158,8 +159,9 @@ pub use sources::{AccountDataSource, EventSource, RoomSources, StateSource};
 pub use spaces::{LeavingRoom, NotLeft, SpaceDeparture, SpaceHome, SpaceLeaving, WayBack};
 pub use status::Status;
 pub use stickers::{
-    EmojiFile, EmojiPermissions, EmojiZipImage, EmojiZipPreview, HeldPacks, ImagePack, LinkedPacks,
-    PackDetails, PackImage, PackUse,
+    Brought, EmojiFile, EmojiPermissions, EmojiZipImage, EmojiZipPreview, HeldPacks, ImagePack,
+    LinkedPacks, PackDetails, PackImage, PackUse, ServerEmoji, ServerEmojiGroup, ServerEmojiList,
+   
 };
 pub use subscription::{Callback, Subscription};
 pub use tending::{Notifying, Tending};

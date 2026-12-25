@@ -652,6 +652,8 @@ internal fun AddEmoji(
     }
     var linked by remember { mutableStateOf(false) }
     if (linked) return AddLinkedPacks(client, onAdded, onDismiss)
+    var fromServer by remember { mutableStateOf(false) }
+    if (fromServer) return ServerEmojiDialog(client, roomId, onAdded, onDismiss)
     val selected = selection
     if (selected != null) {
         key(selected) {
@@ -741,6 +743,9 @@ internal fun AddEmoji(
                     // Whole packs of another room, for oneself: whoever may not add any here has this too.
                     OutlinedButton(onClick = { linked = true }, enabled = !busy, modifier = Modifier.testTag("packs-from-link")) {
                         Text(t("Packs from a link"))
+                    }
+                    OutlinedButton(onClick = { fromServer = true }, enabled = !busy, modifier = Modifier.testTag("emoji-from-server")) {
+                        Text(t("From a Mastodon server"))
                     }
                 }
                 if (permissions?.mayImport == true) {

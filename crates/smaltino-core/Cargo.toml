@@ -71,6 +71,8 @@ wasm-bindgen-futures = "0.4"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 matrix-sdk = { workspace = true, features = ["sqlite", "bundled-sqlite", "rustls-aws-lc-rs"] }
+# (net: looking up the name of another service than the homeserver, `outside.rs`.)
+tokio = { version = "1", default-features = false, features = ["net"] }
 # The HTTP client the SDK is given, with what it does about dead connections: src/http.rs.
 reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls"] }
 

@@ -48,6 +48,9 @@ import type { LinkedPacks } from "./generated/LinkedPacks";
 import type { PackDetails } from "./generated/PackDetails";
 import type { EmojiPermissions } from "./generated/EmojiPermissions";
 import type { EmojiZipPreview } from "./generated/EmojiZipPreview";
+import type { Brought } from "./generated/Brought";
+import type { ServerEmoji } from "./generated/ServerEmoji";
+import type { ServerEmojiList } from "./generated/ServerEmojiList";
 import type { Joining } from "./generated/Joining";
 import type { SignInWays } from "./generated/SignInWays";
 import type { Levels } from "./generated/Levels";
@@ -194,6 +197,9 @@ export type {
   PackDetails,
   EmojiPermissions,
   EmojiZipPreview,
+  Brought,
+  ServerEmoji,
+  ServerEmojiList,
   Joining,
   Levels,
   RoomSettings,
@@ -1542,6 +1548,29 @@ export class Client {
   /** Has packs of a room the user is in with them in every room, by their keys. */
   addPacks(roomId: string, keys: string[]): Promise<void> {
     return this.call("addPacks", [roomId, keys]);
+  }
+
+  /**
+   * The name of the server that would be asked for its emoji, by what was typed so far;
+   * undefined where that is no server's. Asks nothing.
+   */
+  emojiServer(typed: string): Promise<string | undefined> {
+    return this.call("emojiServer", [typed]);
+  }
+
+  /** The emoji of a Mastodon server, asked of it: it sees this browser's network address. */
+  serverEmoji(server: string): Promise<ServerEmojiList> {
+    return this.call("serverEmoji", [server]);
+  }
+
+  /** The picture of one of them. */
+  serverEmojiPicture(url: string): Promise<Uint8Array> {
+    return this.call("serverEmojiPicture", [url]);
+  }
+
+  /** Takes some of them along: into a new pack of a room, or into the user's own (no room). */
+  bringServerEmoji(roomId: string | undefined, title: string, server: string, emoji: ServerEmoji[]): Promise<Brought> {
+    return this.call("bringServerEmoji", [roomId, title, server, emoji]);
   }
 
   /** Uploads a picture into a pack of a room; resolves to the name it got there. */

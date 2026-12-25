@@ -175,6 +175,9 @@ pub struct App {
     /// Whether the server took a reset of the identity, but a request after that failed, so
     /// that the old backup and recovery may still be there (`security.rs`).
     pub(crate) identity_reset_unfinished: std::sync::atomic::AtomicBool,
+    /// What asks other services than the homeserver, once something is wanted of one
+    /// (`outside.rs`).
+    pub(crate) outside: std::sync::OnceLock<crate::outside::Outside>,
     /// The account's notification settings, made once and kept: they follow what sync
     /// brings and what is changed here (`hearing.rs`).
     pub(crate) notification_settings:
@@ -225,6 +228,23 @@ pub struct App {
     /// The agreement to the community rules on its way to the account's data, where it
     /// could not be written when it was made (`rules.rs`).
     pub(crate) rules_on_their_way: std::sync::Mutex<Option<Subscription>>,
+}
+
+/// The service that syncs `client`.
+///
+/// Every start begins its sliding sync anew, and does not go on from where the last one
+/// stood. The SDK keeps that position when a sync is answered, and writes the events the
+/// answer brought to its store a moment later, by itself: a page loaded again (or an app
+/// stopped) in between goes on from after events it never kept, and the server does not send
+/// them twice. Seen as a message that was not there after a reload
+/// (.lab/findings/room-order-after-reload-2026-11-13). Begun anew, the server says where each
+/// conversation stands, and what is missing is fetched.
+async fn sync_from_anew(client: &Client) -> Result<SyncService> {
+    Ok(SyncService::builder(client.clone())
+        .with_offline_mode()
+        .with_share_pos(false)
+        .build()
+        .await?)
 }
 
 /// Puts the key of a message into the backup as soon as the message is sent.
@@ -634,23 +654,10 @@ impl App {
         // Before anything here asks the server anything: a refusal of the session is not to
         // come before anyone listens for it (`session_end.rs`).
         let session_changes = client.subscribe_to_session_changes();
-        // Every start begins its sliding sync anew, and does not go on from where the last
-        // one stood. The SDK keeps that position when a sync is answered, and writes the
-        // events the answer brought to its store a moment later, by itself: a page loaded
-        // again (or an app stopped) in between goes on from after events it never kept,
-        // and the server does not send them twice. Seen as a message that was not there
-        // after a reload (.lab/findings/room-order-after-reload-2026-11-13). Begun anew,
-        // the server says where each conversation stands, and what is missing is fetched.
         // (Shared with what stops it when the server ends the session, `session_end.rs`. In
         // the browser nothing here is `Send`, and nothing needs to be: one thread.)
         #[allow(clippy::arc_with_non_send_sync)]
-        let sync = Arc::new(
-            SyncService::builder(client.clone())
-                .with_offline_mode()
-                .with_share_pos(false)
-                .build()
-                .await?,
-        );
+        let sync = Arc::new(sync_from_anew(&client).await?);
         let (ended, _) = watch::channel(None);
         let session_end = session_end::watch(
             client.clone(),
@@ -719,6 +726,7 @@ impl App {
             identity_reset: std::sync::Mutex::default(),
             identity_reset_finishing: tokio::sync::Mutex::new(()),
             identity_reset_unfinished: std::sync::atomic::AtomicBool::new(false),
+            outside: std::sync::OnceLock::new(),
             notification_settings: tokio::sync::OnceCell::new(),
             hearing_changes: tokio::sync::Mutex::new(()),
             mailings: crate::emails::Mailings::default(),

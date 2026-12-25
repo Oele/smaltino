@@ -1335,6 +1335,11 @@ button.icon-button.back { display: none; }
 .sticker-owed { margin: var(--space-xs) 0 0; font-size: 0.6875rem; }
 /* (What becomes of a picture put into a pack, said before one is chosen.) */
 .pack-notice { margin: var(--space-xs) 0 0; }
+/* The pictures of another service (OutsidePacks.tsx), shown before any of them is taken along: a
+   list of their own height that scrolls in the dialog, those chosen on the chosen colour. */
+.outside-chosen { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-xs); }
+.outside-emoji { max-height: min(40vh, 20rem); }
+.outside-emoji .emoji-grid button[aria-pressed="true"] { background: var(--md-sys-color-secondary-container); box-shadow: inset 0 0 0 2px var(--md-sys-color-primary); }
 .sticker-add { border: 1px dashed var(--line); color: var(--muted); font-size: 0.8125rem; font-weight: 400; }
 /* (A plus over the word.) */
 .sticker-add { align-content: center; gap: var(--space-xs); }
