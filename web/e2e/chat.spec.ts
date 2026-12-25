@@ -11276,6 +11276,7 @@ test("a room is upgraded, and its members follow", async ({ browser }) => {
 // with two digits; the user approves at the server's page, signing in there; the new browser
 // is signed in, and verified by the keys it was handed.
 test("a new browser signs in by a QR code that a signed-in one scans", async ({ browser }) => {
+  await needsDevServer("nothing stands in for the camera");
   test.skip(!OAUTH_LAB, "SMALTINO_OAUTH_LAB_URL is not set: scripts/lab-oauth.sh start");
   test.setTimeout(130_000);
   const run = runId();
@@ -22151,6 +22152,7 @@ test("signing in the older way through a browser: single sign-on", async ({ brow
 });
 
 test("Yesterday follows the local calendar when the clocks change", async ({ browser }) => {
+  await needsDevServer("there is no source file to import");
   const page = await openPage(browser, undefined, { timezoneId: "Europe/Amsterdam", locale: "en-GB" });
   await page.goto("/");
   const labels = await page.evaluate(async () => {
@@ -26347,6 +26349,7 @@ test("the rooms left are asked for when the list's rooms change, not at every me
 // never let go: every picture ever seen in the tab stayed in its memory. Here the number is
 // two (it is two hundred), reached in the page's own module (the tests run on Vite's server).
 test("pictures no longer shown are let go beyond a number, never one on the screen", async ({ browser }) => {
+  await needsDevServer("there is no source file to import");
   const run = runId();
   const { annToken, kiln, shed, b } = await twoRooms(browser, run, (page) =>
     page.addInitScript(() => {
