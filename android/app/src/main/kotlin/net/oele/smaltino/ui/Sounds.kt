@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.FilledIconButton
@@ -20,6 +22,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -35,6 +39,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -45,6 +50,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -56,6 +62,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.core.Attachment
 import net.oele.smaltino.core.EventBody
 
 /**
@@ -67,6 +74,9 @@ val SPEEDS = listOf(1f, 1.5f, 2f, 0.5f)
 
 /** A speed as it is written on its button: "1×", "1.5×". */
 fun speedText(speed: Float): String = (if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()) + "×"
+
+/** What the player calls a voice message recorded here and not sent yet, which has no place on the server. */
+internal const val RECORDED_HERE = "recorded here"
 
 object Sounds {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -98,7 +108,7 @@ object Sounds {
     fun faster() {
         speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.size]
         // Set on a paused player, the speed would start it: it waits for the next start.
-        player?.takeIf { it.isPlaying }?.let(::paced)
+        player?.takeIf { it.isPlaying && loaded != RECORDED_HERE }?.let(::paced)
     }
 
     private fun paced(on: MediaPlayer) {
@@ -113,14 +123,19 @@ object Sounds {
 
     /**
      * Plays the sound of a message; pauses it if it is the one playing, and goes on from
-     * there if it is the one paused. The core fetches it (and decrypts it); it is kept
-     * among the app's passing files for as long as it is in the player.
+     * there if it is the one paused. The core fetches it (and decrypts it).
      */
     @Throws(ClientException::class, IOException::class)
-    suspend fun toggle(context: Context, client: Client, sound: EventBody.Media) = turn.withLock {
-        val here = player?.takeIf { loaded == sound.source }
+    suspend fun toggle(context: Context, client: Client, sound: EventBody.Media) = toggle(context, sound.source) { client.media(sound.source) }
+
+    /** The same for a voice message recorded here and not sent yet, whose sound is at hand. */
+    @Throws(IOException::class)
+    suspend fun toggle(context: Context, recorded: Attachment) = toggle(context, RECORDED_HERE) { recorded.bytes }
+
+    private suspend fun toggle(context: Context, source: String, read: suspend () -> ByteArray) = turn.withLock {
+        val here = player?.takeIf { loaded == source }
         if (here == null) {
-            load(context, client, sound)?.let(::play)
+            play(load(context, source, read))
         } else if (here.isPlaying) {
             here.pause()
             playing = null
@@ -137,7 +152,7 @@ object Sounds {
      */
     @Throws(ClientException::class, IOException::class)
     suspend fun seek(context: Context, client: Client, sound: EventBody.Media, fraction: Float) = turn.withLock {
-        if (loaded != sound.source) load(context, client, sound)?.let(::play)
+        if (loaded != sound.source) play(load(context, sound.source) { client.media(sound.source) })
         seekLoaded(sound, fraction)
     }
 
@@ -149,27 +164,35 @@ object Sounds {
         position = to
     }
 
-    private suspend fun load(context: Context, client: Client, sound: EventBody.Media): MediaPlayer? {
+    private suspend fun load(context: Context, source: String, read: suspend () -> ByteArray): MediaPlayer {
         stop()
-        val bytes = client.media(sound.source)
+        val bytes = read()
         val starting = MediaPlayer()
         try {
             withContext(Dispatchers.IO) {
-                val file = File(context.cacheDir, "playing").apply { writeBytes(bytes) }
-                starting.setDataSource(file.path)
-                starting.prepare()
+                // (Once the player has it open its name can go: no copy of what was said, or not
+                // even sent yet, stays among the app's passing files.)
+                val file = File(context.cacheDir, "playing")
+                try {
+                    file.writeBytes(bytes)
+                    starting.setDataSource(file.path)
+                    starting.prepare()
+                } finally {
+                    file.delete()
+                }
             }
+        } catch (e: IllegalStateException) {
+            starting.release()
+            if (e is CancellationException) throw e
+            throw IOException(e)
         } catch (e: IOException) {
             starting.release()
             throw e
-        } catch (e: IllegalStateException) {
-            starting.release()
-            throw IOException(e)
         }
         // At its end it is put away: played again, it starts from the beginning.
         starting.setOnCompletionListener { if (player === it) stop() }
         player = starting
-        loaded = sound.source
+        loaded = source
         position = 0
         length = starting.duration.coerceAtLeast(0)
         return starting
@@ -177,7 +200,8 @@ object Sounds {
 
     private fun play(on: MediaPlayer) {
         on.start()
-        if (speed != 1f) paced(on)
+        // (One's own recording, listened to before it goes, plays as it was said.)
+        if (speed != 1f && loaded != RECORDED_HERE) paced(on)
         playing = loaded
         counting?.cancel()
         counting = scope.launch {
@@ -206,6 +230,82 @@ object Sounds {
 
 /** Minutes and seconds, as a player shows them. */
 internal fun played(milliseconds: Int): String = "%d:%02d".format(milliseconds / 60_000, milliseconds / 1000 % 60)
+
+/**
+ * A voice message recorded here and not sent yet, in place of the box: played and paused, its
+ * loudness filling as it plays, its length, and the two ways on, deleting and sending it.
+ * It lies ready in the conversation as a picked file does ([Drafts.laidReady]), so that it is
+ * there again after another conversation, a call, the app lock or a new start of the app.
+ */
+@Composable
+internal fun RecordedPreview(
+    recorded: Attachment,
+    canSend: Boolean,
+    onDelete: () -> Unit,
+    onSend: () -> Unit,
+    onProblem: (String?) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var starting by remember(recorded) { mutableStateOf<Job?>(null) }
+    fun silence() {
+        starting?.cancel()
+        if (Sounds.loaded == RECORDED_HERE) Sounds.stop()
+    }
+    DisposableEffect(recorded) { onDispose { silence() } }
+    // Sending stands where stopping stood: the second of two quick touches must not send.
+    val doubleTap = LocalViewConfiguration.current.doubleTapTimeoutMillis
+    var settled by remember(recorded) { mutableStateOf(false) }
+    LaunchedEffect(recorded) {
+        delay(doubleTap)
+        settled = true
+    }
+    val here = Sounds.loaded == RECORDED_HERE
+    val playing = Sounds.playing == RECORDED_HERE
+    val length = recorded.duration?.toInt() ?: 0
+    val levels = remember(recorded) { recorded.voice.orEmpty().map { (it.coerceIn(0f, 1f) * 1024).toInt().toUShort() } }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.s).testTag("recording-preview"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.s),
+    ) {
+        DrawnButton(
+            if (playing) Drawing.Pause else Drawing.Play,
+            if (playing) t("Pause voice message") else t("Play voice message"),
+            onClick = {
+                if (starting?.isActive == true) return@DrawnButton
+                onProblem(null)
+                starting = scope.launch {
+                    try {
+                        Sounds.toggle(context, recorded)
+                    } catch (_: IOException) {
+                        onProblem(t("That sound could not be played."))
+                    }
+                }
+            },
+        )
+        Waveform(
+            levels,
+            if (here && Sounds.length > 0) Sounds.position.toFloat() / Sounds.length else 0f,
+            Modifier.weight(1f).height(40.dp).semantics {
+                contentDescription = listOf(t("Voice message"), played(length)).joinToString(", ")
+            },
+        )
+        Text(
+            played(if (here) Sounds.position else length),
+            style = MaterialTheme.typography.labelMedium.tabular(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        DrawnButton(Drawing.Delete, t("Delete recording"), onClick = {
+            silence()
+            onDelete()
+        })
+        DrawnButton(Drawing.Send, t("Send recording"), filled = true, enabled = settled && canSend, onClick = {
+            silence()
+            onSend()
+        })
+    }
+}
 
 /**
  * A sound in a message. A voice message is drawn as its loudness, which fills with colour

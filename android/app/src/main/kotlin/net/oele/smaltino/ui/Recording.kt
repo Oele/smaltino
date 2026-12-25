@@ -39,7 +39,7 @@ class Recording private constructor(
         loudness += (loudest / 32767f).coerceIn(0f, 1f)
     }
 
-    /** Ends the recording and returns it, ready to send. */
+    /** Ends the recording, lets go of the microphone and returns what was recorded, to be listened to and sent. */
     @Throws(IOException::class)
     fun finish(): Attachment {
         val lasted = length
@@ -53,8 +53,12 @@ class Recording private constructor(
             recorder.release()
         }
         // (Without whatever Android wrote into it besides the sound: its version, in an MP4.)
-        val bytes = MediaMetadata.withoutMetadata(file.readBytes())
-        file.delete()
+        val bytes = try {
+            MediaMetadata.withoutMetadata(file.readBytes())
+        } finally {
+            file.delete()
+        }
+        if (bytes.isEmpty()) throw IOException("nothing was recorded")
         return Attachment(
             "Voice message.${file.extension}",
             mime,
