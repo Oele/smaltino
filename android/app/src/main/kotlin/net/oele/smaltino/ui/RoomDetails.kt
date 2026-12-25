@@ -302,8 +302,8 @@ fun RoomDetailsScreen(
     // settings ("info", "people", "files", "settings"), each sliding in from the side.
     var page by rememberSaveable { mutableStateOf(startAt) }
     var sought by rememberSaveable { mutableStateOf("") }
-    // The packs of pictures the room holds, for the row that leads to them: only where it
-    // holds any. (Asked again whenever the info is back from a page.)
+    // The packs of pictures the room holds, for the row that leads to them: where it holds
+    // any, or the user may make one. (Asked again whenever the info is back from a page.)
     val packs = rememberRoomPacks(client, room.id, if (page == "info") 1 else 0)
     val back = when (page) {
         "info" -> onBack
@@ -382,7 +382,7 @@ fun RoomDetailsScreen(
             return@AnimatedContent
         }
         if (shown == "packs") {
-            RoomPacks(client, room.id, room.membership == Membership.JOINED, Modifier.padding(inner).consumeWindowInsets(inner))
+            RoomPacks(client, room.id, room.membership == Membership.JOINED, ::share, Modifier.padding(inner).consumeWindowInsets(inner))
             return@AnimatedContent
         }
         // Once the people are there, those who come, go, or move to another group (a
@@ -544,9 +544,9 @@ fun RoomDetailsScreen(
                 PageRow(Drawing.File, t("Files"), t("Show the files"), "files-row") { page = "files" }
                 PageRow(Drawing.Chat, t("Threads"), t("Show the threads"), "threads-row") { page = "threads" }
                 // The room's own emoji and stickers (MSC2545), how many packs at the row's end:
-                // only where it holds any (RoomPacks.kt).
-                if (!packs.isNullOrEmpty()) {
-                    PageRow(Drawing.Sticker, t("Emoji and stickers"), t("Show the emoji and stickers"), "packs-row", aside = "${packs.size}") {
+                // where it holds any, or for who may make one (RoomPacks.kt).
+                if (packs != null && (packs.packs.isNotEmpty() || packs.mayChange)) {
+                    PageRow(Drawing.Sticker, t("Emoji and stickers"), t("Show the emoji and stickers"), "packs-row", aside = "${packs.packs.size}") {
                         page = "packs"
                     }
                 }

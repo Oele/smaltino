@@ -47,6 +47,15 @@ On Android 9 and later, animated GIFs play in the picker, messages and
 reactions. Existing packs work after updating the app. Older Android
 versions show a still frame.
 
+## Custom emoji as reactions
+
+When you react to a message with a custom emoji from the picker, Smaltino
+sends the emoji's name with it, such as `:party-cat:`, so that other apps can
+show the name where they can't show the picture. The server can read that
+name, as it can read which picture it is, **also in an encrypted room**:
+reactions are not encrypted. A name that is no valid shortcode is left out.
+Touching a reaction that is there already sends the picture's address only.
+
 ## If the import buttons are missing on the web
 
 Open **Add emoji** with the **+** beside the emoji search field. Wait for
@@ -57,6 +66,51 @@ again**. If the room requires a higher permission level to manage emoji packs
 To use a pack yourself in another room, open **Room info → Emoji and stickers**
 in its original room and turn on **Use in every room** for that pack. This keeps
 one copy of the pack and adds it to your picker across rooms.
+
+## Make, change and delete a room's packs
+
+If you may change a room's emoji and stickers, **Room info → Emoji and
+stickers** has more to it. Others in the room don't see these buttons.
+
+- **New pack** makes a pack without pictures. Give it a name of at most 80
+  characters. A picture that stands for the pack, a credit of at most 200
+  characters, and what the pack is for (emoji, stickers or both) are optional.
+  A room can hold several packs side by side. Only those who may change the
+  room's packs see one with nothing in it.
+- **Add pictures** puts one or more pictures into a pack, each named after its
+  file. If the pack has that name already, the new one gets `_2`, `_3` and so
+  on.
+- **Edit pack** changes the name, picture, credit and use. The pictures in it
+  stay. If you change what a pack is for, that goes for all its pictures, also
+  for one that another app had marked otherwise.
+- **Delete pack**, in the same form, removes the pack for everyone in the room,
+  after asking you. Messages that were sent with its pictures keep them, and
+  the pictures stay on the server. Matrix can't take a pack out of a room's
+  history: an empty entry stays in its place.
+
+A pack's own picture is not encrypted, like the pictures in it. It can be a
+PNG, GIF, JPEG or WebP. One larger than 1 MiB or 1,024 pixels on a side is made
+smaller before it is uploaded, and no longer moves if it did.
+
+## Share packs, and add packs from a link
+
+A pack belongs to its room, so you share it with the link to that room. On the
+page **Emoji and stickers** of a room with packs, choose **Share these packs**.
+Someone who gets the link needs to be able to join the room to use its packs.
+
+To add packs from a link, open the emoji picker, choose **Add emoji** and then
+**Packs from a link**, and give the link or the address of the room, such as
+`#glazes:example.org`. Smaltino shows the room and its packs. Looking adds
+nothing and joins nothing. Choose the packs you want; you then have them in
+every room.
+
+Packs work only for people in their room. If you are not in it, Smaltino says
+that adding its packs joins the room, and that the people there can see that
+you are in it. Nothing happens until you choose **Join and add**. Some rooms
+show their packs only to people in them, and in a room of more than 5,000
+people Smaltino doesn't look before you join. Then you can choose **Join and
+show packs** and pick the packs after that. If you leave the room, its packs
+are no longer offered to you.
 
 ## Save a pack as a ZIP
 

@@ -269,7 +269,7 @@ object Emojis {
         account?.let { client ->
             telling.launch {
                 runCatching { client.emojiPicked(emoji) }
-                runCatching { client.recentEmoji() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
+                runCatching { client.recentEmoji() }.getOrNull()?.let {
                     if (ownList(app, user).isNotEmpty()) keep(app, user, it)
                 }
             }
@@ -330,7 +330,8 @@ fun rememberPickedMostOften(account: Client?, user: String? = account?.userId())
     var often by remember(user) { mutableStateOf(Emojis.ownList(context, user)) }
     LaunchedEffect(account, user) {
         val kept = account?.let { runCatching { it.recentEmoji() }.getOrNull() }
-        if (!kept.isNullOrEmpty()) {
+        // An explicit clear on another device also clears this device's list.
+        if (kept != null) {
             Emojis.keep(context, user, kept)
             often = kept
         }
@@ -644,6 +645,8 @@ internal fun AddEmoji(
             selection = EmojiSelection.Folder(tree)
         }
     }
+    var linked by remember { mutableStateOf(false) }
+    if (linked) return AddLinkedPacks(client, onAdded, onDismiss)
     val selected = selection
     if (selected != null) {
         key(selected) {
@@ -729,6 +732,10 @@ internal fun AddEmoji(
                                 stateDescription = t("Includes pictures in subfolders.")
                             },
                         ) { Text(t("Import folder")) }
+                    }
+                    // Whole packs of another room, for oneself: whoever may not add any here has this too.
+                    OutlinedButton(onClick = { linked = true }, enabled = !busy, modifier = Modifier.testTag("packs-from-link")) {
+                        Text(t("Packs from a link"))
                     }
                 }
                 if (permissions?.mayImport == true) {

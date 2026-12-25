@@ -33,7 +33,12 @@ use serde_json::{Map, Value, json};
 use crate::{App, Error, Result, timeline::TimelineHandle};
 
 mod emoji_zip;
+mod linked;
+mod manage;
 pub use emoji_zip::{EmojiFile, EmojiZipImage, EmojiZipPreview};
+pub use linked::LinkedPacks;
+use manage::{CREDIT_CHARS, NAME_CHARS, is_pack, picture_of, shown_line, use_of};
+pub use manage::{HeldPacks, PackDetails};
 
 const PACK: &str = "m.room.image_pack";
 const PACK_BEFORE: &str = "im.ponies.room_emotes";
@@ -89,6 +94,10 @@ pub struct ImagePack {
     pub may_change: bool,
     /// Whom its pictures are owed to, if the pack says.
     pub attribution: Option<String>,
+    /// What the pack as a whole says it is for.
+    pub usage: PackUse,
+    /// The pack's own picture, if it has one: an `mxc://` URI.
+    pub picture: Option<String>,
     pub images: Vec<PackImage>,
 }
 
@@ -141,24 +150,52 @@ fn meant_for(said: Option<&Value>, usage: &str) -> bool {
     }
 }
 
-/// The pictures for `usage` in the content of a pack, by name, and the pack's own name.
-fn read_pack(content: &Value, usage: &str) -> Option<(Option<String>, Vec<PackImage>)> {
-    read_whole_pack(content, usage).map(|(name, _, images)| (name, images))
+/// What the content of a pack says of the pack, and its pictures for one use.
+struct Read {
+    name: Option<String>,
+    attribution: Option<String>,
+    usage: PackUse,
+    picture: Option<String>,
+    images: Vec<PackImage>,
+    /// Whether the pack holds pictures at all, for this use or another.
+    filled: bool,
 }
 
-/// As `read_pack`, with whom the pack says its pictures are owed to.
-fn read_whole_pack(
-    content: &Value,
-    usage: &str,
-) -> Option<(Option<String>, Option<String>, Vec<PackImage>)> {
+impl Read {
+    /// As the apps are given it: under its own name, or else the one `or_named` makes.
+    fn into_pack(
+        self,
+        room: Option<&RoomId>,
+        key: &str,
+        or_named: impl FnOnce() -> String,
+        everywhere: bool,
+        may_change: bool,
+    ) -> ImagePack {
+        ImagePack {
+            room_id: room.map(ToString::to_string),
+            key: key.to_owned(),
+            name: self.name.unwrap_or_else(or_named),
+            everywhere,
+            may_change,
+            attribution: self.attribution,
+            usage: self.usage,
+            picture: self.picture,
+            images: self.images,
+        }
+    }
+}
+
+/// The pictures for `usage` in the content of a pack, by name, and what the pack says of
+/// itself; nothing where the content is no pack, or one for another use only.
+fn read_pack(content: &Value, usage: &str) -> Option<Read> {
     let pack = content.get("pack");
-    if !meant_for(pack.and_then(|p| p.get("usage")), usage) {
+    if !is_pack(content) || !meant_for(pack.and_then(|p| p.get("usage")), usage) {
         return None;
     }
-    let images = content
-        .get("images")?
-        .as_object()?
-        .iter()
+    let all = content.get("images").and_then(Value::as_object);
+    let images = all
+        .into_iter()
+        .flatten()
         .filter(|(_, image)| meant_for(image.get("usage"), usage))
         .filter_map(|(name, image)| {
             let url = image.get("url")?.as_str()?;
@@ -184,17 +221,18 @@ fn read_whole_pack(
             })
         })
         .collect();
-    let name = pack
-        .and_then(|p| p.get("display_name"))
-        .and_then(Value::as_str)
-        .filter(|name| !name.trim().is_empty())
-        .map(str::to_owned);
-    let attribution = pack
-        .and_then(|p| p.get("attribution"))
-        .and_then(Value::as_str)
-        .filter(|owed| !owed.trim().is_empty())
-        .map(str::to_owned);
-    Some((name, attribution, images))
+    let said = |key: &str, chars| {
+        let written = pack.and_then(|p| p.get(key)).and_then(Value::as_str)?;
+        shown_line(written, chars)
+    };
+    Some(Read {
+        name: said("display_name", NAME_CHARS),
+        attribution: said("attribution", CREDIT_CHARS),
+        usage: use_of(pack),
+        picture: picture_of(pack),
+        images,
+        filled: all.is_some_and(|all| !all.is_empty()),
+    })
 }
 
 /// The rooms and packs named in what the account keeps for everywhere.
@@ -340,8 +378,8 @@ impl Packs<'_> {
     /// The packs of pictures for `usage` in a room: first the one kept with the account,
     /// then those of the room itself, then those of other rooms that the user has switched
     /// on for everywhere. Packs without a picture for it are left out, except, for
-    /// stickers, the room's own first pack where the user may add to it, which is there
-    /// even before it has been made. Asked of the server each time: packs are not part of
+    /// stickers, those of the room where the user may add to them: any that is still empty,
+    /// and its first pack, which is there even before it has been made. Asked of the server each time: packs are not part of
     /// what sync brings.
     pub(crate) async fn of_room(&self, room_id: &str, usage: &str) -> Result<Vec<ImagePack>> {
         Ok(self.with_permissions(room_id, usage).await?.0)
@@ -353,7 +391,8 @@ impl Packs<'_> {
         let here = <&RoomId>::try_from(room_id)?;
         let (packs, permission) = self.local_packs(here, STICKER, &[]).await?;
         let may_import = permission.ok_or(Error::CannotAddEmoji)?;
-        // A redacted or emoji-only default pack is not a target for stickers.
+        // An emoji-only default pack is not a target for stickers. (One that was deleted
+        // or redacted is: adding to it makes it again.)
         // Its absence from the picker says nothing about creating a new pack.
         let pack_key = packs
             .into_iter()
@@ -377,19 +416,16 @@ impl Packs<'_> {
         // Only stickers are added to a pack from here.
         let may_add = may_change && usage == STICKER;
         for (key, content) in &own {
-            if let Some((name, images)) = read_pack(content, usage)
-                && (!images.is_empty() || (may_add && key.is_empty()))
+            if let Some(read) = read_pack(content, usage)
+                && (!read.images.is_empty() || (may_add && (key.is_empty() || !read.filled)))
             {
+                let along = everywhere
+                    .iter()
+                    .any(|(room, k)| room == here.as_str() && k == key);
+                let named = || self.room_name(here);
                 packs.push(ImagePack {
-                    room_id: Some(here.to_string()),
-                    key: key.clone(),
-                    name: name.unwrap_or_else(|| self.room_name(here)),
-                    everywhere: everywhere
-                        .iter()
-                        .any(|(room, k)| room == here.as_str() && k == key),
-                    may_change,
                     attribution: None,
-                    images,
+                    ..read.into_pack(Some(here), key, named, along, may_change)
                 });
             }
         }
@@ -406,6 +442,8 @@ impl Packs<'_> {
                     everywhere: false,
                     may_change,
                     attribution: None,
+                    usage: PackUse::Both,
+                    picture: None,
                     images: Vec::new(),
                 },
             );
@@ -427,17 +465,14 @@ impl Packs<'_> {
                 continue;
             }
             if let Some((_, content)) = self.pack_of(room, key).await
-                && let Some((name, images)) = read_pack(&content, usage)
-                && !images.is_empty()
+                && let Some(read) = read_pack(&content, usage)
+                && !read.images.is_empty()
             {
+                let may_change = self.may_change_packs(room).await;
+                let named = || self.room_name(room);
                 packs.push(ImagePack {
-                    room_id: Some(room.to_string()),
-                    key: key.clone(),
-                    name: name.unwrap_or_else(|| self.room_name(room)),
-                    everywhere: true,
-                    may_change: self.may_change_packs(room).await,
                     attribution: None,
-                    images,
+                    ..read.into_pack(Some(room), key, named, true, may_change)
                 });
             }
         }
@@ -451,7 +486,7 @@ impl Packs<'_> {
 
     /// The packs a room holds itself, by key: its whole state is asked for, since any key
     /// may hold a pack. Under both names the same key is one pack, and the name that lasts
-    /// wins.
+    /// wins, also where that says the pack was deleted.
     async fn held(&self, room: &RoomId) -> Result<(BTreeMap<String, Value>, Option<bool>)> {
         let state = self
             .0
@@ -478,6 +513,7 @@ impl Packs<'_> {
                 }
             }
         }
+        own.retain(|_, content| is_pack(content));
         let may_change = self
             .0
             .user_id()
@@ -487,49 +523,53 @@ impl Packs<'_> {
 
     /// The packs the room itself holds, each with all its pictures, emoji and stickers
     /// alike: what its info lists, as Element X has the room's packs there. Packs without a
-    /// picture are left out. Asked of the server each time, as `of_room`.
-    pub(crate) async fn held_by(&self, room_id: &str) -> Result<Vec<ImagePack>> {
+    /// picture are there only for those who may change them. Asked of the server each time,
+    /// as `of_room`.
+    pub(crate) async fn held_by(&self, room_id: &str) -> Result<HeldPacks> {
         let here = <&RoomId>::try_from(room_id)?.to_owned();
         let everywhere = self.everywhere().await;
         let (own, permission) = self.held(&here).await?;
-        let may_change = permission.unwrap_or(false);
-        Ok(own
+        // (Of a room that was left, the server gives the state as it was then.)
+        let joined = self
+            .0
+            .get_room(&here)
+            .is_some_and(|room| room.state() == matrix_sdk::RoomState::Joined);
+        let may_change = joined && permission.unwrap_or(false);
+        let packs = own
             .iter()
             .filter_map(|(key, content)| {
-                let (name, attribution, images) = read_whole_pack(content, ANY)?;
-                (!images.is_empty()).then(|| ImagePack {
-                    room_id: Some(here.to_string()),
-                    key: key.clone(),
-                    name: name.unwrap_or_else(|| self.room_name(&here)),
-                    everywhere: everywhere
-                        .iter()
-                        .any(|(r, k)| r == here.as_str() && k == key),
-                    may_change,
-                    attribution,
-                    images,
-                })
+                let read = read_pack(content, ANY)?;
+                if read.images.is_empty() && !may_change {
+                    return None;
+                }
+                let along = everywhere
+                    .iter()
+                    .any(|(r, k)| r == here.as_str() && k == key);
+                let named = || self.room_name(&here);
+                Some(read.into_pack(Some(&here), key, named, along, may_change))
             })
-            .collect())
+            .collect();
+        Ok(HeldPacks { may_change, packs })
     }
 
     /// The user's own pack, kept with the account: always there, and first among the
     /// packs, so that there is somewhere to put a sticker in any room.
     async fn own_pack(&self, usage: &str) -> ImagePack {
-        let (name, attribution, images) = self
+        let read = self
             .kept(OWN_BEFORE)
             .await
             .as_ref()
-            .and_then(|content| read_whole_pack(content, usage))
-            .unwrap_or_default();
-        ImagePack {
-            room_id: None,
-            key: String::new(),
-            name: name.unwrap_or_else(|| "My stickers".to_owned()),
-            everywhere: true,
-            may_change: true,
-            attribution,
-            images,
-        }
+            .and_then(|content| read_pack(content, usage));
+        let named = || "My stickers".to_owned();
+        read.unwrap_or_else(|| Read {
+            name: None,
+            attribution: None,
+            usage: PackUse::Both,
+            picture: None,
+            images: Vec::new(),
+            filled: false,
+        })
+        .into_pack(None, "", named, true, true)
     }
 }
 
@@ -540,11 +580,32 @@ fn pack_image_uri(image: &Value) -> Result<OwnedMxcUri> {
         .get("url")
         .and_then(Value::as_str)
         .ok_or(Error::BadMediaSource)?;
+    uploaded_image(url)
+}
+
+fn uploaded_image(url: &str) -> Result<OwnedMxcUri> {
     let uri = OwnedMxcUri::from(url);
     if !uri.is_valid() || uri.server_name().is_ok_and(|s| s == "send-queue.localhost") {
         return Err(Error::BadMediaSource);
     }
     Ok(uri)
+}
+
+/// MSC4027 puts the optional name beside `m.relates_to`. The picker supplies
+/// the name it showed, since one image can have different names in different
+/// packs. Keep the MXC key even if a foreign name cannot be sent verbatim.
+pub(crate) fn reaction_content(url: &str, name: &str) -> Result<Option<Map<String, Value>>> {
+    uploaded_image(url)?;
+    // The 100-byte limit includes both colons. Don't send a truncated alias.
+    if name.len() > 98 || !pack_name(name).is_ok_and(|clean| clean == name) {
+        return Ok(None);
+    }
+    let mut extra = Map::new();
+    extra.insert(
+        "com.beeper.reaction.shortcode".into(),
+        Value::String(format!(":{name}:")),
+    );
+    Ok(Some(extra))
 }
 
 impl App {
@@ -563,10 +624,16 @@ impl App {
         self.packs().of_room(room_id, EMOTICON).await
     }
 
-    /// The packs a room holds itself, with all their pictures, for its info: see
-    /// [`Packs::held_by`].
-    pub async fn room_packs(&self, room_id: &str) -> Result<Vec<ImagePack>> {
-        self.packs().held_by(room_id).await
+    /// The packs a room holds itself, with all their pictures, for its info, and whether
+    /// the user may change them: see [`Packs::held_by`].
+    pub async fn room_packs(&self, room_id: &str) -> Result<HeldPacks> {
+        let mut held = self.packs().held_by(room_id).await?;
+        // (Nothing is changed while parental control holds: `room_to_change_packs`.)
+        if self.parental.check().is_err() {
+            held.may_change = false;
+            held.packs.retain(|pack| !pack.images.is_empty());
+        }
+        Ok(held)
     }
 
     fn check_pack_export(&self, room: Option<&matrix_sdk::Room>) -> Result<()> {
@@ -796,9 +863,10 @@ impl App {
         let parsed = mime.parse().map_err(|_| Error::BadMime(mime.to_owned()))?;
         let size = bytes.len();
         let (event_type, mut content) = match self.packs().pack_of(&room, key).await {
-            Some(found) => found,
+            // (The first pack is made again where it was deleted; another is not.)
+            Some(found) if key.is_empty() || is_pack(&found.1) => found,
             None if key.is_empty() => (PACK, json!({ "images": {} })),
-            None => return Err(Error::NoSuchPack),
+            _ => return Err(Error::NoSuchPack),
         };
         let uploaded = self.client.media().upload(&parsed, bytes, None).await?;
         let mut info = Map::new();
@@ -1044,7 +1112,8 @@ mod tests {
         let room = "!kiln:example.org";
         for (creator, may_import) in [("@me:example.org", true), ("@other:example.org", false)] {
             for (content, emoji_count, target) in [
-                (json!({}), 0, false),
+                // Deleted, or redacted: made again by the first picture added.
+                (json!({}), 0, true),
                 (
                     json!({"pack": {"usage": ["emoticon"]}, "images": {}}),
                     0,
@@ -1083,6 +1152,57 @@ mod tests {
                     may_import && target
                 );
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_pack_is_offered_to_fill_and_a_deleted_one_is_not() {
+        let (server, client) = signed_in().await;
+        let packs = super::Packs(&client);
+        let room = "!kiln:example.org";
+        let content = |key: &str| match key {
+            "deleted" => json!({}),
+            "empty" => json!({"images": {}, "pack": {"display_name": "Glazes"}}),
+            "emoji" => {
+                json!({"images": {"wave": {"url": "mxc://example.org/wave", "usage": ["emoticon"]}}})
+            }
+            _ => json!({"images": {"bowl": {"url": "mxc://example.org/bowl"}},
+                "pack": {"display_name": "Bowls".repeat(1000), "attribution": "Ada\nof the kiln",
+                         "usage": ["sticker"], "avatar_url": "mxc://example.org/bowl"}}),
+        };
+        for (creator, mine) in [("@me:example.org", true), ("@other:example.org", false)] {
+            let mut state = vec![
+                json!({"type":"m.room.create", "state_key":"", "sender":creator, "content":{"room_version":"12"}}),
+                // Deleted under the name that lasts: what is left under the old one is not shown.
+                json!({"type":"im.ponies.room_emotes", "state_key":"deleted",
+                       "content":{"images":{"old":{"url":"mxc://example.org/old"}}}}),
+            ];
+            state.extend(["deleted", "empty", "emoji", "bowls"].map(
+                |key| json!({"type":"m.room.image_pack", "state_key":key, "content":content(key)}),
+            ));
+            let _state = Mock::given(method("GET"))
+                .and(path_regex("/state$"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(state))
+                .mount_as_scoped(&server)
+                .await;
+            let stickers = packs.of_room(room, STICKER).await.unwrap();
+            let here: Vec<_> = stickers
+                .iter()
+                .filter(|pack| pack.room_id.is_some())
+                .map(|pack| pack.key.as_str())
+                .collect();
+            let (all, some) = (vec!["", "bowls", "empty"], vec!["bowls"]);
+            assert_eq!(here, if mine { all } else { some });
+            let held = packs.held_by(room).await.unwrap();
+            // (The device does not have the user in this room: no changes from its info.)
+            assert!(!held.may_change);
+            let keys: Vec<_> = held.packs.iter().map(|pack| pack.key.as_str()).collect();
+            assert_eq!(keys, ["bowls", "emoji"]);
+            let bowls = &held.packs[0];
+            assert_eq!(bowls.name.chars().count(), 80);
+            assert_eq!(bowls.attribution.as_deref(), Some("Ada of the kiln"));
+            assert_eq!(bowls.usage, super::PackUse::Sticker);
+            assert_eq!(bowls.picture.as_deref(), Some("mxc://example.org/bowl"));
         }
     }
 
@@ -1143,6 +1263,39 @@ mod tests {
     }
 
     #[test]
+    fn custom_reactions_name_only_the_chosen_emoji() {
+        let url = "mxc://example.org/cat";
+        for name in ["Party-cat_2", "wave", &"x".repeat(98)] {
+            let extra = super::reaction_content(url, name).unwrap().unwrap();
+            assert_eq!(
+                serde_json::Value::Object(extra),
+                json!({"com.beeper.reaction.shortcode": format!(":{name}:")})
+            );
+        }
+    }
+
+    #[test]
+    fn custom_reactions_skip_unsuitable_names_and_reject_local_images() {
+        for name in ["", "___", "a\nb", ":cat:", " cat", "a/b", &"x".repeat(99)] {
+            assert_eq!(
+                super::reaction_content("mxc://example.org/cat", name).unwrap(),
+                None
+            );
+        }
+        for key in [
+            "👍",
+            "https://example.org/cat",
+            "mxc://bad host/cat",
+            "mxc://send-queue.localhost/draft",
+        ] {
+            assert!(matches!(
+                super::reaction_content(key, "cat"),
+                Err(crate::Error::BadMediaSource)
+            ));
+        }
+    }
+
+    #[test]
     fn a_pack_gives_its_pictures_for_stickers() {
         let pack = json!({
             "images": {
@@ -1155,11 +1308,12 @@ mod tests {
             "pack": { "display_name": "Hands" },
         });
         // As emoji of one's own: those for that, and those that say nothing.
-        let (_, emoticons) = read_pack(&pack, EMOTICON).unwrap();
+        let emoticons = read_pack(&pack, EMOTICON).unwrap().images;
         let names: Vec<_> = emoticons.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, ["both", "tiny", "wave"]);
-        let (name, images) = read_pack(&pack, STICKER).unwrap();
-        assert_eq!(name.as_deref(), Some("Hands"));
+        let read = read_pack(&pack, STICKER).unwrap();
+        assert_eq!(read.name.as_deref(), Some("Hands"));
+        let images = read.images;
         let names: Vec<_> = images.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, ["both", "wave"]);
         let wave = &images[1];

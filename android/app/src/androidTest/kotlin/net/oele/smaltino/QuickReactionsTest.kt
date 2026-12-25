@@ -61,25 +61,15 @@ class QuickReactionsTest : AppTest() {
         waitFor("the message", hasText("the celadon came out well"))
 
         // Nothing picked yet: the usual six, as they always were.
+        val usual = listOf("👍", "❤️", "😂", "🎉", "😮", "😢")
         open()
-        offering(listOf("👍", "❤️", "😂", "🎉", "😮", "😢"), "the usual ones")
+        offering(usual, "the usual ones")
         shot("quick-reactions-usual")
         back()
 
         // Picked twice on another device: the account keeps it, and it comes first here.
-        setRecent(elsewhere, ria, JSONArray().put(JSONArray().put("🦊").put(2)))
-        val withFox = listOf("🦊", "👍", "❤️", "😂", "🎉", "😮")
-        var seen = emptyList<String>()
-        for (attempt in 1..30) {
-            open()
-            // (Those picked come from the account a moment after the sheet is there.)
-            Thread.sleep(500)
-            seen = offered()
-            back()
-            if (seen == withFox) break
-            Thread.sleep(1000)
-        }
-        check(seen == withFox) { "the fox that another device picked, first: $seen" }
+        setRecent(elsewhere, ria, "io.element.recent_emoji", JSONArray().put(JSONArray().put("🦊").put(2)))
+        afterSync(listOf("🦊", "👍", "❤️", "😂", "🎉", "😮"), "the fox that another device picked, first")
 
         // Picked once from all the emoji, just now: after the one picked twice, which stays
         // first, and before the usual ones, the last of which makes way.
@@ -108,11 +98,20 @@ class QuickReactionsTest : AppTest() {
         open()
         offering(listOf("❤️", "🦊", "🚀", "👍", "😂", "🎉"), "the heart picked twice, and last, first")
         back()
-        // Kept with the account, for every device, as Element keeps them: the latest first,
-        // each with how often it was picked.
+        // The Element list carries over to Matrix. Both copies keep the latest first
+        // and count each pick once.
+        val newestFirst = listOf("❤️" to 2, "🚀" to 1, "🦊" to 2)
         waitUntil("all three kept with the account, the latest first, counted") {
-            recent(elsewhere, ria) == listOf("❤️" to 2, "🚀" to 1, "🦊" to 2)
+            recent(elsewhere, ria, "io.element.recent_emoji") == newestFirst
         }
+        waitUntil("all three kept as Matrix emoji and totals, latest first") {
+            recent(elsewhere, ria, "m.recent_emoji") == newestFirst
+        }
+
+        // Another device cleared just the Matrix list. Neither the local list nor
+        // Element's copy should bring the old reactions back.
+        setRecent(elsewhere, ria, "m.recent_emoji", JSONArray())
+        afterSync(usual, "the usual six again after the Matrix list was cleared")
     }
 
     /**
@@ -129,6 +128,7 @@ class QuickReactionsTest : AppTest() {
         context.getSharedPreferences("emoji", android.content.Context.MODE_PRIVATE).edit().putString("lately", "😀").commit()
         val ann = register("ann$run", "ann-secret-1")
         val ben = register("ben$run", "ben-secret-1")
+        val benElsewhere = token("ben$run", "ben-secret-1")
         register("sol$run", "sol-secret-1")
         val sol = token("sol$run", "sol-secret-1")
         val room = JSONObject(
@@ -183,6 +183,14 @@ class QuickReactionsTest : AppTest() {
         back()
         waitUntil("the picker gone") { app.onAllNodes(hasContentDescription("grinning face")).fetchSemanticsNodes().isEmpty() }
         check(Emojis.ownList(context, ben).isEmpty()) { "ben's own list here: ${Emojis.ownList(context, ben)}" }
+
+        // A Matrix-only list from Ben's other device, most recent first on the wire
+        // and most often first on screen.
+        val recent = JSONArray()
+            .put(JSONObject().put("emoji", "🐶").put("total", 1))
+            .put(JSONObject().put("emoji", "🐱").put("total", 3))
+        setRecent(benElsewhere, ben, "m.recent_emoji", recent)
+        afterSync(listOf("🐱", "🐶", "👍", "❤️", "😂", "🎉"), "Ben's most frequent reactions from Matrix")
         toTheList()
 
         // Ann signed out: her list goes with her; Ben is on screen, with his.
@@ -241,6 +249,21 @@ class QuickReactionsTest : AppTest() {
         }
     }
 
+    /** A change on another device appears the next time the sheet opens after sync. */
+    private fun afterSync(keys: List<String>, what: String) {
+        var seen = emptyList<String>()
+        for (attempt in 1..30) {
+            open()
+            // Those picked come from the account a moment after the sheet is there.
+            Thread.sleep(500)
+            seen = offered()
+            back()
+            if (seen == keys) return
+            Thread.sleep(1000)
+        }
+        throw AssertionError("$what: $keys, not $seen")
+    }
+
     /**
      * Reacts to the message with the emoji of that name, from all of them; first, where
      * [crossFirst], with a search the cross of the picker's search box empties again, which
@@ -275,14 +298,20 @@ class QuickReactionsTest : AppTest() {
     ).getString("access_token")
 
     /** Has the account keep `recent` as the emoji picked, as another device would. */
-    private fun setRecent(token: String, me: String, recent: JSONArray) {
-        send("PUT", "/_matrix/client/v3/user/${path(me)}/account_data/io.element.recent_emoji", JSONObject().put("recent_emoji", recent), token)
+    private fun setRecent(token: String, me: String, type: String, recent: JSONArray) {
+        send("PUT", "/_matrix/client/v3/user/${path(me)}/account_data/$type", JSONObject().put("recent_emoji", recent), token)
     }
 
     /** The emoji picked, each with how often, as the account keeps them at the server, in its order. */
-    private fun recent(token: String, me: String): List<Pair<String, Int>> {
-        val kept = JSONObject(send("GET", "/_matrix/client/v3/user/${path(me)}/account_data/io.element.recent_emoji", "", token))
+    private fun recent(token: String, me: String, type: String): List<Pair<String, Int>> {
+        val kept = JSONObject(send("GET", "/_matrix/client/v3/user/${path(me)}/account_data/$type", "", token))
             .optJSONArray("recent_emoji") ?: return emptyList()
+        if (type == "m.recent_emoji") {
+            return (0 until kept.length()).map {
+                val entry = kept.getJSONObject(it)
+                (entry.get("emoji") as String) to (entry.get("total") as Int)
+            }
+        }
         return (0 until kept.length()).map { kept.getJSONArray(it).let { entry -> entry.getString(0) to entry.getInt(1) } }
     }
 

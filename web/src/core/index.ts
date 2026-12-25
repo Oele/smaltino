@@ -43,6 +43,9 @@ import type { Notifying } from "./generated/Notifying";
 import type { Gif } from "./generated/Gif";
 import type { History } from "./generated/History";
 import type { ImagePack } from "./generated/ImagePack";
+import type { HeldPacks } from "./generated/HeldPacks";
+import type { LinkedPacks } from "./generated/LinkedPacks";
+import type { PackDetails } from "./generated/PackDetails";
 import type { EmojiPermissions } from "./generated/EmojiPermissions";
 import type { EmojiZipPreview } from "./generated/EmojiZipPreview";
 import type { Joining } from "./generated/Joining";
@@ -186,6 +189,9 @@ export type {
   Gif,
   History,
   ImagePack,
+  HeldPacks,
+  LinkedPacks,
+  PackDetails,
   EmojiPermissions,
   EmojiZipPreview,
   Joining,
@@ -481,6 +487,11 @@ export class Timeline {
   /** Adds the user's reaction to a message, or takes it back if it is there. */
   toggleReaction(id: string, key: string): Promise<void> {
     return this.call("toggleReaction", [id, key]);
+  }
+
+  /** A pack emoji chosen in the picker, with its MXC address and name without colons. */
+  toggleCustomReaction(id: string, key: string, shortcode: string): Promise<void> {
+    return this.call("toggleCustomReaction", [id, key, shortcode]);
   }
 
   /** A `matrix.to` link to a message, to give to others. */
@@ -1495,9 +1506,42 @@ export class Client {
     return this.call("importEmojiFiles", [roomId, packName, files, names]);
   }
 
-  /** The packs a room holds itself, each with all its pictures (emoji and stickers alike), for its info. */
-  roomPacks(roomId: string): Promise<ImagePack[]> {
+  /**
+   * The packs a room holds itself, each with all its pictures (emoji and stickers alike), for
+   * its info, and whether the user may change them.
+   */
+  roomPacks(roomId: string): Promise<HeldPacks> {
     return this.call("roomPacks", [roomId]);
+  }
+
+  /** Makes a pack in a room, with no pictures yet; resolves to its key. */
+  makePack(roomId: string, details: PackDetails): Promise<string> {
+    return this.call("makePack", [roomId, details]);
+  }
+
+  /** Uploads a picture to stand for a pack; resolves to its `mxc://` address, for `PackDetails`. */
+  uploadPackPicture(roomId: string, bytes: Uint8Array): Promise<string> {
+    return this.call("uploadPackPicture", [roomId, bytes], [bytes.buffer]);
+  }
+
+  /** Changes what a pack says of itself, not its pictures. */
+  changePack(roomId: string, key: string, details: PackDetails): Promise<void> {
+    return this.call("changePack", [roomId, key, details]);
+  }
+
+  /** Deletes a pack of a room, for everyone. */
+  deletePack(roomId: string, key: string): Promise<void> {
+    return this.call("deletePack", [roomId, key]);
+  }
+
+  /** The room behind a link with its packs, as far as they can be seen. Joins nothing. */
+  packsBehind(link: string): Promise<LinkedPacks> {
+    return this.call("packsBehind", [link]);
+  }
+
+  /** Has packs of a room the user is in with them in every room, by their keys. */
+  addPacks(roomId: string, keys: string[]): Promise<void> {
+    return this.call("addPacks", [roomId, keys]);
   }
 
   /** Uploads a picture into a pack of a room; resolves to the name it got there. */
@@ -1508,6 +1552,11 @@ export class Client {
     usage: PackUse = "both",
   ): Promise<string> {
     return this.call("addToPack", [roomId, key, picture.name, picture.mime, picture.bytes, picture.width, picture.height, usage], [picture.bytes.buffer]);
+  }
+
+  /** Uploads a picture into a pack of a room, beside those that are there: a name that is taken gets a number. Resolves to the name it got. */
+  fillPack(roomId: string, key: string, picture: { name: string; mime: string; bytes: Uint8Array; width?: number; height?: number }): Promise<string> {
+    return this.call("fillPack", [roomId, key, picture.name, picture.mime, picture.bytes, picture.width, picture.height], [picture.bytes.buffer]);
   }
 
   /** Uploads a picture, for a pack; resolves to its `mxc://` address. */
@@ -1773,8 +1822,8 @@ export class Client {
     return listen("subscribeThemeChoice", listener);
   }
 
-  /** The emoji picked, the most often picked first, kept with the account. */
-  recentEmoji(): Promise<string[]> {
+  /** The account's picks in order of frequency. Only null permits a local fallback. */
+  recentEmoji(): Promise<string[] | null> {
     return this.call("recentEmoji", []);
   }
 

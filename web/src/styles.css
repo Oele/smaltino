@@ -1308,7 +1308,16 @@ button.icon-button.back { display: none; }
 /* A room's packs, on a page of its info (RoomPacks.tsx): each picture over its name, as it is
    written (`:name:`), in a grid as the picker has them. */
 .room-pack + .room-pack { margin-top: var(--space-l); }
-.room-pack-about { margin: 0 0 var(--space-xs); }
+.room-pack-about { margin: 0 0 var(--space-xs); overflow-wrap: anywhere; }
+/* A pack behind a link: what it is called, and under that the first of its pictures. */
+.linked-pack-pictures { display: flex; flex-wrap: wrap; gap: var(--space-xs); padding: 0 0 var(--space-s) calc(var(--space-xl) + var(--space-l)); }
+.linked-pack-pictures img, .linked-pack-pictures .sticker-waiting { width: 2rem; height: 2rem; object-fit: contain; }
+/* The pack's own picture beside its name, where it has one; and in the form that changes it. */
+.room-pack-head { display: flex; align-items: center; gap: var(--space-m); }
+.room-pack-head > div { min-width: 0; }
+.room-pack-head .section-header { padding-inline: 0; }
+.pack-face { flex: none; width: 2.5rem; height: 2.5rem; object-fit: contain; border-radius: var(--radius-xs); }
+.pack-face-row { display: flex; align-items: center; gap: var(--space-s); margin-top: var(--space-xs); }
 .room-pack-pictures {
   list-style: none; margin: var(--space-s) 0 0; padding: 0;
   display: grid; grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr)); gap: var(--space-xs);

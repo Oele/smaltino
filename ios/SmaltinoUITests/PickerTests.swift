@@ -100,7 +100,10 @@ final class PickerTests: RoomTest {
         rocket.tap()
         XCTAssertTrue(reaction("🚀 1").waitForExistence(timeout: 30), "the reaction under the message")
         try await eventually("the rocket at Quin") {
-            try await quin.events(in: roomId).contains { pickerAnnotation($0) == "\(celadon) 🚀" && $0["sender"] as? String == mine.userId }
+            try await quin.events(in: roomId).contains {
+                pickerAnnotation($0) == "\(celadon) 🚀" && $0["sender"] as? String == mine.userId &&
+                    ($0["content"] as? [String: Any])?["com.beeper.reaction.shortcode"] == nil
+            }
         }
         try await eventually("the rocket kept with the account, before the fox: the latest first, each counted") {
             let kept = await mine.accountData("io.element.recent_emoji")?["recent_emoji"] as? [[Any]] ?? []
@@ -215,7 +218,10 @@ final class PickerTests: RoomTest {
         XCTAssertTrue(given.waitForExistence(timeout: 30), "the reaction, as its picture")
         try await eventually("the picture on the reaction") { self.showsColour(.magenta, in: given.frame) }
         try await eventually("the reaction at Sol, by the picture's address") {
-            try await sol.events(in: roomId).contains { pickerAnnotation($0) == "\(sentId) \(blob)" && $0["sender"] as? String == mine.userId }
+            try await sol.events(in: roomId).contains {
+                pickerAnnotation($0) == "\(sentId) \(blob)" && $0["sender"] as? String == mine.userId &&
+                    ($0["content"] as? [String: Any])?["com.beeper.reaction.shortcode"] as? String == ":blobcat:"
+            }
         }
         shot("own-emoji-reaction")
 
@@ -908,6 +914,135 @@ final class PickerTests: RoomTest {
         }
     }
 
+    /// Whoever may change a room's packs makes one, with nothing in it; puts a picture in, says
+    /// anew what it is, and deletes it, which is asked first.
+    func testARoomsPackIsMadeFilledDescribedAndDeleted() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "pam\(run)"
+        let mine = try await lab.register(me, "pam-secret-1", signedIn: true)
+        let room = "Kiln \(run)"
+        let roomId = try await mine.createRoom(named: room, invite: [])
+        try await mine.send("the kiln is cooling", to: roomId)
+        // The packs the room holds, by what was last put under each key (a deleted one is empty),
+        // and what a pack says of itself.
+        func held() async throws -> [[String: Any]] {
+            var seen: Set<String> = []
+            return try await mine.events(in: roomId)
+                .filter { $0["type"] as? String == "m.room.image_pack" && seen.insert($0["state_key"] as? String ?? "").inserted }
+                .compactMap { $0["content"] as? [String: Any] }.filter { !$0.isEmpty }
+        }
+        func said(_ pack: [String: Any]?) -> [String: Any] { pack?["pack"] as? [String: Any] ?? [:] }
+
+        signIn(lab, me, "pam-secret-1")
+        touch(app.buttons["room \(room)"], until: message("the kiln is cooling"), "the room")
+        touch(app.buttons["room-title"], until: element("threads-row"), "the room's info")
+        // There for who may make a pack, though the room has none yet.
+        XCTAssertTrue(element("packs-row").waitForExistence(timeout: 30), "the way to the room's emoji and stickers")
+        touch(element("packs-row"), until: element("pack-new"), "the way to make a pack")
+        XCTAssertTrue(app.staticTexts["This room has no emoji or stickers of its own."].waitForExistence(timeout: 10))
+        shot("packs-none")
+        touch(element("pack-new"), until: element("pack-name"), "the form")
+        XCTAssertFalse(element("pack-form-save").isEnabled, "a pack has a name")
+        write("Glazes", in: "pack-name")
+        // (Done puts the keyboard away, which stands over what comes below.)
+        write("Drawn by the club\n", in: "pack-credit")
+        reach(element("pack-use-emoji"), "what the pack is for")
+        element("pack-use-emoji").tap()
+        shot("pack-new")
+        element("pack-form-save").tap()
+        let pack = element("room-pack")
+        XCTAssertTrue(pack.waitForExistence(timeout: 30), "the pack, empty")
+        XCTAssertTrue(pack.label.contains("Glazes"), pack.label)
+        XCTAssertTrue(pack.label.contains("No pictures yet · Emoji · Drawn by the club"), pack.label)
+        XCTAssertFalse(element("pack-everywhere").exists, "nothing in it to take along")
+        XCTAssertFalse(element("packs-share").exists, "nothing to share yet")
+        let first = try await held()
+        XCTAssertEqual(first.count, 1)
+        XCTAssertEqual(said(first.first)["display_name"] as? String, "Glazes")
+        XCTAssertEqual(said(first.first)["attribution"] as? String, "Drawn by the club")
+        XCTAssertEqual(said(first.first)["usage"] as? [String], ["emoticon"])
+
+        // A picture from the library, chosen in iOS's own picker.
+        XCTAssertEqual(element("packs-notice").label, "Pack pictures are not encrypted. The server can see them.")
+        let photo = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        tap(element("pack-add"), until: photo, "the photos of the library")
+        photo.tap()
+        let done = app.buttons["Add"].exists ? app.buttons["Add"] : app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10), "the picker's button to add what was chosen")
+        done.tap()
+        XCTAssertTrue(element("pack-picture").waitForExistence(timeout: 60), "the picture in the pack")
+        XCTAssertTrue(element("packs-share").waitForExistence(timeout: 10), "the room's link, to give the pack to others")
+        shot("packs-keeper")
+
+        // Said anew, with a picture that stands for it. What is in it stays.
+        reach(element("pack-edit"), "the way to change it")
+        touch(element("pack-edit"), until: element("pack-name"), "the form, filled in")
+        XCTAssertEqual(element("pack-name").value as? String, "Glazes")
+        write(" and slips\n", in: "pack-name")
+        chooseLibraryPhoto(after: element("pack-picture-pick"))
+        XCTAssertTrue(element("pack-picture-remove").waitForExistence(timeout: 30), "a picture chosen")
+        reach(element("pack-use-both"), "what the pack is for")
+        element("pack-use-both").tap()
+        shot("pack-edit")
+        element("pack-form-save").tap()
+        try await eventually("the pack as it is said to be now") {
+            let now = try await held().first
+            return (said(now)["display_name"] as? String)?.contains("and slips") == true
+                && (said(now)["avatar_url"] as? String)?.hasPrefix("mxc://") == true
+                && (now?["images"] as? [String: Any])?.count == 1
+        }
+
+        // Deleted, asked first.
+        XCTAssertTrue(element("pack-name").waitForNonExistence(timeout: 30), "the form gone")
+        reach(element("pack-edit"), "the way to change it")
+        touch(element("pack-edit"), until: element("pack-name"), "the form again")
+        reach(element("pack-delete"), "the way to delete it")
+        element("pack-delete").tap()
+        let asked = app.alerts.firstMatch
+        XCTAssertTrue(asked.waitForExistence(timeout: 10), "asked first")
+        XCTAssertTrue(asked.staticTexts["The pack goes for everyone in this room. Messages sent with its pictures keep them."].exists)
+        shot("pack-delete")
+        let before = try await held()
+        XCTAssertEqual(before.count, 1, "nothing goes before the answer")
+        asked.buttons["Delete"].tap()
+        XCTAssertTrue(app.staticTexts["This room has no emoji or stickers of its own."].waitForExistence(timeout: 30))
+        let after = try await held()
+        XCTAssertTrue(after.isEmpty, "gone for everyone")
+    }
+
+    /// A link to a room shows its packs. Adding them joins the room, which is said before it is done.
+    func testPacksFromALinkAreShownBeforeTheirRoomIsJoined() async throws {
+        let (mine, _) = try await openEmojiImport()
+        let run = Lab.run
+        let kit = try await mine.lab.register("kit\(run)", "kit-secret-1", signedIn: true)
+        let shelf = try await kit.createPublicRoom(named: "Open shelf \(run)", alias: "open-shelf-\(run)")
+        let url = try await kit.uploadMedia(pngOf(.systemOrange, width: 48, height: 48), mime: "image/png")
+        try await kit.setState("m.room.history_visibility", ["history_visibility": "world_readable"], in: shelf)
+        try await kit.setState("m.room.image_pack", key: "slips", ["pack": ["display_name": "Slips"], "images": ["ochre": ["url": url]]], in: shelf)
+        let server = kit.userId.split(separator: ":", maxSplits: 1)[1]
+
+        reach(element("packs-from-link"), "the way in for a link")
+        touch(element("packs-from-link"), until: element("packs-link"), "the page for a link")
+        XCTAssertFalse(element("packs-look").isEnabled, "no link yet")
+        writeAtOnce("https://matrix.to/#/#open-shelf-\(run):\(server)", in: "packs-link")
+        element("packs-look").tap()
+        let pack = element("linked-pack")
+        XCTAssertTrue(pack.waitForExistence(timeout: 30), "the pack behind the link")
+        XCTAssertTrue(pack.label.contains("Slips"), pack.label)
+        XCTAssertTrue(element("room-preview").label.contains("Open shelf \(run)"), element("room-preview").label)
+        XCTAssertEqual(element("packs-joining").label,
+                       "You are not in this room. Adding its packs joins it first: the people there can see that you are in it.")
+        var people = try await kit.joined(in: shelf)
+        XCTAssertFalse(people.contains(mine.userId), "looking joins nothing")
+        shot("packs-from-link")
+        element("packs-join").tap()
+        XCTAssertTrue(pack.waitForNonExistence(timeout: 60), "the sheet gone")
+        people = try await kit.joined(in: shelf)
+        XCTAssertTrue(people.contains(mine.userId), "joined, once that was answered")
+        XCTAssertTrue(app.buttons[":ochre:"].waitForExistence(timeout: 30), "its emoji in the picker")
+    }
+
     /// GIFs from Giphy, where the build was given a key: searched for, and the one chosen is
     /// fetched and lies ready above the box, to be sent as a picture. (The tests never call
     /// Giphy: started with `--giphy-stand-in` the app answers for it itself, with one small
@@ -1147,7 +1282,7 @@ let turningGif = Data(base64Encoded: "R0lGODlhIAAYAIEAAMg8HgAAAAAAAAAAACH/C05FVF
 /// A reaction event as "event key"; nil for any other.
 private func pickerAnnotation(_ event: [String: Any]) -> String? {
     let relation = (event["content"] as? [String: Any])?["m.relates_to"] as? [String: Any] ?? [:]
-    guard relation["rel_type"] as? String == "m.annotation",
+    guard event["type"] as? String == "m.reaction", relation["rel_type"] as? String == "m.annotation",
           let target = relation["event_id"] as? String, let key = relation["key"] as? String else { return nil }
     return "\(target) \(key)"
 }

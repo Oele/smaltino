@@ -418,6 +418,12 @@ fun RoomPreviewCard(
         )
         return
     }
+    RoomSeen(client, room, address)
+}
+
+/** What the server told of a room that is not joined yet: its picture, name, address and topic, and who is and may be in it. */
+@Composable
+internal fun RoomSeen(client: Client, room: RoomPreview, address: String = room.id) {
     val name = room.name ?: room.alias ?: address
     Column(
         Modifier.fillMaxWidth().testTag("room-preview"),

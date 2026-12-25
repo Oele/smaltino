@@ -4071,10 +4071,28 @@ impl TimelineHandle {
     /// Adds the user's reaction `key` (an emoji) to a message, or takes it back if it is
     /// there already.
     pub async fn toggle_reaction(&self, id: &str, key: &str) -> Result<()> {
+        self.react(id, key, None).await
+    }
+
+    /// Reacts with a picture selected from an emoji pack. The key stays the
+    /// image URL, so any other reaction with the same key toggles it off.
+    pub async fn toggle_custom_reaction(&self, id: &str, key: &str, shortcode: &str) -> Result<()> {
+        let extra = crate::stickers::reaction_content(key, shortcode)?;
+        self.react(id, key, extra).await
+    }
+
+    async fn react(
+        &self,
+        id: &str,
+        key: &str,
+        extra: Option<serde_json::Map<String, serde_json::Value>>,
+    ) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
         let item = self.item(id).await?;
+        // The SDK uses the name only for a new reaction to a remote event.
+        // Reactions queued on a pending message keep their usual key alone.
         self.timeline()
-            .toggle_reaction(&item.identifier(), key)
+            .toggle_reaction_with_extra_content(&item.identifier(), key, extra)
             .await?;
         Ok(())
     }

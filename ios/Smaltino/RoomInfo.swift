@@ -265,6 +265,8 @@ struct RoomInfoView: View {
     /// How many packs of pictures the room holds, for the row that leads to them: asked as
     /// the info opens, and again whenever it is back from a page.
     @State private var packs = 0
+    /// Whether the user may make one: the row is there for that too.
+    @State private var mayMakePacks = false
     /// Whether the other person of a conversation of two was asked to verify from here: the
     /// comparing of emoji is shown over the info for as long as it goes on.
     @State private var verifying = false
@@ -540,7 +542,10 @@ struct RoomInfoView: View {
             if let made = try? await client.roomLink(roomId: roomId) { link = URL(string: made) }
         }
         .task(id: page) {
-            if page == nil, let held = try? await client.roomPacks(roomId: roomId) { packs = held.count }
+            if page == nil, let held = try? await client.roomPacks(roomId: roomId) {
+                packs = held.packs.count
+                mayMakePacks = held.mayChange
+            }
         }
         .task {
             guard let start, !started else { return }
@@ -659,10 +664,10 @@ struct RoomInfoView: View {
                 .accessibilityIdentifier("files-row")
             row(t("Threads"), "bubble.left.and.bubble.right", trailing: .chevron()) { go(.threads) }
                 .accessibilityIdentifier("threads-row")
-            // The room's own emoji and stickers (MSC2545), how many packs at the row's end: only
-            // where it holds any (RoomPacks.swift).
-            if packs > 0 {
-                row(t("Emoji and stickers"), "face.smiling", trailing: .chevron(aside: "\(packs)")) { go(.packs) }
+            // The room's own emoji and stickers (MSC2545), how many packs at the row's end: where
+            // it holds any, or for who may make one (RoomPacks.swift).
+            if packs > 0 || (mayMakePacks && !ParentalControl.shared.locked) {
+                row(t("Emoji and stickers"), "face.smiling", trailing: .chevron(aside: packs > 0 ? "\(packs)" : nil)) { go(.packs) }
                     .accessibilityHint(t("Show the emoji and stickers"))
                     .accessibilityIdentifier("packs-row")
             }

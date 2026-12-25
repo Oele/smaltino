@@ -22,6 +22,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.core.content.FileProvider
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import androidx.compose.ui.test.captureToImage
@@ -334,7 +335,7 @@ class FilesTest : AppTest() {
         app.onNodeWithTag("accept").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         val client = (account.stage.value as Stage.SignedIn).client
-        val held = runBlocking { client.roomPacks(room) }.single()
+        val held = runBlocking { client.roomPacks(room) }.packs.single()
         assertTrue("a named pack", held.key.isNotEmpty())
         assertFalse("a member cannot edit the pack", held.mayChange)
         val mine = picture(32, 32)
@@ -402,6 +403,116 @@ class FilesTest : AppTest() {
         answer(Intent.ACTION_GET_CONTENT, atHand("cup.png", picture(32, 24)))
         app.onNodeWithTag("sticker-add").performScrollTo().performClick()
         waitFor("the added personal sticker", hasTestTag("sticker") and hasContentDescription("cup"))
+    }
+
+    /** Whoever may change a room's packs makes one, puts a picture in, describes it anew and deletes it. */
+    @Test
+    fun aRoomsPackIsMadeFilledDescribedAndDeleted() {
+        register("pam$run", "pam-secret-1")
+        signIn("pam$run", "pam-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val client = (account.stage.value as Stage.SignedIn).client
+        val room = runBlocking { client.createRoom("Kiln", emptyList(), true, null) }
+        fun held() = runBlocking { client.roomPacks(room) }.packs
+        waitFor("the room in the list", hasText("Kiln"))
+        app.onNodeWithText("Kiln").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        app.onNodeWithTag("room-title").performClick()
+        // There for who may make a pack, though the room has none yet.
+        waitFor("the way to the room's packs", hasTestTag("packs-row"))
+        app.onNodeWithTag("packs-row").performScrollTo().performClick()
+        waitFor("no packs yet", hasText(t("This room has no emoji or stickers of its own.")))
+        app.onNodeWithTag("pack-new").performClick()
+        waitFor("the form", hasTestTag("pack-name"))
+        app.onNodeWithTag("pack-save").assertIsNotEnabled()
+        app.onNodeWithTag("pack-name").performTextReplacement("Glazes")
+        app.onNodeWithTag("pack-credit").performScrollTo().performTextReplacement("Drawn by the club")
+        app.onNodeWithTag("pack-use-EMOJI").performScrollTo().performClick()
+        shot("pack-new")
+        app.onNodeWithTag("pack-save").performClick()
+        waitUntil("the form gone") { app.onAllNodes(hasTestTag("pack-name")).fetchSemanticsNodes().isEmpty() }
+        waitFor("the empty pack", hasText("Drawn by the club", substring = true))
+        with(held().single()) {
+            assertEquals("Glazes", name)
+            assertEquals("Drawn by the club", attribution)
+            assertEquals(PackUse.EMOJI, usage)
+            assertTrue("nothing in it yet", images.isEmpty())
+        }
+        app.onNodeWithText(packNotice).assertIsDisplayed()
+
+        answer(Intent.ACTION_GET_CONTENT, atHand("celadon.png", picture(32, 24)))
+        app.onNodeWithTag("pack-add").performScrollTo().performClick()
+        waitFor("the picture in the pack", hasText(":celadon:"))
+        shot("room-packs-keeper")
+
+        app.onNodeWithTag("pack-edit").performScrollTo().performClick()
+        waitFor("the form, filled in", hasTestTag("pack-name") and hasText("Glazes"))
+        app.onNodeWithTag("pack-name").performTextReplacement("Glazes and slips")
+        answer(Intent.ACTION_GET_CONTENT, atHand("face.png", picture(32, 32)))
+        app.onNodeWithTag("pack-picture-pick").performScrollTo().performClick()
+        waitFor("the picture chosen", hasTestTag("pack-picture-pick") and hasText("face.png"))
+        app.onNodeWithTag("pack-use-BOTH").performScrollTo().performClick()
+        shot("pack-edit")
+        app.onNodeWithTag("pack-save").performClick()
+        waitFor("the new name", hasText("Glazes and slips"))
+        with(held().single()) {
+            assertEquals("Glazes and slips", name)
+            assertEquals(PackUse.BOTH, usage)
+            assertTrue("a picture of its own", picture?.startsWith("mxc://") == true)
+            assertEquals(listOf("celadon"), images.map { it.name })
+        }
+
+        app.onNodeWithTag("pack-edit").performScrollTo().performClick()
+        waitFor("the form again", hasTestTag("pack-delete"))
+        app.onNodeWithTag("pack-delete").performScrollTo().performClick()
+        waitFor("the question", hasText(t("Delete {name}?", "name" to "Glazes and slips")))
+        shot("pack-delete")
+        assertEquals("nothing goes before the answer", 1, held().size)
+        app.onNodeWithTag("pack-delete-sure").performClick()
+        waitFor("no packs any more", hasText(t("This room has no emoji or stickers of its own.")))
+        assertTrue(held().isEmpty())
+    }
+
+    /** A link to a room shows its packs; adding them says first that the room is joined, and then joins it. */
+    @Test
+    fun packsFromALinkAreShownBeforeTheirRoomIsJoined() {
+        register("kit$run", "kit-secret-1")
+        val kit = peer("kit$run", "kit-secret-1")
+        val url = runBlocking { kit.uploadForPack("image/png", picture(32, 24)) }
+        val pack = JSONObject()
+            .put("pack", JSONObject().put("display_name", "Slips"))
+            .put("images", JSONObject().put("ochre", JSONObject().put("url", url)))
+        val state = JSONArray()
+            .put(JSONObject().put("type", "m.room.history_visibility").put("state_key", "").put("content", JSONObject().put("history_visibility", "world_readable")))
+            .put(JSONObject().put("type", "m.room.image_pack").put("state_key", "slips").put("content", pack))
+        val shelf = JSONObject(
+            send(
+                "POST",
+                "/_matrix/client/v3/createRoom",
+                JSONObject().put("name", "Open shelf").put("preset", "public_chat").put("room_alias_name", "shelf-$run").put("initial_state", state),
+                tokenOf("kit$run", "kit-secret-1"),
+            ),
+        ).getString("room_id")
+        val (client, _) = openEmojiZipPicker("lou$run")
+        fun joined() = JSONObject(send("GET", "/_matrix/client/v3/joined_rooms", "", JSONObject(client.session()).getString("access_token")))
+            .getJSONArray("joined_rooms").toString().contains(shelf)
+        app.onNodeWithTag("packs-from-link").performScrollTo().performClick()
+        waitFor("the way in for a link", hasTestTag("packs-link"))
+        app.onNodeWithTag("packs-look").assertIsNotEnabled()
+        app.onNodeWithTag("packs-link").performTextReplacement("https://matrix.to/#/$shelf?via=${client.userId().substringAfter(':')}")
+        app.onNodeWithTag("packs-look").performClick()
+        waitFor("the pack behind the link", hasTestTag("linked-pack") and hasText("Slips"))
+        waitFor(
+            "what adding means",
+            hasTestTag("packs-joining") and
+                hasText(t("You are not in this room. Adding its packs joins it first: the people there can see that you are in it.")),
+        )
+        assertFalse("looking joins nothing", joined())
+        shot("packs-from-link")
+        app.onNodeWithTag("packs-join").performClick()
+        waitUntil("the dialog gone") { app.onAllNodes(hasTestTag("linked-pack")).fetchSemanticsNodes().isEmpty() }
+        assertTrue("joined, once that was answered", joined())
+        waitFor("its emoji in the picker", hasContentDescription(":ochre:"))
     }
 
     private fun openEmojiZipPicker(user: String): Pair<Client, String> {
@@ -489,7 +600,7 @@ class FilesTest : AppTest() {
             waitFor("the first display name", hasText(":blue_cup:"))
             waitFor("the name adjusted for the clash", hasText(":blue_cup_2:"))
             waitUntil("both thumbnails decoded") { app.onAllNodes(hasTestTag("emoji-zip-picture")).fetchSemanticsNodes().size == 2 }
-            assertTrue(runBlocking { client.roomPacks(room) }.isEmpty())
+            assertTrue(runBlocking { client.roomPacks(room) }.packs.isEmpty())
         }
         preview()
         shot("emoji-files-preview")
@@ -502,7 +613,7 @@ class FilesTest : AppTest() {
         waitFor("the named room pack", hasText("Cups"))
         waitFor("the PNG", hasContentDescription(":blue_cup:"))
         waitFor("the GIF", hasContentDescription(":blue_cup_2:"))
-        val pack = runBlocking { client.roomPacks(room) }.single()
+        val pack = runBlocking { client.roomPacks(room) }.packs.single()
         assertEquals("Cups", pack.name)
         assertEquals(2, pack.images.size)
         assertEquals(mapOf("blue_cup" to "image/png", "blue_cup_2" to "image/gif"), pack.images.associate { it.name to it.mime })
@@ -604,7 +715,7 @@ class FilesTest : AppTest() {
             }
         }.exceptionOrNull()
         assertTrue("the first picture alone is not a preview", failure is IOException)
-        assertTrue(runBlocking { client.roomPacks(room) }.isEmpty())
+        assertTrue(runBlocking { client.roomPacks(room) }.packs.isEmpty())
     }
 
     /** Stand in for the clipboard and its provider. Never read or replace the device's clipboard. */
@@ -720,7 +831,7 @@ class FilesTest : AppTest() {
             waitFor("the basename only", hasText(":blue_cup:"))
             waitFor("the default for an unusable name", hasText(":emoji:"))
             waitUntil("both thumbnails decoded") { app.onAllNodes(hasTestTag("emoji-zip-picture")).fetchSemanticsNodes().size == 2 }
-            assertTrue(runBlocking { client.roomPacks(room) }.isEmpty())
+            assertTrue(runBlocking { client.roomPacks(room) }.packs.isEmpty())
         }
         preview()
         app.onNodeWithText(t("Cancel")).performClick()
@@ -740,7 +851,7 @@ class FilesTest : AppTest() {
         waitUntil("only confirmation writes the room pack") { !shown.value }
         assertEquals(before, reads.get())
         assertEquals(streams, opened.get())
-        val pack = runBlocking { client.roomPacks(room) }.single()
+        val pack = runBlocking { client.roomPacks(room) }.packs.single()
         assertEquals("Cups", pack.name)
         assertEquals(2, pack.images.size)
         assertEquals(mapOf("blue_cup" to "image/png", "emoji" to "image/gif"), pack.images.associate { it.name to it.mime })
@@ -763,13 +874,13 @@ class FilesTest : AppTest() {
         waitFor("the name from pack.json", hasText(":blue_cup:"))
         waitFor("the name from meta.json", hasText(":clay-cat:"))
         waitUntil("both thumbnails decoded") { app.onAllNodes(hasTestTag("emoji-zip-picture")).fetchSemanticsNodes().size == 2 }
-        assertTrue(runBlocking { client.roomPacks(room) }.isEmpty())
+        assertTrue(runBlocking { client.roomPacks(room) }.packs.isEmpty())
         shot("emoji-zip-manifest-names")
         app.onNodeWithTag("emoji-zip-import").assertIsEnabled().performClick()
         waitFor("the imported pack in the picker", hasText("emoji-names"))
         waitFor("the nested image by its shortcode", hasContentDescription(":blue_cup:"))
         waitFor("the GIF by its shortcode", hasContentDescription(":clay-cat:"))
-        val pack = runBlocking { client.roomPacks(room) }.single()
+        val pack = runBlocking { client.roomPacks(room) }.packs.single()
         assertEquals("emoji-names", pack.name)
         assertEquals(2, pack.images.size)
         assertEquals(mapOf("blue_cup" to "image/png", "clay-cat" to "image/gif"), pack.images.associate { it.name to it.mime })
@@ -1123,12 +1234,12 @@ class FilesTest : AppTest() {
         waitUntil("its picture in the message") {
             app.onAllNodes(hasTestTag("emoji-picture"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
-        waitUntil("the picture at lea") {
-            seen.get().filterIsInstance<TimelineItem.Event>().any {
-                val body = it.body as? EventBody.Text
-                body?.text == ":blobcat: fresh glaze" && body.html?.contains("data-mxc=") == true
-            }
-        }
+        fun sentId() = seen.get().filterIsInstance<TimelineItem.Event>().firstOrNull {
+            val body = it.body as? EventBody.Text
+            body?.text == ":blobcat: fresh glaze" && body.html?.contains("data-mxc=") == true
+        }?.eventId
+        waitUntil("the picture at lea") { sentId() != null }
+        val target = checkNotNull(sentId())
         shot("own-emoji")
 
         // A reaction with it.
@@ -1140,6 +1251,21 @@ class FilesTest : AppTest() {
         waitFor("the reaction", hasContentDescription("${t("Custom emoji")} 1"))
         waitUntil("with its picture") {
             app.onAllNodes(hasTestTag("custom-emoji"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        // Even in an encrypted room, the reaction reaches Lea as an annotation with the MXC key.
+        val blob = runBlocking { lea.emoticonPacks(room) }.single { it.roomId == room }.images.single { it.name == "blobcat" }.url
+        val token = JSONObject(lea.session()).getString("access_token")
+        val path = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/messages?dir=b&limit=20"
+        waitUntil("the picture's address and shortcode at Lea") {
+            val events = JSONObject(send("GET", path, "", token)).getJSONArray("chunk")
+            (0 until events.length()).any { i ->
+                val event = events.getJSONObject(i)
+                val content = event.optJSONObject("content") ?: return@any false
+                val relation = content.optJSONObject("m.relates_to") ?: return@any false
+                event.optString("type") == "m.reaction" && event.optString("sender") == kai &&
+                    relation.optString("rel_type") == "m.annotation" && relation.optString("event_id") == target &&
+                    relation.optString("key") == blob && content.optString("com.beeper.reaction.shortcode") == ":blobcat:"
+            }
         }
         leas.close()
     }

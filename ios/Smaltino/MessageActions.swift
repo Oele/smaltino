@@ -46,7 +46,7 @@ func offers(_ message: Message) -> Bool {
 struct MessageActions: View {
     let message: Message
     let mayDeleteOthers: Bool
-    let react: (String) -> Void
+    let react: (String, String?) -> Void
     let reply: () -> Void
     let edit: () -> Void
     let delete: (String) -> Void
@@ -215,7 +215,7 @@ struct MessageActions: View {
                             Button {
                                 // Picked, as one from all of them is: counted once more.
                                 Emojis.pick(key, by: home?.session)
-                                react(key)
+                                react(key, nil)
                                 dismiss()
                             } label: {
                                 Text(key).font(.titleLarge)
@@ -230,8 +230,8 @@ struct MessageActions: View {
                             .accessibilityIdentifier("react \(key)")
                         }
                         // Every emoji there is, and the room's own (EmojiPicker.swift).
-                        MoreReactions { key in
-                            react(key)
+                        MoreReactions { key, shortcode in
+                            react(key, shortcode)
                             dismiss()
                         }
                     }

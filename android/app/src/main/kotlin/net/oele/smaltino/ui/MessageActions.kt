@@ -103,7 +103,8 @@ fun MessageActions(
     item: TimelineItem.Event,
     mayDeleteOthers: Boolean,
     onDismiss: () -> Unit,
-    onReact: (String) -> Unit,
+    /** The key, plus the shortcode of a pack emoji chosen explicitly in the picker. */
+    onReact: (String, String?) -> Unit,
     onReply: () -> Unit,
     onEdit: () -> Unit,
     /** Deletes it, with why if the user says: the room can read that. */
@@ -186,12 +187,12 @@ fun MessageActions(
     if (picking) {
         val custom = roomId?.let { room ->
             CustomEmoji(client, room) { image ->
-                onReact(image.url)
+                onReact(image.url, image.name)
                 onDismiss()
             }
         }
         EmojiPicker(onDismiss = onDismiss, custom = custom, user = client.userId()) {
-            onReact(it)
+            onReact(it, null)
             onDismiss()
         }
         return
@@ -293,7 +294,7 @@ fun MessageActions(
                                     .clickable(role = Role.Button) {
                                         // Picked, as one from all of them is: counted once more.
                                         Emojis.picked(context, key, client)
-                                        onReact(key)
+                                        onReact(key, null)
                                         onDismiss()
                                     }
                                     .padding(vertical = Space.m)

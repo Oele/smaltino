@@ -117,6 +117,8 @@ pub enum Error {
     BadEmojiZip,
     EmojiPreviewChanged,
     CannotAddEmoji,
+    CannotChangePacks,
+    BadPackDetails,
     NotSignedIn,
     /// A server on plain HTTP, not on this device, where the app takes only HTTPS
     /// (`transport.rs`).
@@ -315,6 +317,10 @@ impl std::fmt::Display for Error {
             Self::BadEmojiZip => t("cannot read these emoji files or they are too large"),
             Self::EmojiPreviewChanged => t("check the emoji preview again before importing"),
             Self::CannotAddEmoji => t("you cannot add emoji to this room"),
+            Self::CannotChangePacks => t("you cannot change this room's emoji and stickers"),
+            Self::BadPackDetails => {
+                t("a pack needs a name of at most 80 characters, and a credit of at most 200")
+            }
             Self::NotSignedIn => t("not signed in"),
             Self::NotSecure => t("This server doesn't use a secure connection"),
             Self::CallNotSecure => t("Calls on this server don't use a secure connection"),

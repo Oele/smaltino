@@ -218,7 +218,7 @@ enum Emojis {
         // signed out meanwhile, and its list went with it.
         Task {
             try? await account.emojiPicked(emoji: emoji)
-            if let kept = try? await account.recentEmoji(), !kept.isEmpty,
+            if let kept = try? await account.recentEmoji(),
                defaults().stringArray(forKey: key(userId))?.isEmpty == false {
                 keep(kept, for: userId)
             }
@@ -231,7 +231,8 @@ enum Emojis {
     /// device's own list (`ownList(of:)`) stands in for them: read once, when what offers them
     /// opens, so that they do not shift while one picks.
     @MainActor static func kept(by session: Session?) async -> [String]? {
-        guard let session, let kept = try? await session.client.recentEmoji(), !kept.isEmpty else { return nil }
+        // An explicit clear on another device also clears this device's list.
+        guard let session, let kept = try? await session.client.recentEmoji(), !Task.isCancelled else { return nil }
         keep(kept, for: session.userId)
         return kept
     }
@@ -512,12 +513,13 @@ struct EmojiBody: View {
 /// Every emoji there is, to pick one from, coming up from below: for a reaction.
 struct EmojiPickerSheet: View {
     let home: EmojiHome?
-    /// Called with what was picked: an emoji, or the address of one of the room's own.
-    let pick: (String) -> Void
+    /// Only a picture chosen from a pack has a shortcode alongside its address.
+    let pick: (String, String?) -> Void
     @State private var height = PresentationDetent.medium
 
     var body: some View {
-        EmojiBody(home: home, pick: pick, pickOwn: { pick($0.url) }, searching: { if $0 { height = .large } })
+        EmojiBody(home: home, pick: { pick($0, nil) }, pickOwn: { pick($0.url, $0.name) },
+                  searching: { if $0 { height = .large } })
             .padding(.horizontal, Space.m)
             .padding(.top, Space.l)
             // (A sheet that is no list: its ground, out to the sheet's edges.)
@@ -556,6 +558,8 @@ struct AddEmoji: View {
     @State private var pasteStep = 0
     #endif
     @State private var source: EmojiImportSource?
+    /// Whole packs of another room, by the link to it, are being looked for.
+    @State private var linking = false
     @State private var chosen: [PhotosPickerItem] = []
     @State private var picture: Attachment?
     @State private var name = ""
@@ -664,6 +668,13 @@ struct AddEmoji: View {
                     }
                     .raised()
                 }
+                // Whole packs of another room, for oneself: whoever may not add any here has this too.
+                Section {
+                    Button(t("Packs from a link")) { linking = true }
+                        .disabled(busy)
+                        .accessibilityIdentifier("packs-from-link")
+                }
+                .raised()
                 if let problem {
                     Section { ErrorText(problem, id: "emoji-problem") }
                         .raised()
@@ -676,6 +687,7 @@ struct AddEmoji: View {
                 EmojiZipImport(session: session, roomId: roomId, source: selected, finished: { dismiss() })
                     .id(selected)
             }
+            .navigationDestination(isPresented: $linking) { AddLinkedPacks(session: session, added: { dismiss() }) }
             .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
                 guard mayImport, !busy else { return }
                 do { source = .folder(try result.get()) }

@@ -603,9 +603,15 @@ final class Conversation {
 
     /// Adds the user's reaction to a message, or takes it back. One given is felt (not one
     /// taken back), as on Android.
-    func react(_ message: Message, _ key: String) async {
+    func react(_ message: Message, _ key: String, shortcode: String? = nil) async {
         if !message.reactions.contains(where: { $0.key == key && $0.own }) { Haptics.done() }
-        await doing { try await $0.toggleReaction(id: message.id, key: key) }
+        await doing { timeline in
+            if let shortcode {
+                try await timeline.toggleCustomReaction(id: message.id, key: key, shortcode: shortcode)
+            } else {
+                try await timeline.toggleReaction(id: message.id, key: key)
+            }
+        }
     }
 
     /// Sends a file, with words under it if it has a caption.
@@ -1148,7 +1154,7 @@ struct RoomView: View {
             MessageActions(
                 message: message,
                 mayDeleteOthers: conversation.mayDeleteOthers,
-                react: { key in Task { await conversation.react(message, key) } },
+                react: { key, shortcode in Task { await conversation.react(message, key, shortcode: shortcode) } },
                 reply: { then = { write(.reply(message)) } },
                 edit: { then = { write(.edit(message)) } },
                 delete: { reason in Task { await conversation.delete(message, reason: reason) } },
