@@ -322,7 +322,7 @@ fun RoomScreen(
     // The call this app is in, if any, and the way into this room's.
     val anyCall by Calls.state.collectAsStateWithLifecycle()
     val call = anyCall?.takeIf { it.account == client.userId() }
-    val joinCall = rememberCallJoining(client, answerIn = room)
+    val joinCall = rememberCallJoining(client, room, answerHere = true)
     // Someone looked at closely, after a touch on their name.
     var person by remember(room.id) { mutableStateOf<String?>(null) }
     // What is asked about them at once, from their menu in the conversation (PersonMenu.kt).
@@ -513,7 +513,8 @@ fun RoomScreen(
     }
     Scaffold(
         topBar = {
-            Column {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val barWidth = maxWidth
                 TopAppBar(
                     navigationIcon = {
                         if (thread != null) {
@@ -530,6 +531,9 @@ fun RoomScreen(
                         val kept = pins?.messages?.size ?: 0
                         val here = joined && thread == null
                         val parental = LocalParentalLock.current
+                        val calls = if (here && call?.roomId != room.id && joinCall != null) {
+                            roomCallActions(client, room, joinCall) { failed(t("Android has not allowed it.")) }
+                        } else emptyList()
                         RoomBarActions(
                             listOfNotNull(
                                 BarAction(
@@ -538,17 +542,19 @@ fun RoomScreen(
                                     tag = "pins",
                                     onClick = { showPinned = true },
                                 ).takeIf { here && kept > 0 },
-                                // A call: begun here if there is none, joined if there is. Not offered while in it.
-                                BarAction(
-                                    Drawing.Call,
-                                    if (room.inCall.isNotEmpty()) t("Join the call") else t("Start a call"),
-                                    tag = "call",
-                                    buttonTag = "call-start",
-                                    onClick = { joinCall(room) },
-                                ).takeIf { here && call?.roomId != room.id },
+                                // A call: begun here if there is none (in a conversation of two by
+                                // voice or by video), joined if there is. Not offered while in it.
+                                *calls.map { action ->
+                                    BarAction(
+                                        action.drawing, action.label, tag = action.tag,
+                                        buttonTag = if (action.tag == "call") "call-start" else action.tag,
+                                        onClick = action.start,
+                                    )
+                                }.toTypedArray(),
                                 BarAction(Drawing.Search, t("Search"), tag = "search", onClick = onSearch).takeIf { here && !parental },
                             ),
                             large = large,
+                            width = barWidth,
                             info = onDetails.takeIf { here },
                         )
                     },
@@ -579,7 +585,7 @@ fun RoomScreen(
                     line,
                     Modifier.testTag("call-bar"),
                     icon = Drawing.Call,
-                    actions = if (joined) listOf(BannerAction(t("Join the call"), { joinCall(room) }, main = true, tag = "call-join")) else emptyList(),
+                    actions = if (joinCall != null) listOf(BannerAction(t("Join the call"), joinCall, main = true, tag = "call-join")) else emptyList(),
                 )
             }
             if (room.membership == Membership.KNOCKED) {
@@ -600,11 +606,7 @@ fun RoomScreen(
                     LocalGoToMessage provides goToMessage,
                     // The way into the room's call from the word of one that goes on, as the
                     // bar over the conversation has it: not while this app is in it.
-                    LocalCallJoin provides if (joined && thread == null && call?.roomId != room.id) {
-                        { joinCall(room) }
-                    } else {
-                        null
-                    },
+                    LocalCallJoin provides joinCall.takeIf { thread == null && call?.roomId != room.id },
                     LocalRoomSealed provides room.isEncrypted,
                     LocalRoomPublic provides room.isPublic,
                     LocalReadersList provides { readers = it },

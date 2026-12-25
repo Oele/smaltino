@@ -2,6 +2,7 @@ package net.oele.smaltino
 
 import android.content.Context
 import android.os.Build
+import androidx.compose.runtime.mutableStateMapOf
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -191,7 +192,7 @@ class Account(context: Context, private val notifier: Notifier) {
     val sync: StateFlow<SyncState> = connection
 
     private val restrictionsWatched = HashMap<String, Subscription>()
-    private val restrictions = HashMap<String, AccountState>()
+    private val restrictions = mutableStateMapOf<String, AccountState>()
     private val restriction = MutableStateFlow<AccountState>(AccountState.Usable)
 
     /**
@@ -199,6 +200,9 @@ class Account(context: Context, private val notifier: Notifier) {
      * `subscribeAccountState`; ui/Restricted.kt shows it).
      */
     val accountState: StateFlow<AccountState> = restriction
+
+    /** Whether this account's calls can be answered now: a ring may be for another one than is on screen. */
+    internal fun mayAnswer(user: String) = (restrictions[user] ?: AccountState.Usable) == AccountState.Usable
 
     private val catchingUpWatched = HashMap<String, Subscription>()
     /** Whether each account is catching up with its server, as [catchingUp] says it. */
@@ -693,6 +697,7 @@ class Account(context: Context, private val notifier: Notifier) {
             object : AccountStateListener {
                 override fun onChange(state: AccountState) = onMain {
                     restrictions[user] = state
+                    if (state != AccountState.Usable) Ringing.cancelAnswer(client)
                     if (shown == user) restriction.value = state
                 }
             },

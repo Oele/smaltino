@@ -53,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +84,10 @@ import net.oele.smaltino.CallPicture
 import net.oele.smaltino.CallState
 import net.oele.smaltino.Calls
 import net.oele.smaltino.Client
+import net.oele.smaltino.AppLock
+import net.oele.smaltino.Stage
+import net.oele.smaltino.core.AccountState
+import net.oele.smaltino.core.Membership
 import net.oele.smaltino.SmaltinoApplication
 import net.oele.smaltino.core.CallLeaver
 import net.oele.smaltino.core.CallStatus
@@ -93,39 +98,160 @@ import net.oele.smaltino.t
 private fun allowed(context: Context, permission: String) =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
+/** A call to one person needs the microphone, and the camera only where video was chosen. */
+internal fun callPermissions(video: Boolean) = if (video) {
+    arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+} else {
+    arrayOf(Manifest.permission.RECORD_AUDIO)
+}
+
+internal fun callAllowed(context: Context, video: Boolean) = callPermissions(video).all { allowed(context, it) }
+
+/** What can be done about a call in a room: the same over the conversation and at the head of its info. */
+internal class RoomCallAction(
+    val drawing: Drawing,
+    val label: String,
+    val tag: String,
+    val infoLabel: String = label,
+    val start: () -> Unit,
+)
+
 /**
- * The way into a room's call: joins it, or starts it. Android is asked for the microphone
- * first where it has not been; refused, the call is joined all the same, to listen.
+ * The one person this conversation is with, who can be called here by voice or by video. The
+ * core looks again at the room and at everyone in it, those invited too, before it joins.
+ */
+private fun RoomSummary.callPartner(client: Client) = directWith?.takeIf {
+    isDirect && isEncrypted && !isSpace && membership == Membership.JOINED && memberCount <= 2uL && it != client.userId()
+}
+
+/** Whether [client] is the account on screen, unlocked and past its first steps, and may call. */
+internal fun mayCall(context: Context, client: Client): Boolean {
+    val account = (context.applicationContext as SmaltinoApplication).account
+    val stage = account.stage.value as? Stage.SignedIn ?: return false
+    return stage.client === client && !stage.confirming && !AppLock.locked.value && account.accountState.value == AccountState.Usable
+}
+
+/**
+ * The calls [room] offers, none while the app is in its call: joined where one is going on; in a
+ * conversation of two begun by voice or by video; else begun with [join], as before. [denied] is
+ * called where Android does not let the app use what the call needs.
  */
 @Composable
-fun rememberCallJoining(client: Client, answerIn: RoomSummary? = null): (RoomSummary) -> Unit {
-    val context = LocalContext.current
-    var wanted by remember(client) { mutableStateOf<(() -> Unit)?>(null) }
-    val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        wanted?.invoke()
-        wanted = null
+internal fun roomCallActions(client: Client, room: RoomSummary, join: () -> Unit, denied: () -> Unit): List<RoomCallAction> {
+    if (room.isSpace || room.membership != Membership.JOINED || LocalSuspended.current || appLocked()) return emptyList()
+    val other = room.callPartner(client)
+    val going = room.inCall.isNotEmpty()
+    if (going || other == null) {
+        return listOf(
+            RoomCallAction(
+                Drawing.Call, if (going) t("Join the call") else t("Start a call"), "call",
+                if (going) t("Join") else t("Call"),
+                start = join,
+            ),
+        )
     }
-    fun start(room: RoomSummary, answer: Rung?) {
-        fun join() {
-            if (answer != null && !Ringing.takeAnswer(client, room.id, answer)) return
-            Calls.join(context, client, room.id, room.name.ifEmpty { t("Unnamed room") }, room.isEncrypted)
+
+    // A call to one person takes no other call's place, nor that of a ring being answered.
+    val call by Calls.state.collectAsStateWithLifecycle()
+    val answer by Ringing.answered.collectAsStateWithLifecycle()
+    if (call?.over == false || answer != null) return emptyList()
+
+    return key(client, room.id, other) {
+        val context = LocalContext.current
+        val latest by rememberUpdatedState(room)
+        var mounted by remember { mutableStateOf(true) }
+        var pending by remember { mutableStateOf<Boolean?>(null) }
+        DisposableEffect(Unit) { onDispose { mounted = false } }
+
+        fun current() = mounted && mayCall(context, client) && Calls.canCallPerson() &&
+            latest.inCall.isEmpty() && latest.callPartner(client) == other
+        fun begin(video: Boolean) {
+            if (!current()) return
+            if (!callAllowed(context, video)) return denied()
+            // In this conversation and no other: refused here, it becomes no call of the room.
+            Calls.joinPerson(context, client, latest, other, latest.name, video)
         }
-        if (allowed(context, Manifest.permission.RECORD_AUDIO)) {
-            join()
-        } else {
-            wanted = ::join
-            microphone.launch(Manifest.permission.RECORD_AUDIO)
+        val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            val video = pending ?: return@rememberLauncherForActivityResult
+            pending = null
+            begin(video)
         }
+        fun start(video: Boolean) {
+            if (pending != null || !current()) return
+            if (callAllowed(context, video)) {
+                begin(video)
+            } else {
+                pending = video
+                request.launch(callPermissions(video))
+            }
+        }
+        listOf(
+            RoomCallAction(Drawing.Phone, t("Voice call"), "voice-call") { start(false) },
+            RoomCallAction(Drawing.Call, t("Video call"), "video-call") { start(true) },
+        )
     }
-    // Only the conversation itself handles an answer. Its info page can also start a call.
-    if (answerIn != null) {
-        val answered by Ringing.answered.collectAsStateWithLifecycle()
-        LaunchedEffect(client, answerIn.id, answered) {
-            val rung = answered ?: return@LaunchedEffect
-            if (rung.belongsTo(client.userId(), answerIn.id)) start(answerIn, rung)
+}
+
+/**
+ * The way into [room]'s call: joins it, or starts it; null where this account cannot. Android is
+ * asked for the microphone first where it has not been; refused, the call is joined all the same,
+ * to listen. The conversation itself ([answerHere]) also joins it for a ring that was answered.
+ */
+@Composable
+fun rememberCallJoining(client: Client, room: RoomSummary, answerHere: Boolean = false): (() -> Unit)? {
+    if (room.isSpace || room.membership != Membership.JOINED || LocalSuspended.current || appLocked()) return null
+    return key(client, room.id) {
+        val context = LocalContext.current
+        val latest by rememberUpdatedState(room)
+        var mounted by remember { mutableStateOf(true) }
+        var wanted by remember { mutableStateOf<(() -> Unit)?>(null) }
+        DisposableEffect(Unit) { onDispose { mounted = false } }
+
+        fun current() = mounted && mayCall(context, client) && latest.membership == Membership.JOINED
+        val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            val join = wanted
+            wanted = null
+            join?.invoke()
         }
+        fun start(answer: Rung?) {
+            // A ring being answered goes before a call the user begins.
+            if (!current() || (answer == null && Ringing.answered.value != null)) return
+            val before = Calls.state.value
+            val going = latest.inCall.isNotEmpty()
+            fun join() {
+                // While Android asked, the account or the app may have been locked.
+                if (!current()) return
+                if (answer != null) {
+                    if (!Ringing.takeAnswer(client, room.id, answer)) return
+                } else {
+                    // Nor is what was asked for then begun after a ring that was answered since, or
+                    // another call; and a call that was to be joined is not begun anew, ringing
+                    // everyone, because the others have left it.
+                    if (Ringing.answered.value != null || Calls.state.value !== before) return
+                    if (going && latest.inCall.isEmpty()) return
+                }
+                Calls.join(context, client, room.id, latest.name.ifEmpty { t("Unnamed room") }, latest.isEncrypted)
+            }
+            if (wanted != null) {
+                // Android is asking already: its answer is for the ring too.
+                if (answer != null) wanted = ::join
+            } else if (allowed(context, Manifest.permission.RECORD_AUDIO)) {
+                join()
+            } else {
+                wanted = ::join
+                microphone.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+        if (answerHere) {
+            val answered by Ringing.answered.collectAsStateWithLifecycle()
+            LaunchedEffect(answered) {
+                val rung = answered ?: return@LaunchedEffect
+                if (rung.belongsTo(client.userId(), room.id)) start(rung)
+            }
+        }
+        val manual: () -> Unit = { start(null) }
+        manual
     }
-    return { room -> start(room, null) }
 }
 
 /**
@@ -709,8 +835,9 @@ fun RingingBar(modifier: Modifier = Modifier) {
                         words = wording(rung.ring),
                     ) {
                         // Drawn as a telephone's, without words: the words are
-                        // what a screen reader says, and what a long press shows.
-                        RoundDrawnButton(
+                        // what a screen reader says, and what a long press shows. (Not
+                        // offered while the server has this account locked or suspended.)
+                        if (account.mayAnswer(rung.account)) RoundDrawnButton(
                             Drawing.Phone,
                             if (rung.ring.rings) t("Answer") else t("Join the call"),
                             ground = AnswerGreen,

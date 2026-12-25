@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import net.oele.smaltino.t
 
@@ -25,8 +26,8 @@ import net.oele.smaltino.t
  * row, as at the usual sizes (the owner's choice, 2026-12-11; as the web's RoomView.tsx and
  * iOS's RoomBarButtons.swift have it): the way back, the room's picture, its name on one line,
  * and "More" in the place of these, a menu that holds them, in their order, and the room's info
- * after them, apart. Below those sizes they stand in the bar as buttons, and the room's info is
- * behind the room's name (as it is at those sizes too).
+ * after them, apart. A narrow DM can also put some or all of its actions under More. The
+ * room's name always leads to its info.
  */
 
 /**
@@ -47,19 +48,27 @@ internal class BarAction(
  * room).
  */
 @Composable
-internal fun RoomBarActions(actions: List<BarAction>, large: Boolean, info: (() -> Unit)?) {
-    if (!large) {
-        for (action in actions) {
-            DrawnButton(
-                action.drawing,
-                action.label,
-                onClick = action.onClick,
-                modifier = action.buttonTag?.let { Modifier.testTag(it) } ?: Modifier,
-            )
-        }
-        return
+internal fun RoomBarActions(actions: List<BarAction>, large: Boolean, width: Dp, info: (() -> Unit)?) {
+    // Keep the DM buttons together. Reserve room for Back, picture, lock and name, putting
+    // the other actions under More first. On the smallest bars both calls go there too.
+    val calls = actions.filter { it.tag == "voice-call" || it.tag == "video-call" }
+    val space = width - 192.dp
+    val buttons = when {
+        large -> emptyList()
+        calls.isEmpty() || space >= 48.dp * actions.size -> actions
+        space >= 48.dp * (calls.size + 1) -> calls
+        else -> emptyList()
     }
-    if (actions.isEmpty() && info == null) return
+    for (action in buttons) {
+        DrawnButton(
+            action.drawing,
+            action.label,
+            onClick = action.onClick,
+            modifier = action.buttonTag?.let { Modifier.testTag(it) } ?: Modifier,
+        )
+    }
+    val menu = actions - buttons.toSet()
+    if (menu.isEmpty() && (!large || info == null)) return
     var open by remember { mutableStateOf(false) }
     val more = t("More")
     Box {
@@ -69,14 +78,14 @@ internal fun RoomBarActions(actions: List<BarAction>, large: Boolean, info: (() 
             onDismissRequest = { open = false },
             modifier = Modifier.semantics { paneTitle = more }.testTag("room-more-menu"),
         ) {
-            for (action in actions) {
+            for (action in menu) {
                 BarEntry(action.label, action.tag, action.drawing) {
                     open = false
                     action.onClick()
                 }
             }
             if (info != null) {
-                if (actions.isNotEmpty()) HorizontalDivider()
+                if (menu.isNotEmpty()) HorizontalDivider()
                 BarEntry(t("Room info"), "info", Drawing.Info) {
                     open = false
                     info()

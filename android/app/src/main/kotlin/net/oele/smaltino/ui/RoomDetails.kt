@@ -1,8 +1,5 @@
 package net.oele.smaltino.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
-import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.t
@@ -15,6 +12,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.rememberTextMeasurer
 import net.oele.smaltino.Calls
+import net.oele.smaltino.Ringing
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -224,7 +222,7 @@ fun RoomDetailsScreen(
     // The call this app is in, if any, and the way into this room's, as over the conversation.
     val anyCall by Calls.state.collectAsStateWithLifecycle()
     val call = anyCall?.takeIf { it.account == client.userId() }
-    val joinCall = rememberCallJoining(client)
+    val joinCall = rememberCallJoining(client, room)
     // Whether it is among the favourites: as chosen here, until the list says the same.
     var favouriteNow by remember(room.id, room.isFavourite) { mutableStateOf<Boolean?>(null) }
     var favouriteProblem by remember(room.id) { mutableStateOf<String?>(null) }
@@ -453,6 +451,9 @@ fun RoomDetailsScreen(
                 // with their names under them (the attach panel's), in its order: how much is
                 // heard of it, its call, inviting, and sharing it.
                 val suspended = LocalSuspended.current
+                val callActions = if (joinCall != null && call?.roomId != room.id) {
+                    roomCallActions(client, room, joinCall) { told.value = Told(t("Android has not allowed it."), failed = true) }
+                } else emptyList()
                 HeadActions(
                     buildList {
                         if (heard.now == Notifying.MUTE) {
@@ -460,10 +461,8 @@ fun RoomDetailsScreen(
                         } else {
                             add(HeadAction(Drawing.Bell, t("Mute"), "head-mute") { heard.choose(Notifying.MUTE) })
                         }
-                        // A call: begun if there is none, joined if there is (as over the
-                        // conversation, where the call shows). Not offered while in it.
-                        if (room.membership == Membership.JOINED && call?.roomId != room.id) {
-                            add(HeadAction(Drawing.Call, if (room.inCall.isNotEmpty()) t("Join") else t("Call"), "head-call") { joinCall(room) })
+                        for (action in callActions) {
+                            add(HeadAction(action.drawing, action.infoLabel, "head-${action.tag}", act = action.start))
                         }
                         if (details?.canInvite == true && !locked && !suspended) {
                             add(HeadAction(Drawing.Invite, t("Invite"), "head-invite") { asking = "invite" })
@@ -1080,7 +1079,7 @@ private fun PersonDialog(
                 }
                 if (!member.isOwn && confirming == null && !LocalParentalLock.current && !LocalSuspended.current) {
                     key(client, roomId, member.userId) {
-                        PersonCalls(client, member.userId, { open && confirming == null }, ::dismiss)
+                        PersonCalls(client, member.userId, name, { open && confirming == null }, ::dismiss)
                     }
                 }
                 // Someone whose keys are known and who has not been verified yet.
@@ -1205,57 +1204,62 @@ private fun notHere(space: Boolean, banned: Boolean, reason: String?): String = 
     else -> t("Banned from this room. Reason: {reason}", "reason" to reason)
 }
 
-/** A call from either kind of profile is for this person, even when opened in a group. */
+/**
+ * Calls the one looked at, by voice or by video: in the encrypted conversation with just them,
+ * wherever they are looked at. Where there is none, it is said what comes before a call, and only
+ * then is one made and are they invited to it.
+ */
 @Composable
-private fun PersonCalls(client: Client, userId: String, open: () -> Boolean, onDismiss: () -> Unit) {
+private fun PersonCalls(client: Client, userId: String, name: String, open: () -> Boolean, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val account = (context.applicationContext as SmaltinoApplication).account
     val call by Calls.state.collectAsStateWithLifecycle()
-    if (call?.over == false || userId == client.userId()) return
+    val answer by Ringing.answered.collectAsStateWithLifecycle()
+    if (call?.over == false || answer != null || userId == client.userId() || LocalSuspended.current) return
 
-    // Kept only for this open profile. Closing it cancels the lookup and a permission
-    // result for an old profile or account cannot start a call for its replacement.
+    // Only for as long as they are looked at: closing it ends the search, and Android's answer
+    // that comes after begins no call.
     val scope = rememberCoroutineScope()
     var pendingVideo by remember { mutableStateOf<Boolean?>(null) }
+    // Asked whether to make the conversation, for a call by video or not.
+    var askingVideo by remember { mutableStateOf<Boolean?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
-    fun current() = open() && (account.stage.value as? Stage.SignedIn)?.client === client &&
-        account.accountState.value == AccountState.Usable && !AppLock.locked.value && Calls.state.value?.over != false
-    fun permissions(video: Boolean) = if (video) {
-        arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
-    } else {
-        arrayOf(Manifest.permission.RECORD_AUDIO)
+    fun current() = open() && mayCall(context, client) && Calls.canCallPerson()
+    suspend fun joined(id: String): RoomSummary? {
+        // Asks for this one room, which may have been made just now, or be far down the list.
+        val list = Rooms(client, RoomListFilter.ALL, listOf(id))
+        return try {
+            withTimeoutOrNull(30_000) {
+                list.list.mapNotNull { update ->
+                    // (It may be there before the word that it is the conversation with them,
+                    // without which the core does not join.)
+                    update?.rooms?.find {
+                        it.id == id && it.membership == Membership.JOINED && it.isEncrypted && it.directWith == userId
+                    }
+                }.first()
+            }
+        } finally {
+            list.close()
+        }
     }
-    fun allowed(video: Boolean) = permissions(video).all {
-        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-    }
-    fun begin(video: Boolean) {
+    fun begin(video: Boolean, make: Boolean) {
         scope.launch {
             try {
                 if (!current()) return@launch
-                // Ask for just this room, including a new one or one far down the list.
-                val id = client.directCallRoom(userId)
+                val id = client.directCallRoom(userId, make)
                 ensureActive()
-                val list = Rooms(client, RoomListFilter.ALL, listOf(id))
-                val destination = try {
-                    withTimeoutOrNull(30_000) {
-                        list.list.mapNotNull { update ->
-                            // The new room may reach sync before its m.direct entry.
-                            // The core requires that entry when joining from a profile.
-                            update?.rooms?.find {
-                                it.id == id && it.membership == Membership.JOINED && it.isEncrypted && it.directWith == userId
-                            }
-                        }.first()
-                    }
-                } finally {
-                    list.close()
+                if (id == null) {
+                    askingVideo = video
+                    return@launch
                 }
+                val room = joined(id)
                 ensureActive()
                 when {
-                    !current() -> return@launch
-                    destination == null -> problem = t("The conversation could not be opened. Try again.")
-                    !allowed(video) -> problem = t("Android has not allowed it.")
+                    !current() -> Unit
+                    room == null -> problem = t("The conversation could not be opened. Try again.")
+                    !callAllowed(context, video) -> problem = t("Android has not allowed it.")
                     else -> {
-                        Calls.joinPerson(context, client, destination, userId, video)
+                        Calls.joinPerson(context, client, room, userId, name, video)
                         onDismiss()
                     }
                 }
@@ -1267,11 +1271,11 @@ private fun PersonCalls(client: Client, userId: String, open: () -> Boolean, onD
         }
     }
 
-    // Ask before creating a conversation or inviting anyone.
+    // Asked for before a conversation is made or anyone invited.
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         val video = pendingVideo ?: return@rememberLauncherForActivityResult
-        if (allowed(video)) {
-            begin(video)
+        if (callAllowed(context, video)) {
+            begin(video, make = false)
         } else {
             pendingVideo = null
             problem = t("Android has not allowed it.")
@@ -1281,14 +1285,42 @@ private fun PersonCalls(client: Client, userId: String, open: () -> Boolean, onD
         if (pendingVideo != null || !current()) return
         problem = null
         pendingVideo = video
-        if (allowed(video)) begin(video) else request.launch(permissions(video))
+        if (callAllowed(context, video)) begin(video, make = false) else request.launch(callPermissions(video))
     }
-    HeadActions(
-        listOf(
-            HeadAction(Drawing.Phone, t("Voice call"), "person-voice-call", enabled = pendingVideo == null) { start(false) },
-            HeadAction(Drawing.Call, t("Video call"), "person-video-call", enabled = pendingVideo == null) { start(true) },
-        ),
-    )
+    val asking = askingVideo
+    if (asking == null) {
+        HeadActions(
+            listOf(
+                HeadAction(Drawing.Phone, t("Voice call"), "person-voice-call", enabled = pendingVideo == null) { start(false) },
+                HeadAction(Drawing.Call, t("Video call"), "person-video-call", enabled = pendingVideo == null) { start(true) },
+            ),
+        )
+    } else {
+        Text(t("Call {name}?", "name" to name), textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        Text(
+            t(
+                "You have no encrypted conversation with {name} yet. One is made, and {name} is invited to it. They can answer once they have accepted the invitation.",
+                "name" to name,
+            ),
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.testTag("person-call-new"),
+        )
+        Answers {
+            TextButton(onClick = { askingVideo = null }, enabled = pendingVideo == null) { Text(t("Cancel")) }
+            TextButton(
+                onClick = {
+                    if (pendingVideo == null && current()) {
+                        problem = null
+                        pendingVideo = asking
+                        begin(asking, make = true)
+                    }
+                },
+                enabled = pendingVideo == null,
+                modifier = Modifier.testTag("person-call-new-confirm"),
+            ) { Text(t("Invite and call")) }
+        }
+    }
     problem?.let { ErrorText(it, urgent = true, textAlign = TextAlign.Center) }
 }
 
@@ -1365,7 +1397,8 @@ internal fun HeadActions(all: List<HeadAction>) {
             }
         }
     }
-    if (!largeText) {
+    // A fifth action or a long translated call label may need two rows even at normal size.
+    if (!largeText && all.none { it.tag == "head-voice-call" }) {
         rows(all.size.coerceAtLeast(1))
         return
     }

@@ -163,11 +163,19 @@ object Calls {
         begin(context, client, roomId, roomName, encrypted, person = null, video = false)
     }
 
-    /** A call from someone's profile must not displace a call answered while finding the room. */
-    fun joinPerson(context: Context, client: Client, room: RoomSummary, userId: String, video: Boolean) {
-        if (state.value?.over == false || userId == client.userId()) return
+    /** Whether one person can be called now: not from within a call, nor before a ring that is being answered. */
+    internal fun canCallPerson() = state.value?.over != false && Ringing.answered.value == null
+
+    /**
+     * Calls one person, with the camera on for a [video] call, in the encrypted conversation
+     * with them, which the core looks at again before it joins. Never in the place of another
+     * call: one may have been answered while the conversation was looked for. The call goes by
+     * their [name]: a conversation just made may have none until they join.
+     */
+    fun joinPerson(context: Context, client: Client, room: RoomSummary, userId: String, name: String, video: Boolean) {
+        if (!canCallPerson() || userId == client.userId()) return
         if (room.membership != Membership.JOINED || !room.isEncrypted) return
-        begin(context, client, room.id, room.name.ifEmpty { userId }, room.isEncrypted, userId, video)
+        begin(context, client, room.id, name.ifBlank { userId }, room.isEncrypted, userId, video)
     }
 
     private fun begin(
@@ -393,7 +401,9 @@ internal class CallSession(
 
     /** Begins: the membership first, then the SFU and the microphone. */
     fun start(person: String? = null, video: Boolean = false) {
-        tell(state)
+        // A video call begins with the camera on: shown so at once, sent once the SFU is
+        // reached, and off again if that is chosen before then.
+        if (video) film(true) else tell(state)
         scope.launch {
             for (update in told) hear(update)
         }

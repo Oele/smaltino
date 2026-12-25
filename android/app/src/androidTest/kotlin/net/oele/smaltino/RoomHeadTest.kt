@@ -58,7 +58,7 @@ class RoomHeadTest : AppTest() {
     @After
     fun standInGone() = Intents.release()
 
-    private val heads = listOf("head-mute", "head-unmute", "head-call", "head-invite", "head-share")
+    private val heads = listOf("head-mute", "head-unmute", "head-call", "head-voice-call", "head-video-call", "head-invite", "head-share")
 
     /** The round buttons shown now, in their order from the start of the line. */
     private fun shownHeads(): List<String> = heads
@@ -196,6 +196,9 @@ class RoomHeadTest : AppTest() {
         waitFor("the conversation", hasTestTag("composer"))
         openInfo("the conversation")
         waitFor("the row about jon", hasTestTag("direct-person"))
+        waitFor("voice in a conversation of two", hasTestTag("head-voice-call"))
+        waitFor("video in a conversation of two", hasTestTag("head-video-call"))
+        app.onNodeWithTag("head-call").assertDoesNotExist()
         waitFor("inviting, in a conversation of two", hasTestTag("head-invite"))
         app.onNodeWithTag("head-invite").performClick()
         waitFor("the field for finding someone", hasTestTag("people"))
