@@ -49,7 +49,7 @@ struct MessageActions: View {
     let react: (String) -> Void
     let reply: () -> Void
     let edit: () -> Void
-    let delete: () -> Void
+    let delete: (String) -> Void
     /// What else the conversation does with a message (MessageWork.swift): a link to it,
     /// choosing, versions, pinning, forwarding, reporting. Without it, none of those.
     var work: MessageWork?
@@ -71,6 +71,8 @@ struct MessageActions: View {
     /// account, as they were when this opened (`home` is not there before).
     @State private var often: [String]?
     @State private var confirming = false
+    /// Why the message is deleted, if the user says.
+    @State private var deletionReason = ""
     /// What is shown in place of the list of things to do, once one of them asked for it.
     @State private var further: Further?
 
@@ -355,7 +357,10 @@ struct MessageActions: View {
                     }
                 }
                 if deletes {
-                    action(t("Delete"), "trash", "action-delete", danger: true) { confirming = true }
+                    action(t("Delete"), "trash", "action-delete", danger: true) {
+                        deletionReason = ""
+                        confirming = true
+                    }
                 }
             }
             // (Its rows on the page's own ground where the app draws it: Looks.swift.)
@@ -367,14 +372,17 @@ struct MessageActions: View {
         .contentMargins(.top, Space.l, for: .scrollContent)
         .surfaces()
         .accessibilityLabel(t("Message actions"))
-        .alert(t("Delete this message?"), isPresented: $confirming) {
+        // (Both of what it does in its title: iOS dims an alert's message by night.)
+        .alert(t("Delete this message for everyone?") + "\n" + t("Others in the room can see the reason."), isPresented: $confirming) {
+            TextField(t("Reason (optional)"), text: Binding(
+                get: { deletionReason },
+                set: { deletionReason = String($0.prefix(300)) }
+            ))
             Button(t("Delete"), role: .destructive) {
-                delete()
+                delete(deletionReason.trimmed)
                 dismiss()
             }
             Button(t("Cancel"), role: .cancel) {}
-        } message: {
-            Text(t("It is deleted for everyone in the conversation."))
         }
     }
 

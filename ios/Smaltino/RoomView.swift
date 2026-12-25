@@ -528,9 +528,9 @@ final class Conversation {
         refusals += 1
     }
 
-    /// Deletes a message for everyone.
-    func delete(_ message: Message) async {
-        await doing { try await $0.deleteMessage(id: message.id) }
+    /// Deletes a message for everyone, with why if the user says: the room can read that.
+    func delete(_ message: Message, reason: String) async {
+        await doing { try await $0.deleteMessageWithReason(id: message.id, reason: reason) }
     }
 
     /// Does something with the open timeline (`atHand`): false where it could not be done.
@@ -1048,7 +1048,7 @@ struct RoomView: View {
                 react: { key in Task { await conversation.react(message, key) } },
                 reply: { then = { write(.reply(message)) } },
                 edit: { then = { write(.edit(message)) } },
-                delete: { Task { await conversation.delete(message) } },
+                delete: { reason in Task { await conversation.delete(message, reason: reason) } },
                 work: work,
                 posting: conversation.posting)
         }

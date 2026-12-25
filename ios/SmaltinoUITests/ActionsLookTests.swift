@@ -409,6 +409,11 @@ final class ActionsLookTests: RoomTest {
             press(last, until: element("action-reply"), "\(look): what can be done with Ada's message")
             settle()
             shot("step9c-message-actions-\(look)")
+            touch(element("action-delete"), until: app.alerts.textFields.firstMatch, "the optional reason for deleting")
+            settle()
+            shot("deleting-message-\(look)")
+            app.alerts.buttons["Cancel"].tap()
+            XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 10))
             putAway(element("action-reply"))
 
             // The corrected one's earlier versions.
