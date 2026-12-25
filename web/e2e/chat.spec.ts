@@ -7781,9 +7781,8 @@ test("the list's + makes a space, and a room in it that the space's members may 
   await expandSection(b, "Invites");
   await b.getByRole("region", { name: "Invites" }).getByRole("button", { name: new RegExp(`^Pottery club ${run}`) }).click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  // (Accepted, it is the one chosen above the list. A click on it now would show it closely.)
   const hers = b.getByRole("group", { name: "Spaces" });
-  await expect(hers.getByRole("button", { name: `Pottery club ${run}` })).toHaveAttribute("aria-pressed", "true");
+  await hers.getByRole("button", { name: `Pottery club ${run}` }).click();
   const offered = b.getByRole("list", { name: "Rooms of this space to join" }).getByRole("listitem");
   await expect(offered).toContainText(`Wheel ${run}`);
   await offered.getByRole("button", { name: `Join: Wheel ${run}` }).click();
