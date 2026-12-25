@@ -312,8 +312,12 @@ struct RoomListView<Notices: View>: View {
         if growsBaseList { session.showMore() }
     }
 
+    /// The chosen space's rooms to join. (Not one that the list has as joined by now: the space
+    /// is asked again for that, which takes a moment, and it would stand in both.)
     private var more: [PublicRoom] {
-        narrowed || !state.filters.isEmpty ? [] : (within ?? []).filter { !$0.joined }
+        guard !narrowed, state.filters.isEmpty, let within else { return [] }
+        let joined = Set((session.rooms + (scopedResult?.rooms ?? [])).filter { $0.membership == .joined }.map(\.id))
+        return within.filter { !$0.joined && !joined.contains($0.id) }
     }
 
     /// Whether the chosen space is no longer one the user is in.

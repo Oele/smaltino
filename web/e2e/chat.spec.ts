@@ -9635,8 +9635,23 @@ test("a space narrows the list down to its rooms, and offers the others to join"
   const offered = z.getByRole("list", { name: "Rooms of this space to join" }).getByRole("listitem");
   await expect(offered).toHaveCount(1);
   await expect(offered).toContainText(`Glaze room ${run}`);
+  // Joined, it is in the list, and at once no longer offered: also while the space, asked
+  // again, does not answer.
+  let later = () => {};
+  const heldBack = new Promise<void>((done) => (later = done));
+  let askedAgain = false;
+  await z.context().route(/\/hierarchy/, async (route) => {
+    askedAgain = true;
+    await Promise.race([heldBack, new Promise((done) => setTimeout(done, 30_000))]);
+    await route.continue();
+  });
   await offered.getByRole("button", { name: `Join: Glaze room ${run}` }).click();
   await expect(z.locator(".room > header").getByRole("heading", { name: `Glaze room ${run}` })).toBeVisible();
+  await expect(row(z, `Glaze room ${run}`)).toBeVisible();
+  await expect.poll(() => askedAgain).toBe(true);
+  await expect(offered, "offered while it is in the list").toHaveCount(0, { timeout: 5000 });
+  later();
+  await z.context().unroute(/\/hierarchy/);
   await expect(row(z, `Glaze room ${run}`)).toBeVisible();
   await expect(offered).toHaveCount(0);
 

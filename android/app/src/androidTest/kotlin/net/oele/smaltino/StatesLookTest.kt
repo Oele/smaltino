@@ -31,6 +31,7 @@ import net.oele.smaltino.core.TimelineItem
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -348,12 +349,13 @@ class StatesLookTest : AppTest() {
         signIn("zoe$run", "zoe-secret-1")
         waitFor("the empty room list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
-        runBlocking {
+        val glaze = runBlocking {
             val space = yke.createSpace("Studio", listOf(zoe))
             val wheel = yke.createRoom("Wheel room", listOf(zoe), false, space)
-            yke.createRoom("Glaze room", emptyList(), false, space)
+            val other = yke.createRoom("Glaze room", emptyList(), false, space)
             val elsewhere = yke.createRoom("Elsewhere", listOf(zoe), false, null)
             for (room in listOf(wheel, elsewhere, space)) mine.joinRoom(room)
+            other
         }
         val chip = hasText("Studio") and hasClickAction() and hasAnyAncestor(hasContentDescription(t("Spaces")))
         val inElsewhere = hasText("Elsewhere")
@@ -380,6 +382,17 @@ class StatesLookTest : AppTest() {
         waitFor("the space's room", inWheel)
         waitFor("the space's other room, to join", hasText("Glaze room"))
         waitUntil("the loading bar gone") { !shown(bar) }
+
+        // Joined, it is in the list, and at once no longer offered: also while the space, asked
+        // again, does not answer.
+        val offered = hasTestTag("section-${t("More in this space")}")
+        assertTrue("under a header of its own", shown(offered))
+        val again = hold("/hierarchy")
+        runBlocking { mine.joinRoom(glaze) }
+        waitUntil("the space's rooms asked for again") { holding(again) }
+        waitUntil("not offered while it is in the list") { !shown(offered) }
+        assertEquals("the room, once", 1, app.onAllNodes(hasText("Glaze room")).fetchSemanticsNodes().size)
+        noMore(again)
 
         // Back to all; then the space's rooms cannot be had: said where they would be, with
         // "Try again", and neither the whole list nor "none of its rooms".

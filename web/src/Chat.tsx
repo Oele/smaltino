@@ -433,7 +433,13 @@ function Conversations({
     if (visible?.has_more) watch.current?.showMore();
     if (moreBase) baseWatch.current?.showMore();
   };
-  const more = !searching && filters.length === 0 && shownSpace && inSpace?.space === shownSpace ? inSpace.rooms.filter((r) => !r.joined) : [];
+  // The space's rooms to join. (Not one that the list has as joined by now: the space is asked
+  // again for that, which takes a moment, and it would stand in both.)
+  const more = useMemo(() => {
+    if (searching || filters.length > 0 || !shownSpace || inSpace?.space !== shownSpace) return [];
+    const joined = new Set([...(rooms ?? []), ...(inList ?? [])].filter((r) => r.membership === "joined").map((r) => r.id));
+    return inSpace.rooms.filter((r) => !r.joined && !joined.has(r.id));
+  }, [searching, filters, shownSpace, inSpace, rooms, inList]);
   // The rows of the list, and its headings, go to their new places as rooms move up with
   // something new, come, go, or are found by name (motion.ts), as on Android.
   const roomsNav = useRef<HTMLElement>(null);
