@@ -34,7 +34,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-NATIVE = 0x0100
+STATIC, NATIVE = 0x0008, 0x0100
 JNA = "com/sun/jna/"
 # What of JNA a class of the bindings can be.
 KINDS = {JNA + "Structure", JNA + "Structure$ByValue", JNA + "Structure$ByReference", JNA + "Callback"}
@@ -42,7 +42,8 @@ KINDS = {JNA + "Structure", JNA + "Structure$ByValue", JNA + "Structure$ByRefere
 
 class Class:
     """A class: what it extends and implements, its members as (name, type) with what each is
-    marked with, and its native methods. `annotations` are those on the class itself."""
+    marked with, its native methods, and which members are static. `annotations` are those on
+    the class itself."""
 
     def __init__(self, name: str):
         self.name = name
@@ -50,6 +51,7 @@ class Class:
         self.fields: dict[tuple[str, str], set[str]] = {}
         self.methods: dict[tuple[str, str], set[str]] = {}
         self.natives: set[str] = set()
+        self.statics: set[tuple[str, str]] = set()
         self.annotations: set[str] = set()
 
 
@@ -124,6 +126,8 @@ def class_file(data: bytes) -> Class:
         for _ in range(short()):
             access, name, kind = short(), pool[short()], pool[short()]
             members[name, kind] = attributes()
+            if access & STATIC:
+                made.statics.add((name, kind))
             if access & NATIVE and members is made.methods:
                 made.natives.add(name)
     made.annotations = attributes()
@@ -322,9 +326,11 @@ def look(package: Path, classes: dict[str, tuple], mention: set[str]) -> tuple[l
             missing[name.replace("/", ".")] = "JNA, for a library's bindings"
             continue
         was = original(name)
-        for field, type in was.fields if structure else ():
+        # (JNA passes over what is static: a companion, or the body of a callback that the Kotlin
+        # compiler put beside it.)
+        for field, type in was.fields.keys() - was.statics if structure else ():
             member(name, "fields", field, type, "JNA, as a structure's field")
-        for method, type in was.methods:
+        for method, type in was.methods.keys() - was.statics:
             # Of a structure only how it is made; of a callback its method.
             if method == "<init>" if structure else not method.startswith("<"):
                 member(name, "methods", method, type, "JNA, as it makes a structure" if structure else "JNA, as a callback")
