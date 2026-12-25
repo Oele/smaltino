@@ -347,24 +347,25 @@ test("one's own emoji move to a room that is in none of the lists", async ({ bro
   await listed();
   // nor found by its name, where the others are found by theirs,
   await page.keyboard.press("ControlOrMeta+K");
-  const search = page.getByRole("searchbox", { name: "Search" });
-  await search.fill(`Shed ${run}`);
-  await expect(page.locator(".sidebar").getByText(other).first()).toBeVisible();
-  await search.fill("My emoji");
-  await expect(page.locator(".sidebar").getByText(other)).toHaveCount(0);
-  await expect(page.locator(".sidebar").getByText("My emoji", { exact: true })).toHaveCount(0);
-  await page.keyboard.press("Escape");
-  await page.keyboard.press("Escape");
+  const search = page.getByRole("complementary", { name: "Search" });
+  await search.getByRole("searchbox").fill(other);
+  await expect(search.getByText(other).first()).toBeVisible();
+  await search.getByRole("searchbox").fill("My emoji");
+  await expect(search.getByText("No conversation by that name.")).toBeVisible();
+  await search.getByRole("button", { name: "Close" }).click();
   // nor offered to forward to. (Written here with one of them, from the pack in its new place.)
   await openRoom(page, name);
   picker = await openPicker(page, "Emoji");
   mine = picker.getByRole("group", { name: "My emoji" });
   await mine.getByRole("button", { name: ":cup:" }).click();
   await page.keyboard.press("Escape");
+  await expect(composer(page)).toHaveValue(":cup:");
+  await composer(page).press("End");
+  await composer(page).pressSequentially(" on the shelf");
   await composer(page).press("Enter");
-  const said = page.getByRole("list", { name: "Messages" }).getByRole("listitem").filter({ has: page.getByRole("img", { name: ":cup:" }) });
-  await expect(said).toBeVisible();
-  await said.hover();
+  const said = page.getByRole("list", { name: "Messages" }).locator("li.message").filter({ hasText: "on the shelf" });
+  await expect(said.locator('img[data-mxc][alt=":cup:"]')).toBeVisible();
+  await said.locator(".text").first().hover();
   await said.getByRole("button", { name: "More", exact: true }).click();
   await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Forward", exact: true }).click();
   const forwarding = page.getByRole("dialog", { name: "Forward to" });
