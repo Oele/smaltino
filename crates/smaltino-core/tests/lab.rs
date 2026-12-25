@@ -2450,12 +2450,18 @@ async fn pictures_and_profile() {
 
 /// The item `id` of the message with this text, once it has reached the server.
 fn sent_message(items: &[TimelineItem], wanted: &str) -> Option<String> {
+    sent_ids(items, wanted).map(|(id, _)| id)
+}
+
+/// The timeline item and its server event. A redaction names the latter.
+fn sent_ids(items: &[TimelineItem], wanted: &str) -> Option<(String, String)> {
     items.iter().find_map(|item| match item {
         TimelineItem::Event {
             id,
+            event_id: Some(event_id),
             actionable: true,
             ..
-        } if text_of(item) == Some(wanted) => Some(id.clone()),
+        } if text_of(item) == Some(wanted) => Some((id.clone(), event_id.clone())),
         _ => None,
     })
 }
@@ -2469,6 +2475,39 @@ fn reaction(items: &[TimelineItem], message: &str, key: &str) -> Option<(u32, bo
             .map(|r| (r.count, r.own)),
         _ => None,
     })
+}
+
+/// Check the actual redaction from another account. The target moved into
+/// the event content in room version 11.
+async fn check_redaction(lab: &str, token: &str, room: &str, target: &str, reason: Option<&str>) {
+    let client = reqwest::Client::new();
+    for _ in 0..100 {
+        let history: serde_json::Value = client
+            .get(format!(
+                "{lab}/_matrix/client/v3/rooms/{room}/messages?dir=b&limit=50"
+            ))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if let Some(event) = history["chunk"].as_array().unwrap().iter().find(|e| {
+            e["type"] == "m.room.redaction"
+                && (e["content"]["redacts"] == target || e["redacts"] == target)
+        }) {
+            assert_eq!(
+                event["content"].get("reason"),
+                reason.map(serde_json::Value::from).as_ref()
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    panic!("No redaction for {target}");
 }
 
 /// Answering, correcting, reacting to and deleting messages, as both people see it.
@@ -2517,8 +2556,8 @@ async fn replies_edits_reactions_and_deletion() {
         .send_text("the kiln is at 800 degrees")
         .await
         .unwrap();
-    let at_quinn = wait_for(&mut quinn_items, "quinn's message sent", |items| {
-        sent_message(items, "the kiln is at 800 degrees")
+    let (at_quinn, question_id) = wait_for(&mut quinn_items, "quinn's message sent", |items| {
+        sent_ids(items, "the kiln is at 800 degrees")
     })
     .await;
     let at_rosa = wait_for(&mut rosa_items, "quinn's message at rosa", |items| {
@@ -2597,11 +2636,14 @@ async fn replies_edits_reactions_and_deletion() {
     .await;
 
     // Rosa deletes her answer: both see that a message was deleted, not what it said.
-    let answer = wait_for(&mut rosa_items, "rosa's answer sent", |items| {
-        sent_message(items, "too hot for the blue")
+    let (answer, answer_id) = wait_for(&mut rosa_items, "rosa's answer sent", |items| {
+        sent_ids(items, "too hot for the blue")
     })
     .await;
-    rosa_timeline.delete(&answer).await.unwrap();
+    rosa_timeline
+        .delete_with_reason(&answer, Some("  wrong glaze  "))
+        .await
+        .unwrap();
     for (items, whose) in [(&mut quinn_items, "quinn"), (&mut rosa_items, "rosa")] {
         wait_for(items, &format!("the answer deleted for {whose}"), |items| {
             let gone = has_text(items, "too hot for the blue").is_none();
@@ -2618,6 +2660,12 @@ async fn replies_edits_reactions_and_deletion() {
         })
         .await;
     }
+    check_redaction(&lab, &token(&quinn), &room, &answer_id, Some("wrong glaze")).await;
+    quinn_timeline
+        .delete_with_reason(&at_quinn, Some(" \t\u{2003} "))
+        .await
+        .unwrap();
+    check_redaction(&lab, &token(&rosa), &room, &question_id, None).await;
     let unknown = rosa_timeline.delete("no such item").await;
     assert!(
         matches!(unknown, Err(smaltino_core::Error::UnknownMessage)),

@@ -2682,6 +2682,19 @@ impl Timeline {
         self.handle()?.delete(&id).await.map_err(js_error)
     }
 
+    /// Deletes a sent message with a reason visible to the room, if supplied.
+    #[wasm_bindgen(js_name = deleteMessageWithReason)]
+    pub async fn delete_message_with_reason(
+        &self,
+        id: String,
+        reason: String,
+    ) -> Result<(), JsError> {
+        self.handle()?
+            .delete_with_reason(&id, Some(&reason))
+            .await
+            .map_err(js_error)
+    }
+
     /// Sends a picture, a video, sound or any other file. `width` and `height` are in
     /// pixels and `duration` in milliseconds, each if known. The four `thumbnail_*`
     /// together describe a small version, if the page made one. `voice` makes sound a
