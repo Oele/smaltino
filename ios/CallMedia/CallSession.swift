@@ -1051,7 +1051,9 @@ final class CallSession {
                 $0.pictures = []
             }
         }
-        for room in rooms { Task { await room.disconnect() } }
+        // (Not on the main thread, which may be busy: whom the SFU has still, the others in the call
+        // wait for when their membership goes, `tellAtSfu`.)
+        for room in rooms { Task.detached(priority: .userInitiated) { await room.disconnect() } }
     }
 
     private func finish(_ problem: String?) {

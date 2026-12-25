@@ -759,9 +759,13 @@ final class CallNotificationTests: RoomTest {
 
     /// Out of a call answered here, whether it got through or not.
     private func outOfTheCall() async throws {
+        // (Once for each: the button stands until the homeserver has the leave, and a second touch
+        // came as it went.)
+        var touched: Set<String> = []
         try await eventually("out of the call", seconds: 60) {
-            for way in ["call-leave", "call-close"] where self.element(way).exists {
+            for way in ["call-leave", "call-close"] where !touched.contains(way) && self.element(way).exists {
                 self.element(way).tap()
+                touched.insert(way)
                 break
             }
             return !self.element("call-screen").exists && !self.element("in-call-bar").exists

@@ -646,7 +646,7 @@ final class CallTests: RoomTest {
         let bobs = CallSession(client: bob.client, roomId: roomId, roomName: me, encrypted: true, standIn: true) { atBob.state = $0 }
         bobs.start()
         let ring = element("ring-answer")
-        XCTAssertTrue(ring.waitForExistence(timeout: 60), "the ring")
+        try await eventually("the ring", seconds: 60) { ring.exists }
         ring.tap()
         let told = element("call-told")
         try await says(told, "In the call with Bob Lark.", "in the call with bob")
