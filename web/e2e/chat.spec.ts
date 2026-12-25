@@ -2923,8 +2923,9 @@ test("names, pictures and files", async ({ browser }) => {
   await b.getByRole("button", { name: "Record a voice message" }).click();
   await expect(b.getByRole("status").filter({ hasText: "Recording" })).toBeVisible();
   await b.waitForTimeout(800);
-  await b.getByRole("button", { name: "Send recording" }).click();
+  await b.getByRole("button", { name: "Stop recording" }).click();
   await expect(b.getByRole("alert").filter({ hasText: "Nothing was recorded." })).toBeVisible();
+  await expect(b.getByRole("button", { name: "Send recording" })).toHaveCount(0);
   await b.evaluate(() => {
     window.MediaRecorder = (window as unknown as { realRecorder: typeof MediaRecorder }).realRecorder;
   });
@@ -2953,6 +2954,8 @@ test("names, pictures and files", async ({ browser }) => {
   await b.getByRole("button", { name: "Record a voice message" }).click();
   await expect(b.getByRole("status").filter({ hasText: "Recording" })).toBeVisible();
   await b.waitForTimeout(1200);
+  await b.getByRole("button", { name: "Stop recording" }).click();
+  await expect(b.locator(".composer").getByRole("group", { name: /^Voice message, 0:0[1-3]$/ })).toBeVisible();
   await b.getByRole("button", { name: "Send recording" }).click();
   const voice = messages(a).getByRole("group", { name: /^Voice message, 0:0[1-3]$/ });
   await expect(voice).toBeVisible();
@@ -2971,6 +2974,182 @@ test("names, pictures and files", async ({ browser }) => {
   const rooms = a.getByRole("navigation", { name: "Rooms" }).locator("button.room-row");
   await expect(rooms.filter({ hasText: /: Voice message/ })).toHaveCount(1);
   await expect(rooms.filter({ hasText: "[Voice message]" })).toHaveCount(0);
+});
+
+// A voice message is listened to before it goes: stopped, it lies ready in the conversation,
+// and nothing leaves the page until "Send recording". It is not lost by going to another
+// conversation, while it is recorded or after, or by loading the page anew.
+test("a voice message is listened to before it goes, and leaving does not lose it", async ({ browser }) => {
+  const user = await register(`iris${runId()}`);
+  const token = await apiToken(user);
+  const here = await createPlainRoom(token, "Sound check");
+  const there = await createPlainRoom(token, "Elsewhere");
+  await sendRaw(token, here, { msgtype: "m.text", body: "say how it sounds" });
+  const page = await openPage(browser);
+  // A fixed second of sound for every recording, even where Playwright has no recorder; there
+  // again after the page is loaded anew. The first request for the microphone stays open until
+  // the user has left the room.
+  type Mic = { allow?: () => void; released: number; revoked: string[]; recorder?: { onstop?: () => void; stop: () => void } };
+  await page.addInitScript((bytes) => {
+    const mic: Mic = { released: 0, revoked: [] };
+    const devices = navigator.mediaDevices ?? {};
+    if (!navigator.mediaDevices) Object.defineProperty(navigator, "mediaDevices", { value: devices });
+    Object.assign(devices, {
+      getUserMedia: async () => {
+        if (!mic.allow) await new Promise<void>((allow) => { mic.allow = allow; });
+        return { getTracks: () => [{ stop: () => mic.released++ }] };
+      },
+    });
+    const revoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = (url) => {
+      mic.revoked.push(url);
+      revoke.call(URL, url);
+    };
+    Object.assign(window, {
+      mic,
+      MediaRecorder: class {
+        static isTypeSupported(type: string) { return type.startsWith("audio/ogg"); }
+        state = "inactive";
+        ondataavailable?: (event: { data: Blob }) => void;
+        onstop?: () => void;
+        start() {
+          this.state = "recording";
+          mic.recorder = this;
+        }
+        stop() {
+          this.state = "inactive";
+          this.ondataavailable?.({ data: new Blob([new Uint8Array(bytes)], { type: "audio/ogg" }) });
+          this.onstop?.();
+        }
+      },
+    });
+  }, [...readFileSync(TONE)]);
+  await page.reload();
+  await signIn(page, user);
+  let uploads = 0;
+  await page.context().route(/\/media\/v3\/upload(?:\?|$)/, (route) => {
+    if (route.request().method() === "POST") uploads++;
+    return route.continue();
+  });
+  const mic = () => page.evaluate(() => {
+    const { released, revoked } = (window as unknown as { mic: Mic }).mic;
+    return { released, revoked };
+  });
+  const box = page.locator(".composer");
+  const button = (name: string) => box.getByRole("button", { name, exact: true });
+  const record = button("Record a voice message");
+  const stop = button("Stop recording");
+  const play = button("Play voice message");
+  const pause = button("Pause voice message");
+  const send = button("Send recording");
+  const ready = box.getByRole("group", { name: "Voice message, 0:01" });
+  /** Whether closing or loading the page now would ask first. */
+  const asksFirst = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+
+  // Allowed only after the conversation was left: nothing is recorded, here or there.
+  await openRow(page, "Sound check");
+  await record.click();
+  await openRow(page, "Elsewhere");
+  await page.evaluate(() => (window as unknown as { mic: Mic }).mic.allow!());
+  await expect.poll(async () => (await mic()).released).toBe(1);
+  await expect(record).toBeVisible();
+  await openRow(page, "Sound check");
+  await expect(record).toBeVisible();
+  // Given up, it is gone.
+  await record.click();
+  await expect(stop).toBeVisible();
+  await button("Cancel").click();
+  await expect(record).toBeVisible();
+  expect((await mic()).released).toBe(2);
+
+  async function recorded() {
+    await expect(record).toBeEnabled();
+    await record.press("Enter");
+    await expect(stop).toBeFocused();
+    await expect(send).toHaveCount(0);
+    await page.waitForTimeout(600); // Longer than a slip of the finger.
+    await stop.press("Enter");
+    // The second of two quick clicks cannot reach Send in Stop's old place.
+    await expect(send).toBeDisabled();
+    await expect(ready).toContainText("0:01");
+    await expect(play).toBeFocused();
+  }
+  // Listened to, paused and deleted, all by the keyboard, which then is at the box again.
+  await recorded();
+  expect((await mic()).released).toBe(3);
+  await play.press("Space");
+  await expect(pause).toBeVisible();
+  const heard = await box.locator("audio").getAttribute("src");
+  expect(heard).toMatch(/^blob:/);
+  await pause.press("Space");
+  await expect(play).toBeVisible();
+  await button("Delete recording").press("Enter");
+  await expect(record).toBeVisible();
+  await expect(composer(page)).toBeFocused();
+  expect((await mic()).revoked).toContain(heard);
+
+  // Another conversation, while it plays: it is not there, does not play on, and waits here.
+  await recorded();
+  await themedShots(page, "voice-preview");
+  await play.click();
+  await expect(pause).toBeVisible();
+  await openRow(page, "Elsewhere");
+  await expect(record).toBeVisible();
+  await expect(page.locator("audio")).toHaveCount(0);
+  await openRow(page, "Sound check");
+  await expect(ready).toBeVisible();
+  await expect(play).toBeVisible();
+  // And over a new load of the page.
+  await expect.poll(async () => (await laidReadyKept(page)).files).toHaveLength(1);
+  await page.reload();
+  await expect(ready).toBeVisible();
+  await expect(send).toBeEnabled();
+  expect(await asksFirst()).toBe(false);
+  await page.evaluate(() => { (window as unknown as { mic: Mic }).mic.allow = () => undefined; });
+  await button("Delete recording").click();
+  await expect.poll(async () => (await laidReadyKept(page)).files).toHaveLength(0);
+
+  // Left while it is being recorded: the microphone is let go of, and what was said waits.
+  // Until it was stopped, closing the page asks first.
+  await record.click();
+  await expect(stop).toBeVisible();
+  expect(await asksFirst()).toBe(true);
+  await page.waitForTimeout(600);
+  await openRow(page, "Elsewhere");
+  await expect.poll(async () => (await mic()).released).toBe(1);
+  await openRow(page, "Sound check");
+  await expect(ready).toBeVisible();
+  await button("Delete recording").click();
+  // The microphone taken out ends it as Stop does.
+  await record.click();
+  await expect(stop).toBeVisible();
+  await page.waitForTimeout(600);
+  await page.evaluate(() => (window as unknown as { mic: Mic }).mic.recorder!.stop());
+  await expect(ready).toBeVisible();
+  await expect(stop).toHaveCount(0);
+
+  // Nothing went anywhere so far. Sent as the answer that was begun meanwhile, once, whatever
+  // was clicked.
+  expect(uploads).toBe(0);
+  await expect(messages(page).getByRole("group", { name: /^Voice message/ })).toHaveCount(0);
+  const asked = messages(page).getByRole("listitem").filter({ hasText: "say how it sounds" });
+  await asked.hover();
+  await asked.getByRole("button", { name: "Reply", exact: true }).click();
+  await expect(box.getByRole("group", { name: /^Replying to/ })).toBeVisible();
+  await expect(ready).toBeVisible();
+  await expect(send).toBeEnabled();
+  await send.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await expect(record).toBeVisible();
+  const audio = async (id: string) => (await rawEvents(token, id)).filter((event) => event.content.msgtype === "m.audio");
+  await expect.poll(() => audio(here)).toHaveLength(1);
+  expect(await audio(there)).toHaveLength(0);
+  expect(uploads).toBe(1);
+  const [sent] = await audio(here);
+  expect(sent!.content["m.relates_to"]).toMatchObject({ "m.in_reply_to": { event_id: expect.any(String) } });
+  const voice = messages(page).getByRole("group", { name: "Voice message, 0:01" });
+  await expect(voice.locator(".bars span")).toHaveCount(100);
+  await expect(box.getByRole("group", { name: /^Replying to/ })).toHaveCount(0);
+  await expect.poll(async () => (await laidReadyKept(page)).files).toHaveLength(0);
 });
 
 // Answering a message, correcting one's own, reacting and deleting, as the other side sees it.

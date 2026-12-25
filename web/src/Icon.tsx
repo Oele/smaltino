@@ -153,6 +153,7 @@ const DRAWINGS = {
   // A sound's play and pause, as Android draws them.
   play: <path d="M7 4v16l13-8Z" />,
   pause: <path d="M8 5v14M16 5v14" />,
+  stop: <rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor" />,
   speaker: <path d="M11 5 6 9H2v6h4l5 4ZM15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />,
   // A bell struck through: a room the user muted, on its row in the list (as Element X marks one).
   muted: <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10 21a2 2 0 0 0 4 0M3 3l18 18" />,

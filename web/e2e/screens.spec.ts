@@ -466,6 +466,10 @@ async function screens(browser: Browser, large: boolean) {
   await g.waitForTimeout(1500);
   // The recording takes the composer's row, its send button where the microphone was.
   await g.screenshot({ path: `${SHOTS}/recording.png`, clip: (await g.locator(".composer").boundingBox())! });
+  await g.getByRole("button", { name: "Stop recording" }).click();
+  // Stopped, it can be listened to there, and is sent or deleted.
+  await g.locator(".composer .recorded").waitFor();
+  await g.screenshot({ path: `${SHOTS}/recorded.png`, clip: (await g.locator(".composer").boundingBox())! });
   await g.getByRole("button", { name: "Send recording" }).click();
   const voice = a.getByRole("group", { name: /^Voice message/ });
   await voice.waitFor();

@@ -591,57 +591,74 @@ const RECORDING_TYPES: [string, string][] = [
   ["audio/mp4", "m4a"],
 ];
 
-/** Starts recording from the microphone; the browser asks the user for it the first time. */
-export async function startRecording(): Promise<Recording> {
+/**
+ * Starts recording from the microphone; the browser asks the user for it the first time.
+ * `ended` is called where the recording ends by itself (the microphone was taken out, or
+ * failed): what was recorded until then is there for `stop()` as ever.
+ */
+export async function startRecording(ended: () => void): Promise<Recording> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  const [type, extension] = RECORDING_TYPES.find(([t]) => MediaRecorder.isTypeSupported(t)) ?? ["", "webm"];
-  const recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
-  const chunks: Blob[] = [];
-  recorder.ondataavailable = (event) => {
-    if (event.data.size > 0) chunks.push(event.data);
-  };
-  const started = performance.now();
-  recorder.start();
   const release = () => stream.getTracks().forEach((track) => track.stop());
+  const chunks: Blob[] = [];
+  const [type, extension] = RECORDING_TYPES.find(([t]) => MediaRecorder.isTypeSupported(t)) ?? ["", "webm"];
+  const started = performance.now();
+  let lasted = 0;
+  let asked = false;
+  let recorder: MediaRecorder;
+  let over: Promise<void>;
+  try {
+    recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) chunks.push(event.data);
+    };
+    over = new Promise((resolve) => {
+      recorder.onstop = () => {
+        lasted = Math.round(performance.now() - started);
+        release();
+        resolve();
+        if (!asked) ended();
+      };
+    });
+    recorder.start();
+  } catch (e) {
+    // (The microphone is not left open behind a recorder that would not begin.)
+    release();
+    throw e;
+  }
   return {
-    stop: () =>
-      new Promise((resolve, reject) => {
-        recorder.onstop = async () => {
-          release();
-          const mime = (recorder.mimeType || type || "audio/webm").split(";")[0]!;
-          const blob = new Blob(chunks, { type: mime });
-          const lasted = Math.round(performance.now() - started);
-          if (lasted < SHORTEST_MS) return resolve(undefined);
-          try {
-            const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
-            const bytes = new Uint8Array(await blob.arrayBuffer());
-            const heard = await listen(blob);
-            // No sound in it: nothing at all, a few bytes no browser can read, or less sound
-            // than a slip of the finger gives. (One that this browser's own decoder cannot
-            // read but that has something in it still goes, without its loudness.)
-            const silent = heard ? heard.duration < SHORTEST_MS : bytes.length < UNREADABLE_BYTES;
-            if (silent) return reject(new NothingRecorded());
-            // How long it is: as long as the sound in it, which in Safari can be less than the
-            // time it was recorded for.
-            const duration = heard?.duration ?? lasted;
-            // (Without whatever the browser wrote into it besides the sound.)
-            resolve({
-              name: `voice-${stamp}.${extension}`,
-              mime,
-              bytes: withoutMetadata(bytes),
-              duration,
-              waveform: heard?.waveform ?? new Float32Array(),
-            });
-          } catch (e) {
-            reject(e instanceof Error ? e : new Error(String(e)));
-          }
-        };
-        recorder.stop();
-      }),
+    stop: async () => {
+      asked = true;
+      if (recorder.state !== "inactive") recorder.stop();
+      await over;
+      if (lasted < SHORTEST_MS) return undefined;
+      const mime = (recorder.mimeType || type || "audio/webm").split(";")[0]!;
+      const blob = new Blob(chunks, { type: mime });
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const heard = await listen(blob);
+      // No sound in it: nothing at all, a few bytes no browser can read, or less sound
+      // than a slip of the finger gives. (One that this browser's own decoder cannot
+      // read but that has something in it still goes, without its loudness.)
+      const silent = heard ? heard.duration < SHORTEST_MS : bytes.length < UNREADABLE_BYTES;
+      if (silent) throw new NothingRecorded();
+      return {
+        name: `voice-${stamp}.${extension}`,
+        mime,
+        // (Without whatever the browser wrote into it besides the sound.)
+        bytes: withoutMetadata(bytes),
+        // How long it is: as long as the sound in it, which in Safari can be less than the
+        // time it was recorded for.
+        duration: heard?.duration ?? lasted,
+        waveform: heard?.waveform ?? new Float32Array(),
+      };
+    },
     cancel: () => {
       recorder.onstop = null;
-      recorder.stop();
-      release();
+      try {
+        if (recorder.state !== "inactive") recorder.stop();
+      } finally {
+        release();
+      }
     },
   };
 }
@@ -654,9 +671,12 @@ async function listen(blob: Blob): Promise<{ duration: number; waveform: Float32
   if (blob.size === 0) return { duration: 0, waveform: new Float32Array() };
   try {
     const context = new AudioContext();
-    const decoded = await context.decodeAudioData(await blob.arrayBuffer());
-    await context.close();
-    return { duration: Math.round(decoded.duration * 1000), waveform: loudness(decoded) };
+    try {
+      const decoded = await context.decodeAudioData(await blob.arrayBuffer());
+      return { duration: Math.round(decoded.duration * 1000), waveform: loudness(decoded) };
+    } finally {
+      await context.close();
+    }
   } catch {
     return undefined;
   }
