@@ -9516,7 +9516,7 @@ async fn the_emoji_picked_most_often_are_shared_between_devices() {
     let (phone, _phone_sub, _phone_rooms) = syncing(&store, &lab, &name, "zora-secret-1").await;
     let (laptop, _laptop_sub, _laptop_rooms) = syncing(&store, &lab, &name, "zora-secret-1").await;
     assert_eq!(laptop.recent_emoji_if_set().await.unwrap(), None);
-    assert!(laptop.recent_emoji().await.unwrap().is_empty());
+    assert_eq!(laptop.recent_emoji().await.unwrap(), Vec::<String>::new());
 
     phone.emoji_picked("🎉").await.unwrap();
     phone.emoji_picked("👍").await.unwrap();
@@ -9629,7 +9629,7 @@ async fn recent_emoji_migrates_on_the_next_pick_and_honours_a_stable_clear() {
     put_emoji_list(&phone, MATRIX_EMOJI, &empty).await;
     wait_for_emoji_list(&laptop, MATRIX_EMOJI, &empty).await;
     assert_eq!(laptop.recent_emoji_if_set().await.unwrap(), Some(vec![]));
-    assert!(laptop.recent_emoji().await.unwrap().is_empty());
+    assert_eq!(laptop.recent_emoji().await.unwrap(), Vec::<String>::new());
     laptop.emoji_picked("🚀").await.unwrap();
     assert_eq!(laptop.recent_emoji().await.unwrap(), ["🚀"]);
     wait_for_emoji_list(

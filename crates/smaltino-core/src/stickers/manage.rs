@@ -106,7 +106,7 @@ fn free_name(wanted: &str, content: Option<&Value>) -> String {
 fn describe(content: &mut Value, details: &PackDetails) -> Result<()> {
     let line = |said: &str| said.split_whitespace().collect::<Vec<_>>().join(" ");
     let name = line(&details.name);
-    let credit = details.attribution.as_deref().map(line).unwrap_or_default();
+    let credit = details.attribution.as_deref().map_or_default(line);
     if name.is_empty() || name.chars().count() > NAME_CHARS || credit.chars().count() > CREDIT_CHARS
     {
         return Err(Error::BadPackDetails);
