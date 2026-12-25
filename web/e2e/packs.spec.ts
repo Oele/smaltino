@@ -57,7 +57,8 @@ test("the packs of a space are managed from its info, and offered in the rooms t
   const shelf = await createPlainRoom(token, shelfName, [ben]);
   const attic = await createPlainRoom(token, atticName, [ben]);
   const kiln = await createSpace(token, "Kiln", `packkiln-${run}`, [shelf, attic], serverOf(ada));
-  // (The attic is listed by the space, and does not say that it belongs there.)
+  // (The attic is listed by the space, and does not say that it belongs there, as most rooms
+  // that were added to one later.)
   await sendState(token, shelf, "m.space.parent", kiln, { via: [serverOf(ada)], canonical: true });
   await sendState(token, shelf, "m.room.image_pack", "", { pack: { display_name: "Bowls" }, images: { bowl: { url: await upload(token) } } });
   for (const room of [shelf, attic, kiln]) await joinRoom(theirs, room);
@@ -103,7 +104,7 @@ test("the packs of a space are managed from its info, and offered in the rooms t
     .toBe(1);
 
   // Among the stickers as well; there it is taken along, and then it no longer is there
-  // because of the space: also in a room that says of no space that it belongs to it.
+  // because of the space. In every room no more, the attic still has it: from the space.
   picker = await openPicker(b, "Stickers");
   const stickers = picker.getByRole("group", { name: "Glazes" });
   await expect(stickers).toContainText("From the space Kiln");
@@ -115,8 +116,10 @@ test("the packs of a space are managed from its info, and offered in the rooms t
   await openRoom(b, atticName);
   picker = await openPicker(b, "Stickers");
   await expect(stickers).toBeVisible();
+  await expect(stickers).not.toContainText("From the space");
   await stickers.getByRole("button", { name: "In every room" }).click();
-  await expect(stickers).toHaveCount(0);
+  await expect(stickers).toContainText("From the space Kiln");
+  await expect(stickers.getByRole("button", { name: "Use in every room" })).toBeVisible();
 });
 
 /** Opens "Add emoji" from the picker beside the box. */
