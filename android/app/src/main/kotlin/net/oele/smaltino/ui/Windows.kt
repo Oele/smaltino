@@ -32,8 +32,9 @@ import net.oele.smaltino.AppLock
 // menus. Android draws those over the app's own window, and so over the app lock too, which
 // is drawn inside that: a picture or a message's actions stayed there, readable and
 // touchable, beside the code. These stand in for Material's of the same names (each file
-// of the app takes them by not importing Material's), and show nothing while the app is
-// locked. Whoever opened one keeps it open, so it is back as it was once the code is given.
+// of the app takes them by not importing Material's, which scripts/check-compose.py sees
+// to), and show nothing while the app is locked. Whoever opened one keeps it open, so it is
+// back as it was once the code is given.
 // The lock screen's own dialogs are Material's (Lock.kt).
 
 /** Whether the app lock lies over the app now. */
@@ -65,6 +66,24 @@ fun AlertDialog(
         title = title,
         text = text,
         properties = properties,
+    )
+}
+
+/** Material's DatePickerDialog, while the app is not locked. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DatePickerDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: @Composable (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (appLocked()) return
+    androidx.compose.material3.DatePickerDialog(
+        onDismissRequest = onDismissRequest,
+        confirmButton = confirmButton,
+        dismissButton = dismissButton,
+        content = content,
     )
 }
 
