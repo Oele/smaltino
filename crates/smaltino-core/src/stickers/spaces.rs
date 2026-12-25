@@ -13,7 +13,7 @@
 //! not the state they are part of. (Sync brings packs under the name that lasts, but not
 //! under the one from before, which most of those made until 2026 have.)
 
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
 
 use matrix_sdk::{
     Room, RoomState,
@@ -35,15 +35,14 @@ use matrix_sdk::{
 };
 use serde_json::Value;
 
-use super::{ImagePack, NAME_CHARS, PACK, PACK_BEFORE, Packs, packs_among, read_pack, shown_line};
+use super::{
+    ASKED_WITHIN, ImagePack, NAME_CHARS, PACK, PACK_BEFORE, Packs, packs_among, read_pack,
+    shown_line,
+};
 use crate::{App, Result};
 
 /// How many spaces above a room are looked at, the nearest first.
 const SPACES_AT_MOST: usize = 5;
-
-/// How long the server is given for the packs of those spaces: a message waits for them, and
-/// so does the picker.
-const ASKED_WITHIN: Duration = Duration::from_secs(5);
 
 /// The name of the connection that asks for them: one of its own, beside those of sync.
 const CONNECTION: &str = "packs-of-spaces";

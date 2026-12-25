@@ -29,7 +29,9 @@ use matrix_sdk::ruma::{
     },
     serde::Raw,
 };
-use matrix_sdk::sleep::sleep;
+use matrix_sdk::{
+    Room, deserialized_responses::RawAnySyncOrStrippedState, sleep::sleep, timeout::timeout,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -51,6 +53,10 @@ pub use manage::{HeldPacks, PackDetails};
 pub use mastodon::{ServerEmoji, ServerEmojiGroup, ServerEmojiList};
 pub(crate) use own::hidden;
 pub use signal::{SignalPack, SignalSticker};
+
+/// How long the server is given for the packs that are asked of it: a message waits for them,
+/// and so does the picker.
+const ASKED_WITHIN: Duration = Duration::from_secs(5);
 
 const PACK: &str = "m.room.image_pack";
 const PACK_BEFORE: &str = "im.ponies.room_emotes";
@@ -325,6 +331,26 @@ fn can_edit_packs(state: &[Raw<AnyStateEvent>], user: &UserId) -> Option<bool> {
     )
 }
 
+/// Whether the server answered, if only to refuse: not where it cannot be reached.
+fn is_answer(error: &Error) -> bool {
+    matches!(error, Error::Http(e) if e.as_client_api_error().is_some())
+}
+
+/// The packs a room holds itself, by key, as sync brought them: under the name that lasts.
+async fn from_sync(room: &Room) -> BTreeMap<String, Value> {
+    let state: Vec<_> = room
+        .get_state_events(StateEventType::from(PACK))
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|event| match event {
+            RawAnySyncOrStrippedState::Sync(event) => Some(event),
+            RawAnySyncOrStrippedState::Stripped(_) => None,
+        })
+        .collect();
+    packs_among(&state)
+}
+
 /// The packs among the state of a room, by key. Under both names the same key is one pack,
 /// and the name that lasts wins, also where that says the pack was deleted.
 fn packs_among<T>(state: &[Raw<T>]) -> BTreeMap<String, Value> {
@@ -455,7 +481,15 @@ impl Packs<'_> {
         usage: &str,
         everywhere: &[(String, String)],
     ) -> Result<(Vec<ImagePack>, Option<bool>)> {
-        let (own, permission) = self.held(here).await?;
+        let (own, permission) = match timeout(self.held(here), ASKED_WITHIN).await {
+            Ok(Err(e)) if is_answer(&e) => return Err(e),
+            Ok(Ok(held)) => held,
+            // Without a connection, what sync brought: one's own pack does not wait for it.
+            Ok(Err(_)) | Err(_) => match self.0.get_room(here) {
+                Some(room) => (from_sync(&room).await, None),
+                None => (BTreeMap::new(), None),
+            },
+        };
         let may_change = permission.unwrap_or(false);
         let mut packs = Vec::new();
         // Only stickers are added to a pack from here.

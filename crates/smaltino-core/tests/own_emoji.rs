@@ -582,6 +582,12 @@ async fn what_the_room_does_not_take_is_said() {
     let paths: Vec<_> = asked.iter().map(|passed| &*passed.path).collect();
     assert_eq!(paths.len(), 1, "{paths:?}");
     assert!(paths[0].ends_with("/state"), "{paths:?}");
+    // And without a connection it is there all the same.
+    let gone = proxy.add(&json!({"action": "drop"})).await;
+    let asked = std::time::Instant::now();
+    assert_eq!(ada.shown().await.0, ["cup", "kiln", "wheel"]);
+    eprintln!("both pickers without a connection: {:?}", asked.elapsed());
+    proxy.remove(gone).await;
 }
 
 /// A server, or parental control, that allows no room: the pack stays where it was, and the

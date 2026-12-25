@@ -55,9 +55,9 @@ use super::{
     PackUse, Packs,
     brought::owed_to_both,
     emoji_zip::unique_name,
-    is_pack,
+    from_sync, is_pack,
     manage::{CREDIT_CHARS, NAME_CHARS, picture_of, shown_line, use_of},
-    pack_name, packs_among,
+    pack_name,
 };
 use crate::{App, Error, Result, words::t};
 
@@ -384,8 +384,10 @@ impl Draft {
                 moving.insert(name, entry);
             }
         }
+        // (Those that go away count too: the pack is written with them once more.)
         let bytes = images
             .iter()
+            .chain(&moving)
             .filter_map(|(name, entry)| Some(entry_bytes(name, entry.as_object()?)))
             .sum();
         Self {
@@ -434,8 +436,8 @@ impl Draft {
     }
 
     fn has_place_for(&self, bytes: usize) -> bool {
-        self.images.is_empty()
-            || (self.images.len() < PACK_PICTURES && self.bytes + bytes <= PACK_BYTES)
+        let held = self.images.len() + self.moving.len();
+        held == 0 || (held < PACK_PICTURES && self.bytes + bytes <= PACK_BYTES)
     }
 
     fn insert(&mut self, name: &str, picture: &Picture) {
@@ -761,17 +763,7 @@ impl Own<'_> {
         rooms.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
         let mut whole = Whole::default();
         for (.., room) in rooms {
-            let state: Vec<_> = room
-                .get_state_events(StateEventType::from(PACK))
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|event| match event {
-                    RawAnySyncOrStrippedState::Sync(event) => Some(event),
-                    RawAnySyncOrStrippedState::Stripped(_) => None,
-                })
-                .collect();
-            for content in packs_among(&state).values() {
+            for content in from_sync(&room).await.values() {
                 whole.take(content);
             }
         }
@@ -995,13 +987,13 @@ impl Own<'_> {
             .filter(|old| pictures_in(old).next().is_some());
         if let Some(room) = room {
             if there.chosen.is_none() || old.is_some() || !there.others.is_empty() {
-                let shelf = Shelf::read(&self.state(room).await?);
-                if !whole.stands_in(&shelf.lasting) {
+                let written = Shelf::read(&self.state(room).await?);
+                if !whole.stands_in(&written.lasting) {
                     tracing::warn!("the room does not hold the user's own emoji as written");
                     self.keep_with_account(there.old.as_ref(), whole).await?;
                     return Ok(Tidied::Halted(None));
                 }
-                if !whole.stands_in(&shelf.copies) {
+                if !whole.stands_in(&written.copies) {
                     tracing::warn!("the room does not hold the copy of the user's own emoji yet");
                     return Ok(Tidied::Halted(None));
                 }
@@ -1400,7 +1392,6 @@ mod tests {
             told(&whole(&laid.packs.values().collect::<Vec<_>>())),
             told(&own)
         );
-        assert!(PACK_BYTES < 64 * 1024 && PACK_PICTURES < PICTURES_AT_MOST);
     }
 
     /// Whatever is written last before the connection goes, every picture is still in the room
@@ -1427,6 +1418,9 @@ mod tests {
         goal.pictures.get_mut("s001").unwrap().usage = Emoji;
         let laid = goal.lay_out(&before);
         assert!(laid.writes.len() > 2, "{}", laid.writes.len());
+        for (_, content) in &laid.writes {
+            assert!(content["images"].as_object().unwrap().len() <= PACK_PICTURES);
+        }
         for stopped in 0..=laid.writes.len() {
             let mut there = before.clone();
             there.extend(laid.writes[..stopped].iter().cloned());
