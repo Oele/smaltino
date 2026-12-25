@@ -42,7 +42,10 @@ object Ringing {
     private var app: SmaltinoApplication? = null
     private var inFront = false
     private var sounding: Ringtone? = null
-    internal val playingTone: Boolean get() = sounding != null
+
+    /** Whether the ringtone plays now: for the tests. */
+    internal val heard get() = sounding != null
+
     private val noticed = HashSet<String>()
     private var wasRinging = false
 
@@ -142,7 +145,7 @@ object Ringing {
         if (ringing.isEmpty() || app.notifier.silentRingtone()) {
             sounding?.stop()
             sounding = null
-        } else if (!playingTone) {
+        } else if (sounding == null) {
             sounding = sound(app)
         }
         // (Syncing goes on out of sight while a ring is on, to hear what becomes of it: Resting.)

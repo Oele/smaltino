@@ -813,7 +813,7 @@ class NotifyTest : AppTest() {
         waitUntil("the ring shown, out of sight") { ringShown() }
         if (silent) {
             var playing = false
-            instrumentation.runOnMainSync { playing = Ringing.playingTone }
+            instrumentation.runOnMainSync { playing = Ringing.heard }
             assertFalse("a push played the silenced ringtone", playing)
         }
 
@@ -920,7 +920,7 @@ class NotifyTest : AppTest() {
                 .put("lifetime", 60_000)
             send("PUT", "/_matrix/client/v3/rooms/${URLEncoder.encode(wheel, "UTF-8")}/send/org.matrix.msc4075.rtc.notification/ring$run", word, token)
             waitFor("an incoming call in front", hasTestTag("ring-told") and hasText(t("{name} is calling, in {room}", "name" to "pam$run", "room" to "Wheel")))
-            app.runOnIdle { assertFalse("played while silent", Ringing.playingTone) }
+            app.runOnIdle { assertFalse("played while silent", Ringing.heard) }
             app.onNodeWithTag("ring-answer").assertExists()
             app.onNodeWithTag("ring-decline").performClick()
             waitUntil("declined") { app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().isEmpty() }
