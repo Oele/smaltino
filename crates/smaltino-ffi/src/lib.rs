@@ -22,8 +22,8 @@ use smaltino_core::{
     Posting, Presence, Privacy, PublicRoom, QrStep, Ring, RingEnd, Role, RoomDetails, RoomFiles,
     RoomList, RoomListFilter, RoomPolls, RoomPreview, RoomSettings, RoomSources, RoomThread,
     SearchAbilities, SearchFilter, SearchResults, Security, Session, SessionKeeper, SignInWays,
-    SignOutRisk, SpaceDeparture, SpaceHome, SpaceLeaving, Standing, Status, StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle,
-    TimelineItem, Verification,
+    SignOutRisk, SpaceDeparture, SpaceHome, SpaceLeaving, Standing, Status, StoreConfig, SyncState,
+    Tending, TimelineChange, TimelineHandle, TimelineItem, Verification,
 };
 use tokio::{runtime::Runtime, task::JoinHandle};
 
@@ -2683,13 +2683,8 @@ impl Client {
         space_id: String,
         room_id: String,
     ) -> Result<(), ClientError> {
-        in_runtime(async move {
-            Ok(self
-                .app
-                .remove_room_from_space(&space_id, &room_id)
-                .await?)
-        })
-        .await
+        in_runtime(async move { Ok(self.app.remove_room_from_space(&space_id, &room_id).await?) })
+            .await
     }
 
     /// What leaving a space would mean, and what can be left along with it.
