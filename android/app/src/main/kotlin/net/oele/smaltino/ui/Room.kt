@@ -4881,7 +4881,7 @@ private class SeekArea : (Offset) -> Boolean {
  * touch is kept from them, so that lifting the finger does not also follow the link.
  * A touch that begins where `except` says so is left alone.
  */
-private fun Modifier.longPressAnywhere(
+internal fun Modifier.longPressAnywhere(
     except: ((Offset) -> Boolean)? = null,
     onLongPress: () -> Unit,
 ): Modifier = pointerInput(except) {

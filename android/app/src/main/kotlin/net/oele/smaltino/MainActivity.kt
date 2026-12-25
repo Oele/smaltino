@@ -749,7 +749,8 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                 client,
                 Starting.entries.firstOrNull { it.id == starting } ?: Starting.PERSON,
                 spaces = list?.rooms.orEmpty().filter { it.isSpace && it.membership == Membership.JOINED },
-                inSpace = space,
+                // (None while a list of the user's own is shown in place of the space's rooms.)
+                inSpace = space.takeIf { rooms.ownLists.shown == null },
                 onBack = { starting = null },
                 onOpened = {
                     made += 1
@@ -757,6 +758,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                 },
                 onSpace = {
                     starting = null
+                    rooms.ownLists.choose(null)
                     space = it
                 },
             )
