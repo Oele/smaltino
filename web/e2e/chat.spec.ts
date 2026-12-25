@@ -7334,7 +7334,6 @@ test("light or dark as chosen in the settings, whatever the browser says", async
 // (It was fixed at 16 px, and such a browser showed the page as small as ever.)
 test("the browser's own size of text is the page's as it comes, the app's own on top, and lays the window out", async ({ browser, browserName }) => {
   test.skip(browserName !== "chromium", "the browser's size of text is set through Chromium's DevTools");
-  await needsDevServer("the style that stands for a zoom of the text is refused");
   const run = runId();
   const ida = await register(`ida${run}`);
   await createPlainRoom(await apiToken(ida), "Tile sizes", []);
@@ -7391,13 +7390,11 @@ test("the browser's own size of text is the page's as it comes, the app's own on
   // a window of 1200 is one pane at a time from the first. (Chromium measured the layout's widths
   // by the 16 px the page began with, as the sign-in form has none of them in use: styles.css.)
   const zoomed = await openPage(browser, undefined, { viewport: { width: 1200, height: 760 } });
-  await zoomed.addInitScript(() =>
-    document.addEventListener("DOMContentLoaded", () => {
-      const twice = document.createElement("style");
-      twice.textContent = ":root { font-size: 200% !important; }";
-      document.head.append(twice);
-    }),
-  );
+  await zoomed.addInitScript(() => {
+    const twice = new CSSStyleSheet();
+    twice.replaceSync(":root { font-size: 200% !important; }");
+    document.adoptedStyleSheets.push(twice);
+  });
   await signInWithoutConfirming(zoomed, ida);
   await row(zoomed, "Tile sizes").click();
   await expect(composer(zoomed)).toBeVisible();
@@ -15118,7 +15115,6 @@ test("a room's settings and a member's role are changed by who may", async ({ br
   // Asked first, and left alone after "Cancel". Then anyone may invite again, and Zoe is
   // still the moderator Yke made of them.
   const powers = async () => (await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/state/m.room.power_levels/`, { headers: { authorization: `Bearer ${token}` } })).json();
-  await about.getByRole("button", { name: "Close" }).click();
   rolesAtYke = await rolesOf(y);
   const reset = rolesAtYke.getByRole("button", { name: "Reset permissions" });
   const question = y.getByRole("alertdialog", { name: "Reset permissions?" });
@@ -28017,7 +28013,7 @@ test("a room's packs are made empty, described, filled and deleted by who may ch
   // On a narrow window with large text, the form is whole.
   if (process.env.SHOTS) {
     await page.setViewportSize({ width: 360, height: 740 });
-    await page.addStyleTag({ content: "html { font-size: 200%; }" });
+    await page.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
     await packs.getByRole("region", { name: "Bowls" }).getByRole("button", { name: "Edit pack" }).click();
     await page.screenshot({ path: "../.lab/shots/pack-edit-narrow-large.png" });
   }
