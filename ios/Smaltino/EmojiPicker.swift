@@ -296,12 +296,14 @@ struct PackPicture: View {
     }
 }
 
-/// One group as the list has it: the room's pack, those picked most often, or one of Unicode's.
+/// One group as the list has it: a pack of the room or its space, those picked most often, or one of Unicode's.
 private struct EmojiSection: Identifiable {
     let id: Int
     let name: String
     /// What stands on its tab: an emoji, or the first picture of a pack.
     var sign = ""
+    /// The space that a pack comes from, in words, where it does.
+    var origin: String?
     var own: [PackImage] = []
     var emoji: [EmojiEntry] = []
 }
@@ -333,7 +335,7 @@ struct EmojiBody: View {
     private let columns = [GridItem(.adaptive(minimum: 44), spacing: 0)]
 
     private var sections: [EmojiSection] {
-        var all: [EmojiSection] = packs.map { EmojiSection(id: 0, name: $0.name, own: $0.images) }
+        var all: [EmojiSection] = packs.map { EmojiSection(id: 0, name: $0.name, origin: packOrigin($0), own: $0.images) }
         let names = Dictionary((groups ?? []).flatMap(\.emoji).map { ($0.symbol, $0.name) }, uniquingKeysWith: { first, _ in first })
         if let often, !often.isEmpty {
             all.append(EmojiSection(id: 0, name: t(Emojis.mostOften), sign: Emojis.signs[Emojis.mostOften] ?? "",
@@ -341,7 +343,7 @@ struct EmojiBody: View {
         }
         all += (groups ?? []).map { EmojiSection(id: 0, name: t($0.name), sign: Emojis.signs[$0.name] ?? "", emoji: $0.emoji) }
         return all.enumerated().map { index, section in
-            EmojiSection(id: index, name: section.name, sign: section.sign, own: section.own, emoji: section.emoji)
+            EmojiSection(id: index, name: section.name, sign: section.sign, origin: section.origin, own: section.own, emoji: section.emoji)
         }
     }
 
@@ -447,6 +449,11 @@ struct EmojiBody: View {
                                     Spacer(minLength: 0)
                                     SaveOwnPack(key: $savingPack)
                                 }
+                            }
+                            if let origin = section.origin {
+                                PackOrigin(words: origin, colour: inChat ? InChat.onSurfaceVariant : Theme.onSurfaceVariant)
+                                    .padding(.leading, Space.xs)
+                                    .padding(.bottom, Space.xxs)
                             }
                             LazyVGrid(columns: columns, spacing: 0) {
                                 ForEach(section.own, id: \.name) { ownTile($0) }
@@ -560,6 +567,8 @@ struct AddEmoji: View {
     @State private var source: EmojiImportSource?
     /// Whole packs of another room, by the link to it, are being looked for.
     @State private var linking = false
+    /// The emoji of a Mastodon server are being looked through.
+    @State private var asking = false
     @State private var chosen: [PhotosPickerItem] = []
     @State private var picture: Attachment?
     @State private var name = ""
@@ -673,6 +682,9 @@ struct AddEmoji: View {
                     Button(t("Packs from a link")) { linking = true }
                         .disabled(busy)
                         .accessibilityIdentifier("packs-from-link")
+                    Button(t("From a Mastodon server")) { asking = true }
+                        .disabled(busy)
+                        .accessibilityIdentifier("emoji-from-server")
                 }
                 .raised()
                 if let problem {
@@ -688,6 +700,7 @@ struct AddEmoji: View {
                     .id(selected)
             }
             .navigationDestination(isPresented: $linking) { AddLinkedPacks(session: session, added: { dismiss() }) }
+            .navigationDestination(isPresented: $asking) { AddServerEmoji(session: session, roomId: roomId, added: { dismiss() }) }
             .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
                 guard mayImport, !busy else { return }
                 do { source = .folder(try result.get()) }

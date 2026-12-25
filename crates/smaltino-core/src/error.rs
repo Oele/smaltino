@@ -114,6 +114,11 @@ pub enum Error {
     /// make one (`oauth.rs`).
     NoSignUp,
     Gifs(String),
+    /// Another service than the homeserver did not give what was asked of it, in words
+    /// (`outside.rs`).
+    Outside(String),
+    /// So many pictures do not fit in the user's own pack.
+    OwnPackFull,
     NoSuchPack,
     StickerNeedsAName,
     BadEmojiZip,
@@ -317,6 +322,8 @@ impl std::fmt::Display for Error {
             ),
             Self::NoSignUp => t("this server doesn't let people create an account"),
             Self::Gifs(e) => t_with("GIFs: {problem}", &[("problem", e)]),
+            Self::Outside(problem) => problem.clone(),
+            Self::OwnPackFull => t("your own pack has no room for so many pictures: choose fewer"),
             Self::NoSuchPack => t("that pack of stickers is not there (any more)"),
             Self::StickerNeedsAName => t("a sticker needs a name of letters or digits"),
             Self::BadEmojiZip => t("cannot read these emoji files or they are too large"),

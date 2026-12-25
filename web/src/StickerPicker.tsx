@@ -17,7 +17,8 @@ import {
   type PickerStops,
   UNDER_WAY_UP,
 } from "./pickerSize";
-import { Sticker } from "./PackPicture";
+import { SignalStickersDialog } from "./OutsidePacks";
+import { packOrigin, Sticker } from "./PackPicture";
 import { SavePack } from "./SavePack";
 import { Icon, IconButton } from "./Icon";
 import { Button } from "./Button";
@@ -228,12 +229,13 @@ function PickerHandle({
 /**
  * What goes into a message besides its words, in one picker with a tab for each: emoji,
  * which go where the caret stands and for which the picker stays; GIFs from Giphy, where
- * this build may ask it; and stickers, from the packs of this room and those the user has
- * with them everywhere. Who may change the room adds pictures to its pack and takes them
- * out; anyone has a pack of a room with them in every room, or not. It stands by the
- * button that opened it and goes with a click beside it or Escape; on a narrow window it
- * stands under the box instead, in the keyboard's place, as in the apps, and goes with
- * Escape or the button. Its handle makes it taller or lower (pickerSize.ts).
+ * this build may ask it; and stickers, from the packs of this room, those of the space it
+ * belongs to and those the user has with them everywhere. Who may change the room adds
+ * pictures to its pack and takes them out; anyone has a pack of a room with them in every
+ * room, or not. It stands by the button that opened it and goes with a click beside it or
+ * Escape; on a narrow window it stands under the box instead, in the keyboard's place, as in
+ * the apps, and goes with Escape or the button. Its handle makes it taller or lower
+ * (pickerSize.ts).
  */
 export function Picker({
   client,
@@ -285,6 +287,7 @@ export function Picker({
   const [busy, setBusy] = useState(false);
   // A sticker to be taken out of its pack, once that is made sure of (as on Android).
   const [removing, setRemoving] = useState<{ pack: ImagePack; image: PackImage }>();
+  const [fromSignal, setFromSignal] = useState(false);
   const fail = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
   const load = useCallback(() => client.imagePacks(roomId).then(setPacks), [client, roomId]);
   useEffect(() => {
@@ -414,6 +417,17 @@ export function Picker({
       style={style}
     >
       <PickerHandle stop={stop} stops={stops} height={height} onDrag={setDragged} onRest={rest} />
+      {fromSignal && (
+        <SignalStickersDialog
+          client={client}
+          roomId={roomId}
+          onAdded={() => {
+            setFromSignal(false);
+            change(async () => undefined);
+          }}
+          onClose={() => setFromSignal(false)}
+        />
+      )}
       {tabs.length > 0 && (
         <div className="picker-tabs" role="tablist" aria-label={t("Emoji, GIFs and stickers")}>
           {tabs.map(([which, icon, name]) => (
@@ -437,6 +451,11 @@ export function Picker({
         {/* Once, before the packs that pictures can be added to: what is chosen goes up at once. */}
         {packs?.some(canEdit) && (
           <p className="muted small pack-notice" id={pictureNotice}>{t("Pack pictures are not encrypted. The server can see them.")}</p>
+        )}
+        {packs && (
+          <button type="button" className="link" disabled={busy} onClick={() => setFromSignal(true)}>
+            {t("Stickers from Signal")}
+          </button>
         )}
         {!packs ? (
           <LoadingInline words={t("Fetching the stickers…")} />
@@ -471,6 +490,7 @@ export function Picker({
                   </Button>
                 )}
               </div>
+              {packOrigin(pack) && <p className="muted small pack-origin">{packOrigin(pack)}</p>}
               <div className="sticker-grid">
                 {pack.images.map((image) => (
                   <span key={image.name} className="sticker-cell">

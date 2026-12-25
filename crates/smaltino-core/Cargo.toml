@@ -32,8 +32,14 @@ serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 # (raw_value: a pack manifest is read without keeping what is not needed of it.)
 serde_json = { version = "1", features = ["raw_value"] }
-# The hash of parental control's code.
-sha2 = "0.10"
+# The hash of parental control's code; and with the next ones, what opens a sticker pack of
+# Signal's (`stickers/signal.rs`). The SDK's encryption (vodozemac) has them all already.
+sha2 = "0.11"
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
+hkdf = "0.13"
+hmac = "0.13"
+prost = "0.14"
 thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["macros", "sync"] }
 tracing = "0.1"
@@ -71,6 +77,8 @@ wasm-bindgen-futures = "0.4"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 matrix-sdk = { workspace = true, features = ["sqlite", "bundled-sqlite", "rustls-aws-lc-rs"] }
+# (net: looking up the name of another service than the homeserver, `outside.rs`.)
+tokio = { version = "1", default-features = false, features = ["net"] }
 # The HTTP client the SDK is given, with what it does about dead connections: src/http.rs.
 reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls"] }
 

@@ -15,6 +15,7 @@ import { LoadingInline, LoadingRows } from "./Loading";
 import { OwnPicture } from "./OwnPicture";
 import { PersonPanel } from "./PersonPanel";
 import { ChangePicture, EditRoom, FoldedTopic, HeadAction, PeoplePage } from "./RoomDetails";
+import { PacksPage, SpacePacksRow } from "./RoomPacks";
 import { RoomSettingsSection } from "./RoomSettings";
 import { InviteForm } from "./RoomView";
 import { SectionHeader } from "./SectionHeader";
@@ -34,7 +35,7 @@ import { Toast, useToasts } from "./Toast";
 /** How many placeholder rows stand for a space's rooms while they come. */
 const ROOMS_WAITING = 3;
 
-type Page = "home" | "people" | "person" | "settings" | "security" | "roles" | "rooms";
+type Page = "home" | "people" | "person" | "settings" | "security" | "roles" | "rooms" | "packs";
 
 /** One page of the way walked: which space, what of it, and what was known of it on the page before. */
 interface Place {
@@ -103,6 +104,7 @@ export function SpaceInfo({
     security: t("Security & privacy"),
     roles: t("Roles & permissions"),
     rooms: t("Rooms in this space"),
+    packs: t("Emoji and stickers"),
   };
   const [told, setDetails] = useState<RoomDetails>();
   // (Not those of the space on the page before.)
@@ -157,6 +159,8 @@ export function SpaceInfo({
           <SettingsPage client={client} space={joined} name={name} details={details} onGo={go} />
         ) : here.page === "rooms" ? (
           <RoomsPage client={client} space={joined} name={name} details={details} read={read.current} onChanged={onChanged} onSaid={say} />
+        ) : here.page === "packs" ? (
+          <PacksPage client={client} roomId={joined.id} space />
         ) : (
           <RoomSettingsSection client={client} roomId={joined.id} part={here.page} space />
         )}
@@ -303,6 +307,7 @@ function HomePage({
           {mayLetIn && (
             <ListRow headline={t("Requests to join")} leading={{ icon: "invite" }} trailing={requests.length > 0 ? { chevron: String(requests.length) } : "chevron"} onClick={() => setDoing("requests")} />
           )}
+          <SpacePacksRow client={client} spaceId={id} onOpen={() => onGo({ page: "packs" })} />
           <ListRow headline={t("Space settings")} leading={{ icon: "settings" }} trailing="chevron" onClick={() => onGo({ page: "settings" })} />
           <ListRow headline={t("Leave space")} leading={{ icon: "leave" }} danger onClick={() => onLeave(joined)} />
         </nav>

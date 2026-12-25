@@ -40,6 +40,21 @@ export function useRoomPacks(client: Client, roomId: string, asked = 0): { held?
   return { held, problem };
 }
 
+/** The way to a space's packs from its info, with how many it holds: where there are any, or for who may make one. */
+export function SpacePacksRow({ client, spaceId, onOpen }: { client: Client; spaceId: string; onOpen: () => void }) {
+  const { held } = useRoomPacks(client, spaceId);
+  if (!held || (held.packs.length === 0 && !held.may_change)) return null;
+  return (
+    <ListRow
+      title={t("Show the emoji and stickers")}
+      headline={t("Emoji and stickers")}
+      leading={{ icon: "sticker" }}
+      trailing={{ chevron: String(held.packs.length) }}
+      onClick={onOpen}
+    />
+  );
+}
+
 /** How many pictures a pack holds, in words. */
 export function pictureCount(n: number): string {
   return n === 0 ? t("No pictures yet") : n === 1 ? t("1 picture") : t("{n} pictures", { n });
@@ -57,9 +72,10 @@ export function packAbout(pack: ImagePack): string {
  * the switch that takes the pack along to every room of the user's, as the sticker picker
  * has it. Whoever may change the room's packs makes a new one here, puts pictures in, says
  * what a pack is, and deletes it; taking a picture out stays in the picker. The link to the
- * room is how its packs are given to others (`onShare`).
+ * room is how its packs are given to others (`onShare`). A space's are the same (`space`): they
+ * are offered in its rooms as well, and its link is shared from its info.
  */
-export function PacksPage({ client, roomId, onShare }: { client: Client; roomId: string; onShare: () => void }) {
+export function PacksPage({ client, roomId, space = false, onShare }: { client: Client; roomId: string; space?: boolean; onShare?: () => void }) {
   const [asked, setAsked] = useState(0);
   const { held, problem } = useRoomPacks(client, roomId, asked);
   const again = () => setAsked((n) => n + 1);
@@ -98,11 +114,12 @@ export function PacksPage({ client, roomId, onShare }: { client: Client; roomId:
   return (
     <>
       {problem && <ErrorText text={problem} onRetry={again} />}
-      {packs.length === 0 && !problem && <EmptyState size="page" icon="sticker" text={t("This room has no emoji or stickers of its own.")} />}
+      {packs.length === 0 && !problem && <EmptyState size="page" icon="sticker" text={space ? t("This space has no emoji or stickers of its own.") : t("This room has no emoji or stickers of its own.")} />}
+      {space && <p className="muted small pack-notice">{t("The rooms made in this space offer its packs too, to those who are in the space.")}</p>}
       {changeProblem && <ErrorText text={changeProblem} assertive />}
       <div className="room-info-rows outset">
         {mayChange && <ListRow headline={t("New pack")} leading={{ icon: "plus" }} onClick={() => setOpen({ what: "new" })} />}
-        {packs.some((pack) => pack.images.length > 0) && (
+        {onShare && packs.some((pack) => pack.images.length > 0) && (
           <ListRow headline={t("Share these packs")} supporting={t("Give others the link to this room.")} wrap leading={{ icon: "share" }} onClick={onShare} />
         )}
       </div>
@@ -189,7 +206,11 @@ export function PacksPage({ client, roomId, onShare }: { client: Client; roomId:
       {open?.what === "delete" && (
         <ConfirmDialog
           title={t("Delete {name}?", { name: open.pack.name })}
-          text={t("The pack goes for everyone in this room. Messages sent with its pictures keep them.")}
+          text={
+            space
+              ? t("The pack goes for everyone in this space and its rooms. Messages sent with its pictures keep them.")
+              : t("The pack goes for everyone in this room. Messages sent with its pictures keep them.")
+          }
           action={t("Delete")}
           onConfirm={async () => {
             await client.deletePack(roomId, open.pack.key);

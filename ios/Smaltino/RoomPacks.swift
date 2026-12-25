@@ -19,6 +19,21 @@ func packAbout(_ pack: ImagePack) -> String {
     return [pictureCount(pack.images.count), use, pack.attribution].compactMap { $0 }.joined(separator: " · ")
 }
 
+/// Where a pack comes from, in words, where that is a space of the room's and not the room or its reader.
+func packOrigin(_ pack: ImagePack) -> String? {
+    pack.space.map { t("From the space {name}", ["name": $0]) }
+}
+
+/// `packOrigin` as it stands under a pack's name in the pickers.
+struct PackOrigin: View {
+    let words: String
+    let colour: Color
+
+    var body: some View {
+        Text(words).font(.bodySmall).foregroundStyle(colour).accessibilityIdentifier("pack-origin")
+    }
+}
+
 /// The picture that stands for a pack: one it has at the server.
 struct PackFace: View {
     let session: Session
@@ -37,10 +52,12 @@ struct PackFace: View {
 /// picker has it, and its pictures, each over its name as it is written (`:name:`). Whoever may
 /// change the room's packs makes a new one here, puts pictures in, says what a pack is, and
 /// deletes it; taking a picture out stays in the picker. The link to the room is how its packs
-/// are given to others. Asked of the server as it opens: packs do not come with sync.
+/// are given to others. Asked of the server as it opens: packs do not come with sync. A space's
+/// are the same: they are offered in its rooms as well, and its link is shared from its info.
 struct RoomPacksPage: View {
     let session: Session
     let roomId: String
+    var isSpace = false
 
     /// The packs; nil until the server has answered.
     @State private var held: HeldPacks?
@@ -92,6 +109,14 @@ struct RoomPacksPage: View {
                     if mayChange { Text(packPictureNotice).formNote().accessibilityIdentifier("packs-notice") }
                 }
                 .raised()
+            }
+            if isSpace, packs != nil {
+                Section {
+                    Text(t("The rooms made in this space offer its packs too, to those who are in the space."))
+                        .formNote()
+                        .accessibilityIdentifier("packs-of-space")
+                }
+                .listRowBackground(Color.clear)
             }
             ForEach(packs ?? [], id: \.key) { pack in
                 Section {
@@ -145,7 +170,8 @@ struct RoomPacksPage: View {
         // (Cards, as the info has its rows; on pure black where black was chosen: Looks.swift.)
         .surfaces()
         // None: a page that says so.
-        .emptyPage(packs?.isEmpty == true && problem == nil, t("This room has no emoji or stickers of its own."),
+        .emptyPage(packs?.isEmpty == true && problem == nil,
+                   isSpace ? t("This space has no emoji or stickers of its own.") : t("This room has no emoji or stickers of its own."),
                    symbol: "face.smiling", id: "packs-none")
         .navigationTitle(t("Emoji and stickers"))
         .navigationBarTitleDisplayMode(.inline)
@@ -167,10 +193,12 @@ struct RoomPacksPage: View {
             }
             Button(t("Cancel"), role: .cancel) {}
         } message: {
-            Text(t("The pack goes for everyone in this room. Messages sent with its pictures keep them."))
+            Text(isSpace
+                ? t("The pack goes for everyone in this space and its rooms. Messages sent with its pictures keep them.")
+                : t("The pack goes for everyone in this room. Messages sent with its pictures keep them."))
         }
         .task { await load() }
-        .task { if let made = try? await session.client.roomLink(roomId: roomId) { link = URL(string: made) } }
+        .task { if !isSpace, let made = try? await session.client.roomLink(roomId: roomId) { link = URL(string: made) } }
     }
 
     /// A pack's pictures side by side, each over its name as it is written (`:name:`).

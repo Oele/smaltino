@@ -15,16 +15,16 @@ use std::{
 };
 
 use smaltino_core::{
-    AccountState, Announcement, App, Attachment, CallHandle, CallSfu, CallUpdate, Commanded,
-    Device, EmojiFile, EmojiPermissions, EmojiZipPreview, EventSource, Gif, Hearing, HeldPacks,
-    History, IdentityChange, IdentityReset, ImagePack, JoinRequest, Joining, Levels, LinkPreview,
-    LinkTarget, LinkedPacks, Mention, MessageVersion, Notifying, OutgoingPreview, PackDetails,
-    PackImage, PackUse, Parental, Person, Pins, Posting, Presence, Privacy, PublicRoom, QrStep,
-    Ring, RingEnd, Role, RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPolls, RoomPreview,
-    RoomSettings, RoomSources, RoomThread, SearchAbilities, SearchFilter, SearchResults, Security,
-    Session, SessionKeeper, SignInWays, SignOutRisk, SpaceDeparture, SpaceHome, SpaceLeaving,
-    Standing, Status, StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle,
-    TimelineItem, Verification,
+    AccountState, Announcement, App, Attachment, Brought, CallHandle, CallSfu, CallUpdate,
+    Commanded, Device, EmojiFile, EmojiPermissions, EmojiZipPreview, EventSource, Gif, Hearing,
+    HeldPacks, History, IdentityChange, IdentityReset, ImagePack, JoinRequest, Joining, Levels,
+    LinkPreview, LinkTarget, LinkedPacks, Mention, MessageVersion, Notifying, OutgoingPreview,
+    PackDetails, PackImage, PackUse, Parental, Person, Pins, Posting, Presence, Privacy,
+    PublicRoom, QrStep, Ring, RingEnd, Role, RoomDetails, RoomFiles, RoomList, RoomListFilter,
+    RoomPolls, RoomPreview, RoomSettings, RoomSources, RoomThread, SearchAbilities, SearchFilter,
+    SearchResults, Security, ServerEmoji, ServerEmojiList, Session, SessionKeeper, SignInWays,
+    SignOutRisk, SignalPack, SpaceDeparture, SpaceHome, SpaceLeaving, Standing, Status,
+    StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle, TimelineItem, Verification,
 };
 use tokio::{runtime::Runtime, task::JoinHandle};
 
@@ -2760,6 +2760,78 @@ impl Client {
         keys: Vec<String>,
     ) -> Result<(), ClientError> {
         in_runtime(async move { Ok(self.app.add_packs(&room_id, &keys).await?) }).await
+    }
+
+    /// The server that would be asked for its emoji, by what was typed so far; asks nothing.
+    /// See `App::emoji_server`.
+    #[allow(clippy::needless_pass_by_value)] // (uniffi hands over owned strings)
+    pub fn emoji_server(&self, typed: String) -> Option<String> {
+        self.app.emoji_server(&typed)
+    }
+
+    /// The emoji of a Mastodon server, asked of it. See `App::server_emoji`.
+    pub async fn server_emoji(
+        self: Arc<Self>,
+        server: String,
+    ) -> Result<ServerEmojiList, ClientError> {
+        in_runtime(async move { Ok(self.app.server_emoji(&server).await?) }).await
+    }
+
+    /// The picture of one of them. See `App::server_emoji_picture`.
+    pub async fn server_emoji_picture(
+        self: Arc<Self>,
+        url: String,
+    ) -> Result<Vec<u8>, ClientError> {
+        in_runtime(async move { Ok(self.app.server_emoji_picture(&url).await?) }).await
+    }
+
+    /// Takes some of them along, into a new pack of a room or into the user's own. See
+    /// `App::bring_server_emoji`.
+    pub async fn bring_server_emoji(
+        self: Arc<Self>,
+        room_id: Option<String>,
+        title: String,
+        server: String,
+        emoji: Vec<ServerEmoji>,
+    ) -> Result<Brought, ClientError> {
+        in_runtime(async move {
+            Ok(self
+                .app
+                .bring_server_emoji(room_id.as_deref(), &title, &server, emoji)
+                .await?)
+        })
+        .await
+    }
+
+    /// The sticker pack behind a link of Signal's, asked of it. See `App::signal_pack`.
+    pub async fn signal_pack(self: Arc<Self>, link: String) -> Result<SignalPack, ClientError> {
+        in_runtime(async move { Ok(self.app.signal_pack(&link).await?) }).await
+    }
+
+    /// The picture of one of its stickers. See `App::signal_sticker`.
+    pub async fn signal_sticker(
+        self: Arc<Self>,
+        link: String,
+        id: u32,
+    ) -> Result<Vec<u8>, ClientError> {
+        in_runtime(async move { Ok(self.app.signal_sticker(&link, id).await?) }).await
+    }
+
+    /// Makes a pack of it, a new one of a room or in the user's own. See
+    /// `App::bring_signal_pack`.
+    pub async fn bring_signal_pack(
+        self: Arc<Self>,
+        room_id: Option<String>,
+        title: String,
+        link: String,
+    ) -> Result<Brought, ClientError> {
+        in_runtime(async move {
+            Ok(self
+                .app
+                .bring_signal_pack(room_id.as_deref(), &title, &link)
+                .await?)
+        })
+        .await
     }
 
     /// Uploads a picture into a pack of a room; resolves to the name it got there.

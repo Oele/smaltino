@@ -1,7 +1,8 @@
 //! Packs of pictures to send as stickers, or to write as emoji of one's own (custom emoji,
-//! `:name:` in a message): those of the room being written in, and those of other rooms
-//! that the user has switched on for everywhere. A pack, or a picture in one, says which
-//! of the two it is for (`usage`); one that says nothing is for both.
+//! `:name:` in a message): those of the room being written in, those of the space it belongs
+//! to, and those of other rooms that the user has switched on for everywhere. A pack, or a
+//! picture in one, says which of the two it is for (`usage`); one that says nothing is for
+//! both.
 //!
 //! A pack is a state event of a room (`m.room.image_pack`), with any state key; which
 //! rooms' packs go with the user everywhere is kept with their account
@@ -12,6 +13,7 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
+use futures_util::future::join;
 use matrix_sdk::ruma::{
     OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UInt, UserId,
     api::client::state::{get_state_event_for_key, get_state_events},
@@ -32,13 +34,20 @@ use serde_json::{Map, Value, json};
 
 use crate::{App, Error, Result, timeline::TimelineHandle};
 
+mod brought;
 mod emoji_zip;
 mod linked;
 mod manage;
+mod mastodon;
+mod signal;
+mod spaces;
+pub use brought::Brought;
 pub use emoji_zip::{EmojiFile, EmojiZipImage, EmojiZipPreview};
 pub use linked::LinkedPacks;
 use manage::{CREDIT_CHARS, NAME_CHARS, is_pack, picture_of, shown_line, use_of};
 pub use manage::{HeldPacks, PackDetails};
+pub use mastodon::{ServerEmoji, ServerEmojiGroup, ServerEmojiList};
+pub use signal::{SignalPack, SignalSticker};
 
 const PACK: &str = "m.room.image_pack";
 const PACK_BEFORE: &str = "im.ponies.room_emotes";
@@ -98,6 +107,9 @@ pub struct ImagePack {
     pub usage: PackUse,
     /// The pack's own picture, if it has one: an `mxc://` URI.
     pub picture: Option<String>,
+    /// The name of the space it is offered through, where that is why it is here: the room
+    /// belongs to that space, and the user does not have the pack in every room.
+    pub space: Option<String>,
     pub images: Vec<PackImage>,
 }
 
@@ -180,6 +192,7 @@ impl Read {
             attribution: self.attribution,
             usage: self.usage,
             picture: self.picture,
+            space: None,
             images: self.images,
         }
     }
@@ -309,6 +322,34 @@ fn can_edit_packs(state: &[Raw<AnyStateEvent>], user: &UserId) -> Option<bool> {
     )
 }
 
+/// The packs among the state of a room, by key. Under both names the same key is one pack,
+/// and the name that lasts wins, also where that says the pack was deleted.
+fn packs_among<T>(state: &[Raw<T>]) -> BTreeMap<String, Value> {
+    let mut packs: BTreeMap<String, Value> = BTreeMap::new();
+    for event in state {
+        // In a large room most of the response is membership. Only turn the
+        // contents of actual pack events into trees of JSON values.
+        let Ok(Some(kind)) = event.get_field::<String>("type") else {
+            continue;
+        };
+        if !matches!(kind.as_str(), PACK | PACK_BEFORE) {
+            continue;
+        }
+        if let (Ok(Some(key)), Ok(Some(content))) = (
+            event.get_field::<String>("state_key"),
+            event.get_field::<Value>("content"),
+        ) {
+            if kind == PACK {
+                packs.insert(key, content);
+            } else {
+                packs.entry(key).or_insert(content);
+            }
+        }
+    }
+    packs.retain(|_, content| is_pack(content));
+    packs
+}
+
 /// Reads the packs, with the client of the account.
 pub(crate) struct Packs<'a>(pub(crate) &'a matrix_sdk::Client);
 
@@ -376,8 +417,9 @@ impl Packs<'_> {
     }
 
     /// The packs of pictures for `usage` in a room: first the one kept with the account,
-    /// then those of the room itself, then those of other rooms that the user has switched
-    /// on for everywhere. Packs without a picture for it are left out, except, for
+    /// then, in the order Matrix has for them, those that the user has switched on for
+    /// everywhere, those of the room itself, and those of the space it belongs to
+    /// (`spaces.rs`); each once, where it comes first. Packs without a picture for it are left out, except, for
     /// stickers, those of the room where the user may add to them: any that is still empty,
     /// and its first pack, which is there even before it has been made. Asked of the server each time: packs are not part of
     /// what sync brings.
@@ -444,6 +486,7 @@ impl Packs<'_> {
                     attribution: None,
                     usage: PackUse::Both,
                     picture: None,
+                    space: None,
                     images: Vec::new(),
                 },
             );
@@ -455,13 +498,22 @@ impl Packs<'_> {
     async fn with_permissions(&self, room_id: &str, usage: &str) -> Result<(Vec<ImagePack>, bool)> {
         let here = <&RoomId>::try_from(room_id)?;
         let everywhere = self.everywhere().await;
-        let (mut packs, permission) = self.local_packs(here, usage, &everywhere).await?;
+        let (local, of_spaces) = join(
+            self.local_packs(here, usage, &everywhere),
+            self.of_spaces(here, usage, &everywhere),
+        )
+        .await;
+        let (mut local, permission) = local?;
 
+        let mut packs = Vec::new();
         for (room, key) in &everywhere {
             let Ok(room) = <&RoomId>::try_from(room.as_str()) else {
                 continue;
             };
             if room == here {
+                if let Some(at) = local.iter().position(|pack| pack.key == *key) {
+                    packs.push(local.remove(at));
+                }
                 continue;
             }
             if let Some((_, content)) = self.pack_of(room, key).await
@@ -477,6 +529,9 @@ impl Packs<'_> {
             }
         }
 
+        packs.extend(local);
+        packs.extend(of_spaces);
+
         let mine = self.own_pack(usage).await;
         if usage == STICKER || !mine.images.is_empty() {
             packs.insert(0, mine);
@@ -485,35 +540,13 @@ impl Packs<'_> {
     }
 
     /// The packs a room holds itself, by key: its whole state is asked for, since any key
-    /// may hold a pack. Under both names the same key is one pack, and the name that lasts
-    /// wins, also where that says the pack was deleted.
+    /// may hold a pack.
     async fn held(&self, room: &RoomId) -> Result<(BTreeMap<String, Value>, Option<bool>)> {
         let state = self
             .0
             .send(get_state_events::v3::Request::new(room.to_owned()))
             .await?;
-        let mut own: BTreeMap<String, Value> = BTreeMap::new();
-        for event in &state.room_state {
-            // In a large room most of the response is membership. Only turn the
-            // contents of actual pack events into trees of JSON values.
-            let Ok(Some(kind)) = event.get_field::<String>("type") else {
-                continue;
-            };
-            if !matches!(kind.as_str(), PACK | PACK_BEFORE) {
-                continue;
-            }
-            if let (Ok(Some(key)), Ok(Some(content))) = (
-                event.get_field::<String>("state_key"),
-                event.get_field::<Value>("content"),
-            ) {
-                if kind == PACK {
-                    own.insert(key, content);
-                } else {
-                    own.entry(key).or_insert(content);
-                }
-            }
-        }
-        own.retain(|_, content| is_pack(content));
+        let own = packs_among(&state.room_state);
         let may_change = self
             .0
             .user_id()
@@ -528,12 +561,16 @@ impl Packs<'_> {
     pub(crate) async fn held_by(&self, room_id: &str) -> Result<HeldPacks> {
         let here = <&RoomId>::try_from(room_id)?.to_owned();
         let everywhere = self.everywhere().await;
-        let (own, permission) = self.held(&here).await?;
         // (Of a room that was left, the server gives the state as it was then.)
-        let joined = self
+        let known = self
             .0
             .get_room(&here)
-            .is_some_and(|room| room.state() == matrix_sdk::RoomState::Joined);
+            .filter(|room| room.state() == matrix_sdk::RoomState::Joined);
+        let joined = known.is_some();
+        let (own, permission) = match known.filter(|room| room.is_space()) {
+            Some(space) => self.held_by_space(space).await?,
+            None => self.held(&here).await?,
+        };
         let may_change = joined && permission.unwrap_or(false);
         let packs = own
             .iter()
@@ -615,13 +652,15 @@ impl App {
 
     /// The packs of pictures that can be sent as stickers in a room: see [`Packs::of_room`].
     pub async fn image_packs(&self, room_id: &str) -> Result<Vec<ImagePack>> {
-        self.packs().of_room(room_id, STICKER).await
+        let packs = self.packs().of_room(room_id, STICKER).await?;
+        Ok(self.of_open_spaces(packs))
     }
 
     /// The packs of emoji of one's own (custom emoji) that can be written in a room, as
     /// `:name:`, or reacted with: see [`Packs::of_room`].
     pub async fn emoticon_packs(&self, room_id: &str) -> Result<Vec<ImagePack>> {
-        self.packs().of_room(room_id, EMOTICON).await
+        let packs = self.packs().of_room(room_id, EMOTICON).await?;
+        Ok(self.of_open_spaces(packs))
     }
 
     /// The packs a room holds itself, with all their pictures, for its info, and whether
@@ -1007,7 +1046,7 @@ mod tests {
         matchers::{method, path_regex},
     };
 
-    async fn signed_in() -> (MockServer, matrix_sdk::Client) {
+    pub(super) async fn signed_in() -> (MockServer, matrix_sdk::Client) {
         use matrix_sdk::{
             Client, SessionMeta, SessionTokens,
             authentication::matrix::MatrixSession,

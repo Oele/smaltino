@@ -1,0 +1,293 @@
+import { readFileSync } from "node:fs";
+import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
+import { apiToken, createPlainRoom, createSpace, joinRoom, LAB, rawEvents, register, runId, sendState, type User } from "./lab";
+
+// Packs of emoji and stickers that come from somewhere else than the room itself: from the
+// space it belongs to, and from other services. (A room's own packs, and those behind a link
+// to a room, are chat.spec.ts's.)
+
+const PICTURE = readFileSync(new URL("../../tests/fixtures/picture.png", import.meta.url));
+const serverOf = (user: User) => user.userId.slice(user.userId.indexOf(":") + 1);
+const PICKER = { name: "Emoji, GIFs and stickers" };
+
+async function signIn(browser: Browser, user: User): Promise<Page> {
+  const page = await (await browser.newContext({ reducedMotion: "reduce" })).newPage();
+  await page.goto("/");
+  await page.getByLabel("Server").fill(LAB);
+  await page.getByLabel("Username").fill(user.name);
+  await page.getByLabel("Password").fill(user.password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  return page;
+}
+
+async function openRoom(page: Page, name: string) {
+  await expect(async () => {
+    await page.getByRole("navigation", { name: "Rooms" }).getByRole("listitem").filter({ hasText: name }).getByRole("button").first().click();
+    await expect(page.locator(".room > header").getByRole("heading", { name })).toBeVisible({ timeout: 2000 });
+  }).toPass();
+}
+
+const composer = (page: Page) => page.getByRole("textbox", { name: "Message" });
+
+/** Opens the picker beside the box, on one of its tabs. */
+async function openPicker(page: Page, tab: "Emoji" | "Stickers"): Promise<Locator> {
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog").filter({ has: page.getByRole("tablist", PICKER) });
+  await picker.getByRole("tab", { name: tab, exact: true }).click();
+  return picker;
+}
+
+/** A picture put at the lab server, for packs made through the API. */
+async function upload(token: string): Promise<string> {
+  const answer = await fetch(`${LAB}/_matrix/media/v3/upload`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "image/png" },
+    body: new Uint8Array(PICTURE),
+  });
+  expect(answer.ok).toBe(true);
+  return ((await answer.json()) as { content_uri: string }).content_uri;
+}
+
+test("the packs of a space are managed from its info, and offered in the rooms that belong to it", async ({ browser }) => {
+  const run = runId();
+  const [ada, ben] = [await register(`packspaceada${run}`), await register(`packspaceben${run}`)];
+  const [token, theirs] = [await apiToken(ada), await apiToken(ben)];
+  const [shelfName, atticName] = [`Shelf ${run}`, `Attic ${run}`];
+  const shelf = await createPlainRoom(token, shelfName, [ben]);
+  const attic = await createPlainRoom(token, atticName, [ben]);
+  const kiln = await createSpace(token, "Kiln", `packkiln-${run}`, [shelf, attic], serverOf(ada));
+  // (The attic is listed by the space, and does not say that it belongs there.)
+  await sendState(token, shelf, "m.space.parent", kiln, { via: [serverOf(ada)], canonical: true });
+  await sendState(token, shelf, "m.room.image_pack", "", { pack: { display_name: "Bowls" }, images: { bowl: { url: await upload(token) } } });
+  for (const room of [shelf, attic, kiln]) await joinRoom(theirs, room);
+
+  // Its keeper finds no packs there yet, and makes one.
+  const a = await signIn(browser, ada);
+  const chip = a.getByRole("group", { name: "Spaces" }).getByRole("button", { name: "Kiln", exact: true });
+  await chip.click();
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
+  await chip.click();
+  await a.getByRole("dialog", { name: "Space info" }).getByRole("button", { name: /^Emoji and stickers/ }).click();
+  const packs = a.getByRole("dialog", { name: "Emoji and stickers" });
+  await expect(packs).toContainText("This space has no emoji or stickers of its own.");
+  await expect(packs).toContainText("The rooms made in this space offer its packs too");
+  await packs.getByRole("button", { name: "New pack" }).click();
+  const form = a.getByRole("dialog", { name: "New pack" });
+  await form.getByLabel("Name", { exact: true }).fill("Glazes");
+  await form.getByRole("button", { name: "Make" }).click();
+  const glazes = packs.getByRole("region", { name: "Glazes" });
+  const [chooser] = await Promise.all([a.waitForEvent("filechooser"), glazes.getByRole("button", { name: "Add pictures" }).click()]);
+  await chooser.setFiles({ name: "celadon.png", mimeType: "image/png", buffer: PICTURE });
+  await expect(glazes.getByRole("listitem")).toHaveText([":celadon:"]);
+  // (Its link is shared from the space's info, not from here.)
+  await expect(packs.getByRole("button", { name: /^Share these packs/ })).toHaveCount(0);
+  await packs.getByRole("button", { name: "Back to Kiln" }).click();
+  await expect(a.getByRole("dialog", { name: "Space info" }).getByRole("button", { name: /^Emoji and stickers/ })).toContainText("1");
+
+  // In the room that belongs to it: after the room's own, saying where it comes from.
+  const b = await signIn(browser, ben);
+  await openRoom(b, shelfName);
+  let picker = await openPicker(b, "Emoji");
+  const own = picker.getByRole("group", { name: "Bowls" });
+  const fromSpace = picker.getByRole("group", { name: "Glazes" });
+  await expect(fromSpace).toContainText("From the space Kiln");
+  await expect(own).toBeVisible();
+  await expect(own).not.toContainText("From the space");
+  await expect(picker.locator("h3").filter({ visible: true, hasText: /^(Bowls|Glazes)$/ })).toHaveText(["Bowls", "Glazes"]);
+  await fromSpace.getByRole("button", { name: ":celadon:" }).click();
+  await b.keyboard.press("Escape");
+  await composer(b).press("Enter");
+  await expect
+    .poll(async () => (await rawEvents(theirs, shelf)).filter((e) => String(e.content.formatted_body ?? "").includes("data-mx-emoticon")).length)
+    .toBe(1);
+
+  // Among the stickers as well; there it is taken along, and then it no longer is there
+  // because of the space: also in a room that says of no space that it belongs to it.
+  picker = await openPicker(b, "Stickers");
+  const stickers = picker.getByRole("group", { name: "Glazes" });
+  await expect(stickers).toContainText("From the space Kiln");
+  await expect(stickers.getByRole("button", { name: "Add", exact: true })).toHaveCount(0);
+  await stickers.getByRole("button", { name: "Use in every room" }).click();
+  await expect(stickers.getByRole("button", { name: "In every room" })).toBeVisible();
+  await expect(stickers).not.toContainText("From the space");
+  await b.keyboard.press("Escape");
+  await openRoom(b, atticName);
+  picker = await openPicker(b, "Stickers");
+  await expect(stickers).toBeVisible();
+  await stickers.getByRole("button", { name: "In every room" }).click();
+  await expect(stickers).toHaveCount(0);
+});
+
+/** Opens "Add emoji" from the picker beside the box. */
+async function addEmoji(page: Page): Promise<Locator> {
+  const picker = await openPicker(page, "Emoji");
+  await picker.getByRole("button", { name: "Add emoji" }).click();
+  return page.getByRole("dialog", { name: "Add emoji" });
+}
+
+const packsOf = async (token: string, room: string) =>
+  (await rawEvents(token, room))
+    .filter((e) => e.type === "m.room.image_pack")
+    .map((e) => e.content as { pack?: { display_name?: string; attribution?: string }; images?: Record<string, { url: string; body?: string }> });
+
+test("the emoji of a Mastodon server are looked through, and those chosen go into a pack", async ({ browser }) => {
+  const run = runId();
+  const [ada, ben] = [await register(`packstootada${run}`), await register(`packstootben${run}`)];
+  const token = await apiToken(ada);
+  const name = `Kiln ${run}`;
+  const kiln = await createPlainRoom(token, name, [ben]);
+  await joinRoom(await apiToken(ben), kiln);
+
+  // (No test asks a real server: these answer in its place.)
+  const asked: string[] = [];
+  const answerFor = async (page: Page) => {
+    await page.context().route("https://example.social/**", async (route) => {
+      const { pathname } = new URL(route.request().url());
+      asked.push(pathname);
+      const headers = await route.request().allHeaders();
+      for (const told of ["cookie", "authorization", "referer"]) expect(headers[told], told).toBeUndefined();
+      const emoji = (shortcode: string, category?: string) => ({ shortcode, category, url: `https://example.social/media/${shortcode}.png`, visible_in_picker: true });
+      if (pathname === "/api/v1/custom_emojis")
+        return route.fulfill({ json: [emoji("wave"), emoji("flame", "Clay"), emoji("bowl", "Clay"), emoji("gone", "Clay")] });
+      return pathname.endsWith("/gone.png") ? route.fulfill({ status: 404 }) : route.fulfill({ contentType: "image/png", body: PICTURE });
+    });
+    // One that does not let other websites ask, and one that is no server of the kind.
+    await page.context().route("https://closed.example/**", (route) =>
+      route.fulfill({ json: [], headers: { "access-control-allow-origin": "https://closed.example" } }),
+    );
+    await page.context().route("https://plain.example/**", (route) => route.fulfill({ status: 404 }));
+  };
+
+  const a = await signIn(browser, ada);
+  await answerFor(a);
+  await openRoom(a, name);
+  await (await addEmoji(a)).getByRole("button", { name: "From a Mastodon server" }).click();
+  const from = a.getByRole("dialog", { name: "Emoji of a Mastodon server" });
+  const field = from.getByLabel("Name of the server");
+  const show = from.getByRole("button", { name: "Show emoji" });
+  await expect(field).toBeFocused();
+  await expect(show).toBeDisabled();
+  await expect(from.getByRole("note")).toHaveText("The server you name sees your network address. It is asked once you choose Show emoji.");
+  await field.fill("closed.example");
+  await expect(from.getByRole("note")).toContainText("closed.example sees your network address");
+  await show.click();
+  await expect(from.getByRole("alert")).toContainText("your browser got no answer from closed.example that it may read");
+  await field.fill("plain.example");
+  await expect(from.getByRole("alert")).toHaveCount(0);
+  await show.click();
+  await expect(from.getByRole("alert")).toContainText("plain.example does not tell which emoji it has");
+  await field.fill("https://example.social/@ada");
+  await expect(from.getByRole("note")).toContainText("example.social sees your network address, and so does the server that keeps its pictures.");
+  expect(asked).toEqual([]);
+  await field.press("Enter");
+
+  const shown = a.getByRole("dialog", { name: "Emoji of example.social" });
+  await expect(shown.getByRole("heading", { level: 3 })).toHaveText(["Clay", "Other emoji", "For whom"]);
+  const add = shown.getByRole("button", { name: "Add", exact: true });
+  await expect(add).toBeDisabled();
+  await expect(shown.getByRole("button", { name: ":bowl:" }).locator("img")).toBeVisible();
+  // Searched, all that is found chosen, and one of them let go again.
+  await shown.getByRole("searchbox").fill("w");
+  await expect(shown.getByRole("button", { name: /^:/ })).toHaveCount(2);
+  await shown.getByRole("button", { name: "Choose all" }).click();
+  await expect(shown.getByRole("status")).toHaveText("2 chosen");
+  await shown.getByRole("searchbox").fill("");
+  await expect(shown.getByRole("button", { name: ":wave:" })).toHaveAttribute("aria-pressed", "true");
+  await shown.getByRole("button", { name: ":wave:" }).click();
+  await shown.getByRole("button", { name: ":gone:" }).click();
+  await expect(shown.getByRole("status")).toHaveText("2 chosen");
+  await expect(shown).toContainText("Pack pictures are not encrypted. The server can see them.");
+  await expect(shown).toContainText("Others made these pictures: add them only if you may use them.");
+  await shown.getByRole("radio", { name: "Everyone in this room" }).check();
+  await expect(shown.getByLabel("Pack name")).toHaveValue("example.social");
+  await shown.getByLabel("Pack name").fill("Clay things");
+  await add.click();
+  // The one that was gone is told of before the window goes.
+  await expect(shown.getByRole("status").filter({ hasText: "Added" })).toHaveText("Added 1. 1 could not be had or used.");
+  await shown.getByRole("button", { name: "Close" }).last().click();
+  await expect(a.getByRole("dialog").filter({ has: a.getByRole("tablist", PICKER) }).getByRole("group", { name: "Clay things" }).getByRole("button", { name: ":bowl:" })).toBeVisible();
+  const [pack] = await packsOf(token, kiln);
+  expect(pack?.pack).toMatchObject({ display_name: "Clay things", attribution: "example.social" });
+  expect(Object.keys(pack?.images ?? {})).toEqual(["bowl"]);
+  expect(pack?.images?.bowl?.url).toMatch(/^mxc:\/\//);
+
+  // Who may not change the room's packs has them for themselves, and is offered nothing else.
+  const b = await signIn(browser, ben);
+  await answerFor(b);
+  await openRoom(b, name);
+  await (await addEmoji(b)).getByRole("button", { name: "From a Mastodon server" }).click();
+  await b.getByLabel("Name of the server").fill("example.social");
+  await b.getByRole("button", { name: "Show emoji" }).click();
+  const theirs = b.getByRole("dialog", { name: "Emoji of example.social" });
+  await theirs.getByRole("button", { name: ":flame:" }).click();
+  await expect(theirs.getByRole("radio")).toHaveCount(0);
+  await theirs.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(theirs).toHaveCount(0);
+  await expect(b.getByRole("dialog").filter({ has: b.getByRole("tablist", PICKER) }).getByRole("button", { name: ":flame:" })).toBeVisible();
+  expect(await packsOf(token, kiln)).toHaveLength(1);
+});
+
+test("a sticker pack of Signal's is shown by its link, and taken along", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`packssignal${run}`);
+  const name = `Kiln ${run}`;
+  await createPlainRoom(await apiToken(ada), name, []);
+  const page = await signIn(browser, ada);
+  // (No test asks Signal: this answers in its place, with a pack locked as Signal's are.)
+  const id = "0123456789abcdef0123456789abcdef";
+  const asked: string[] = [];
+  await page.context().route("https://cdn-ca.signal.org/**", (route) => {
+    const { pathname, search } = new URL(route.request().url());
+    asked.push(pathname + search);
+    const file = pathname.replace(`/stickers/${id}/`, "").replace("full/", "");
+    if (!/^(manifest\.proto|[012])$/.test(file)) return route.fulfill({ status: 404 });
+    return route.fulfill({ contentType: "application/octet-stream", body: readFileSync(new URL(`../../tests/fixtures/signal/${file}`, import.meta.url)) });
+  });
+  await openRoom(page, name);
+  let picker = await openPicker(page, "Stickers");
+  await picker.getByRole("button", { name: "Stickers from Signal" }).click();
+  const dialog = page.getByRole("dialog", { name: "Stickers from Signal" });
+  const link = dialog.getByLabel("Link to a sticker pack");
+  const show = dialog.getByRole("button", { name: "Show stickers" });
+  await expect(show).toBeDisabled();
+  await expect(dialog.getByRole("note")).toContainText("Signal's server sees your network address and which sticker pack it is.");
+  await link.fill("https://example.org/#pack_id=1");
+  await show.click();
+  await expect(dialog.getByRole("alert")).toContainText("that is not a link to a sticker pack of Signal");
+  expect(asked).toEqual([]);
+  // Opened with another key it does not open; the key itself is asked of nobody.
+  const whole = `https://signal.art/addstickers/#pack_id=${id}&pack_key=${"a1".repeat(32)}`;
+  await link.fill(whole.replace("a1a1", "b2b2"));
+  await show.click();
+  await expect(dialog.getByRole("alert")).toContainText("this sticker pack does not open: the link may not be whole");
+  await link.fill(whole);
+  await link.press("Enter");
+  await expect(dialog.getByRole("heading", { name: "Clay cups" })).toBeVisible();
+  await expect(dialog).toContainText("3 pictures · Ada Potter");
+  await expect(dialog.getByRole("listitem", { name: "🐱" }).locator("img")).toBeVisible();
+  await expect(dialog.getByRole("radio", { name: "Me, in every room" })).toBeChecked();
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  // (The third opens, and is no picture.)
+  await expect(dialog.getByRole("status").filter({ hasText: "Added" })).toHaveText("Added 2. 1 could not be had or used.");
+  await dialog.getByRole("button", { name: "Close" }).last().click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.getByRole("button", { name: "Send sticker: 🐱" })).toBeVisible();
+  await expect(picker).toContainText("Ada Potter");
+  for (const one of asked) expect(one).not.toContain("a1a1");
+
+  // Stickers only: not among the emoji.
+  await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+  await expect(picker.getByRole("button", { name: ":cat:" })).toHaveCount(0);
+  // The room's own way: a pack for everyone in it, under the name it has.
+  await page.keyboard.press("Escape");
+  picker = await openPicker(page, "Stickers");
+  await picker.getByRole("button", { name: "Stickers from Signal" }).click();
+  await link.fill(whole);
+  await show.click();
+  await dialog.getByRole("radio", { name: "Everyone in this room" }).check();
+  await expect(dialog.getByLabel("Pack name")).toHaveValue("Clay cups");
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await dialog.getByRole("button", { name: "Close" }).last().click();
+  await expect(picker.getByRole("group", { name: "Clay cups" }).getByRole("button", { name: "Send sticker: ☕" })).toBeVisible();
+});

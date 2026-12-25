@@ -168,6 +168,7 @@ struct StickerBody: View {
     @State private var problem: String?
     @State private var busy = false
     @State private var leaving: StickerLeaving?
+    @State private var fromSignal = false
     @State private var savingPack: String?
     /// The pack that pictures are being chosen for.
     @State private var addingTo: ImagePack?
@@ -196,6 +197,10 @@ struct StickerBody: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("sticker-pack-notice")
                     }
+                    Button { fromSignal = true } label: { Text(t("Stickers from Signal")).touchArea() }
+                        .font(.bodySmall)
+                        .disabled(busy)
+                        .accessibilityIdentifier("stickers-from-signal")
                     if packs.isEmpty {
                         EmptyState(text: t("There are no stickers here yet, and this room is not yours to add any to. Make a room of your own (the + under the list, then New room): there this button offers “+ Add”, and “Use in every room” takes what you add along to all your rooms."), inset: false)
                     }
@@ -211,6 +216,9 @@ struct StickerBody: View {
         }
         .photosPicker(isPresented: $choosing, selection: $chosen, maxSelectionCount: 10, matching: .images)
         .modifier(PackExport(session: session, roomId: nil, key: $savingPack))
+        .sheet(isPresented: $fromSignal, onDismiss: { change {} }) {
+            AddSignalStickers(session: session, roomId: roomId).id(roomId).id(ObjectIdentifier(session))
+        }
         .onChange(of: chosen) {
             let items = chosen
             guard !items.isEmpty, let pack = addingTo else { return }
@@ -275,6 +283,7 @@ struct StickerBody: View {
                 .accessibilityIdentifier("pack-everywhere")
             }
         }
+        if let origin = packOrigin(pack) { PackOrigin(words: origin, colour: InChat.onSurfaceVariant) }
         // In columns that share the whole width, each picture as large as its place.
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.xs), count: stickerColumns), spacing: Space.xs) {
             ForEach(pack.images, id: \.name) { image in

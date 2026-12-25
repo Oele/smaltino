@@ -92,6 +92,26 @@ A pack's own picture is not encrypted, like the pictures in it. It can be a
 PNG, GIF, JPEG or WebP. One larger than 1 MiB or 1,024 pixels on a side is made
 smaller before it is uploaded, and no longer moves if it did.
 
+## Packs of a space
+
+A space can hold packs too, and they are offered in its rooms. Open **Space
+info → Emoji and stickers** to see them, and to make, change and delete them if
+you may change the space.
+
+In a room, the packs of its space stand after the room's own, with **From the
+space …** under their names. If that space is in a space itself, the packs of
+that one follow, and so on, up to five spaces. You get the packs only of spaces
+you are in. **Use in every room** works as for a room's pack: you then have it
+outside the space as well, for as long as you are in the space.
+
+Which space a room belongs to is what the room itself says, as Matrix has it
+(MSC2545, in Matrix since 1.19). A room made in a space says so. A room that
+was added to a space later does not, and doesn't offer the space's packs.
+
+The pickers show the emoji and stickers you have in every room first, then the
+room's, then those of its spaces. If two have the same name, writing `:name:`
+gives the first.
+
 ## Share packs, and add packs from a link
 
 A pack belongs to its room, so you share it with the link to that room. On the
@@ -111,6 +131,49 @@ show their packs only to people in them, and in a room of more than 5,000
 people Smaltino doesn't look before you join. Then you can choose **Join and
 show packs** and pick the packs after that. If you leave the room, its packs
 are no longer offered to you.
+
+## Emoji of a Mastodon server
+
+In **Add emoji**, choose **From a Mastodon server** and give the server's name,
+such as `example.social`. That server sees your network address, and so does the
+server where it keeps its pictures, as when you visit its website. They get
+nothing else about you: no name, no account and no cookies. Nothing is asked
+before you choose **Show emoji**.
+
+You see the emoji in the server's own groups. Search them, and choose some or
+all, up to 1,000 at a time. They go with you into every room or, if you may
+change this room's packs, into a new pack for everyone in it. The pack names the
+server as its credit. Emoji that the server hides from its own picker are left
+out. Akkoma, Pleroma and GoToSocial servers that answer the same question work
+too.
+
+A picture can be a PNG, GIF, JPEG or WebP up to 1 MiB and 1,024 pixels on each
+side. You are told how many could not be had or used. Your own pack is one piece
+of what your account keeps, which holds about 200 pictures. For more, make a pack
+in a room of your own and turn on **Use in every room** for it.
+
+In a browser, a server can be asked only if it lets other websites ask. Mastodon
+does that for the list, but not every server does it for its pictures. If the
+browser gets no answer it may read, Smaltino says so. Then use the app on a
+device, or save the pictures and choose **Import pictures** or **Import ZIP**.
+
+## Stickers from Signal
+
+Under the stickers, choose **Stickers from Signal** and give the link to a
+sticker pack: `https://signal.art/addstickers/#pack_id=…`. Signal's server sees
+your network address and which pack it is, and gets nothing else about you.
+Nothing is asked before you choose **Show stickers**.
+
+You see the pack's title, its author and its stickers. Choose **Add** to have
+them with you in every room or, if you may change this room's packs, as a new
+pack for everyone in it. The author stays named as the pack's credit. Each
+sticker is called after its emoji, such as `:coffee:`.
+
+Signal keeps its packs locked, and the link holds the key. Smaltino opens the
+pack on your device. The stickers go to your homeserver **unlocked**, as all pack
+pictures do.
+
+Others made these emoji and stickers. Add them only if you may use them.
 
 ## Save a pack as a ZIP
 
