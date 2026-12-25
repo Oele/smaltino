@@ -246,7 +246,8 @@ function Conversations({
     () => ({
       state: callState,
       join: (room, person) => {
-        if (person && (call.current || room.membership !== "joined" || !room.is_encrypted)) return false;
+        if (account.state !== "usable" || room.membership !== "joined") return false;
+        if (person && (call.current || !room.is_encrypted || room.direct_with !== person.userId)) return false;
         // Answered or joined: the calls missed there are answered for too.
         void takeMissed(room.id);
         // One call at a time: joining another leaves the one before.
@@ -272,7 +273,7 @@ function Conversations({
       screen: callScreen && callState !== undefined,
       showScreen: setCallScreen,
     }),
-    [client, callState, callScreen],
+    [client, callState, callScreen, account.state],
   );
   // A call that ended as asked needs no word left standing; one that broke off does.
   useEffect(() => {

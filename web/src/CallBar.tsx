@@ -17,7 +17,7 @@ import { Unfold } from "./Unfold";
 /** The call that is going on here, if any, and what can be done about calls. */
 export interface Calls {
   state?: CallState;
-  /** A call from a profile never displaces a call that started while finding the room. */
+  /** Calling a person never displaces an existing call. */
   join(room: RoomSummary, person?: PersonCall): boolean;
   mute(muted: boolean): void;
   /** Turns the camera on or off. */
@@ -32,6 +32,32 @@ export interface Calls {
   /** Whether the call has the whole page (`CallScreen`), as against a bar over its conversation. */
   screen: boolean;
   showScreen(on: boolean): void;
+}
+
+/** The same choices in the conversation bar, its menu and room info. */
+export interface RoomCallAction {
+  icon: "phone" | "call";
+  label: string;
+  short?: string;
+  onSelect: () => boolean;
+}
+
+export function roomCallActions(calls: Calls, room: RoomSummary, ownId: string, suspended: boolean): RoomCallAction[] {
+  if (suspended || room.membership !== "joined" || room.is_space || calls.state?.roomId === room.id) return [];
+  const join = () => calls.join(room);
+  if (room.in_call.length) return [{ icon: "call", label: t("Join the call"), short: t("Join"), onSelect: join }];
+  const other = room.direct_with;
+  if (!room.is_direct || !other || other === ownId || !room.is_encrypted || room.member_count > 2) {
+    return [{ icon: "call", label: t("Start a call"), short: t("Call"), onSelect: join }];
+  }
+  // Start only in this DM. The core rechecks the exact room and person, including
+  // any new invitation, before joining. Never retry a refusal as a group call.
+  if (calls.state) return [];
+  const start = (video: boolean) => calls.join(room, { userId: other, name: room.name || localpart(other), video });
+  return [
+    { icon: "phone", label: t("Voice call"), onSelect: () => start(false) },
+    { icon: "call", label: t("Video call"), onSelect: () => start(true) },
+  ];
 }
 
 const nothing = () => undefined;
@@ -69,6 +95,10 @@ function standing(state: CallState, people: Person[], ownId: string): string {
   return t("In the call with {names}.", { names: names.join(", ") });
 }
 
+function callName(state: CallState, room?: RoomSummary) {
+  return state.personName || room?.name || t("Unnamed room");
+}
+
 /**
  * The bar of the call that is going on. `room` is the room it is in, as far as the list
  * knows it; `elsewhere` says the bar stands outside that room, and then names it.
@@ -103,7 +133,7 @@ export function CallBar({
       {(() => {
         const words = (
           <>
-            {elsewhere && room && `${room.name || t("Unnamed room")}: `}
+            {elsewhere && (state.personName || room) && `${callName(state, room)}: `}
             {told}
             {!state.over && state.problem && ` ${state.problem}`}
           </>
@@ -248,7 +278,7 @@ export function CallScreen({ client, ownId, room }: { client: Client; ownId: str
   // Who is shown while nobody shows a picture: the other one of a conversation of two, else
   // the room; and with nobody else there, that they are being called, while nobody has been
   // yet; once someone was, who left last, until the call ends.
-  const name = room?.name || t("Unnamed room");
+  const name = callName(state, room);
   const two = (room?.member_count ?? 0) <= 2;
   const waiting = !state.over && others.length === 0;
   // Who cannot be heard or seen, and why (on an SFU this device may not use), in the core's

@@ -21836,6 +21836,11 @@ test("a call going on in a room shows on the room and in it", async ({ browser }
   await conversationOpen(b);
   await expect(b.locator(".call-bar")).toHaveCount(0);
 
+  // Two members alone do not turn an ordinary encrypted room into a DM.
+  const header = b.locator(".room > header");
+  await expect(header.getByRole("button", { name: "Start a call" })).toHaveCount(1);
+  await expect(header.getByRole("button", { name: /^(Voice call|Video call)$/ })).toHaveCount(0);
+
   // Ann joins the room's call the way a call app does: an event of her own in the
   // room's state that says so, for her device.
   const who = await (await fetch(`${LAB}/_matrix/client/v3/account/whoami`, { headers: { Authorization: `Bearer ${token}` } })).json();
@@ -21855,6 +21860,12 @@ test("a call going on in a room shows on the room and in it", async ({ browser }
   });
   await expect(b.locator(".call-bar .banner-text")).toHaveText(`${ann.name} is in a call here.`);
   await expect(row(b, /Firing/).getByRole("img", { name: "A call is going on" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "Join the call" })).toHaveCount(1);
+  await expect(header.getByRole("button", { name: "Start a call" })).toHaveCount(0);
+  const info = await roomInfo(b);
+  const head = info.getByRole("group", { name: "Room actions" });
+  await expect(head.getByRole("button", { name: "Join", exact: true })).toHaveAttribute("title", "Join the call");
+  await info.getByRole("button", { name: "Close", exact: true }).click();
 
   // She leaves it, and nothing says there is a call any more.
   await put({});
@@ -22195,7 +22206,8 @@ test("a voice call from a profile waits for the new direct conversation", async 
   expect((await rawEvents(ours, room)).some((event) => event.type.endsWith(".call.member"))).toBe(false);
 });
 
-async function callFromProfile(browser: Browser, video: boolean, refuse?: "microphone" | "camera") {
+/** The same devices, media and checks for calls from a profile and from the conversation itself. */
+async function directCall(browser: Browser, video: boolean, from: "profile" | "header" | "menu" | "info", refuse?: "microphone" | "camera") {
   test.skip(!!refuse && process.env.LAB_SERVER === "synapse", "This lab has no SFU, so the browser is never asked for media.");
   test.setTimeout(120_000);
   const run = runId();
@@ -22218,7 +22230,13 @@ async function callFromProfile(browser: Browser, video: boolean, refuse?: "micro
   await say(a, "just the two of us");
   await expect(messages(b).getByText("just the two of us")).toBeVisible();
   const [direct] = await joinedRooms(ours);
-  const { room, profile } = await groupForProfile(a, ann, ben, ours, theirs);
+  // A profile calls Ben by name. A call in this DM keeps the conversation's own title.
+  await sendState(ours, direct!, "m.room.name", "", { name: "Pottery plans" });
+  await expect(a.locator(".room > header .title-button")).toHaveText("Pottery plans");
+  const title = from === "profile" ? ben.name : "Pottery plans";
+  const { room, profile } = from === "profile"
+    ? await groupForProfile(a, ann, ben, ours, theirs)
+    : { room: await createPlainRoom(ours, "Workshop", [ben]), profile: undefined };
   // Only the caller's browser refuses permission. The other media, the SFU and
   // the person answering are the same as in an ordinary call.
   const requests = await a.evaluateHandle((denied) => {
@@ -22235,11 +22253,60 @@ async function callFromProfile(browser: Browser, video: boolean, refuse?: "micro
     };
     return () => asked;
   }, refuse);
-  await profile.getByRole("button", { name: video ? "Video call" : "Voice call" }).click();
-  await expect(profile).toHaveCount(0);
+  const action = video ? "Video call" : "Voice call";
+  if (profile) {
+    await profile.getByRole("button", { name: action }).click();
+    await expect(profile).toHaveCount(0);
+  } else {
+    const header = a.locator(".room > header");
+    const voice = header.getByRole("button", { name: "Voice call", exact: true });
+    const camera = header.getByRole("button", { name: "Video call", exact: true });
+    await expect(voice).toBeVisible();
+    await expect(camera).toBeVisible();
+    await expect(header.getByRole("button", { name: "Start a call" })).toHaveCount(0);
+    if (from === "menu") {
+      // At the smallest width the bar leaves room for the name and keeps both actions in More.
+      await a.setViewportSize({ width: 320, height: 720 });
+      await expect(voice).toBeHidden();
+      await expect(camera).toBeHidden();
+      await header.getByRole("button", { name: "More", exact: true }).click();
+      const menu = a.getByRole("menu", { name: "More" });
+      await expect(menu.getByRole("menuitem").or(menu.getByRole("menuitemcheckbox"))).toHaveText([
+        "Voice call", "Video call", "Reading view", "Search", "Room info",
+      ]);
+      if (process.env.SHOTS) await a.screenshot({ path: "../.lab/shots/dm-call-menu.png" });
+      await menu.getByRole("menuitem", { name: action }).click();
+      await expect(menu).toHaveCount(0);
+    } else if (from === "info") {
+      const info = await roomInfo(a);
+      const head = info.getByRole("group", { name: "Room actions" });
+      await expect(head.getByRole("button")).toHaveText(["Mute", "Voice call", "Video call", "Invite", "Share"]);
+      expect(await head.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      if (process.env.SHOTS) await a.screenshot({ path: "../.lab/shots/dm-call-info.png" });
+      await head.getByRole("button", { name: action }).click();
+      await expect(info).toHaveCount(0);
+    } else {
+      if (!video) {
+        await a.setViewportSize({ width: 390, height: 844 });
+        await expect(header.getByRole("button", { name: "More", exact: true })).toBeVisible();
+        await expect(voice).toBeInViewport();
+        await expect(camera).toBeInViewport();
+        expect((await voice.boundingBox())!.y).toBe((await camera.boundingBox())!.y);
+        expect(await header.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        if (process.env.SHOTS && !refuse) await a.screenshot({ path: "../.lab/shots/dm-call-narrow.png" });
+      } else if (process.env.SHOTS && !refuse) {
+        await a.screenshot({ path: "../.lab/shots/dm-call-header.png" });
+      }
+      await header.getByRole("button", { name: action }).click();
+    }
+    await expect(header.locator(".room-call")).toHaveCount(0);
+    // Compare media behavior at the same width, including the microphone and camera controls.
+    await a.setViewportSize({ width: 1280, height: 720 });
+  }
   const hers = a.locator(".in-call-bar");
   const his = b.locator(".in-call-bar");
-  await expect(a.getByRole("region", { name: "The call" }).getByRole("heading", { name: ben.name })).toBeVisible();
+  const screen = a.getByRole("region", { name: "The call" });
+  await expect(screen.getByRole("heading", { name: title, exact: true })).toBeVisible();
   expect((await joinedRooms(ours)).sort()).toEqual([direct!, room].sort());
   const member = ({ type }: { type: string }) => type.endsWith(".call.member") || type.endsWith(".rtc.member");
   if (process.env.LAB_SERVER === "synapse") {
@@ -22248,7 +22315,11 @@ async function callFromProfile(browser: Browser, video: boolean, refuse?: "micro
     await expect(a.locator(".call-stage")).toHaveCount(0);
     await hers.getByRole("button", { name: "Close" }).click();
   } else {
+    await expect(screen.getByText(`Calling ${title}…`, { exact: true })).toBeVisible();
     const ringing = b.getByRole("alert").filter({ hasText: `${ann.name} is calling` });
+    const bar = b.locator(".room > header");
+    await expect(bar.getByRole("button", { name: "Join the call" })).toHaveCount(1, { timeout: 30_000 });
+    await expect(bar.getByRole("button", { name: /^(Start a call|Voice call|Video call)$/ })).toHaveCount(0);
     await ringing.getByRole("button", { name: "Answer" }).click({ timeout: 30_000 });
     if (refuse) await expect(hers).toContainText(`The ${refuse} could not be used: Permission denied`, { timeout: 30_000 });
     await expect(hers).toHaveAttribute("data-heard", "true", { timeout: 30_000 });
@@ -22263,7 +22334,8 @@ async function callFromProfile(browser: Browser, video: boolean, refuse?: "micro
       const shown = b.locator(".call-stage video").and(b.getByLabel(`Camera of ${ann.name}`));
       await expect(shown).toBeVisible({ timeout: 30_000 });
       await expect.poll(() => shown.evaluate((el: HTMLVideoElement) => el.videoWidth), { timeout: 30_000 }).toBeGreaterThan(0);
-      if (process.env.SHOTS) await b.screenshot({ path: "../.lab/shots/person-video.png" });
+      if (process.env.SHOTS && profile) await b.screenshot({ path: "../.lab/shots/person-video.png" });
+      if (process.env.SHOTS && from === "header") await b.screenshot({ path: "../.lab/shots/dm-call-video.png" });
       // Only Ann's camera started with the call. Ben can now choose to send
       // video back. Check decoded frames at Ann, not just Ben's own preview.
       const received = a.locator(".call-stage video").and(a.getByLabel(`Camera of ${ben.name}`, { exact: true }));
@@ -22273,7 +22345,7 @@ async function callFromProfile(browser: Browser, video: boolean, refuse?: "micro
       await expect.poll(() => received.evaluate((el: HTMLVideoElement) =>
         el.videoWidth > 0 && el.videoHeight > 0 && el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
       ), { timeout: 30_000 }).toBe(true);
-      if (process.env.SHOTS) await a.screenshot({ path: "../.lab/shots/person-return-video.png" });
+      if (process.env.SHOTS && profile) await a.screenshot({ path: "../.lab/shots/person-return-video.png" });
       await his.getByRole("button", { name: "Turn the camera off" }).click();
       await expect(received).toHaveCount(0, { timeout: 30_000 });
       await expect(shown).toBeVisible();
@@ -22297,20 +22369,44 @@ async function callFromProfile(browser: Browser, video: boolean, refuse?: "micro
   expect((await rawEvents(ours, room)).some(member)).toBe(false);
 }
 
+test("a voice call in a narrow direct conversation leaves the camera off", async ({ browser }) => {
+  await directCall(browser, false, "header");
+});
+
+test("a video call in a direct conversation starts only the caller's camera", async ({ browser }) => {
+  await directCall(browser, true, "header");
+});
+
+test("a video call in a direct conversation starts from the narrow menu", async ({ browser }) => {
+  await directCall(browser, true, "menu");
+});
+
+test("a voice call in a direct conversation starts from room info", async ({ browser }) => {
+  await directCall(browser, false, "info");
+});
+
+test("a direct voice call stays listen-only when microphone access is denied", async ({ browser }) => {
+  await directCall(browser, false, "header", "microphone");
+});
+
+test("a direct video call keeps sound when camera access is denied", async ({ browser }) => {
+  await directCall(browser, true, "header", "camera");
+});
+
 test("a voice call from a profile uses the direct conversation", async ({ browser }) => {
-  await callFromProfile(browser, false);
+  await directCall(browser, false, "profile");
 });
 
 test("a video call from a profile turns on only the caller's camera", async ({ browser }) => {
-  await callFromProfile(browser, true);
+  await directCall(browser, true, "profile");
 });
 
 test("a voice call from a profile stays listen-only when the microphone is denied", async ({ browser }) => {
-  await callFromProfile(browser, false, "microphone");
+  await directCall(browser, false, "profile", "microphone");
 });
 
 test("a video call from a profile keeps sound when the camera is denied", async ({ browser }) => {
-  await callFromProfile(browser, true, "camera");
+  await directCall(browser, true, "profile", "camera");
 });
 
 // A call with sound, between two people in an encrypted conversation: begun by one, seen
@@ -22340,12 +22436,12 @@ test("two people talk in a call, and hear each other", async ({ browser, browser
   await expect(messages(b).getByText("shall we talk?")).toBeVisible();
 
   // Ann begins. A homeserver that has no SFU says so, and then there is nothing to test.
-  await a.getByRole("button", { name: "Start a call" }).click();
+  await a.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
   const hers = a.locator(".in-call-bar");
   await expect(hers).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
   test.skip(await hers.getByText(/The call ended/).isVisible(), "this homeserver offers no calls");
   // Not offered twice.
-  await expect(a.getByRole("button", { name: "Start a call" })).toHaveCount(0);
+  await expect(a.locator(".room > header .room-call")).toHaveCount(0);
   // The call has the whole page: who is called, and that they are being called.
   const herScreen = a.getByRole("region", { name: "The call" });
   await expect(herScreen.getByRole("heading", { name: ben.name })).toBeVisible();
@@ -22476,7 +22572,7 @@ test("two people talk in a call, and hear each other", async ({ browser, browser
   await expect(b.getByRole("alert").filter({ hasText: "is calling" })).toHaveCount(0);
 
   // Ann calls once more and gives up before Ben answers: a missed call, said so.
-  await a.getByRole("button", { name: "Start a call" }).click();
+  await a.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
   await expect(b.getByRole("alert").filter({ hasText: `${ann.name} is calling` })).toBeVisible({ timeout: 30_000 });
   await a.locator(".in-call-bar").getByRole("button", { name: "Leave the call" }).click();
   await expect(b.getByRole("alert").filter({ hasText: "is calling" })).toHaveCount(0, { timeout: 30_000 });
@@ -22953,7 +23049,7 @@ test("a camera that comes before the core tells of its member is theirs once it 
   // From here on Ann's core hears nothing new. Ben begins a call (a homeserver that has no
   // SFU says so, and then there is nothing to test), and shows his camera.
   held = new Promise<void>((done) => (release = done));
-  await b.getByRole("button", { name: "Start a call" }).click();
+  await b.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
   const his = b.locator(".in-call-bar");
   await expect(his).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
   if (await his.getByText(/The call ended/).isVisible()) {
@@ -22967,7 +23063,7 @@ test("a camera that comes before the core tells of its member is theirs once it 
 
   // Ann, told of no call, starts one: she is in Ben's. His camera reaches her through the
   // SFU before her core has told of him: someone's.
-  await a.getByRole("button", { name: "Start a call" }).click();
+  await a.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
   const hers = a.locator(".in-call-bar");
   await expect(moving(a, "Camera of Someone")).toBeAttached({ timeout: 30_000 });
   await expect(hers).not.toContainText(`In the call with ${ben.name}.`);
@@ -23165,7 +23261,7 @@ test("a call comes back by itself after the homeserver or the SFU restarts @lab-
 
   // Ann calls. The homeserver restarts while her microphone is on its way to the SFU. Ben
   // answers: she is heard all the same, and is not muted.
-  await a.getByRole("button", { name: "Start a call" }).click();
+  await a.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
   await Promise.race([
     microphoneAsked,
     new Promise((_, failed) => setTimeout(() => failed(new Error("Ann's microphone was not asked for within 30 s")), 30_000)),
@@ -23631,7 +23727,7 @@ test("a ring is declined, and one that is given up goes by itself", async ({ bro
   await expect(messages(b).getByText("created the room")).toBeVisible();
 
   // Ann calls. A homeserver that has no SFU says so, and then there is nothing to test.
-  await a.getByRole("button", { name: "Start a call" }).click();
+  await a.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
   const hers = a.locator(".in-call-bar");
   await expect(hers).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
   test.skip(await hers.getByText(/The call ended/).isVisible(), "this homeserver offers no calls");
@@ -23668,7 +23764,7 @@ test("a ring is declined, and one that is given up goes by itself", async ({ bro
   await b2.close();
 
   // She calls again and gives up before he does anything: his ring goes by itself.
-  await a.getByRole("button", { name: "Start a call" }).click();
+  await a.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
   await expect(hers).toContainText("Nobody else is yet", { timeout: 30_000 });
   await expect(ringing).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => webAudioClosed(b)).toBe(false);
@@ -24820,6 +24916,15 @@ test("someone is invited from the info of a conversation of two", async ({ brows
   await expect(toast(r)).toContainText(`Invited ${tove.name}.`);
   await expect(messages(r).getByText(`You invited ${tove.name}`)).toBeVisible();
 
+  // The joined count still says two. Refuse a video call now that there is a third
+  // invitation. No fallback to a group call, no search for a different DM.
+  await r.locator(".room > header").getByRole("button", { name: "Video call" }).click();
+  const bar = r.locator(".in-call-bar");
+  await expect(bar).toContainText("the call needs an encrypted conversation with just this person");
+  await bar.getByRole("button", { name: "Close" }).click();
+  expect(await joinedRooms(rosaToken)).toEqual([direct!]);
+  expect((await rawEvents(rosaToken, direct!)).some(({ type }) => type.endsWith(".call.member") || type.endsWith(".rtc.member"))).toBe(false);
+
   // Tove has the invitation, and joins; what she says reaches Rosa there.
   const t = await openPage(browser);
   await signIn(t, tove);
@@ -24827,6 +24932,9 @@ test("someone is invited from the info of a conversation of two", async ({ brows
   await row(t, /Invitation from|Rosa|dmrosa/).first().click();
   await t.getByRole("button", { name: "Accept", exact: true }).click();
   await expect(messages(r).getByText(`${tove.name} joined`)).toBeVisible({ timeout: 30_000 });
+  const barActions = r.locator(".room > header");
+  await expect(barActions.getByRole("button", { name: "Start a call" })).toHaveCount(1);
+  await expect(barActions.getByRole("button", { name: /^(Voice call|Video call)$/ })).toHaveCount(0);
   await say(t, "thanks for asking me in");
   await expect(messages(r).getByText("thanks for asking me in")).toBeVisible({ timeout: 30_000 });
 });

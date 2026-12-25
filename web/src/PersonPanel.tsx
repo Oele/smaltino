@@ -190,7 +190,7 @@ export function PersonPanel({
         const target = rooms.find((r) => r.id === id && r.membership === "joined" && r.is_encrypted && r.direct_with === userId);
         if (!target) return;
         finish();
-        if (calls.join(target, { userId, video })) {
+        if (calls.join(target, { userId, name, video })) {
           onClose();
           onOpenRoom(id);
         }

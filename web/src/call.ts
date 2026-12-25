@@ -27,15 +27,18 @@ import type { CallSfu } from "./core/generated/CallSfu";
 import type { CallStatus } from "./core/generated/CallStatus";
 import type { CallUpdate } from "./core/generated/CallUpdate";
 
-/** A call from a profile is for this person even if the room changes before joining. */
+/** A call from a profile or direct conversation is for this person even if the room changes before joining. */
 export interface PersonCall {
-  userId: string;
-  video: boolean;
+  readonly userId: string;
+  readonly name: string;
+  readonly video: boolean;
 }
 
 /** What a call looks like from outside, for whatever shows it. */
 export interface CallState {
   roomId: string;
+  /** The profile's name, even before a new conversation has a useful name. */
+  personName?: string;
   /** Our own standing in the call, as the core tells it; "connecting" before it has told. */
   status: CallStatus | "connecting";
   /** Who is in it, longest first: ourselves among them once others can see us. */
@@ -167,7 +170,7 @@ export class Call {
 
   /** Begins: the membership first, then the SFU and the microphone. */
   async start(person?: PersonCall): Promise<void> {
-    this.onChange(this.state);
+    this.change({ personName: person && (person.name.trim() || person.userId) });
     try {
       const listen = (update: CallUpdate) => void this.hear(update);
       const joined = person
@@ -187,7 +190,7 @@ export class Call {
         this.wantsMicrophone = false;
         this.change({ muted: true, problem: t("The microphone could not be used: {problem}", { problem: e instanceof Error ? e.message : String(e) }) });
       }
-      // Only a video call from a profile asks for the camera at the start. Sound
+      // Only an explicit video call asks for the camera at the start. Sound
       // doesn't have to wait for permission. An earlier manual choice wins.
       if (person?.video && !this.left && !this.ended && !this.cameraChosen) await this.film(true);
     } catch (e) {

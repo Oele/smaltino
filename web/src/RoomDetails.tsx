@@ -4,6 +4,7 @@ import { RoomSettingsSection } from "./RoomSettings";
 import { JoinRequestsDialog } from "./Knocking";
 import { type FormEvent, Fragment, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import { ConfirmDialog, Dialog } from "./Dialog";
+import type { RoomCallAction } from "./CallBar";
 import { ExportDialog } from "./Export";
 import { OwnPicture } from "./OwnPicture";
 import type { Banned, Client, EventBody, JoinRequest, Member, Notifying, RoomDetails, RoomFile, RoomPoll, RoomSummary, RoomThread } from "./core";
@@ -88,7 +89,7 @@ export function RoomInfoPanel({
   room,
   onClose,
   onInvite,
-  onCall,
+  callActions,
   onLeave,
   onJump,
   onPerson,
@@ -108,8 +109,7 @@ export function RoomInfoPanel({
   onSaid: (text: string) => void;
   onClose: () => void;
   onInvite: () => void;
-  /** Begins the room's call, or joins the one going on, as the conversation's call button does; none while in it. */
-  onCall?: () => void;
+  callActions: RoomCallAction[];
   onLeave: () => void;
   /** Called to look at someone of the room closely, where what can be done about them is. */
   onPerson: (userId: string) => void;
@@ -340,8 +340,11 @@ export function RoomInfoPanel({
             ) : (
               <HeadAction icon="bell" label={t("Mute")} onClick={() => hearing.choose("mute")} />
             )}
-            {/* (Joined where a call is going on already, as the conversation's button does.) */}
-            {onCall && <HeadAction icon="call" label={room.in_call.length > 0 ? t("Join") : t("Call")} title={room.in_call.length > 0 ? t("Join the call") : t("Start a call")} onClick={onCall} />}
+            {callActions.map(({ icon, label, short, onSelect }) => (
+              <HeadAction key={label} icon={icon} label={short ?? label} title={label} onClick={() => {
+                if (onSelect()) onClose();
+              }} />
+            ))}
             {details?.can_invite && !suspended && <HeadAction icon="invite" label={t("Invite")} onClick={onInvite} />}
             <HeadAction icon="share" label={t("Share")} onClick={share} />
           </div>

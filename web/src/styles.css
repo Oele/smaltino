@@ -1081,6 +1081,9 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
    many as there are, centred. Editing and copying the link are at the header's end. */
 .room-info-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-xs); margin: var(--space-xs) 0; }
 .room-info-actions:empty { display: none; }
+/* With both call buttons and Invite, leave space for the round icons and their labels. */
+.room-info-actions:has(> :nth-child(5)) { display: flex; flex-wrap: wrap; justify-content: center; }
+.room-info-actions:has(> :nth-child(5)) > .head-action { flex: 1 0 5rem; }
 .side-head-tools { display: flex; margin-left: auto; }
 /* The ways to the pages behind it, and what is done from here: rows of one line (ListRow.tsx),
    each part under a line across the whole panel; the rows stand where the people's list has
@@ -2765,6 +2768,17 @@ body { letter-spacing: var(--interface-spacing, normal); }
    a device's height: the way back alone, the buttons, then the picture and the name over two
    lines and the line under it, and the conversation had the rest.) */
 .room > header > .bar-more { display: none; }
+/* In a narrow DM keep both calls in reach. Other actions fit in More, which
+   also holds the calls when there is too little space for their buttons. */
+.room > header[data-call-choice] { container: conversation-bar / inline-size; }
+@container conversation-bar (width < 28rem) {
+  .room > header > .actions > :not(.room-call) { display: none; }
+  .room > header > .actions { flex-wrap: nowrap; }
+  .room > header > .bar-more { display: inline-flex; }
+}
+@container conversation-bar (width < 19rem) {
+  .room > header > .actions { display: none; }
+}
 :root[data-large-text] .room > header { gap: 4px; min-height: 64px; padding: 8px 4px; }
 :root[data-large-text] .room > header > .actions { display: none; }
 :root[data-large-text] .room > header > .bar-more { display: inline-flex; margin-inline-start: auto; }
