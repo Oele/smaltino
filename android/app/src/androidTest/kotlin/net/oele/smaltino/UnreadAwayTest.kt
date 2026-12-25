@@ -13,12 +13,12 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onParent
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -366,7 +366,8 @@ class UnreadAwayTest : AppTest() {
 
     /** Whether a node with exactly `text` is on the screen. */
     private fun inSight(text: String): Boolean {
-        val screen = app.onRoot().fetchSemanticsNode().boundsInRoot
+        // (The tallest: a button's name, shown beside it, is a root of its own.)
+        val screen = app.onAllNodes(isRoot()).fetchSemanticsNodes().map { it.boundsInRoot }.maxBy { it.height }
         return app.onAllNodes(hasText(text)).fetchSemanticsNodes().any {
             it.boundsInRoot.height > 0 && it.boundsInRoot.top >= screen.top && it.boundsInRoot.bottom <= screen.bottom
         }
