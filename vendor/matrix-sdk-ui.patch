@@ -840,14 +840,15 @@ diff -ruN a/src/timeline/controller/aggregations.rs b/src/timeline/controller/ag
 diff -ruN a/src/timeline/controller/mod.rs b/src/timeline/controller/mod.rs
 --- a/src/timeline/controller/mod.rs
 +++ b/src/timeline/controller/mod.rs
-@@ -11,9 +11,13 @@
+@@ -11,9 +11,14 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-18: `force_update_all_sender_profiles`, for
-+// `members_reload_task`. See vendor/README.md and vendor/matrix-sdk-ui.patch in the smaltino
-+// repository.
++// `members_reload_task`; and on 2026-12-25: `should_send_receipt` points no threaded read
++// receipt at the root of its thread. See vendor/README.md and vendor/matrix-sdk-ui.patch in
++// the smaltino repository.
  
  use std::{
 -    collections::BTreeSet,
@@ -855,7 +856,7 @@ diff -ruN a/src/timeline/controller/mod.rs b/src/timeline/controller/mod.rs
      fmt,
      ops::Deref,
      sync::{Arc, OnceLock},
-@@ -1221,6 +1225,58 @@
+@@ -1221,6 +1226,58 @@
          trace!("Done updating missing sender profiles");
      }
  
@@ -914,6 +915,31 @@ diff -ruN a/src/timeline/controller/mod.rs b/src/timeline/controller/mod.rs
      /// Update the profiles of the given senders, even if they are ready.
      pub(super) async fn force_update_sender_profiles(&self, sender_ids: &BTreeSet<&UserId>) {
          trace!("Forcing update of sender profiles: {sender_ids:?}");
+@@ -1822,6 +1879,16 @@
+         // the user's own events for read receipts.
+         let target_event_id = match receipt_type {
+             SendReceiptType::Read | SendReceiptType::ReadPrivate => {
++                // The root stands at the head of its thread, but is in the main timeline: a
++                // homeserver may refuse a receipt of the thread for it (Synapse, with 400).
++                let thread_root: Option<&EventId> = match receipt_thread {
++                    ReceiptThread::Thread(root) => Some(root),
++                    _ => None,
++                };
++                if thread_root == Some(event_id) {
++                    return SendReceiptDecision::DoNotSend;
++                }
++
+                 let is_own_event = all_remote_events
+                     .get_by_event_id(event_id)
+                     .and_then(|event_meta| event_meta.sender.as_deref())
+@@ -1844,6 +1911,7 @@
+                         .skip(1)
+                         // Never point a read receipt at one of the user's own events.
+                         .filter(|event_meta| event_meta.sender.as_deref() != Some(own_user_id))
++                        .filter(|event_meta| thread_root != Some(&*event_meta.event_id))
+                         .find_map(|event_meta| {
+                             if !filter_out_thread_events {
+                                 Some(event_meta.event_id.clone())
 diff -ruN a/src/timeline/controller/state_transaction.rs b/src/timeline/controller/state_transaction.rs
 --- a/src/timeline/controller/state_transaction.rs
 +++ b/src/timeline/controller/state_transaction.rs
