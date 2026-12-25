@@ -2,13 +2,14 @@ import { t, tx } from "./i18n";
 import { SuspendedBanner, suspendedWords, useSuspended } from "./account";
 import { KnownRooms } from "./known-rooms";
 import { type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject, createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { Avatar } from "./Avatar";
 import { CallBar, CallsContext, CallStage } from "./CallBar";
 import { EmojiPicker, picked, quickReactions, usePickedMostOften } from "./EmojiPicker";
 import { Picker, Sticker } from "./StickerPicker";
 import { ReactionKey, reactionName } from "./PackPicture";
 import type { Client, CommandHelp, Commanded, EventBody, ForwardedFrom, IdentityChange, Member, Mention, MessageVersion, NotSent, Person, Pins, Posting, Reader, RoomSummary, SendState, SentTo, Shield, Timeline, TimelineItem } from "./core";
-import { ContextMenu, type MenuItem, type MenuPoint, menuPoint } from "./ContextMenu";
+import { ContextMenu, type MenuItem, type MenuPoint, menuPoint, overPage } from "./ContextMenu";
 import { copyWhenReady } from "./clipboard";
 import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
@@ -3645,54 +3646,62 @@ const EventRow = memo(function EventRow({
           onClose={() => setPickingAt(undefined)}
         />
       )}
-      {asking === "forward" && (
-        <ChooseRooms
-          client={client}
-          rooms={elsewhere}
-          onChosen={(to) => {
-            setAsking(undefined);
-            setProblem(undefined);
-            forwardTo([item.id], to);
-          }}
-          onClose={() => setAsking(undefined)}
-        />
-      )}
-      {asking === "versions" && timeline && <EditHistory timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />}
-      {asking === "source" && timeline && <EventSourceDialog timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />}
-      {asking === "details" && item.body.type === "media" && (
-        <MediaDetailsDialog
-          client={client}
-          media={detailedOf(item.body)}
-          from={{ id: item.sender, name: sender, avatar: item.sender_avatar, timestamp: item.timestamp }}
-          onClose={() => setAsking(undefined)}
-        />
-      )}
-      {asking === "shared" && item.shared_by && (
-        <Dialog title={t("Shared history")} onClose={() => setAsking(undefined)}>
-          <p>{sharedText(item.shared_by)}</p>
-          <span className="dialog-actions">
-            <Button kind="text" onClick={() => setAsking(undefined)}>
-              {t("OK")}
-            </Button>
-          </span>
-        </Dialog>
-      )}
-      {asking === "shield" && item.shield && (
-        <Dialog title={t("Who sent this")} onClose={() => setAsking(undefined)}>
-          <p>{shieldText(item.shield)}</p>
-          <p className="muted">{shieldMeaning(item.shield)}</p>
-          <span className="dialog-actions">
-            <Button kind="text" onClick={() => setAsking(undefined)}>
-              {t("OK")}
-            </Button>
-          </span>
-        </Dialog>
-      )}
-      {asking === "report" && reports && timeline && (
-        <ReportMessageDialog client={client} timeline={timeline} item={item} onClose={() => setAsking(undefined)} />
-      )}
-      {asking === "delete" && timeline && item.actionable && (item.is_own || mayDeleteOthers) && (
-        <DeleteMessageDialog timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />
+      {/* (Not in this row, as its menu is not. After a dialog in the row was left, Chromium
+          often took the words in it for pointed at and the row itself not: none of its buttons
+          came until the pointer had left it. 35 times of 40 after More, Report, Escape.) */}
+      {asking && asking !== "reaction" && createPortal(
+        <>
+          {asking === "forward" && (
+            <ChooseRooms
+              client={client}
+              rooms={elsewhere}
+              onChosen={(to) => {
+                setAsking(undefined);
+                setProblem(undefined);
+                forwardTo([item.id], to);
+              }}
+              onClose={() => setAsking(undefined)}
+            />
+          )}
+          {asking === "versions" && timeline && <EditHistory timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />}
+          {asking === "source" && timeline && <EventSourceDialog timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />}
+          {asking === "details" && item.body.type === "media" && (
+            <MediaDetailsDialog
+              client={client}
+              media={detailedOf(item.body)}
+              from={{ id: item.sender, name: sender, avatar: item.sender_avatar, timestamp: item.timestamp }}
+              onClose={() => setAsking(undefined)}
+            />
+          )}
+          {asking === "shared" && item.shared_by && (
+            <Dialog title={t("Shared history")} onClose={() => setAsking(undefined)}>
+              <p>{sharedText(item.shared_by)}</p>
+              <span className="dialog-actions">
+                <Button kind="text" onClick={() => setAsking(undefined)}>
+                  {t("OK")}
+                </Button>
+              </span>
+            </Dialog>
+          )}
+          {asking === "shield" && item.shield && (
+            <Dialog title={t("Who sent this")} onClose={() => setAsking(undefined)}>
+              <p>{shieldText(item.shield)}</p>
+              <p className="muted">{shieldMeaning(item.shield)}</p>
+              <span className="dialog-actions">
+                <Button kind="text" onClick={() => setAsking(undefined)}>
+                  {t("OK")}
+                </Button>
+              </span>
+            </Dialog>
+          )}
+          {asking === "report" && reports && timeline && (
+            <ReportMessageDialog client={client} timeline={timeline} item={item} onClose={() => setAsking(undefined)} />
+          )}
+          {asking === "delete" && timeline && item.actionable && (item.is_own || mayDeleteOthers) && (
+            <DeleteMessageDialog timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />
+          )}
+        </>,
+        overPage(),
       )}
       {reacted && (
         <WhoReacted

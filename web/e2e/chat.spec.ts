@@ -2889,7 +2889,7 @@ test("names, pictures and files", async ({ browser }) => {
   const sound = messages(b).getByRole("listitem").filter({ has: b.getByRole("button", { name: "Play sound: tone.ogg" }) });
   await sound.hover();
   await sound.getByRole("button", { name: "Delete" }).click();
-  await sound.getByRole("alertdialog", { name: "Delete this message?" }).getByRole("button", { name: "Delete" }).click();
+  await b.getByRole("alertdialog", { name: "Delete this message?" }).getByRole("button", { name: "Delete" }).click();
   await expect(messages(b).getByRole("button", { name: "Play sound: tone.ogg" })).toHaveCount(0);
   await expect(messages(a).locator("audio")).toHaveCount(0);
   await expect(messages(a).locator("video")).toHaveCount(1);
@@ -7885,6 +7885,22 @@ test("reporting a message can also ignore its sender, only when chosen", async (
   await expect(cancelled.dialog).toHaveCount(0);
   expect(reports).toEqual([]);
   expect(ignores).toBe(0);
+
+  // By the keys alone: left with Escape, the focus is on the "More" it was asked with.
+  const remark = chat.getByRole("listitem").filter({ hasText: "first remark" });
+  await remark.locator(".text").hover();
+  const more = remark.getByRole("button", { name: "More", exact: true });
+  await more.focus();
+  await b.keyboard.press("Enter");
+  const offered = b.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Report", exact: true });
+  await expect(offered).toBeVisible();
+  while (!(await offered.evaluate((el) => el === document.activeElement))) await b.keyboard.press("ArrowDown");
+  await b.keyboard.press("Enter");
+  const byKeys = b.getByRole("alertdialog", { name: "Report this message?" });
+  await expect(byKeys.getByLabel("Reason (optional)")).toBeFocused();
+  await b.keyboard.press("Escape");
+  await expect(byKeys).toHaveCount(0);
+  await expect(more).toBeFocused();
 
   const plain = await askToReport(b, "first remark", ann.userId);
   await plain.reason.fill("  just report  ");
