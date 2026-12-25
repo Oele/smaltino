@@ -67,6 +67,7 @@ struct LinkCarded: ViewModifier {
     @Environment(\.conversationRoom) private var room
     @Environment(\.roomIsPublic) private var roomIsPublic
     @Environment(\.openURL) private var openURL
+    @Environment(\.heldMessage) private var held
     @State private var preview: LinkPreview?
 
     /// The words a link may stand in, and their formatting: not a file's. Where the message
@@ -136,13 +137,12 @@ struct LinkCarded: ViewModifier {
         if sentAlong, let image = shown.image,
            mediaHidden(Shown.shared.rules, roomIsPublic: roomIsPublic, own: own), !Shown.shared.asked.contains(image) {
             HStack(alignment: .top, spacing: Space.s) {
-                Button { Shown.shared.ask(for: image) } label: {
+                HeldButton(held: held) { Shown.shared.ask(for: image) } label: {
                     Image(systemName: "photo")
                         .foregroundStyle(InChat.onSurfaceVariant)
                         .frame(width: 56, height: 56)
                         .background(InChat.surfaceVariant, in: RoundedRectangle(cornerRadius: Radius.xs))
                 }
-                .buttonStyle(.pressed)
                 .accessibilityLabel(t("Show the picture"))
                 .accessibilityIdentifier("link-picture-hidden")
                 opening(shown) { LinkWords(preview: shown) }
@@ -160,15 +160,39 @@ struct LinkCarded: ViewModifier {
     }
 
     /// What opens the link a card is of: the link itself, never an address its preview gives.
-    private func opening<Label: View>(_ shown: LinkPreview, @ViewBuilder _ label: () -> Label) -> some View {
-        Button {
+    private func opening<Label: View>(_ shown: LinkPreview, @ViewBuilder _ label: @escaping () -> Label) -> some View {
+        HeldButton(held: held) {
             if let url = URL(string: shown.url) { openURL(url) }
         } label: {
-            label().contentShape(Rectangle())
+            label()
         }
-        .buttonStyle(.pressed)
         .accessibilityHint(t("Open the link"))
         .accessibilityIdentifier("link-card")
+    }
+}
+
+/// A button in a message: touched it does its own, and a long press on it is the message's
+/// (what can be done with it), as anywhere on the message, on Android and on the web. (A Button
+/// keeps a long press to itself, and does its own as it is let go.)
+struct HeldButton<Label: View>: View {
+    let held: (() -> Void)?
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @State private var pressing = false
+
+    var body: some View {
+        label()
+            .contentShape(Rectangle())
+            .pressedLook(pressing)
+            .onTapGesture(perform: action)
+            .onLongPressGesture(minimumDuration: 0.4) {
+                held?()
+            } onPressingChanged: { now in
+                pressing = now
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default) { action() }
     }
 }
 

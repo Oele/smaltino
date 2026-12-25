@@ -149,7 +149,8 @@ final class RoomHeadTests: RoomTest {
         let mine = try await lab.login(me, "ida-secret-1")
         let jon = try await lab.register("jon\(run)", "jon-secret-1", signedIn: true)
         let room = "Glaze lab \(run)"
-        let roomId = try await jon.createRoom(named: room, invite: [mine.userId], anyoneInvites: true)
+        // (Where she might not call, the call would end by itself, as she was about to leave it.)
+        let roomId = try await jon.createRoom(named: room, invite: [mine.userId], anyoneInvites: true, anyoneCalls: true)
         try await jon.send("welcome", to: roomId)
 
         app.launchArguments += ["--no-microphone"]

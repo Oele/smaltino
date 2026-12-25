@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "Holding a finger on a link's preview now offers what you can do with the message, as anywhere else on it."
+nl = "Houd je je vinger op het voorbeeld van een link, dan krijg je nu te zien wat je met het bericht kunt doen, net als op de rest van het bericht."
+es = "Si mantienes el dedo sobre la vista previa de un enlace, ahora aparece lo que puedes hacer con el mensaje, como en el resto de él."
