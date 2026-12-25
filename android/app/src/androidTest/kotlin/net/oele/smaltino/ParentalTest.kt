@@ -4,6 +4,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -125,6 +126,10 @@ class ParentalTest : AppTest() {
                 app.onAllNodes(hasText("Class $run")).fetchSemanticsNodes().isNotEmpty()
         }
         assertTrue("no new chat", app.onAllNodes(hasContentDescription(t("New chat, room or space"))).fetchSemanticsNodes().isEmpty())
+        // (Invitations are not shown, and so there is no filter for them.)
+        val filters = hasAnyAncestor(hasTestTag("conversation-filter"))
+        waitFor("the other filters", filters and hasText(t("Unread")))
+        assertTrue("no filter for invitations", app.onAllNodes(filters and hasText(t("Invitations"))).fetchSemanticsNodes().isEmpty())
         // The search finds conversations by name, only those allowed; no messages tab.
         app.onNodeWithTag("search-open").performClick()
         waitFor("the search", hasTestTag("search"))
