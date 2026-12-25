@@ -1878,7 +1878,8 @@ would be gone again.
 Until then an app showed a conversation of two that it had just made as a room, with the
 settings of one, and `get_dm_room` did not find it: asked for a conversation with the same
 person again, the core made a second one. And `set_is_direct` starts from what is saved: within
-that moment it wrote an `m.direct` without the conversation made just before.
+that moment it wrote an `m.direct` without the conversation made just before, which was then
+none on the server either (an invitation accepted right after starting a conversation).
 
 `crates/smaltino-core/tests/direct.rs` tests it without a homeserver, and
 `a_conversation_of_two_is_one_before_sync_says_so` in `crates/smaltino-core/tests/joins.rs` with

@@ -125,6 +125,33 @@ async fn a_conversation_of_two_is_one_from_the_start() {
     assert!(client.get_room(room_id!("!two:example.org")).is_some());
 }
 
+/// Another room marked, or not any more, right after one was made, keeps that one: the SDK
+/// starts from what it holds of the account's, and wrote it down without the new one.
+#[tokio::test]
+async fn a_change_of_another_room_keeps_the_one_just_made() {
+    let (server, client) = signed_in().await;
+    makes_rooms(&server).await;
+    answers(&server, "PUT", DIRECT, 200, json!({})).await;
+    let joined = json!({ "rooms": { "join": { "!other:example.org": {} } } });
+    synced(&server, &client, "one", joined).await;
+    client
+        .create_dm(user_id!("@peer:example.org"))
+        .await
+        .unwrap();
+    let other = client.get_room(room_id!("!other:example.org")).unwrap();
+    other.set_is_direct(false).await.unwrap();
+    let written: Vec<Value> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|asked| asked.method.as_str() == "PUT" && asked.url.path().ends_with("m.direct"))
+        .map(|asked| asked.body_json().unwrap())
+        .collect();
+    let made = json!({ PEER: [ROOM] });
+    assert_eq!(written, [made.clone(), made]);
+}
+
 /// Where the server did not take it, nothing is said to be so.
 #[tokio::test]
 async fn what_the_server_refused_is_not_so() {
