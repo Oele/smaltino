@@ -25,11 +25,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.oele.smaltino.AppLock
 import net.oele.smaltino.Client
+import net.oele.smaltino.ClientException
 import net.oele.smaltino.SmaltinoApplication
 import net.oele.smaltino.Stage
 import net.oele.smaltino.backOnMain
 import net.oele.smaltino.core.AccountState
-import net.oele.smaltino.core.ClientException
 import net.oele.smaltino.t
 
 internal class PackZip(val pending: String?, val choose: (String) -> Unit) {

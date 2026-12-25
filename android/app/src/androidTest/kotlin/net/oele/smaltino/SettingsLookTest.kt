@@ -448,6 +448,8 @@ class SettingsLookTest : AppTest() {
         checks { plainAnswer("setting parental control's code", hasTestTag("parental-set-code")) }
         app.onNodeWithTag("parental-set-code").performClick()
         waitFor("the code set", hasTestTag("parental-code-set"))
+        // (As a finger finds it: after the keys that put the keyboard away, the one button left has the focus, and its tint.)
+        instrumentation.setInTouchMode(true)
         still("parental-code-set")
         checks { plainAnswer("parental control's Done", hasTestTag("parental-done")) }
         app.onNodeWithTag("parental-done").performClick()
