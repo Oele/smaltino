@@ -6,6 +6,49 @@ import XCTest
 /// statuses; knocking; an upgraded room listed once; a poll asked with `/poll`. Each against
 /// the lab server, the other side checked there.
 final class LooseEndsTests: FurnitureTest {
+    /// A person's or a room's address written out in a message leads there, as it was written.
+    /// Not in mail, between backticks, in a page's address or in code.
+    func testATypedAddressOpensThePersonAndShowsTheRoom() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        try await lab.register(me, "ida-secret-1")
+        let mo = try await lab.register("mo\(run)", "mo-secret-1", signedIn: true)
+        let pia = try await lab.register("pia\(run)", "pia-secret-1", signedIn: true)
+        let myId = "@\(me):\(mo.server)"
+        let (hall, studio) = ("Hall \(run)", "Studio \(run)")
+        let alias = "#studio-\(run):\(mo.server)"
+        let studioId = try await mo.createPublicRoom(named: studio, alias: "studio-\(run)")
+        let hallId = try await mo.createRoom(named: hall, invite: [myId, pia.userId])
+        try await pia.join(hallId)
+        let id = pia.userId
+        // (Whether a word is a link is seen by what a touch on it does; these do nothing.)
+        let code = "Code \(id)"
+        try await mo.send(code, html: "<code>\(code)</code>", to: hallId)
+        let literal = "` \(id) `"
+        try await mo.send(literal, to: hallId)
+        try await mo.send("(\(id)),", to: hallId)
+        try await mo.send("Bold \(alias)", html: "<b>\(alias)</b>", to: hallId)
+
+        signIn(lab, me, "ida-secret-1")
+        accept(hall, saying: alias)
+        let person = element("person-id")
+        let preview = element("room-preview")
+        XCTAssertTrue(message(literal).waitForExistence(timeout: 30), "between backticks")
+        message(literal).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+        XCTAssertFalse(person.waitForExistence(timeout: 3), "no link between backticks")
+        shot("typed-addresses")
+        touchLink(message("(\(id)),"), "who that is") { person.exists }
+        XCTAssertEqual(person.label, id)
+        element("person-close").tap()
+        XCTAssertTrue(person.waitForNonExistence(timeout: 15), "the conversation again")
+
+        touchLink(message(alias), "the room, among the sender's formatting") { preview.exists }
+        try await eventually("the right room") { preview.label.contains(studio) }
+        let joined = try await mo.joined(in: studioId)
+        XCTAssertFalse(joined.contains(myId), "looking at the room did not join it")
+    }
+
     /// A link to a room she is not in, by its ID, shows what the room is before it is
     /// joined (its name, topic, how many are in it, who may join); joined, it opens. A link
     /// to a room she is in, by its address, opens it without a question.
