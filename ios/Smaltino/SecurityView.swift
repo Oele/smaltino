@@ -11,8 +11,10 @@ struct SecurityView: View {
     /// to signing out).
     var keySaved: (() -> Void)? = nil
     /// Whether starting over with a new identity is asked about at once: for who comes from an
-    /// identity that is not theirs (ReplacedView.swift).
-    @State var startingOver = false
+    /// identity that is not theirs (ReplacedView.swift). Taken over as the sheet appears, and put
+    /// back. (A binding: a sheet's content made as it opens had the value from before.)
+    var startOver: Binding<Bool> = .constant(false)
+    @State private var startingOver = false
     @Environment(\.dismiss) private var dismiss
 
     /// A recovery key that was just made: shown once.
@@ -36,6 +38,11 @@ struct SecurityView: View {
             }
             .scrollEndsPress()
             .surfaces()
+            .onAppear {
+                guard startOver.wrappedValue else { return }
+                startOver.wrappedValue = false
+                startingOver = true
+            }
             .navigationTitle(t("Security"))
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $notMe) {

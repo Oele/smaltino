@@ -137,7 +137,7 @@ struct AccountView: View {
                 SecurityView(session: session, keySaved: settingUp ? {
                     askAgain = true
                     securing = false
-                } : nil, startingOver: startingOver)
+                } : nil, startOver: $startingOver)
             }
             // What signing out would cost, asked as on Android and the web: the two warnings
             // as alerts, the recovery key on a sheet of its own (SignOutKeySheet).
