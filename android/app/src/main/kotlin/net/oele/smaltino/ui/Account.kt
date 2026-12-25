@@ -2304,7 +2304,7 @@ private fun ResetIdentity(client: Client, notTheirs: Boolean, onDone: () -> Unit
                 Column(verticalArrangement = Arrangement.spacedBy(Space.l)) {
                     Text(
                         if (notTheirs) {
-                            t("Do this once nobody else is signed in to your account. Your other devices then have to be confirmed again, and people who verified you are told that your identity changed and asked to verify you again.")
+                            t("Do this once nobody else is signed in to your account. Your other devices then have to be verified again, and people who verified you are told that your identity changed and asked to verify you again.")
                         } else {
                             t("Only when your recovery key is lost and no other device of yours is signed in. Encrypted messages from before stay unreadable here, and people who verified you are told that your identity changed and asked to verify you again.")
                         },

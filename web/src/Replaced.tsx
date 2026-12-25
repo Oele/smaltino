@@ -33,7 +33,7 @@ export function ReplacedBanner({ replaced, onYes, onNo }: { replaced: IdentityRe
   );
 }
 
-/** What happened, before the ways to confirm this device again; and the way out for who did not do it. */
+/** What happened, before the ways to verify this device again; and the way out for who did not do it. */
 export function ReplacedNote({ replaced, onNotMe }: { replaced: IdentityReplaced; onNotMe: () => void }) {
   const name = deviceOf(replaced);
   return (
@@ -44,7 +44,7 @@ export function ReplacedNote({ replaced, onNotMe }: { replaced: IdentityReplaced
           : t("Your account's identity was replaced on another device.")}
       </p>
       {replaced.noticed != null && <p className="muted small">{t("Noticed on this device: {when}", { when: dayAndTime(replaced.noticed) })}</p>}
-      <p>{t("If that was you, confirm this device again. A recovery key from before that no longer works.")}</p>
+      <p>{t("If that was you, verify this device again. A recovery key from before that no longer works.")}</p>
       <ListRow className="outset" leading={{ icon: "unverified" }} headline={t("That was not me")} onClick={onNotMe} />
     </div>
   );

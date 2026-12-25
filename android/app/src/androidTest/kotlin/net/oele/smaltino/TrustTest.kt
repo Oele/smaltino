@@ -446,7 +446,7 @@ class TrustTest : AppTest() {
         waitFor("word that it is signed out", hasText(t("“{name}” is signed out. Sign out every other device that is not yours as well.", "name" to "test peer")))
         waitFor("the last step", hasText(t("Then start over with a new identity.")))
         app.onNodeWithTag("not-me-start-over").performScrollTo().performClick()
-        waitFor("what starting over means here", hasText(t("Do this once nobody else is signed in to your account. Your other devices then have to be confirmed again, and people who verified you are told that your identity changed and asked to verify you again.")))
+        waitFor("what starting over means here", hasText(t("Do this once nobody else is signed in to your account. Your other devices then have to be verified again, and people who verified you are told that your identity changed and asked to verify you again.")))
         app.onNodeWithTag("reset-start").assertExists()
         shotInEach("identity-replaced-start-over")
         app.onNodeWithText(t("Cancel")).performClick()

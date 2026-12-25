@@ -43,7 +43,7 @@ fun ReplacedBanner(replaced: IdentityReplaced, onYes: () -> Unit, onNo: () -> Un
     )
 }
 
-/** What happened, before the ways to confirm this device again; and the way out for who did not do it. */
+/** What happened, before the ways to verify this device again; and the way out for who did not do it. */
 @Composable
 internal fun ReplacedNote(replaced: IdentityReplaced, onNotMe: () -> Unit) {
     val name = deviceOf(replaced)
@@ -56,7 +56,7 @@ internal fun ReplacedNote(replaced: IdentityReplaced, onNotMe: () -> Unit) {
         modifier = Modifier.testTag("replaced-note"),
     )
     replaced.noticed?.let { Quiet(t("Noticed on this device: {when}", "when" to dayAndTime(LocalContext.current, it.toLong()))) }
-    Text(t("If that was you, confirm this device again. A recovery key from before that no longer works."))
+    Text(t("If that was you, verify this device again. A recovery key from before that no longer works."))
     ListRow(
         t("That was not me"),
         Modifier.outset().testTag("not-me"),

@@ -28,7 +28,7 @@ struct ReplacedBanner: View {
     }
 }
 
-/// What happened, before the ways to confirm this device again; and the way out for who did not do it.
+/// What happened, before the ways to verify this device again; and the way out for who did not do it.
 struct ReplacedNote: View {
     let replaced: IdentityReplaced
     let notMe: () -> Void
@@ -40,7 +40,7 @@ struct ReplacedNote: View {
         if let noticed = replaced.noticed {
             Quiet(t("Noticed on this device: {when}", ["when": dayAndTime(noticed)]))
         }
-        Text(t("If that was you, confirm this device again. A recovery key from before that no longer works."))
+        Text(t("If that was you, verify this device again. A recovery key from before that no longer works."))
         ListRow(t("That was not me"), leading: .icon("exclamationmark.shield"), trailing: .chevron(), density: .oneLine, action: notMe)
             .pageRow()
             .accessibilityIdentifier("not-me")
