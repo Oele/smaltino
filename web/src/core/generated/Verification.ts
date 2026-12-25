@@ -21,6 +21,7 @@ code: VerificationCode | null,
  */
 can_scan: boolean, } | { "stage": "we_scanned" } | { "stage": "they_scanned" } | { "stage": "finishing" } | { "stage": "starting" } | { "stage": "comparing", emoji: Array<VerificationEmoji>, numbers: Array<number>, } | { "stage": "confirmed" } | { "stage": "done" } | { "stage": "cancelled", 
 /**
- * Why, in English, as the protocol words it.
+ * Why, in the user's words and without a full stop; empty where someone simply
+ * called it off, which there is no more to say about.
  */
 reason: string, by_us: boolean, };

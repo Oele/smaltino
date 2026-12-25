@@ -2484,9 +2484,12 @@ test("where no recovery key and no other device is left, the step says so and st
   if (process.env.SHOTS) await first.screenshot({ path: "../.lab/shots/confirm-nothing.png" });
   await first.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(first.getByRole("navigation", { name: "Rooms" })).toBeVisible();
-  // And from there, the account's Security page has the one way that is left.
-  await first.getByRole("button", { name: "Verify", exact: true }).click();
+  // The banner says the same, and asks for nothing that cannot be done. From there, the
+  // account's Security page has the one way that is left.
   await expect(alone).toBeVisible();
+  await expect(first.getByRole("button", { name: "Verify", exact: true })).toHaveCount(0);
+  await first.getByRole("button", { name: "Start over", exact: true }).click();
+  await expect(first.getByRole("dialog", { name: "Account" }).getByText("This account has no recovery key, and no other device that can confirm this one.")).toBeVisible();
   await expect(first.getByRole("button", { name: "Start over with a new identity" })).toBeVisible();
   await expect(first.getByLabel("Recovery key")).toHaveCount(0);
   await expect(other).toHaveCount(0);

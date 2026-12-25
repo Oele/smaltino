@@ -84,6 +84,9 @@ data class Advice(val text: String, val action: String, val drawing: Drawing)
 
 /** What, if anything, the user should do about the safety of the account right now. */
 fun advice(security: Security): Advice? = when {
+    // (Not asked for what cannot be done: the one way that is left.)
+    security.device == DeviceTrust.UNVERIFIED && nothingConfirms(security) ->
+        Advice(t("This account has no recovery key, and no other device that can confirm this one."), t("Start over"), Drawing.Unverified)
     security.device == DeviceTrust.UNVERIFIED ||
         (security.device == DeviceTrust.VERIFIED && security.recovery == RecoveryStatus.INCOMPLETE) ->
         Advice(t("Confirm it is you to read your message history on this device."), t("Verify"), Drawing.Unverified)
