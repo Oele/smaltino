@@ -3345,6 +3345,12 @@ test("replies, edits, reactions and deleting", async ({ browser }) => {
   await expect(both).toHaveAttribute("title", new RegExp(`${alice.name}.*${bob.name}|${bob.name}.*${alice.name}`));
   await both.click({ button: "right" });
   const who = b.getByRole("dialog", { name: "Reactions" });
+  // Left with Escape, the message shows its buttons under the pointer that is still on it.
+  await expect(who).toBeVisible();
+  await b.keyboard.press("Escape");
+  await expect(who).toHaveCount(0);
+  await expect(message(b, "the kiln is at 780 degrees").getByRole("button", { name: "React", exact: true })).toBeVisible();
+  await both.click({ button: "right" });
   const listed = who.getByRole("tabpanel", { name: "All" });
   await expect(listed.getByRole("button", { name: new RegExp(`^${alice.name} thumbs up$`) })).toHaveAttribute("title", `About ${alice.name}`);
   await expect(listed.getByRole("button", { name: new RegExp(`^${bob.name} thumbs up You$`) })).toHaveAttribute("title", `About ${bob.name}`);
