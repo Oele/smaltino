@@ -617,8 +617,11 @@ class NotifyTest : AppTest() {
         waitUntil("the fourth ring given up") { ringGone() }
         waitUntil("one missed call said, not two") { missed() == one }
 
-        // Bob calls once more, and Ann answers: the missed call is answered for too.
+        // Bob calls once more, and Ann answers: the missed call, which stands while it rings
+        // (that the room is read as it comes answers no call), is answered for too.
         ring()
+        Thread.sleep(2_000)
+        assertEquals("while it rings, in the open room", one, missed())
         app.onNodeWithTag("ring-answer").performClick()
         waitUntil("the missed call gone, a call answered") { missed().isEmpty() }
         waitUntil("the ring gone, answered") { ringGone() }
