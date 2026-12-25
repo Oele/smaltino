@@ -1496,11 +1496,14 @@ internal fun HeadActions(all: List<HeadAction>) {
         for (row in all.chunked(perRow)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xs), horizontalArrangement = Arrangement.Center) {
                 for (one in row) {
-                    val tagged = Modifier.weight(1f).testTag(one.tag)
-                    // (Out of reach for a moment, while what it began is under way: faded, as
-                    // Material has what is disabled, and said so.)
-                    val reach = if (one.enabled) tagged else tagged.alpha(0.38f).semantics { disabled() }
-                    RoundButton(one.drawing, one.label, null, reach) { if (one.enabled) one.act() }
+                    // (By what it is, not by its place, as in the bar: RoomBar.kt.)
+                    key(one.tag) {
+                        val tagged = Modifier.weight(1f).testTag(one.tag)
+                        // (Out of reach for a moment, while what it began is under way: faded, as
+                        // Material has what is disabled, and said so.)
+                        val reach = if (one.enabled) tagged else tagged.alpha(0.38f).semantics { disabled() }
+                        RoundButton(one.drawing, one.label, null, reach) { if (one.enabled) one.act() }
+                    }
                 }
             }
         }

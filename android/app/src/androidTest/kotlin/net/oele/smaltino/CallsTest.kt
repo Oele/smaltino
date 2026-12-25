@@ -194,13 +194,21 @@ class CallsTest : AppTest() {
             waitFor("a call of the room instead", hasTestTag("head-call") and hasText(t("Call")))
             app.onNodeWithTag("head-voice-call").assertDoesNotExist()
             app.onNodeWithTag("head-video-call").assertDoesNotExist()
-            instrumentation.runOnMainSync { stale() }
+            pressGone(stale)
             assertTrue("a button from before calls nobody", Calls.state.value == null)
         } finally {
             instrumentation.runOnMainSync {
                 Calls.leave()
                 Calls.dismiss()
             }
+        }
+    }
+
+    /** Presses a button that has gone from the screen, by what a press on it did: Compose refuses that, or what it asks for is refused. */
+    private fun pressGone(press: () -> Boolean) = instrumentation.runOnMainSync {
+        try {
+            press()
+        } catch (_: IllegalStateException) {
         }
     }
 
@@ -238,7 +246,7 @@ class CallsTest : AppTest() {
         waitFor("join from the bar", hasTestTag("call-start") and hasContentDescription(t("Join the call")))
         app.onNodeWithTag("voice-call").assertDoesNotExist()
         app.onNodeWithTag("video-call").assertDoesNotExist()
-        instrumentation.runOnMainSync { old() }
+        pressGone(old)
         assertTrue("a stale button cannot start a second call", Calls.state.value == null)
         shot("dm-call-join")
         app.onNodeWithTag("room-title").performClick()
