@@ -5865,9 +5865,9 @@ test("only one tab uses the session at a time", async ({ browser }) => {
   await seeChange(first, `${bob.name} joined`);
   await say(first, "from the first tab");
   await expect(messages(b).getByText("from the first tab")).toBeVisible();
-  // The core's lock on the key store is written in the browser's database, where the
-  // service worker finds it (it was never kept there before SDK #7580).
-  await expect.poll(() => keyStoreLeases(first)).toContain("cross_process_lock");
+  // The core keeps no lock of its own on the key store in a browser, which it wrote twenty
+  // times a second: the browser's own locks keep tabs and service worker apart.
+  expect(await keyStoreLeases(first)).toEqual([]);
 
   // A second tab of the same browser: it does not sign in, it explains.
   const second = await openPage(browser, first);
