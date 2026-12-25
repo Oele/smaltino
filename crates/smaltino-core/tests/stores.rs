@@ -390,3 +390,27 @@ async fn make_a_store_fixture() {
     .unwrap();
     eprintln!("made {}: {}", out.display(), fixture.made_by);
 }
+
+/// An app that syncs while nothing happens, for `SMALTINO_AT_REST` seconds (20 without it), to
+/// see from outside what that costs the device. The SDK renews the lock on the key store twenty
+/// times a second meanwhile, and each of those waited for the disk (December 2026; mended in
+/// `vendor/matrix-sdk-sqlite`):
+///
+/// ```text
+/// strace -f -c -e trace=fsync,fdatasync target/debug/…/stores-… --ignored --exact an_app_at_rest
+/// ```
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "measures nothing by itself: run by hand under strace"]
+async fn an_app_at_rest() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: Some(store_key()),
+    };
+    let name = format!("rest{}", common::run());
+    register(&lab, &name, "rest-secret-1").await;
+    let (_app, _rooms, _seen) = syncing(&store, &lab, &name, "rest-secret-1").await;
+    let rest = std::env::var("SMALTINO_AT_REST").map_or(20, |secs| secs.parse().unwrap());
+    tokio::time::sleep(std::time::Duration::from_secs(rest)).await;
+}
