@@ -498,7 +498,8 @@ fun RoomsScreen(
                         client,
                         current ?: room,
                         own,
-                        joined = current?.membership == Membership.JOINED,
+                        // (Not known for a moment, as it leaves the list that is shown.)
+                        joined = current?.let { it.membership == Membership.JOINED },
                         onDismiss = { tended = null },
                         onReported = { told.value = Told(t("Reported.")) },
                     )
@@ -1517,7 +1518,7 @@ internal fun RoomHearingChoices(now: RoomNotifications?, inSheet: Boolean = fals
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RoomMenu(client: Client, room: RoomSummary, own: OwnLists, joined: Boolean, onDismiss: () -> Unit, onReported: () -> Unit) {
+private fun RoomMenu(client: Client, room: RoomSummary, own: OwnLists, joined: Boolean?, onDismiss: () -> Unit, onReported: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var problem by remember { mutableStateOf<String?>(null) }
@@ -1599,15 +1600,17 @@ private fun RoomMenu(client: Client, room: RoomSummary, own: OwnLists, joined: B
     }
     val name = room.name.ifEmpty { t("Unnamed room") }
     val locked = LocalParentalLock.current
-    val mayReport = !locked && joined
+    val mayReport = !locked && joined == true
     var reporting by remember(client, room.id, mayReport) { mutableStateOf(false) }
     // Whether leaving was chosen, and is now asked to be made sure of.
     var leaving by remember { mutableStateOf(false) }
     // A second window over the sheet leaves an 8 dp "Close sheet" target
     // behind the keyboard. Keep the menu's place, but show one window at a time.
     val scroll = rememberScrollState()
-    var listing by remember(client, room.id, mayReport) { mutableStateOf(false) }
-    if (mayReport && listing) {
+    // (It stays as the room is taken out of the very list that is shown: whether the user is in
+    // the room is looked up then.)
+    var listing by remember(client, room.id) { mutableStateOf(false) }
+    if (!locked && joined != false && listing) {
         RoomLists(client, room, own, onDismiss)
         return
     }
