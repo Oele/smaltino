@@ -49,7 +49,7 @@ struct MessageActions: View {
     let react: (String) -> Void
     let reply: () -> Void
     let edit: () -> Void
-    let delete: () -> Void
+    let delete: (String) -> Void
     /// What else the conversation does with a message (MessageWork.swift): a link to it,
     /// choosing, versions, pinning, forwarding, reporting. Without it, none of those.
     var work: MessageWork?
@@ -71,15 +71,16 @@ struct MessageActions: View {
     /// account, as they were when this opened (`home` is not there before).
     @State private var often: [String]?
     @State private var confirming = false
+    /// Why the message is deleted, if the user says.
+    @State private var deletionReason = ""
     /// What is shown in place of the list of things to do, once one of them asked for it.
     @State private var further: Further?
-    @State private var reporting = false
-    @State private var reason = ""
 
     /// What takes the place of the list of things to do.
     private enum Further {
         case versions([MessageVersion])
         case forwarding
+        case reporting
         case details
         case source(EventSource)
     }
@@ -109,7 +110,8 @@ struct MessageActions: View {
         guard let now = more?.pins, now.mayChange, let eventId = message.eventId else { return nil }
         return now.messages.contains { $0.eventId == eventId }
     }
-    private var reports: Bool { more != nil && !message.isOwn }
+    /// The server takes a report only of a message it has, from someone in the room.
+    private var reports: Bool { more?.inRoom == true && !message.isOwn && message.eventId != nil }
     /// A picture or a video, whose details are looked at here (MediaDetails.swift): Quick
     /// Look, which shows a video by itself, has no room for them (a picture's are on the bar
     /// over it by itself as well).
@@ -161,6 +163,11 @@ struct MessageActions: View {
                             }
                         }
                     }
+                }
+            case .reporting:
+                ReportingMessage(message: message, cancel: { further = nil }) { reason, ignore in
+                    work?.report(message, reason: reason, ignore: ignore)
+                    dismiss()
                 }
             case .details:
                 NavigationStack {
@@ -346,12 +353,14 @@ struct MessageActions: View {
                 // as every Report is.)
                 if reports {
                     action(t("Report"), "exclamationmark.bubble", "action-report", danger: true) {
-                        reason = ""
-                        reporting = true
+                        further = .reporting
                     }
                 }
                 if deletes {
-                    action(t("Delete"), "trash", "action-delete", danger: true) { confirming = true }
+                    action(t("Delete"), "trash", "action-delete", danger: true) {
+                        deletionReason = ""
+                        confirming = true
+                    }
                 }
             }
             // (Its rows on the page's own ground where the app draws it: Looks.swift.)
@@ -363,25 +372,17 @@ struct MessageActions: View {
         .contentMargins(.top, Space.l, for: .scrollContent)
         .surfaces()
         .accessibilityLabel(t("Message actions"))
-        .alert(t("Delete this message?"), isPresented: $confirming) {
+        // (Both of what it does in its title: iOS dims an alert's message by night.)
+        .alert(t("Delete this message for everyone?") + "\n" + t("Others in the room can see the reason."), isPresented: $confirming) {
+            TextField(t("Reason (optional)"), text: Binding(
+                get: { deletionReason },
+                set: { deletionReason = String($0.prefix(300)) }
+            ))
             Button(t("Delete"), role: .destructive) {
-                delete()
+                delete(deletionReason.trimmed)
                 dismiss()
             }
             Button(t("Cancel"), role: .cancel) {}
-        } message: {
-            Text(t("It is deleted for everyone in the conversation."))
-        }
-        .alert(t("Report this message?"), isPresented: $reporting) {
-            TextField(t("Reason (optional)"), text: $reason)
-            Button(t("Report"), role: .destructive) {
-                let why = String(reason.trimmed.prefix(300))
-                work?.report(message, reason: why.isEmpty ? nil : why)
-                dismiss()
-            }
-            Button(t("Cancel"), role: .cancel) {}
-        } message: {
-            Text(t("It is reported to those who run your server. Nobody in the conversation is told."))
         }
     }
 
@@ -389,6 +390,32 @@ struct MessageActions: View {
     private func action(_ label: String, _ image: String, _ id: String, danger: Bool = false, _ run: @escaping () -> Void) -> some View {
         ListRow(label, leading: .icon(image), density: .oneLine, danger: danger, action: run)
             .accessibilityIdentifier(id)
+    }
+}
+
+/// Whether to report a message, asked in the place of what can be done with it: with why, and
+/// whether to ignore who wrote it as well, which is off each time it is asked. (A sheet, not
+/// an alert: an alert has no switch.) `report` is given both; `cancel` leads back.
+private struct ReportingMessage: View {
+    let message: Message
+    let cancel: () -> Void
+    let report: (String?, Bool) -> Void
+    @State private var reason = ""
+    @State private var ignore = false
+
+    var body: some View {
+        Asked(title: t("Report this message?"), cancel: cancel) {
+            Text(t("It is reported to those who run your server. Nobody in the conversation is told."))
+            Field(t("Reason (optional)"), text: $reason, id: "report-reason", limit: 300, row: true)
+            ListRow(t("Also ignore this person"), supporting: message.sender,
+                    trailing: .toggle(ignore, change: { ignore = $0 }), highlight: .card, wrap: true)
+                .accessibilityIdentifier("report-ignore")
+            Button(role: .destructive) {
+                let why = String(reason.trimmed.prefix(300))
+                report(why.isEmpty ? nil : why, ignore)
+            } label: { DangerWords(t("Report")) }
+                .accessibilityIdentifier("report-confirm")
+        }
     }
 }
 

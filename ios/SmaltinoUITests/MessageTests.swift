@@ -3,7 +3,7 @@ import XCTest
 /// Answering, reacting, correcting and deleting, from a long press on a message; and what
 /// someone else does to it, as the app shows it. As the web's "replies, edits, reactions
 /// and deleting".
-final class MessageTests: AppTest {
+final class MessageTests: RoomTest {
     func testTappingAQuoteOpensTheOriginalInHistory() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -117,16 +117,63 @@ final class MessageTests: AppTest {
             }
         }
 
-        // And deletes it, once asked.
+        // Giving up on deleting keeps the message and discards the reason.
         press(corrected, until: element("action-delete"), "deleting offered")
-        element("action-delete").tap()
         let asked = app.alerts.firstMatch
-        XCTAssertTrue(asked.waitForExistence(timeout: 10), "asked first")
+        tap(element("action-delete"), until: asked, "asked first")
+        XCTAssertTrue(showing("Others in the room can see the reason.").exists)
+        self.answer("Changed my mind")
+        asked.buttons["Cancel"].tap()
+        XCTAssertTrue(asked.waitForNonExistence(timeout: 10))
+        let kept = try await fay.events(in: roomId)
+        XCTAssertTrue(kept.contains { $0["event_id"] as? String == answerId && body($0)?.contains("too hot for the blue") == true })
+
+        // Fay sees exactly the reason given the second time.
+        tap(element("action-delete"), until: asked, "asked again")
+        self.answer(" Wrong temperature ")
+        shot("deleting-message")
         asked.buttons["Delete"].tap()
         XCTAssertTrue(message("Message deleted").waitForExistence(timeout: 30), "the answer deleted")
         XCTAssertFalse(message("too hot for the blue glaze").exists)
         try await eventually("deleted at Fay") {
-            try await fay.events(in: roomId).contains { $0["event_id"] as? String == answerId && content($0).isEmpty }
+            let events = try await fay.events(in: roomId)
+            guard let deletion = redaction(of: answerId, in: events) else { return false }
+            XCTAssertEqual(content(deletion)["reason"] as? String, "Wrong temperature")
+            return events.contains { $0["event_id"] as? String == answerId && content($0).isEmpty }
+        }
+    }
+
+    func testDeletingWithoutAReasonAfterCancellingAReport() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("ava\(run)", "ava-secret-1", signedIn: true)
+        let ben = try await lab.register("ben\(run)", "ben-secret-1", signedIn: true)
+        let room = "Clay \(run)"
+        let roomId = try await me.createRoom(named: room, invite: [ben.userId])
+        try await ben.join(roomId)
+        let id = try await ben.send("a duplicate", to: roomId)
+
+        signIn(lab, "ava\(run)", "ava-secret-1")
+        touch(app.buttons["room \(room)"], until: message("a duplicate"), "the conversation")
+        press(message("a duplicate"), until: element("action-delete"), "Ava can delete what Ben wrote")
+        let ignore = app.switches["report-ignore"]
+        tap(element("action-report"), until: ignore, "a private report")
+        write("For the server only", in: "report-reason")
+        element("cancel").tap()
+        XCTAssertTrue(ignore.waitForNonExistence(timeout: 10))
+
+        // (What can be done with the message is there again.)
+        let asked = app.alerts.firstMatch
+        tap(element("action-delete"), until: asked, "deleting for everyone")
+        XCTAssertTrue(asked.textFields.firstMatch.waitForExistence(timeout: 10))
+        asked.buttons["Delete"].tap()
+        XCTAssertTrue(message("Message deleted").waitForExistence(timeout: 30))
+        try await eventually("no report or empty reason sent to Ben") {
+            let events = try await ben.events(in: roomId)
+            guard let deletion = redaction(of: id, in: events) else { return false }
+            XCTAssertEqual(deletion["sender"] as? String, me.userId)
+            XCTAssertNil(content(deletion)["reason"])
+            return events.contains { $0["event_id"] as? String == id && content($0).isEmpty }
         }
     }
 
@@ -213,6 +260,14 @@ final class MessageTests: AppTest {
 private func content(_ event: [String: Any]) -> [String: Any] { event["content"] as? [String: Any] ?? [:] }
 private func relation(_ event: [String: Any]) -> [String: Any] { content(event)["m.relates_to"] as? [String: Any] ?? [:] }
 private func body(_ event: [String: Any]) -> String? { content(event)["body"] as? String }
+
+/// Redactions name their target in the content from room version 11 onwards.
+private func redaction(of id: String, in events: [[String: Any]]) -> [String: Any]? {
+    events.first { event in
+        let target = content(event)["redacts"] as? String ?? event["redacts"] as? String
+        return event["type"] as? String == "m.room.redaction" && target == id
+    }
+}
 
 /// A reaction event as "event key"; nil for any other.
 private func annotation(_ event: [String: Any]) -> String? {

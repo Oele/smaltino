@@ -244,7 +244,7 @@ fun formatted(body: EventBody, opened: MutableState<Set<Int>>, onPerson: (String
             fromFormatted(html, links, cover, shown, follow, people, dress, onShow = { shown = shown + it }, onCode = { toCode(it) }) { toPerson(it) }
         }
         // Formatting that came to nothing leaves the plain words.
-        withAddresses(if (words.text.isBlank()) AnnotatedString(text) else words, links, follow)
+        withAddresses(if (words.text.isBlank()) AnnotatedString(text) else words, links, follow) { toPerson(it) }
     }
 }
 
@@ -643,7 +643,7 @@ private const val TABLE_BEGINS = '﷕'
 private const val CELL_ENDS = '﷖'
 private const val ROW_ENDS = '﷗'
 private const val TABLE_ENDS = '﷘'
-private const val TABLE_MARKS = "$TABLE_BEGINS$CELL_ENDS$ROW_ENDS$TABLE_ENDS"
+internal const val TABLE_MARKS = "$TABLE_BEGINS$CELL_ENDS$ROW_ENDS$TABLE_ENDS"
 
 /**
  * A table, marked to be drawn as a grid (see [TABLE_BEGINS]): each row's cells, with their
@@ -1482,10 +1482,22 @@ private fun Pill(people: People, who: String, name: String, style: TextStyle, pi
 /** [ADDRESS], ending also where a table's cell does (at a mark of [TABLE_MARKS]). */
 private val ADDRESS_AMONG_MARKS = Regex(ADDRESS.pattern.replace("\\u00A0", "\\u00A0$TABLE_MARKS"))
 
-/** `words` with every address in them made into a link, unless it is one already. */
-private fun withAddresses(words: AnnotatedString, links: TextLinkStyles, follow: ((String) -> Unit)?): AnnotatedString {
+/**
+ * `words` with every address in them made into a link, unless it is one already: of a page, and
+ * of a person or a room ([typedIds]), which stays as it was written, but in code.
+ */
+private fun withAddresses(
+    words: AnnotatedString,
+    links: TextLinkStyles,
+    follow: ((String) -> Unit)?,
+    onPerson: (String) -> Unit,
+): AnnotatedString {
     val found = ADDRESS_AMONG_MARKS.findAll(words.text).toList()
-    if (found.isEmpty()) return words
+    val code = words.getStringAnnotations(DRESS, 0, words.length).filter { it.item == CODE || it.item.startsWith(BLOCK) }
+    val ids = typedIds(words.text).filter { id ->
+        words.getLinkAnnotations(id.first, id.last + 1).isEmpty() && code.none { it.start <= id.last && id.first < it.end }
+    }
+    if (found.isEmpty() && ids.isEmpty()) return words
     return buildAnnotatedString {
         append(words)
         for (match in found) {
@@ -1497,6 +1509,18 @@ private fun withAddresses(words: AnnotatedString, links: TextLinkStyles, follow:
                     is LinkAnnotation.Clickable -> addLink(link, start, end)
                     is LinkAnnotation.Url -> addLink(link, start, end)
                 }
+            }
+        }
+        for (range in ids) {
+            val id = words.text.substring(range)
+            val link = if (id.startsWith('@')) {
+                LinkAnnotation.Clickable("person", links) { onPerson(id) }
+            } else {
+                linkTo(MENTION_BEFORE_ID + Uri.encode(id, ":"), links, follow)
+            }
+            when (link) {
+                is LinkAnnotation.Clickable -> addLink(link, range.first, range.last + 1)
+                is LinkAnnotation.Url -> addLink(link, range.first, range.last + 1)
             }
         }
     }

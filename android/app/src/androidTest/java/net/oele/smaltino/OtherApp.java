@@ -1,6 +1,7 @@
 package net.oele.smaltino;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -8,6 +9,7 @@ import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.StrictMode;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 
 /**
  * Another app, in a window (task) of its own, that shares words to smaltino the way Android's
@@ -22,6 +24,10 @@ public class OtherApp extends Activity {
     public static final String ACTIVITY = "net.oele.smaltino.test.activity";
     /** The name of a file of its own to share (OtherFiles), instead of words. */
     public static final String FILE = "net.oele.smaltino.test.file";
+    /** A list of names to share together, in this order. */
+    public static final String FILES = "net.oele.smaltino.test.files";
+    /** Put the addresses in ClipData alone, without EXTRA_STREAM. */
+    public static final String CLIP_ONLY = "net.oele.smaltino.test.clipOnly";
     /**
      * An address to share as it is, instead: one of smaltino's own files, say, by a `file:`
      * address (which Android's StrictMode stops an app from handing on, unless it is let).
@@ -129,9 +135,26 @@ public class OtherApp extends Activity {
                     .putExtra(Intent.EXTRA_STREAM, Uri.parse(stream)));
             return;
         }
+        String shortcut = asked.getStringExtra(Intent.EXTRA_SHORTCUT_ID);
+        String[] files = asked.getStringArrayExtra(FILES);
+        if (files != null && files.length > 0) {
+            // Choose the package, letting Android find the activity through its intent filter.
+            Intent share = new Intent(Intent.ACTION_SEND_MULTIPLE).setPackage(to).setType("text/plain");
+            ArrayList<Uri> streams = new ArrayList<>();
+            for (String name : files) streams.add(Uri.parse("content://" + OtherFiles.AUTHORITY + "/" + name));
+            ClipData clip = ClipData.newRawUri("files", streams.get(0));
+            for (int i = 1; i < streams.size(); i++) clip.addItem(new ClipData.Item(streams.get(i)));
+            share.setClipData(clip);
+            if (!asked.getBooleanExtra(CLIP_ONLY, false)) share.putParcelableArrayListExtra(Intent.EXTRA_STREAM, streams);
+            if (words != null) share.putExtra(Intent.EXTRA_TEXT, words);
+            if (shortcut != null) share.putExtra(Intent.EXTRA_SHORTCUT_ID, shortcut);
+            startActivity(share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            return;
+        }
         if (words == null && file == null) return;
         Intent share = new Intent(Intent.ACTION_SEND).setClassName(to, activity).setType("text/plain");
         if (words != null) share.putExtra(Intent.EXTRA_TEXT, words);
+        if (shortcut != null) share.putExtra(Intent.EXTRA_SHORTCUT_ID, shortcut);
         if (file != null) {
             // As an app shares one of its files: readable by whoever receives it, and no one else.
             share.putExtra(Intent.EXTRA_STREAM, Uri.parse("content://" + OtherFiles.AUTHORITY + "/" + file));

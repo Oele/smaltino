@@ -545,7 +545,7 @@ class KeptTest : AppTest() {
         val full = application["fullBackupContent"] ?: 0
         assertTrue("rules for moving the app's data (dataExtractionRules)", rules != 0)
         assertTrue("rules for its backups before Android 12 (fullBackupContent)", full != 0)
-        val left = setOf("sharedpref drafts.xml", "sharedpref laid-ready.xml", "sharedpref app-lock.xml", "file drafts")
+        val left = setOf("sharedpref drafts.xml", "sharedpref laid-ready.xml", "sharedpref app-lock.xml", "sharedpref share-shortcuts.xml", "file drafts")
         val moving = excluded(rules)
         for (way in listOf("cloud-backup", "device-transfer")) {
             val out = moving[way].orEmpty()

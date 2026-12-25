@@ -213,15 +213,26 @@ final class MessageWork {
         await conversation?.asking { try await $0.eventSource(id: message.id) }
     }
 
-    /// Reports a message to those who run the server, with why if that was said.
-    func report(_ message: Message, reason: String?) {
-        guard let conversation else { return }
+    /// Whether the user is in the room, not only looking at one they left.
+    var inRoom: Bool { session?.watch(roomId).room?.membership == .joined }
+
+    /// Reports a message to those who run the server, with why if that was said; and, where that
+    /// was chosen too, ignores who wrote it from then on. Two requests, the second only once the
+    /// server took the first; a refusal of the second says that the first was done.
+    func report(_ message: Message, reason: String?, ignore: Bool) {
+        guard let conversation, let session else { return }
         Task {
             let done: Bool? = await conversation.asking {
                 try await $0.report(id: message.id, reason: reason)
                 return true
             }
-            if done == true { tell(t("Reported.")) }
+            guard done == true else { return }
+            do {
+                if ignore { try await session.client.setIgnored(userId: message.sender, ignored: true) }
+                tell(t("Reported."))
+            } catch {
+                tell(t("Reported, but this person could not be ignored."))
+            }
         }
     }
 

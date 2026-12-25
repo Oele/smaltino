@@ -262,6 +262,9 @@ export function ContextMenu({ at, label, items, onClose }: { at: MenuPoint; labe
               onClick={() => {
                 if (item.disabled) return;
                 chosen.current = true;
+                // (From the keyboard: given back all the same, before what is chosen can take it. A
+                // question it opens then has somewhere to give it back to: this entry is gone.)
+                if (at.keys) before.current?.focus({ preventScroll: true });
                 onClose();
                 item.onSelect();
               }}

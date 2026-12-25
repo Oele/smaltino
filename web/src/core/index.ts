@@ -537,6 +537,11 @@ export class Timeline {
     return this.call("deleteMessage", [id]);
   }
 
+  /** Deletes a sent message with a reason visible to the room, if supplied. */
+  deleteMessageWithReason(id: string, reason: string): Promise<void> {
+    return this.call("deleteMessageWithReason", [id, reason]);
+  }
+
   /**
    * Sends a picture, a video, sound or any other file. `width` and `height` are in pixels
    * and `duration` in milliseconds, each if known. The bytes are handed over to the core:

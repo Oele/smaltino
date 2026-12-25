@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "Your latest conversations are in Android's share sheet, unless you use an app lock, parental control or notifications without names."
+nl = "Je laatste gesprekken staan in het deelmenu van Android, behalve met appvergrendeling, ouderlijk toezicht of meldingen zonder namen."
+es = "Tus últimas conversaciones están en el menú para compartir de Android, salvo con bloqueo, control parental o avisos sin nombres."

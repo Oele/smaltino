@@ -106,14 +106,15 @@ fun MessageActions(
     onReact: (String) -> Unit,
     onReply: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit,
+    /** Deletes it, with why if the user says: the room can read that. */
+    onDelete: (String) -> Unit,
     /** A link to the message, for others; null while the timeline is not open. */
     permalink: (suspend () -> String)?,
     /** The rooms it can be sent on to, and the sending. */
     rooms: List<RoomSummary>,
     onForward: (List<RoomSummary>) -> Unit,
-    /** Called with the reason given for reporting it, if any. */
-    onReport: (String?) -> Unit,
+    /** Reports it, with the reason given, if any, and whether to ignore who wrote it as well; none where that cannot be done. */
+    onReport: ((String?, Boolean) -> Unit)?,
     /** Opens the thread under the message; none where that cannot be done. */
     onThread: (() -> Unit)? = null,
     /** Whether the message is pinned; unknown, or not the user's to change, without it. */
@@ -146,7 +147,6 @@ fun MessageActions(
     var confirming by remember { mutableStateOf(false) }
     var forwarding by remember { mutableStateOf(false) }
     var reporting by remember { mutableStateOf(false) }
-    var reason by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     // Suspended: what others would see (an answer, a reaction, an edit, a pin, a forward) is
@@ -198,13 +198,27 @@ fun MessageActions(
     }
 
     if (confirming) {
+        // (Not one with the reason of a report, which nobody in the room is told.)
+        var why by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(t("Delete this message?")) },
-            text = { Text(t("It is deleted for everyone in the conversation.")) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.l)) {
+                    Text(t("It is deleted for everyone in the conversation."))
+                    TextInput(
+                        why,
+                        { why = it },
+                        Modifier.fillMaxWidth().testTag("delete-reason"),
+                        label = t("Reason (optional)"),
+                        supporting = t("Others in the room can see the reason."),
+                        limit = 300,
+                    )
+                }
+            },
             confirmButton = {
                 DangerTextButton(onClick = {
-                    onDelete()
+                    onDelete(why.trim())
                     onDismiss()
                 }) { Text(t("Delete")) }
             },
@@ -222,19 +236,29 @@ fun MessageActions(
         return
     }
 
-    if (reporting) {
+    if (reporting && onReport != null) {
+        var reason by remember { mutableStateOf("") }
+        // Only where it is chosen, and each time anew: nothing they write is shown any more, in any room.
+        var ignore by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(t("Report this message?")) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(Space.l)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.l)) {
                     Text(t("It is reported to those who run your server. Nobody in the conversation is told."))
                     TextInput(reason, { reason = it }, Modifier.fillMaxWidth().testTag("report-reason"), label = t("Reason (optional)"), limit = 300)
+                    ListRow(
+                        t("Also ignore this person"),
+                        Modifier.outset().testTag("report-ignore"),
+                        supporting = item.sender,
+                        trailing = Trailing.Check(ignore) { ignore = it },
+                        wrap = true,
+                    )
                 }
             },
             confirmButton = {
-                DangerTextButton(onClick = {
-                    onReport(reason.trim().ifEmpty { null })
+                DangerTextButton(modifier = Modifier.testTag("report-confirm"), onClick = {
+                    onReport(reason.trim().ifEmpty { null }, ignore)
                     onDismiss()
                 }) { Text(t("Report")) }
             },
@@ -386,7 +410,9 @@ fun MessageActions(
                     if (rooms.isNotEmpty() && !suspended) SheetAction(Drawing.Forward, t("Forward")) { forwarding = true }
                     // With developer mode on: the event as the server sent it, and decrypted.
                     if (source != null) SheetAction(Drawing.Code, t("View source"), modifier = Modifier.testTag("view-source")) { showingSource = true }
-                    if (!item.isOwn) SheetAction(Drawing.Report, t("Report"), danger = true) { reporting = true }
+                    if (!item.isOwn && onReport != null) {
+                        SheetAction(Drawing.Report, t("Report"), danger = true, modifier = Modifier.testTag("report-message")) { reporting = true }
+                    }
                 }
                 // One's own, and anyone's for those who keep order in the room.
                 if ((item.isOwn || mayDeleteOthers) && item.actionable) {

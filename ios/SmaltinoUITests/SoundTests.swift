@@ -143,6 +143,103 @@ final class SoundTests: AppTest {
         XCTAssertEqual(speed.label, "Playback speed: 0.5×")
     }
 
+    /// A voice message recorded here is not lost by leaving the conversation, while it is
+    /// recorded or after, by the app going out of sight or by a new start of the app; and
+    /// nothing leaves the device until it is sent. At a large size of text.
+    func testARecordedVoiceMessageWaitsAndStaysOnTheDevice() async throws {
+        guard let proxy = labProxy() else { throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test") }
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "yael\(run)"
+        let yael = try await lab.register(me, "yael-secret-1", signedIn: true)
+        let room = "Clay \(run)"
+        let roomId = try await yael.createRoom(named: room, invite: [])
+        try await yael.send("Listen first.", to: roomId)
+        app.launchArguments += ["--no-microphone", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        signIn(Lab(through: proxy), me, "yael-secret-1")
+        let row = app.buttons["room \(room)"]
+        let record = app.buttons["record"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "the room")
+        tap(row, until: record, "the conversation")
+        // (Other tests may be uploading through the same proxy at the same time.)
+        let requests = try await askProxy(proxy, "POST", "/_proxy/log", [
+            "response": NSRegularExpression.escapedPattern(for: roomId),
+        ]) as? [[String: Any]]
+        let tokens = Set((requests ?? []).compactMap { $0["token"] as? String }.filter { !$0.isEmpty })
+        let token = try XCTUnwrap(tokens.count == 1 ? tokens.first : nil, "one session saw this room")
+
+        let recording = element("recording")
+        let stop = app.buttons["record-stop"]
+        let play = app.buttons["record-play"]
+        let remove = app.buttons["record-delete"]
+        let send = app.buttons["record-send"]
+        func begin() async throws {
+            record.tap()
+            let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"].firstMatch
+            try await eventually("recording, or iOS's question") { recording.exists || allow.exists }
+            if allow.exists { allow.tap() }
+            XCTAssertTrue(recording.waitForExistence(timeout: 20), "recording")
+            try await Task.sleep(for: .seconds(3))
+        }
+        func delete() {
+            remove.tap()
+            XCTAssertTrue(record.waitForExistence(timeout: 10), "the box again")
+            XCTAssertFalse(play.exists || send.exists, "deleted")
+        }
+        func leaveAndComeBack() {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 20), "the list")
+            tap(row, until: play, "the recording, waiting in its conversation")
+        }
+
+        // The second of two quick touches on Stop does not send. All of it within reach.
+        try await begin()
+        stop.doubleTap()
+        XCTAssertTrue(play.waitForExistence(timeout: 10), "the recording, to be listened to")
+        try await eventually("all three buttons within reach at large text") {
+            play.isHittable && remove.isHittable && send.isHittable && send.isEnabled
+        }
+        shot("voice-preview-large")
+        // Left while it plays, it is there on return, and plays again.
+        play.tap()
+        wait(play, says: "Pause voice message", "playing")
+        leaveAndComeBack()
+        wait(play, says: "Play voice message", "silent since")
+        // Over a new start of the app too, which comes back to this conversation; its sound
+        // is kept with it.
+        app.terminate()
+        // (In dark, for its picture.)
+        app.launchArguments.removeAll { $0 == "--forget-everything" }
+        app.launchArguments += ["-brightness", "dark"]
+        app.launch()
+        XCTAssertTrue(play.waitForExistence(timeout: 60), "the recording, after a new start")
+        shot("voice-preview-dark")
+        play.tap()
+        wait(play, says: "Pause voice message", "playing after a new start")
+        delete()
+
+        // Left while it is recorded: what was said until then waits.
+        try await begin()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 20), "the list")
+        tap(row, until: play, "what was said until then")
+        delete()
+
+        // The app out of sight ends the recording, and keeps it.
+        try await begin()
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(play.waitForExistence(timeout: 20), "what was said before the app went")
+        delete()
+
+        let uploads = try await askProxy(proxy, "POST", "/_proxy/log", [
+            "token": token, "path": "/media/(?:[^/?]+/)?upload(?:[/?]|$)",
+        ]) as? [Any]
+        XCTAssertEqual(uploads?.count, 0, "no upload, even one without a message")
+        let events = try await yael.events(in: roomId)
+        XCTAssertFalse(events.contains { ($0["content"] as? [String: Any])?["msgtype"] as? String == "m.audio" }, "nothing sent")
+    }
+
     func testAVoiceMessageIsRecordedThrownAwayOrSent() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -171,16 +268,35 @@ final class SoundTests: AppTest {
         let recording = element("recording")
         XCTAssertTrue(recording.waitForExistence(timeout: 20), "the recording, in place of the box: \(app.staticTexts.allElementsBoundByIndex.map(\.label))")
         XCTAssertFalse(element("composer").exists, "no box to write in while recording")
+        let stop = app.buttons["record-stop"]
+        let send = app.buttons["record-send"]
+        XCTAssertEqual(stop.label, "Stop recording")
+        XCTAssertFalse(send.exists, "nothing goes without being there to listen to first")
         shot("recording")
         // Thrown away: the box is back, and nothing was sent.
         app.buttons["record-cancel"].tap()
         XCTAssertTrue(record.waitForExistence(timeout: 10), "the box again")
 
-        // Recorded again, for two seconds and more, and sent.
+        // Recorded again, long enough to be paused in, and listened to before it goes.
         record.tap()
         XCTAssertTrue(recording.waitForExistence(timeout: 20), "recording again")
-        wait(recording, says: "Recording 0:02", "two seconds of it")
-        app.buttons["record-send"].tap()
+        wait(recording, says: "Recording 0:04", "four seconds of it")
+        stop.tap()
+        let preview = app.buttons["record-play"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 10), "the recording, to be listened to")
+        XCTAssertEqual(preview.label, "Play voice message")
+        XCTAssertFalse(recording.exists || stop.exists || element("composer").exists, "in the box's place")
+        XCTAssertEqual(send.label, "Send recording")
+        try await eventually("the way to send it") { send.isEnabled }
+        shot("voice-preview")
+        preview.tap()
+        wait(preview, says: "Pause voice message", "playing before it is sent")
+        preview.tap()
+        wait(preview, says: "Play voice message", "paused")
+        XCTAssertFalse(app.buttons["sound-play"].exists, "no message yet")
+        let before = try await yara.events(in: roomId)
+        XCTAssertFalse(before.contains { ($0["content"] as? [String: Any])?["msgtype"] as? String == "m.audio" }, "nothing sent yet")
+        send.tap()
         XCTAssertTrue(record.waitForExistence(timeout: 10), "the box again, once sent")
 
         // What went out is a voice message as other apps send them: Opus in an Ogg file,
@@ -196,7 +312,7 @@ final class SoundTests: AppTest {
         XCTAssertNotNil(content["org.matrix.msc3245.voice"], "said to be a voice message")
         XCTAssertEqual(info["mimetype"] as? String, "audio/ogg")
         let millis = try XCTUnwrap(info["duration"] as? Int)
-        XCTAssertTrue((1900...6000).contains(millis), "\(millis) ms")
+        XCTAssertTrue((3900...8000).contains(millis), "\(millis) ms")
         let audio = try XCTUnwrap(content["org.matrix.msc1767.audio"] as? [String: Any])
         XCTAssertFalse((audio["waveform"] as? [Any] ?? []).isEmpty, "its loudness over time")
         XCTAssertNil(content["file"], "the room is not encrypted: the sound is where it says")

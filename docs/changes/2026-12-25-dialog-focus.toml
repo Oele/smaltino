@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "After \"Cancel\" in a question you go on with the keyboard where you were, and the message shows its buttons again."
+nl = "Na \"Annuleren\" in een vraag ga je met het toetsenbord verder waar je was, en toont het bericht zijn knoppen weer."
+es = "Tras «Cancelar» en una pregunta sigues con el teclado donde estabas, y el mensaje vuelve a mostrar sus botones."

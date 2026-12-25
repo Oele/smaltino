@@ -34,29 +34,76 @@ function trimmed(url: string): string {
   return url.slice(0, end);
 }
 
-/** Splits text into plain stretches and web addresses. */
-function pieces(text: string): { text: string; link: boolean }[] {
-  const found: { text: string; link: boolean }[] = [];
-  let at = 0;
+/** A server as an address of Matrix ends in one: a name (of as many labels as an ID has room for) or an address literal, and a port. */
+const SERVER_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+const SERVER = `(?<host>${SERVER_LABEL}(?:\\.${SERVER_LABEL}){0,126}|\\[[a-f0-9:.]+\\])(?::(?<port>\\d{1,5}))?`;
+/**
+ * A person's or a room's address written out, "@ada:example.org" or "#kiln:example.org", with
+ * nothing against it but what words are put between. Web addresses and code between backticks
+ * are taken whole first, so that nothing in them is one.
+ */
+const MATRIX_ID_IN_TEXT = new RegExp(
+  `(?:${URL_IN_TEXT.source})|\`\`\`[\\s\\S]*?(?:\`\`\`|$)|\`\`[\\s\\S]*?\`\`|\`[^\`\\n]*\`|` +
+    `(?<=^|[\\s([{<"'“‘«,;])(?<id>[@#][a-z0-9._=+/-]+:${SERVER})(?=[.:]*(?:$|[\\s)\\]}>"'”’»,;!?…]))`,
+  "gi",
+);
+
+/**
+ * Whether what stands after the colon is a server's name, told without asking anyone: one with
+ * a dot or a port, or an address literal. Not the "30" of "#12:30" or the "print" of "@media:print".
+ */
+function isServer(host: string, port: string | undefined): boolean {
+  if (port !== undefined && Number(port) > 65535) return false;
+  if (host.startsWith("[")) return URL.canParse(`https://${host}`);
+  if (/^[\d.]+$/.test(host)) return host.split(".").length === 4 && URL.canParse(`https://${host}`);
+  return host.includes(".") ? /[a-z]/i.test(host.slice(host.lastIndexOf(".") + 1)) : port !== undefined || host.toLowerCase() === "localhost";
+}
+
+/** The people's and rooms' addresses written out in `text`. As on Android (TypedIds.kt) and on iOS (Links.swift). */
+function typedIds(text: string): { at: number; id: string }[] {
+  if (!text.includes(":") || !/[@#]/.test(text)) return [];
+  return [...text.matchAll(MATRIX_ID_IN_TEXT)].flatMap(({ index, groups }) => {
+    const { id, host, port } = groups ?? {};
+    return id && host && id.length <= 255 && isServer(host, port) ? [{ at: index, id }] : [];
+  });
+}
+
+/** A stretch of text; with `link`, one that leads there. `typed`: an address of Matrix written out. */
+type Piece = { text: string; link?: string; typed?: boolean };
+
+/** Splits text into plain stretches, web addresses, and addresses of people and rooms. */
+function pieces(text: string): Piece[] {
+  const links: (Piece & { at: number })[] = [];
   for (const match of text.matchAll(URL_IN_TEXT)) {
     const url = trimmed(match[0]);
-    if (!url) continue;
-    if (match.index > at) found.push({ text: text.slice(at, match.index), link: false });
-    found.push({ text: url, link: true });
-    at = match.index + url.length;
+    if (url) links.push({ at: match.index, text: url, link: withScheme(url) });
   }
-  if (at < text.length) found.push({ text: text.slice(at), link: false });
+  for (const { at, id } of typedIds(text)) links.push({ at, text: id, link: `https://matrix.to/#/${id.replaceAll("/", "%2F")}`, typed: true });
+  const found: Piece[] = [];
+  let at = 0;
+  for (const { at: start, ...link } of links.sort((a, b) => a.at - b.at)) {
+    if (start > at) found.push({ text: text.slice(at, start) });
+    found.push(link);
+    at = start + link.text.length;
+  }
+  if (at < text.length) found.push({ text: text.slice(at) });
   return found;
 }
 
 /** Links leave the app: a new tab, and no handle on this one for the page they open. */
 const OUTSIDE = { target: "_blank", rel: "noopener noreferrer" };
 
-/** Plain words, with the web addresses in them as links. */
+/**
+ * Marks a link made of a person's address written out: it stays the address as it was
+ * written, where a mention is drawn as a pill with the name they go by.
+ */
+const TYPED = "typed-id";
+
+/** Plain words, with the addresses in them as links. */
 function Plain({ text }: { text: string }): ReactNode {
   return pieces(text).map((piece, index) =>
     piece.link ? (
-      <a key={index} href={withScheme(piece.text)} {...OUTSIDE}>
+      <a key={index} href={piece.link} className={piece.typed ? TYPED : undefined} {...OUTSIDE}>
         {piece.text}
       </a>
     ) : (
@@ -79,7 +126,8 @@ function prepareLinks(root: HTMLElement) {
       ...parts.map((part) => {
         if (!part.link) return document.createTextNode(part.text);
         const link = document.createElement("a");
-        link.href = withScheme(part.text);
+        link.href = part.link;
+        if (part.typed) link.className = TYPED;
         link.textContent = part.text;
         return link;
       }),
@@ -341,7 +389,7 @@ export function MessageText({
     // Each mention's words are kept on the link (the effect may run twice on one page),
     // and the link is emptied for the pill drawn into it.
     const found: Mentioned[] = [];
-    for (const link of root.querySelectorAll<HTMLAnchorElement>('a[href^="https://matrix.to/#/@"]')) {
+    for (const link of root.querySelectorAll<HTMLAnchorElement>(`a[href^="https://matrix.to/#/@"]:not(.${TYPED})`)) {
       const userId = named(link);
       if (!userId) continue;
       const written = link.dataset.written ?? link.textContent ?? "";

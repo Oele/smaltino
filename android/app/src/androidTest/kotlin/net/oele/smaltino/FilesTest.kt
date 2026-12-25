@@ -81,7 +81,10 @@ import java.util.zip.ZipOutputStream
 import android.content.Context
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.compose.ui.test.isEnabled
+import androidx.lifecycle.Lifecycle
 import net.oele.smaltino.ui.LaidReadyKept
+import net.oele.smaltino.ui.Sounds
 import net.oele.smaltino.ui.MediaMetadata
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
@@ -1526,7 +1529,12 @@ class FilesTest : AppTest() {
         timeline.close()
     }
 
-    /** A voice message is recorded with the button that otherwise sends, and reaches the other as one. */
+    /**
+     * A voice message is recorded with the button that otherwise sends, and can be listened to
+     * before it goes: stopped, it lies ready in the conversation. It is not lost by leaving
+     * that, while it is recorded or after, by a new start of the app or by the app going out of
+     * sight; nothing leaves the device until it is sent, once.
+     */
     @Test
     fun recordAVoiceMessage() {
         instrumentation.uiAutomation.grantRuntimePermission(
@@ -1554,16 +1562,76 @@ class FilesTest : AppTest() {
             )
         }
 
-        app.onNode(hasContentDescription(t("Record a voice message"))).performClick()
-        waitFor("word that it is recording", hasText(t("Recording {time}").substringBefore("{time}").trim(), substring = true))
-        Thread.sleep(1500)
-        shot("recording")
-        send()
-        waitUntil("the voice message at oda") {
-            seen.get().filterIsInstance<TimelineItem.Event>().mapNotNull { it.body as? EventBody.Media }.any {
-                it.media == MediaKind.AUDIO && it.voice && (it.duration ?: 0uL) >= 1000uL
-            }
+        fun voices() = seen.get().filterIsInstance<TimelineItem.Event>()
+            .mapNotNull { it.body as? EventBody.Media }.filter { it.media == MediaKind.AUDIO && it.voice }
+        val preview = hasTestTag("recording-preview")
+        val microphone = hasContentDescription(t("Record a voice message"))
+        fun record() {
+            app.onNode(microphone).performClick()
+            waitFor("word that it is recording", hasText(t("Recording {time}").substringBefore("{time}").trim(), substring = true))
+            app.onNodeWithContentDescription(t("Send recording")).assertDoesNotExist()
+            Thread.sleep(1500)
         }
+        fun delete() {
+            app.onNodeWithContentDescription(t("Delete recording")).performClick()
+            waitFor("the microphone again", microphone)
+            app.onNode(preview).assertDoesNotExist()
+        }
+        fun leaveAndComeBack(meanwhile: () -> Unit = {}) {
+            app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+            waitFor("the room list", hasContentDescription(t("Account")))
+            meanwhile()
+            app.onNodeWithText("Slip").performClick()
+        }
+        record()
+        shot("recording")
+        // The second of two quick touches does not send, where sending took the place of stopping.
+        app.onNodeWithContentDescription(t("Stop recording")).performTouchInput { doubleClick() }
+        waitFor("the recording, to be listened to", preview and hasAnyDescendant(hasText("0:", substring = true)))
+        waitFor("the way to send it", hasContentDescription(t("Send recording")) and isEnabled())
+        shotInEach("voice-preview")
+        app.onNodeWithContentDescription(t("Play voice message")).performClick()
+        waitFor("playing", hasContentDescription(t("Pause voice message")))
+        waitUntil("the sound going on") { Sounds.position > 0 }
+        app.onNodeWithContentDescription(t("Pause voice message")).performClick()
+        waitFor("paused", hasContentDescription(t("Play voice message")))
+        assertFalse("no copy of it among the passing files", File(cache, "playing").exists())
+        delete()
+        assertTrue("the player let go of it", Sounds.loaded == null)
+
+        // Another conversation while it plays, and a new start of the app: it waits here.
+        record()
+        app.onNodeWithContentDescription(t("Stop recording")).performClick()
+        waitFor("the next recording", hasContentDescription(t("Play voice message")))
+        app.onNodeWithContentDescription(t("Play voice message")).performClick()
+        waitFor("it playing", hasContentDescription(t("Pause voice message")))
+        leaveAndComeBack {
+            waitUntil("silence, once left") { Sounds.loaded == null }
+            LaidReadyKept.startedAnew()
+        }
+        waitFor("the recording again", preview)
+        delete()
+
+        // Left while it is recorded: what was said until then waits here too.
+        record()
+        leaveAndComeBack()
+        waitFor("what was said until then", preview)
+        delete()
+
+        // The app out of sight ends the recording, and keeps it.
+        record()
+        app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor("what was said before the app went", preview)
+
+        assertTrue("nothing sent so far", voices().isEmpty())
+        waitFor("the way to send it, again", hasContentDescription(t("Send recording")) and isEnabled())
+        app.onNodeWithContentDescription(t("Send recording")).performClick()
+        waitUntil("one voice message at oda, with its length and its loudness") {
+            voices().singleOrNull()?.let { (it.duration ?: 0uL) >= 1000uL && it.waveform.isNotEmpty() } == true
+        }
+        waitFor("the box again", microphone)
+        app.onNode(preview).assertDoesNotExist()
         waitFor("the voice message here", hasContentDescription(t("Voice message"), substring = true))
         odas.close()
         // In the list of rooms it is named plainly, as a call is: "[Voice message]" before.

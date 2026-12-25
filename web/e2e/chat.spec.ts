@@ -2413,6 +2413,7 @@ test("a slow second attachment is retried on its own and a pending upload can be
     if (browser.browserType().name() === "chromium") await second.screenshot({ path: testInfo.outputPath("pending-second-upload.png") });
     await second.getByRole("button", { name: "Stop sending" }).click();
     const dialog = page.getByRole("alertdialog", { name: "Stop sending this attachment?" });
+    await expect(dialog.getByLabel("Reason (optional)")).toHaveCount(0);
     await dialog.getByRole("button", { name: "Cancel" }).click();
     release();
     const failed = second.getByRole("group", { name: "This message was not sent" });
@@ -2964,7 +2965,7 @@ test("names, pictures and files", async ({ browser }) => {
   const sound = messages(b).getByRole("listitem").filter({ has: b.getByRole("button", { name: "Play sound: tone.ogg" }) });
   await sound.hover();
   await sound.getByRole("button", { name: "Delete" }).click();
-  await sound.getByRole("alertdialog", { name: "Delete this message?" }).getByRole("button", { name: "Delete" }).click();
+  await b.getByRole("alertdialog", { name: "Delete this message?" }).getByRole("button", { name: "Delete" }).click();
   await expect(messages(b).getByRole("button", { name: "Play sound: tone.ogg" })).toHaveCount(0);
   await expect(messages(a).locator("audio")).toHaveCount(0);
   await expect(messages(a).locator("video")).toHaveCount(1);
@@ -2999,8 +3000,9 @@ test("names, pictures and files", async ({ browser }) => {
   await b.getByRole("button", { name: "Record a voice message" }).click();
   await expect(b.getByRole("status").filter({ hasText: "Recording" })).toBeVisible();
   await b.waitForTimeout(800);
-  await b.getByRole("button", { name: "Send recording" }).click();
+  await b.getByRole("button", { name: "Stop recording" }).click();
   await expect(b.getByRole("alert").filter({ hasText: "Nothing was recorded." })).toBeVisible();
+  await expect(b.getByRole("button", { name: "Send recording" })).toHaveCount(0);
   await b.evaluate(() => {
     window.MediaRecorder = (window as unknown as { realRecorder: typeof MediaRecorder }).realRecorder;
   });
@@ -3029,6 +3031,8 @@ test("names, pictures and files", async ({ browser }) => {
   await b.getByRole("button", { name: "Record a voice message" }).click();
   await expect(b.getByRole("status").filter({ hasText: "Recording" })).toBeVisible();
   await b.waitForTimeout(1200);
+  await b.getByRole("button", { name: "Stop recording" }).click();
+  await expect(b.locator(".composer").getByRole("group", { name: /^Voice message, 0:0[1-3]$/ })).toBeVisible();
   await b.getByRole("button", { name: "Send recording" }).click();
   const voice = messages(a).getByRole("group", { name: /^Voice message, 0:0[1-3]$/ });
   await expect(voice).toBeVisible();
@@ -3048,6 +3052,196 @@ test("names, pictures and files", async ({ browser }) => {
   await expect(rooms.filter({ hasText: /: Voice message/ })).toHaveCount(1);
   await expect(rooms.filter({ hasText: "[Voice message]" })).toHaveCount(0);
 });
+
+// A voice message is listened to before it goes: stopped, it lies ready in the conversation,
+// and nothing leaves the page until "Send recording". It is not lost by going to another
+// conversation, while it is recorded or after, or by loading the page anew.
+test("a voice message is listened to before it goes, and leaving does not lose it", async ({ browser }) => {
+  const user = await register(`iris${runId()}`);
+  const token = await apiToken(user);
+  const here = await createPlainRoom(token, "Sound check");
+  const there = await createPlainRoom(token, "Elsewhere");
+  await sendRaw(token, here, { msgtype: "m.text", body: "say how it sounds" });
+  const page = await openPage(browser);
+  // A fixed second of sound for every recording, even where Playwright has no recorder; there
+  // again after the page is loaded anew. The first request for the microphone stays open until
+  // the user has left the room.
+  type Mic = { allow?: () => void; released: number; revoked: string[]; recorder?: { onstop?: () => void; stop: () => void } };
+  await page.addInitScript((bytes) => {
+    const mic: Mic = { released: 0, revoked: [] };
+    const devices = navigator.mediaDevices ?? {};
+    if (!navigator.mediaDevices) Object.defineProperty(navigator, "mediaDevices", { value: devices });
+    Object.assign(devices, {
+      getUserMedia: async () => {
+        if (!mic.allow) await new Promise<void>((allow) => { mic.allow = allow; });
+        return { getTracks: () => [{ stop: () => mic.released++ }] };
+      },
+    });
+    const revoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = (url) => {
+      mic.revoked.push(url);
+      revoke.call(URL, url);
+    };
+    Object.assign(window, {
+      mic,
+      MediaRecorder: class {
+        static isTypeSupported(type: string) { return type.startsWith("audio/ogg"); }
+        state = "inactive";
+        ondataavailable?: (event: { data: Blob }) => void;
+        onstop?: () => void;
+        start() {
+          this.state = "recording";
+          mic.recorder = this;
+        }
+        stop() {
+          this.state = "inactive";
+          this.ondataavailable?.({ data: new Blob([new Uint8Array(bytes)], { type: "audio/ogg" }) });
+          this.onstop?.();
+        }
+      },
+    });
+  }, [...readFileSync(TONE)]);
+  await page.reload();
+  await signIn(page, user);
+  let uploads = 0;
+  await page.context().route(/\/media\/v3\/upload(?:\?|$)/, (route) => {
+    if (route.request().method() === "POST") uploads++;
+    return route.continue();
+  });
+  const mic = () => page.evaluate(() => {
+    const { released, revoked } = (window as unknown as { mic: Mic }).mic;
+    return { released, revoked };
+  });
+  const box = page.locator(".composer");
+  const button = (name: string) => box.getByRole("button", { name, exact: true });
+  const record = button("Record a voice message");
+  const stop = button("Stop recording");
+  const play = button("Play voice message");
+  const pause = button("Pause voice message");
+  const send = button("Send recording");
+  const ready = box.getByRole("group", { name: "Voice message, 0:01" });
+  /** Whether closing or loading the page now would ask first. */
+  const asksFirst = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+
+  // Allowed only after the conversation was left: nothing is recorded, here or there.
+  await openRow(page, "Sound check");
+  await record.click();
+  await openRow(page, "Elsewhere");
+  await page.evaluate(() => (window as unknown as { mic: Mic }).mic.allow!());
+  await expect.poll(async () => (await mic()).released).toBe(1);
+  await expect(record).toBeVisible();
+  await openRow(page, "Sound check");
+  await expect(record).toBeVisible();
+  // Given up, it is gone.
+  await record.click();
+  await expect(stop).toBeVisible();
+  await button("Cancel").click();
+  await expect(record).toBeVisible();
+  expect((await mic()).released).toBe(2);
+
+  async function recorded() {
+    await expect(record).toBeEnabled();
+    await record.press("Enter");
+    await expect(stop).toBeFocused();
+    await expect(send).toHaveCount(0);
+    await page.waitForTimeout(600); // Longer than a slip of the finger.
+    await stop.press("Enter");
+    // The second of two quick clicks cannot reach Send in Stop's old place.
+    await expect(send).toBeDisabled();
+    await expect(ready).toContainText("0:01");
+    await expect(play).toBeFocused();
+  }
+  // Listened to, paused and deleted, all by the keyboard, which then is at the box again.
+  await recorded();
+  expect((await mic()).released).toBe(3);
+  await play.press("Space");
+  await expect(pause).toBeVisible();
+  const heard = await box.locator("audio").getAttribute("src");
+  expect(heard).toMatch(/^blob:/);
+  await pause.press("Space");
+  await expect(play).toBeVisible();
+  await button("Delete recording").press("Enter");
+  await expect(record).toBeVisible();
+  await expect(composer(page)).toBeFocused();
+  expect((await mic()).revoked).toContain(heard);
+
+  // Another conversation, while it plays: it is not there, does not play on, and waits here.
+  await recorded();
+  await themedShots(page, "voice-preview");
+  await play.click();
+  await expect(pause).toBeVisible();
+  await openRow(page, "Elsewhere");
+  await expect(record).toBeVisible();
+  await expect(page.locator("audio")).toHaveCount(0);
+  await openRow(page, "Sound check");
+  await expect(ready).toBeVisible();
+  await expect(play).toBeVisible();
+  // And over a new load of the page.
+  await expect.poll(async () => (await laidReadyKept(page)).files).toHaveLength(1);
+  await page.reload();
+  await expect(ready).toBeVisible();
+  await expect(send).toBeEnabled();
+  expect(await asksFirst()).toBe(false);
+  await page.evaluate(() => { (window as unknown as { mic: Mic }).mic.allow = () => undefined; });
+  await button("Delete recording").click();
+  await expect.poll(async () => (await laidReadyKept(page)).files).toHaveLength(0);
+
+  // Left while it is being recorded: the microphone is let go of, and what was said waits.
+  // Until it was stopped, closing the page asks first.
+  await record.click();
+  await expect(stop).toBeVisible();
+  expect(await asksFirst()).toBe(true);
+  await page.waitForTimeout(600);
+  await openRow(page, "Elsewhere");
+  await expect.poll(async () => (await mic()).released).toBe(1);
+  await openRow(page, "Sound check");
+  await expect(ready).toBeVisible();
+  await button("Delete recording").click();
+  // The microphone taken out ends it as Stop does.
+  await record.click();
+  await expect(stop).toBeVisible();
+  await page.waitForTimeout(600);
+  await page.evaluate(() => (window as unknown as { mic: Mic }).mic.recorder!.stop());
+  await expect(ready).toBeVisible();
+  await expect(stop).toHaveCount(0);
+
+  // Nothing went anywhere so far. Sent as the answer that was begun meanwhile, once, whatever
+  // was clicked.
+  expect(uploads).toBe(0);
+  await expect(messages(page).getByRole("group", { name: /^Voice message/ })).toHaveCount(0);
+  const asked = messages(page).getByRole("listitem").filter({ hasText: "say how it sounds" });
+  await asked.hover();
+  await asked.getByRole("button", { name: "Reply", exact: true }).click();
+  await expect(box.getByRole("group", { name: /^Replying to/ })).toBeVisible();
+  await expect(ready).toBeVisible();
+  await expect(send).toBeEnabled();
+  await send.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await expect(record).toBeVisible();
+  const audio = async (id: string) => (await rawEvents(token, id)).filter((event) => event.content.msgtype === "m.audio");
+  await expect.poll(() => audio(here)).toHaveLength(1);
+  expect(await audio(there)).toHaveLength(0);
+  expect(uploads).toBe(1);
+  const [sent] = await audio(here);
+  expect(sent!.content["m.relates_to"]).toMatchObject({ "m.in_reply_to": { event_id: expect.any(String) } });
+  const voice = messages(page).getByRole("group", { name: "Voice message, 0:01" });
+  await expect(voice.locator(".bars span")).toHaveCount(100);
+  await expect(box.getByRole("group", { name: /^Replying to/ })).toHaveCount(0);
+  await expect.poll(async () => (await laidReadyKept(page)).files).toHaveLength(0);
+  await expect(voice).toHaveCount(1);
+  expect(await audio(here)).toHaveLength(1);
+  expect(uploads).toBe(1);
+});
+
+// As another member of the room sees it. In older rooms, redacts is outside content.
+async function deletionOf(reader: User, eventId: string) {
+  const token = await apiToken(reader);
+  const [room] = await joinedRooms(token);
+  const matching = (await rawEvents(token, room!)).filter(
+    (event) => event.type === "m.room.redaction" && (event.content.redacts === eventId || ("redacts" in event && event.redacts === eventId)),
+  );
+  expect(matching).toHaveLength(1);
+  return matching[0]!.content;
+}
 
 // Answering a message, correcting one's own, reacting and deleting, as the other side sees it.
 test("replies, edits, reactions and deleting", async ({ browser }) => {
@@ -3245,12 +3439,45 @@ test("replies, edits, reactions and deleting", async ({ browser }) => {
   await expect(often.getByRole("button").first()).toHaveAccessibleName("fire engine");
   await expect(often.getByRole("button", { name: "fire", exact: true })).toBeVisible();
   await b2.keyboard.press("Escape");
-  await message(b, "too hot for the blue").hover();
-  await message(b, "too hot for the blue").getByRole("button", { name: "Delete" }).click();
-  await b.getByRole("alertdialog", { name: "Delete this message?" }).getByRole("button", { name: "Delete" }).click();
+
+  const reply = message(b, "too hot for the blue");
+  const replyId = await reply.getAttribute("data-event-id");
+  const deleting = b.getByRole("alertdialog", { name: "Delete this message?" });
+  const why = deleting.getByLabel("Reason (optional)");
+  await reply.hover();
+  await reply.getByRole("button", { name: "Delete" }).click();
+  await expect(why).toBeFocused();
+  await expect(why).toHaveAccessibleDescription("Others in the room can see the reason.");
+  await why.fill("changed my mind");
+  // Accepting an input method's suggestion must leave the reason editable.
+  for (const composing of [true, false]) {
+    const accepted = await why.evaluate((field, isComposing) => {
+      const enter = new KeyboardEvent("keydown", { key: "Enter", isComposing, bubbles: true, cancelable: true });
+      // Some input methods end composition before Enter and only supply 229.
+      if (!isComposing) Object.defineProperty(enter, "keyCode", { value: 229 });
+      return field.dispatchEvent(enter);
+    }, composing);
+    expect(accepted).toBe(true);
+    await expect(deleting.getByRole("button", { name: "Delete" })).toBeEnabled();
+  }
+  await deleting.getByRole("button", { name: "Cancel" }).click();
+  await expect(deleting).toHaveCount(0);
+  await expect(message(a, "too hot for the blue")).toBeVisible();
+  // The focus is back where it was, and the message shows its buttons under the pointer again.
+  await expect(reply.getByRole("button", { name: "Delete" })).toBeFocused();
+  await reply.hover();
+  await reply.getByRole("button", { name: "Delete" }).click();
+  await expect(why).toHaveValue("");
+  await why.fill("  wrong temperature  ");
+  // Two activations before the button is redrawn must still make one redaction.
+  await deleting.getByRole("button", { name: "Delete" }).evaluate((button: HTMLButtonElement) => {
+    button.click();
+    button.click();
+  });
   await expect(messages(a).getByText("too hot for the blue")).toHaveCount(0);
   await expect(messages(a).getByText("Message deleted")).toBeVisible();
   await expect(messages(b).getByText("Message deleted")).toBeVisible();
+  expect(await deletionOf(alice, replyId!)).toHaveProperty("reason", "wrong temperature");
 });
 
 // The reactions one touch away under a message are the emoji picked most often (of those
@@ -4569,6 +4796,74 @@ test("the people offered for a name stay under the header and in the window, how
   await people.getByRole("option").first().click();
   await expect(people).toHaveCount(0);
   await expect(composer(page)).toHaveValue(/@potter/);
+});
+
+// A person's or a room's address written out in a message is a link, as it was written: it
+// opens the person, or shows the room. Whoever wrote it said nothing of whom it is meant for.
+test("the address of a person or a room typed in a message leads there", async ({ browser }) => {
+  const run = runId();
+  const ben = await register(`benid${run}`);
+  const ann = await register(`annid${run}`);
+  const token = await apiToken(ben);
+  const room = await createPlainRoom(token, `Wheel ${run}`, [ann]);
+  await joinRoom(await apiToken(ann), room);
+  const alias = `#glaze-id-${run}:${ben.userId.split(":").slice(1).join(":")}`;
+  await createPublicRoom(token, `Glaze ${run}`, `glaze-id-${run}`, "Dipping");
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  await openRow(a, `Wheel ${run}`);
+  const incoming = async (body: string, html?: string) => {
+    const formatting = html ? { format: "org.matrix.custom.html", formatted_body: html } : {};
+    const id = await sendRaw(token, room, { msgtype: "m.text", body, ...formatting, "m.mentions": {} });
+    const words = messages(a).locator(`li.message[data-event-id="${id}"]`).locator(".text");
+    await expect(words).toBeVisible();
+    return words;
+  };
+
+  const body = `Ask (${ben.userId}), ${ann.userId} in ${alias}.`;
+  const words = await incoming(body);
+  const links = words.getByRole("link");
+  await expect(links).toHaveText([ben.userId, ann.userId, alias]);
+  await expect(words).toHaveText(body);
+  await expect(links.first()).toHaveAttribute("href", `https://matrix.to/#/${ben.userId}`);
+  // (The reader's own among them: no mention, as the message says itself.)
+  await expect(messages(a).locator("li.message.highlighted")).toHaveCount(0);
+  await links.first().click();
+  const about = a.getByRole("complementary", { name: /^About / });
+  await expect(about.getByText(ben.userId)).toBeVisible();
+  await about.getByRole("button", { name: "Close" }).click();
+  await links.last().focus();
+  await a.keyboard.press("Enter");
+  const preview = a.getByRole("dialog", { name: "Join this room?" });
+  await expect(preview.getByRole("group", { name: `Glaze ${run}` })).toContainText(alias);
+  await preview.getByRole("button", { name: "Cancel" }).click();
+  expect(a.context().pages()).toHaveLength(1);
+
+  // Not in mail, in a page's address or between backticks; nor what only looks like one. A
+  // name may have a slash in it, and a server a port.
+  const site = `https://example.org/${ben.userId}/${alias}`;
+  const span = `\`\`one \`literal\`\n${ben.userId} ${alias}\nend\`\``;
+  const mixed = await incoming(
+    `tools@example.org crew${ben.userId} \`show ${ben.userId}\` ${site} at #12:30 ${span} @media:print ` +
+      `@a:host..org @b:host.org:+80 @c:300.1.1.1 #a/b:host.org:8448…\n\`\`\`\n${ben.userId}\n${alias}`,
+  );
+  await expect(mixed.getByRole("link")).toHaveText([site, "#a/b:host.org:8448"]);
+  await expect(mixed.getByRole("link").last()).toHaveAttribute("href", "https://matrix.to/#/#a%2Fb:host.org:8448");
+
+  // Among a sender's formatting too, but not in a link, in code, or in what is hidden until
+  // that is shown.
+  const formatted = await incoming(
+    `formatted ${alias}`,
+    `<b>${alias}</b> <a href="https://example.org/help">${ben.userId}</a> <code>${alias}</code><pre><code>${ann.userId}</code></pre>` +
+      `<span data-mx-spoiler>ask ${ben.userId}</span>`,
+  );
+  const seen = formatted.getByRole("link");
+  await expect(seen).toHaveText([alias, ben.userId]);
+  await expect(seen.first()).toHaveAttribute("href", `https://matrix.to/#/${alias}`);
+  await expect(seen.last()).toHaveAttribute("href", "https://example.org/help");
+  await formatted.getByRole("button", { name: "Show hidden text" }).click();
+  await expect(seen).toHaveText([alias, ben.userId, ben.userId]);
+  await expect(seen.last()).toHaveAttribute("href", `https://matrix.to/#/${ben.userId}`);
 });
 
 // Someone named in a message is pointed at, whether their name was chosen from those offered
@@ -7527,16 +7822,33 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
 
   // The one who made the room may delete what another wrote; that other may not delete hers.
   const line = (page: Page, text: string) => messages(page).getByRole("listitem").filter({ hasText: text });
+  const more = async (page: Page, text: string, what: string) => {
+    await line(page, text).locator(".text").first().hover();
+    await line(page, text).getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: what, exact: true }).click();
+  };
   await say(v, "a careless word");
   await say(u, "a careful word");
   await expect(line(v, "a careful word")).toBeVisible();
   await line(v, "a careful word").hover();
   await expect(line(v, "a careful word").getByRole("button", { name: "Copy text" })).toBeVisible();
   await expect(line(v, "a careful word").getByRole("button", { name: "Delete" })).toHaveCount(0);
-  await line(u, "a careless word").hover();
-  await line(u, "a careless word").getByRole("button", { name: "Delete" }).click();
-  await line(u, "a careless word").getByRole("button", { name: "Delete", exact: true }).last().click();
+
+  // A cancelled, private report must never supply a public reason for deleting.
+  await more(u, "a careless word", "Report");
+  const privateReport = u.getByRole("alertdialog", { name: "Report this message?" });
+  await privateReport.getByLabel("Reason (optional)").fill("private note to the server");
+  await u.keyboard.press("Escape");
+  await expect(privateReport).toHaveCount(0);
+  const carelessId = await line(u, "a careless word").getAttribute("data-event-id");
+  await more(u, "a careless word", "Delete");
+  const deleting = u.getByRole("alertdialog", { name: "Delete this message?" });
+  const why = deleting.getByLabel("Reason (optional)");
+  await expect(why).toHaveValue("");
+  await why.fill("   ");
+  await why.press("Enter");
   await expect(messages(v).getByText("a careless word")).toHaveCount(0);
+  expect(await deletionOf(vic, carelessId!)).not.toHaveProperty("reason");
 
   // "@room" is meant for everyone: it stands out at the other.
   await say(u, "@room the kiln opens at nine");
@@ -7553,11 +7865,6 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
 
   // More to do with a message, from "More", the message's menu: a link to it, for others to open.
   await allowClipboard(u);
-  const more = async (page: Page, text: string, what: string) => {
-    await line(page, text).locator(".text").first().hover();
-    await line(page, text).getByRole("button", { name: "More", exact: true }).click();
-    await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: what, exact: true }).click();
-  };
   await more(u, "a careful word", "Copy link to message");
   await expect(toast(u)).toHaveText("Link copied.");
   expect(await u.evaluate(() => navigator.clipboard.readText())).toMatch(/^https:\/\/matrix\.to\/#\/!.+\/\$/);
@@ -7608,6 +7915,167 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
   await about.getByRole("button", { name: "Slap" }).click();
   await expect(messages(u).getByText(/slaps .* around a bit with a large trout/)).toBeVisible();
   await expect(messages(u).getByText(new RegExp(`slaps .*${uma.name}.* around a bit`))).toBeVisible();
+});
+
+/** Asks to report a message, from its menu: each time anew, with no reason and nobody to be ignored. */
+async function askToReport(page: Page, text: string, sender: string) {
+  await messages(page).locator(".text", { hasText: text }).click({ button: "right" });
+  await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Report", exact: true }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Report this message?" });
+  const reason = dialog.getByLabel("Reason (optional)");
+  const ignore = dialog.getByRole("checkbox", { name: "Also ignore this person", exact: true });
+  await expect(reason).toBeFocused();
+  await expect(reason).toHaveValue("");
+  await expect(ignore).not.toBeChecked();
+  await expect(dialog.getByText(sender, { exact: true })).toBeVisible();
+  return { dialog, reason, ignore, report: dialog.getByRole("button", { name: "Report", exact: true }) };
+}
+
+test("reporting a message can also ignore its sender, only when chosen", async ({ browser }) => {
+  const run = runId();
+  const { ann, annToken, ben, benToken, kiln, shed, b } = await twoRooms(browser, run);
+  const first = await sendRaw(annToken, kiln, { msgtype: "m.text", body: "first remark" });
+  const second = await sendRaw(annToken, kiln, { msgtype: "m.text", body: "second remark" });
+  await sayRaw(benToken, kiln, "my reply");
+  await sayRaw(annToken, shed, "in another room");
+  await sayRaw(benToken, shed, "my other reply");
+  await openRow(b, `Kiln ${run}`);
+  const reports: { room: string; event: string; reason?: string }[] = [];
+  let ignores = 0;
+  b.context().on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (request.method() === "PUT" && pathname.endsWith("/account_data/m.ignored_user_list")) ignores++;
+    const path = pathname.match(/\/rooms\/([^/]+)\/report\/([^/]+)$/);
+    if (path && request.method() === "POST") {
+      reports.push({ room: decodeURIComponent(path[1]!), event: decodeURIComponent(path[2]!), reason: request.postDataJSON().reason });
+    }
+  });
+  const ignored = async () => (await accountData(benToken, ben.userId, "m.ignored_user_list"))?.ignored_users ?? {};
+  const chat = messages(b);
+
+  // Cancelled: nothing is sent, and the next question begins anew (askToReport looks).
+  const cancelled = await askToReport(b, "first remark", ann.userId);
+  await cancelled.reason.fill("changed my mind");
+  await cancelled.ignore.check();
+  await cancelled.dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(cancelled.dialog).toHaveCount(0);
+  expect(reports).toEqual([]);
+  expect(ignores).toBe(0);
+
+  // By the keys alone: left with Escape, the focus is on the "More" it was asked with.
+  const remark = chat.getByRole("listitem").filter({ hasText: "first remark" });
+  await remark.locator(".text").hover();
+  const more = remark.getByRole("button", { name: "More", exact: true });
+  await more.focus();
+  await b.keyboard.press("Enter");
+  const offered = b.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Report", exact: true });
+  await expect(offered).toBeVisible();
+  while (!(await offered.evaluate((el) => el === document.activeElement))) await b.keyboard.press("ArrowDown");
+  await b.keyboard.press("Enter");
+  const byKeys = b.getByRole("alertdialog", { name: "Report this message?" });
+  await expect(byKeys.getByLabel("Reason (optional)")).toBeFocused();
+  await b.keyboard.press("Escape");
+  await expect(byKeys).toHaveCount(0);
+  await expect(more).toBeFocused();
+
+  const plain = await askToReport(b, "first remark", ann.userId);
+  await plain.reason.fill("  just report  ");
+  await plain.reason.press("Enter");
+  await expect(plain.dialog).toHaveCount(0);
+  await expect(toast(b)).toHaveText("Reported.");
+  expect(reports).toEqual([{ room: kiln, event: first, reason: "just report" }]);
+  expect(ignores).toBe(0);
+  expect(await ignored()).toEqual({});
+  await expect(chat.getByText("first remark")).toBeVisible();
+
+  // Ticked with the space bar, as a keyboard does it.
+  const both = await askToReport(b, "second remark", ann.userId);
+  await both.reason.fill("repeated");
+  await b.keyboard.press("Tab");
+  await expect(both.ignore).toBeFocused();
+  await b.keyboard.press("Space");
+  await expect(both.ignore).toBeChecked();
+  await themedShots(b, "report-ignore");
+  await both.report.click();
+  await expect(both.dialog).toHaveCount(0);
+  await expect(toast(b)).toHaveText("Reported.");
+  expect(reports).toEqual([{ room: kiln, event: first, reason: "just report" }, { room: kiln, event: second, reason: "repeated" }]);
+  await expect.poll(ignored).toEqual({ [ann.userId]: {} });
+  expect(ignores).toBe(1);
+  // It holds for the account, in every room; one's own messages are back once the timeline is filled anew.
+  await expect(chat.getByText("first remark")).toHaveCount(0);
+  await expect(chat.getByText("my reply")).toBeVisible();
+  await expect(chat.getByText(/first remark|second remark/)).toHaveCount(0);
+  await openRow(b, `Shed ${run}`);
+  await expect(chat.getByText("my other reply")).toBeVisible();
+  await expect(chat.getByText("in another room")).toHaveCount(0);
+});
+
+test("a refused report ignores nobody, and a refused ignoring never reports twice", async ({ browser }) => {
+  const run = runId();
+  const { ann, annToken, ben, benToken, kiln, b } = await twoRooms(browser, run);
+  const before = await sendRaw(annToken, kiln, { msgtype: "m.text", body: "before correction" });
+  await sayRaw(annToken, kiln, "still here");
+  await openRow(b, `Kiln ${run}`);
+  let release!: () => void;
+  const waiting = new Promise<void>((done) => { release = done; });
+  const writes: string[] = [];
+  const refused = { status: 403, headers: { "access-control-allow-origin": "*" }, json: { errcode: "M_FORBIDDEN", error: "Not now." } };
+  await b.context().route((url) => url.pathname.includes("/report/"), async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    writes.push(`report ${decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1)!) === before ? "corrected" : "other"}`);
+    if (writes.length === 1) return route.fulfill(refused);
+    await waiting;
+    await route.continue();
+  });
+  await b.context().route((url) => url.pathname.endsWith("/account_data/m.ignored_user_list"), async (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    writes.push("ignore");
+    await route.fulfill(refused);
+  });
+
+  // Who wrote it cannot take the question away by correcting it: the same event is reported.
+  const { dialog, reason, ignore, report } = await askToReport(b, "before correction", ann.userId);
+  await reason.fill("private reason");
+  await ignore.check();
+  await sendRaw(annToken, kiln, {
+    msgtype: "m.text", body: "* after correction",
+    "m.relates_to": { rel_type: "m.replace", event_id: before },
+    "m.new_content": { msgtype: "m.text", body: "after correction" },
+  });
+  await expect(messages(b).getByText("after correction", { exact: true })).toBeVisible();
+  await expect(reason).toHaveValue("private reason");
+
+  await report.click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(reason).toHaveValue("private reason");
+  await expect(ignore).toBeChecked();
+  expect(writes).toEqual(["report corrected"]);
+  try {
+    // The second goes to the server. While it is not answered it is not sent again, nor left.
+    await report.click();
+    await expect.poll(() => writes).toEqual(["report corrected", "report corrected"]);
+    await expect(report).toBeDisabled();
+    await expect(ignore).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await b.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(dialog).toHaveCount(0);
+  await expect(toast(b)).toHaveText("Reported, but this person could not be ignored.");
+  await expect(messages(b).getByText("still here")).toBeVisible();
+  expect((await accountData(benToken, ben.userId, "m.ignored_user_list"))?.ignored_users ?? {}).toEqual({});
+  expect(writes).toEqual(["report corrected", "report corrected", "ignore"]);
+
+  // Taken out of the room while asked: the question goes with it.
+  const stale = await askToReport(b, "still here", ann.userId);
+  await stale.ignore.check();
+  await banFromRoom(annToken, kiln, ben);
+  await expect(stale.dialog).toHaveCount(0);
+  await expect(row(b, `Kiln ${run}`)).toHaveCount(0);
+  expect(writes).toEqual(["report corrected", "report corrected", "ignore"]);
 });
 
 // How much to hear of a room is chosen in its info as well as from its menu in the list, as

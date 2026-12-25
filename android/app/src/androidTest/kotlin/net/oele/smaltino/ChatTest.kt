@@ -93,6 +93,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.net.URLEncoder
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
@@ -656,11 +657,9 @@ class ChatTest : AppTest() {
         app.onNodeWithTag("send-to").performClick()
         waitFor("how it went in each", hasText(t("Not sent to {n} of {total} conversations", "n" to 1, "total" to 3)))
         assertEquals("a line for each", 3, app.onAllNodes(hasTestTag("sent-to-room")).fetchSemanticsNodes().size)
-        waitFor(
-            "why not, in the hall",
-            hasTestTag("sent-to-room") and hasText("Hall", substring = true) and
-                hasText(t("Not sent: you may not send there, or you left it."), substring = true),
-        )
+        val why = t("Not sent: you may not send there, or you left it.")
+        waitFor("why not, in the hall", hasTestTag("sent-to-room") and hasText("Hall", substring = true) and hasText(why, substring = true))
+        assertShareFailureShown(why, "Hall")
         assertTrue(
             "the server's words kept for the logs",
             app.onAllNodes(hasText("M_FORBIDDEN", substring = true)).fetchSemanticsNodes().isEmpty(),
@@ -1265,15 +1264,55 @@ class ChatTest : AppTest() {
         assertTrue("an own message ending at ${own.right} of ${wide.width}, on the right", own.right > wide.width * 0.6f)
         shot("mention-halo")
 
-        // Deleting asks first, and deletes for both.
-        app.onNode(hasText("yes, at the new place")).performTouchInput { longClick() }
-        waitFor("the offer to delete", hasText(t("Delete")))
-        expandSheet()
-        app.onNodeWithText(t("Delete")).performScrollTo().performClick()
-        waitFor("the question", hasText(t("Delete this message?")))
+        // Deleting asks first, and deletes for both; the reason, where one is given, is the
+        // room's to read.
+        fun askToDelete(message: String) {
+            app.onNode(hasText(message)).performTouchInput { longClick() }
+            waitFor("the offer to delete", hasText(t("Delete")))
+            expandSheet()
+            app.onNodeWithText(t("Delete")).performScrollTo().performClick()
+            waitFor("the question", hasText(t("Delete this message?")))
+            waitFor("who sees the reason", hasText(t("Others in the room can see the reason.")))
+            assertEquals("", app.onNodeWithTag("delete-reason").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        }
+        fun redactionAtDee(id: String): JSONObject {
+            waitUntil("the message deleted at dee") { atDee().any { it.eventId == id && it.body is EventBody.Redacted } }
+            val token = JSONObject(dee.session()).getString("access_token")
+            val path = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/messages?dir=b&limit=20"
+            val events = JSONObject(send("GET", path, "", token)).getJSONArray("chunk")
+            // (What it deletes stands in its content since room version 11.)
+            return (0 until events.length()).map { events.getJSONObject(it) }.single {
+                it.optString("type") == "m.room.redaction" &&
+                    (it.optString("redacts") == id || it.getJSONObject("content").optString("redacts") == id)
+            }.getJSONObject("content")
+        }
+        val answer = "yes, at the new place"
+        val answerId = atDee().single { said(it) == answer }.eventId!!
+        askToDelete(answer)
+        app.onNodeWithTag("delete-reason").performTextReplacement("  change of plans  ")
+        keyboardSettled()
+        shotInEach("delete-reason")
         app.onNodeWithText(t("Delete")).performClick()
-        waitUntil("the message gone at dee") { atDee().none { said(it) == "yes, at the new place" } }
+        assertEquals("change of plans", redactionAtDee(answerId).getString("reason"))
         waitFor("the message gone here", hasText(t("Message deleted")))
+
+        val another = "two at the usual place"
+        app.onNodeWithTag("composer").performTextReplacement(another)
+        send()
+        waitUntil("the new message at dee") { atDee().any { said(it) == another } }
+        val anotherId = atDee().single { said(it) == another }.eventId!!
+        keyboardSettled()
+        askToDelete(another)
+        app.onNodeWithTag("delete-reason").performTextReplacement("discard this reason")
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the question gone") { app.onAllNodes(hasTestTag("delete-reason")).fetchSemanticsNodes().isEmpty() }
+        keyboardSettled()
+        assertTrue("the message still at dee", atDee().any { said(it) == another })
+        askToDelete(another)
+        app.onNodeWithTag("delete-reason").performTextReplacement("   ")
+        app.onNodeWithText(t("Delete")).performClick()
+        assertTrue("a blank reason left out", !redactionAtDee(anotherId).has("reason"))
+        waitUntil("the second message gone here") { app.onAllNodes(hasText(another)).fetchSemanticsNodes().isEmpty() }
         dees.close()
     }
     // Going back through a conversation, the day of what is at the top shows over it while
@@ -2195,6 +2234,64 @@ class ChatTest : AppTest() {
         val laid = mutableListOf<TextLayoutResult>()
         wordsOf(some).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(laid)
         return laid.first()
+    }
+
+    /**
+     * A person's or a room's address written out in a message is a link, as it was written: it
+     * opens the person, or shows the room. Among a sender's formatting too, but not in code or
+     * in what is hidden, until that is shown.
+     */
+    @Test
+    fun typedAddressesOpenPeopleAndRooms() {
+        val ann = register("ann$run", "ann-secret-1")
+        val ben = register("ben$run", "ben-secret-1")
+        val bens = peer("ben$run", "ben-secret-1")
+        signIn("ann$run", "ann-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val alias = "#clay$run:${ann.substringAfter(':')}"
+        val written = "Ask ($ben), see $alias."
+        val token = JSONObject(bens.session()).getString("access_token")
+        val room = runBlocking {
+            bens.createRoom("Clay $run", emptyList(), false, null, true, "clay$run")
+            bens.createRoom("Plans", listOf(ann), false, null)
+        }
+        fun say(body: String, html: String? = null) {
+            val content = JSONObject().put("msgtype", "m.text").put("body", body).put("m.mentions", JSONObject())
+            if (html != null) content.put("format", "org.matrix.custom.html").put("formatted_body", html)
+            val path = "/_matrix/client/v3/rooms/${java.net.URLEncoder.encode(room, "UTF-8")}/send/m.room.message"
+            send("PUT", "$path/typed-$run-${body.hashCode()}", content, token)
+        }
+        waitFor("the invitation", hasText("Plans"))
+        app.onNodeWithText("Plans").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        say("Dressed $alias", "Dressed <b>$alias</b> <code>$ben</code> <a href=\"https://example.org/help\">$ben</a> <span data-mx-spoiler>hid $ben</span>")
+        say(written)
+
+        waitFor("the message, as it was written", hasText(written))
+        fun links(some: String) = laidOut(some).layoutInput.text.let { words ->
+            words.getLinkAnnotations(0, words.length).sortedBy { it.start }
+                .map { words.text.substring(it.start, it.end) to (it.item as? LinkAnnotation.Clickable)?.tag }
+        }
+        assertEquals(listOf(ben to "person", alias to "matrix"), links("Ask ("))
+        shot("typed-addresses")
+        waitFor("the formatted one", hasText("Dressed", substring = true))
+        val dressed = links("Dressed")
+        assertEquals("the room's, once; and the person's in the sender's own link only", listOf(alias, ben), dressed.filter { it.second in listOf("matrix", "person", null) }.map { it.first })
+        assertEquals("the person's own is no link: it is code, a link elsewhere, or hidden", 0, dressed.count { it.second == "person" })
+
+        fun touch(part: String) {
+            val point = laidOut("Ask (").getBoundingBox(written.indexOf(part) + 1).center
+            wordsOf("Ask (").performTouchInput { click(point) }
+        }
+        touch(ben)
+        waitFor("who that is", hasText(ben, substring = true) and !hasAnyAncestor(hasTestTag("messages")))
+        app.onNodeWithText(t("Close")).performClick()
+        waitUntil("the conversation again") { app.onAllNodes(hasText(t("Close"))).fetchSemanticsNodes().isEmpty() }
+        touch(alias)
+        waitFor("the room, before it is joined", hasText("Clay $run") and hasAnyAncestor(hasTestTag("room-preview")))
+        app.onNodeWithText(t("Cancel")).performClick()
     }
 
     /**

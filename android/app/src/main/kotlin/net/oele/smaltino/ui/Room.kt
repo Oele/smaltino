@@ -23,9 +23,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import android.graphics.BitmapFactory
 import net.oele.smaltino.Built
 import net.oele.smaltino.FreshPhoto
+import net.oele.smaltino.SmaltinoApplication
 import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.Calls
 import net.oele.smaltino.t
+import net.oele.smaltino.Laid
+import net.oele.smaltino.Shared
 import net.oele.smaltino.Sharing
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.RoomListListener
@@ -176,6 +179,7 @@ import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
@@ -193,6 +197,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import java.io.IOException
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -605,6 +610,7 @@ fun RoomScreen(
                     } else {
                         null
                     },
+                    LocalInRoom provides joined,
                     LocalRoomSealed provides room.isEncrypted,
                     LocalRoomPublic provides room.isPublic,
                     LocalReadersList provides { readers = it },
@@ -960,6 +966,9 @@ private const val SEEK_LOADS_AT_HAND = 2
 /** How new a message must be to play its effect as it arrives: not one of a backlog. */
 private const val EFFECT_FRESH = 60_000L
 
+/** Whether the user is in the room being shown, its threads included; not one they left and still look at. */
+private val LocalInRoom = compositionLocalOf { false }
+
 /**
  * A conversation: a room as it goes on, or one thread of it. A message that is asked for
  * and is not among those at hand has the room opened at it instead, with what was said
@@ -1251,6 +1260,28 @@ private fun ConversationAt(
             }
         }
     }
+    // Reported to those who run the server; and, where that was chosen too, ignored from then
+    // on: two requests, the second only once the server took the first, and both to their end
+    // when the conversation is left meanwhile. A refusal of the second says that the first was done.
+    fun report(item: TimelineItem.Event, why: String?, ignore: Boolean) {
+        val open = timeline ?: return
+        scope.launch {
+            try {
+                val whole = carriedThrough {
+                    open.report(item.id, why)
+                    try {
+                        if (ignore) client.setIgnored(item.sender, true)
+                        true
+                    } catch (_: ClientException) {
+                        false
+                    }
+                }
+                if (whole) told.value = Told(t("Reported.")) else refuse(t("Reported, but this person could not be ignored."))
+            } catch (e: ClientException) {
+                refuse(e.message)
+            }
+        }
+    }
     // Messages forwarded to several conversations at once: where, and how it went in each so
     // far, while that is shown (SendTo.kt). To one, a toast says where it went, unless it did not.
     var sending by remember(client, roomId, thread) { mutableStateOf<SendingTo?>(null) }
@@ -1525,6 +1556,7 @@ private fun ConversationAt(
             onOpenRoom(id)
         }, onDismiss = { sending = null })
     }
+    val inRoom = LocalInRoom.current
     acting?.let { item ->
         MessageActions(
             client,
@@ -1534,14 +1566,15 @@ private fun ConversationAt(
             onReact = { key -> react(item, key) },
             onReply = { draft = Draft.Reply(item) },
             onEdit = { draft = Draft.Edit(item) },
-            onDelete = { ask { it.deleteMessage(item.id) } },
+            onDelete = { reason -> ask { it.deleteMessageWithReason(item.id, reason) } },
             permalink = timeline?.let { open -> suspend { open.permalink(item.id) } },
             versions = timeline?.let { open -> suspend { open.editHistory(item.id) } },
             source = timeline?.takeIf { Developer.on }?.let { open -> suspend { open.eventSource(item.id) } },
             onChoose = if (forwardable(item) && elsewhere.isNotEmpty()) ({ chosen = setOf(item.id) }) else null,
             rooms = elsewhere,
             onForward = { to -> forwardTo(listOf(item.id), to) },
-            onReport = { why -> ask(t("Reported.")) { it.report(item.id, why) } },
+            // (The server takes a report only of a message it has, from someone in the room.)
+            onReport = if (inRoom && item.eventId != null) ({ why, ignore -> report(item, why, ignore) }) else null,
             onThread = item.eventId?.let { under -> onThread?.let { open -> { open(under) } } },
             // Whether it is pinned, for those who may change that; and the changing.
             pinned = pinsNow?.takeIf { it.mayChange }?.let { kept -> item.eventId?.let { event -> kept.messages.any { it.eventId == event } } },
@@ -3909,10 +3942,10 @@ private fun Composer(
     // Files being read to send: a large video takes a while to be made smaller.
     var preparing by remember { mutableStateOf(0) }
     var sendingReply by remember(client, kept) { mutableStateOf(false) }
-    suspend fun read(uri: Uri): Attachment {
+    suspend fun read(uri: Uri, shared: Boolean = false): Attachment {
         preparing++
         try {
-            return readPicked(context, uri)
+            return if (shared) readShared(context, uri) else readPicked(context, uri)
         } finally {
             preparing--
         }
@@ -4015,37 +4048,78 @@ private fun Composer(
     // Whether a place is being chosen to be sent.
     var locating by remember { mutableStateOf(false) }
     // What was shared from another app, with this conversation alone chosen for it, comes
-    // into its box, as written or as a picked file: nothing is sent before "Send". Not in a
+    // into its box, as written or as picked files: nothing is sent before "Send". Not in a
     // thread, which is not a conversation chosen for it.
     LaunchedEffect(box) {
-        val laid = Sharing.laid.value?.takeIf { thread == null && it.roomId == roomId } ?: return@LaunchedEffect
+        val laid = Sharing.laid.value?.takeIf { thread == null && it.roomId == roomId && it.account == client.userId() } ?: return@LaunchedEffect
         Sharing.laid.value = null
         val shared = laid.shared
         shared.text?.let { words -> box.edit { append(words) } }
-        shared.file?.let { file ->
+        for ((at, file) in shared.files.withIndex()) {
             try {
-                if (!givenByAnotherApp(file)) throw SecurityException("not the sharer's to give: $file")
-                picked = picked + read(file)
+                val ready = read(file, shared = true)
+                picked = picked + ready
             } catch (_: IOException) {
+                // (The others are laid ready all the same.)
                 problem = t("What was shared could not be read.")
-            } catch (_: SecurityException) {
-                problem = t("What was shared could not be read.")
+            } catch (e: CancellationException) {
+                // Left while they were being read: the rest is for when it is opened again.
+                Sharing.laid.compareAndSet(null, Laid(laid.account, roomId, Shared(null, shared.files.drop(at))))
+                throw e
             }
         }
     }
     // A voice message being recorded, and for how long; a few times a second its loudness
-    // is noted. Leaving the conversation throws it away.
-    var recording by remember { mutableStateOf<Recording?>(null) }
-    var recordedFor by remember { mutableStateOf(0L) }
+    // is noted. Stopped, it lies ready like a picked file, to be listened to and then sent or
+    // deleted ([RecordedPreview]).
+    var recording by remember(client, kept) { mutableStateOf<Recording?>(null) }
+    var recordedFor by remember(client, kept) { mutableStateOf(0L) }
+    val recorded = if (draft is Draft.Edit) null else picked.firstOrNull { it.voice != null }
+    var sendingRecorded by remember(client, kept) { mutableStateOf(false) }
     LaunchedEffect(recording) {
         val going = recording ?: return@LaunchedEffect
         while (true) {
             delay(100)
+            if (recording !== going) break
             going.sample()
             recordedFor = going.length
         }
     }
-    DisposableEffect(Unit) { onDispose { recording?.cancel() } }
+    // Ends the recording that goes on, if any: what was said lies ready, to be listened to.
+    fun endRecording() {
+        val going = recording ?: return
+        recording = null
+        try {
+            picked = picked + going.finish()
+        } catch (_: IOException) {
+            problem = t("Nothing was recorded.")
+        }
+    }
+    // So does a call, and the app going out of sight, where Android gives it no sound.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { endRecording() }
+    LaunchedEffect(client, kept) { Calls.state.collect { if (it != null) endRecording() } }
+    val window = LocalView.current
+    DisposableEffect(recording != null) {
+        // (The screen stays on while someone speaks.)
+        if (recording != null) window.keepScreenOn = true
+        onDispose { window.keepScreenOn = false }
+    }
+    DisposableEffect(client, kept) {
+        onDispose {
+            // The conversation left while recording (another one, the app lock): the microphone
+            // is let go of, and what was said lies ready here for when one comes back; not
+            // where the account was signed out.
+            val going = recording ?: return@onDispose
+            recording = null
+            val signedIn = (context.applicationContext as SmaltinoApplication).account.everyone().any { it === client }
+            if (!signedIn) return@onDispose going.cancel()
+            try {
+                drafts.keep(kept, LaidReady(picked + going.finish(), pickedStickers))
+            } catch (_: IOException) {
+                // Nothing was recorded.
+            }
+        }
+    }
     val filledNow = text.isNotBlank() || picked.isNotEmpty() || pickedStickers.isNotEmpty() || recording != null
     LaunchedEffect(filledNow) { onFilled(filledNow) }
     // What the keyboard hands over that is not writing: a GIF, a sticker, a picture from
@@ -4087,8 +4161,11 @@ private fun Composer(
     // A recording started is felt, and one stopped, sent or thrown away (Tokens.kt, Haptics).
     val feel = LocalHapticFeedback.current
     fun record() {
+        if (recording != null || recorded != null) return
         problem = null
         try {
+            // (What plays is not to be recorded with it.)
+            Sounds.stop()
             recording = Recording.start(context)
             recordedFor = 0
             feel.performHapticFeedback(Haptics.done)
@@ -4096,11 +4173,42 @@ private fun Composer(
             problem = t("The microphone could not be used.")
         }
     }
-    val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-        if (allowed) {
-            record()
-        } else {
-            problem = t("Without the microphone there is nothing to record. Android's settings for this app can allow it.")
+    // (Allowed after the conversation was left, it does not begin to record in another.)
+    val microphone = key(client, kept) {
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+            if (allowed) {
+                record()
+            } else {
+                problem = t("Without the microphone there is nothing to record. Android's settings for this app can allow it.")
+            }
+        }
+    }
+    // A recording listened to goes by itself, in its place among what is sent in the room
+    // (SendOrder.kt), as an answer where one is being given. It lies ready here until the core
+    // has it, and is sent to its end also when the conversation is left meanwhile.
+    fun sendRecorded(message: Attachment) {
+        val open = timeline ?: return
+        if (sendingRecorded) return
+        sendingRecorded = true
+        problem = null
+        feel.performHapticFeedback(Haptics.done)
+        val answering = draft as? Draft.Reply
+        SendOrder.launch(scope, roomId) {
+            try {
+                carriedThrough {
+                    open.sendFile(message, answering?.to?.id)
+                    picked = picked.filterNot { it === message }
+                    val lying = drafts.laidReady(kept)
+                    drafts.keep(kept, LaidReady(lying.files.filterNot { it === message }, lying.stickers))
+                }
+                if (answering != null && drafting === answering) onDone()
+                // Sent, it brings the reader to the latest, as what is written does.
+                toLatest()
+            } catch (e: ClientException) {
+                problem = e.message
+            } finally {
+                sendingRecorded = false
+            }
         }
     }
 
@@ -4170,7 +4278,8 @@ private fun Composer(
     var offerRow by remember { mutableIntStateOf(0) }
     val offerRowNow = offerRow.takeIf { it > 0 } ?: with(density) { RowDensity.TwoLine.height.roundToPx() }
     val offersLeast = (minOf(fitting.size.toFloat(), 1.5f) * offerRowNow).roundToInt()
-    val filesToSend = if (draft is Draft.Edit) emptyList() else picked
+    // (A recording goes by itself, from its own row: [RecordedPreview].)
+    val filesToSend = if (draft is Draft.Edit) emptyList() else picked.filter { it.voice == null }
     val stickersToSend = if (draft is Draft.New) pickedStickers else emptyList()
     // The link a preview would be of, and whether its preview comes by itself: in a room the
     // homeserver can read anyway, or where the user let it see links from encrypted rooms.
@@ -4297,49 +4406,50 @@ private fun Composer(
                 horizontalArrangement = Arrangement.spacedBy(Space.s),
             ) {
                 Text(
-                    t("Recording {time}", "time" to "${recordedFor / 60_000}:${"%02d".format(recordedFor / 1000 % 60)}"),
+                    t("Recording {time}", "time" to played(recordedFor.toInt())),
                     // (Figures of one width: the time runs without the line shifting.)
                     style = LocalTextStyle.current.tabular(),
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                 )
                 DrawnButton(Drawing.Close, t("Cancel"), onClick = {
-                    going.cancel()
+                    if (recording !== going) return@DrawnButton
                     recording = null
+                    going.cancel()
                     feel.performHapticFeedback(Haptics.done)
                 })
                 DrawnButton(
-                    Drawing.Send,
-                    t("Send"),
+                    Drawing.Stop,
+                    t("Stop recording"),
                     filled = true,
-                    enabled = timeline != null,
                     onClick = {
-                        val open = timeline ?: return@DrawnButton
-                        recording = null
+                        if (recording !== going) return@DrawnButton
                         feel.performHapticFeedback(Haptics.done)
-                        val message = try {
-                            going.finish()
-                        } catch (_: IOException) {
-                            problem = t("Nothing was recorded.")
-                            null
-                        }
-                        // In its place among what is sent in the room (SendOrder.kt).
-                        if (message != null) {
-                            SendOrder.launch(scope, roomId) {
-                                try {
-                                    open.sendFile(message)
-                                } catch (e: ClientException) {
-                                    problem = e.message
-                                }
-                            }
-                        }
-                        // Sent, it brings the reader to the latest, as what is written does.
-                        // (After its place among what is sent: from an older part of the room
-                        // the latest is opened behind it.)
-                        toLatest()
+                        endRecording()
                     },
                 )
             }
+            return@Column
+        }
+        if (recorded != null) {
+            // (What it will be an answer to, if one is being given.)
+            draftCard(draft)?.let { (heading, words) ->
+                Box(Modifier.padding(start = Space.s, end = Space.s, top = Space.s)) {
+                    DraftCard(heading, words, spoken = draftLine(draft).orEmpty(), onCancel = onDone)
+                }
+            }
+            RecordedPreview(
+                recorded,
+                canSend = timeline != null && !sendingRecorded,
+                onDelete = {
+                    if (sendingRecorded) return@RecordedPreview
+                    picked = picked.filterNot { it === recorded }
+                    problem = null
+                    feel.performHapticFeedback(Haptics.done)
+                },
+                onSend = { sendRecorded(recorded) },
+                onProblem = { problem = it },
+            )
             return@Column
         }
         // The preview of the link in what is written, above the box: a card that can be taken
@@ -4583,10 +4693,11 @@ private fun Composer(
                         if (shown == MainButton.SAVE) Drawing.Save else Drawing.Send,
                         if (shown == MainButton.SAVE) t("Save") else t("Send"),
                         filled = true,
-                        enabled = timeline != null && !sendingReply && (text.isNotBlank() ||
+                        enabled = timeline != null && preparing == 0 && !sendingReply && (text.isNotBlank() ||
                             filesToSend.isNotEmpty() || stickersToSend.isNotEmpty()),
                         onClick = {
                             val open = timeline ?: return@DrawnButton
+                            if (preparing != 0) return@DrawnButton
                             val words = text.trim()
                             val writing = draft
                             val files = filesToSend

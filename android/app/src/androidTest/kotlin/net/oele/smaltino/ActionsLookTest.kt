@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -311,8 +312,27 @@ class ActionsLookTest : AppTest() {
             assertTrue("more reactions written as text", more.config.getOrNull(SemanticsProperties.Text).isNullOrEmpty())
             drawn("more reactions", "more-reactions-drawing", 24f)
         }
-        closeSheet()
-        waitUntil("what can be done with it gone") { app.onAllNodes(hasText(t("Delete"))).fetchSemanticsNodes().isEmpty() }
+        // The room's admin may report it, or delete it: what is told to the server alone is
+        // never the reason that the room can read.
+        app.onNodeWithText(t("Report")).performScrollTo().performClick()
+        waitFor("the reason for reporting", hasTestTag("report-reason"))
+        app.onNodeWithTag("report-reason").performTextReplacement("for the server only")
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the report gone") { app.onAllNodes(hasTestTag("report-reason")).fetchSemanticsNodes().isEmpty() }
+        keyboardSettled()
+        app.onNode(hasText("The kiln is at 1200 degrees")).performTouchInput { longClick() }
+        waitFor("the offer to delete ada's message", hasText(t("Delete")))
+        expandSheet()
+        app.onNodeWithText(t("Delete")).performScrollTo().performClick()
+        waitFor("the reason for deleting", hasTestTag("delete-reason"))
+        val reason = app.onNodeWithTag("delete-reason").fetchSemanticsNode().config[SemanticsProperties.EditableText]
+        assertTrue("the reason starts empty", reason.text.isEmpty())
+        waitFor("who sees it", hasText(t("Others in the room can see the reason.")))
+        still("delete-reason")
+        if (checking) danger("confirming deletion", hasText(t("Delete")))
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the question gone") { app.onAllNodes(hasText(t("Delete"))).fetchSemanticsNodes().isEmpty() }
+        waitFor("ada's message kept", hasText("The kiln is at 1200 degrees"))
 
         // The search's filters, each a chip with the drawing of what it opens at its end.
         app.onNodeWithContentDescription(t("Search")).performClick()

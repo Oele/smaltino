@@ -20,6 +20,9 @@ struct Picked: Identifiable {
     var id = UUID()
     let attachment: Attachment
     let preview: UIImage?
+    /// For a voice message recorded here, its sound as iOS recorded it, to be listened to
+    /// before it goes (Recording.swift). It stays on the device.
+    var recorded: Data?
 }
 
 /// Reads a chosen file to send: its name, its kind and its bytes. A photo goes at most

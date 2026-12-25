@@ -33,7 +33,10 @@ private val DARK = listOf(
 
 /** The colour of `id`. The same number as the web client works out, from the same letters. */
 @Composable
-fun hueOf(id: String): Hue {
+fun hueOf(id: String): Hue = hueOf(id, isDark())
+
+/** The same for a picture made outside the app's screens, on a light ground or a dark one. */
+fun hueOf(id: String, dark: Boolean): Hue {
     val which = (abs(id.hashCode().toLong()) % 6).toInt()
-    return (if (isDark()) DARK else LIGHT)[which]
+    return (if (dark) DARK else LIGHT)[which]
 }

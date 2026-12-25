@@ -2,18 +2,19 @@ import { t, tx } from "./i18n";
 import { SuspendedBanner, suspendedWords, useSuspended } from "./account";
 import { KnownRooms } from "./known-rooms";
 import { type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject, createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { Avatar } from "./Avatar";
 import { CallBar, CallsContext, CallStage } from "./CallBar";
 import { EmojiPicker, picked, quickReactions, usePickedMostOften } from "./EmojiPicker";
 import { Picker, Sticker } from "./StickerPicker";
 import { ReactionKey, reactionName } from "./PackPicture";
 import type { Client, CommandHelp, Commanded, EventBody, ForwardedFrom, IdentityChange, Member, Mention, MessageVersion, NotSent, Person, Pins, Posting, Reader, RoomSummary, SendState, SentTo, Shield, Timeline, TimelineItem } from "./core";
-import { ContextMenu, type MenuItem, type MenuPoint, menuPoint } from "./ContextMenu";
+import { ContextMenu, type MenuItem, type MenuPoint, menuPoint, overPage } from "./ContextMenu";
 import { copyWhenReady } from "./clipboard";
 import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { clockTime, dayAndTime, dayLabel, fileTitle, fullTime, inCallLine, isVisible, localpart, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
-import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recording, startRecording, useMedia, usePictureMedia } from "./media";
+import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recorded, type Recording, startRecording, useMedia, usePictureMedia } from "./media";
 import { codeBlocksIn, linksInSight, MatrixLinks, MessageText, type Named, type Opened, People, URL_IN_TEXT, withScheme } from "./MessageText";
 import {
   draftOf,
@@ -31,6 +32,7 @@ import {
   takesBack,
   toGiveBack,
   type Unsent,
+  type Voiced,
 } from "./drafts";
 import { LinkCard, OutgoingCard, RoomContext, outgoingChoice, outgoingFrom, useOutgoing, type Outgoing } from "./LinkCard";
 import { LiveLocationCard, LocationDialog, PlaceCard, SharingHere, placeTitle } from "./Places";
@@ -95,6 +97,11 @@ function pickedForDisplay(picked: readonly Picked[]) {
     const remove = t("Remove {name}", { name: numbered ? `${name} (${index + 1})` : name });
     return { one, name, remove };
   });
+}
+
+/** What was recorded, as it lies ready in the conversation: to be listened to, and then sent or deleted. */
+function layReady({ name, mime, bytes, duration, waveform }: Recorded): Picked {
+  return { key: laidReadyKey(), file: new File([bytes as BlobPart], name, { type: mime }), voice: { duration, waveform: [...waveform] } };
 }
 
 /** What the composer is writing: a new message, an answer to one, or a change to one's own. */
@@ -626,6 +633,7 @@ export function RoomView({
       )}
       <OpenRoomMessage.Provider value={goToMessage}>
       <Pinning.Provider value={pinning}>
+      <JoinedRoom.Provider value={joined}>
       <div className={side ? "room-body with-side" : "room-body"}>
         <div className="room-main">
           {room.membership === "knocked" ? (
@@ -773,6 +781,7 @@ export function RoomView({
         )}
         {side && <Toast shown={overSide.shown} />}
       </div>
+      </JoinedRoom.Provider>
       </Pinning.Provider>
       </OpenRoomMessage.Provider>
       {asking === "invite" && (
@@ -1678,6 +1687,9 @@ const BY_HAND = 600;
 const LEAVING_END = 300;
 
 const OpenRoomMessage = createContext<(eventId: string) => void>(() => {});
+
+/** Whether the user is in the room that is open, its threads included. */
+const JoinedRoom = createContext(false);
 
 /** Whether the user may delete what others wrote in the conversation that is open. */
 const Moderating = createContext(false);
@@ -3103,7 +3115,8 @@ const EventRow = memo(function EventRow({
   const adding = useContext(MayAdd);
   const answers = !suspended && adding.may_post;
   const reacts = !suspended && adding.may_react;
-  const [reason, setReason] = useState("");
+  // The server takes a report only of a message it has, from someone in the room.
+  const reports = useContext(JoinedRoom) && !!timeline && !!item.event_id && !item.is_own;
   // What was done with it ("Link copied."), said for a moment at the foot of the conversation.
   const say = useContext(Toasts);
   const roomsNow = useContext(RoomsNow);
@@ -3339,7 +3352,7 @@ const EventRow = memo(function EventRow({
     // With developer mode on: the event as the server sent it, and decrypted (Sources.tsx). Once
     // it has reached the server, which is where its source comes from.
     if (developerMode() && item.event_id) items.push({ label: t("View source"), icon: "code", onSelect: () => setAsking("source") });
-    if (!item.is_own) items.push({ label: t("Report"), icon: "report", danger: true, apart: true, onSelect: () => setAsking("report") });
+    if (reports) items.push({ label: t("Report"), icon: "report", danger: true, apart: true, onSelect: () => setAsking("report") });
     // One's own, and anyone's for those who keep order in the room.
     if (item.is_own || mayDeleteOthers) items.push({ label: t("Delete"), icon: "delete", danger: true, apart: item.is_own, onSelect: () => setAsking("delete") });
     return items;
@@ -3639,76 +3652,62 @@ const EventRow = memo(function EventRow({
           onClose={() => setPickingAt(undefined)}
         />
       )}
-      {asking === "forward" && (
-        <ChooseRooms
-          client={client}
-          rooms={elsewhere}
-          onChosen={(to) => {
-            setAsking(undefined);
-            setProblem(undefined);
-            forwardTo([item.id], to);
-          }}
-          onClose={() => setAsking(undefined)}
-        />
-      )}
-      {asking === "versions" && timeline && <EditHistory timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />}
-      {asking === "source" && timeline && <EventSourceDialog timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />}
-      {asking === "details" && item.body.type === "media" && (
-        <MediaDetailsDialog
-          client={client}
-          media={detailedOf(item.body)}
-          from={{ id: item.sender, name: sender, avatar: item.sender_avatar, timestamp: item.timestamp }}
-          onClose={() => setAsking(undefined)}
-        />
-      )}
-      {asking === "shared" && item.shared_by && (
-        <Dialog title={t("Shared history")} onClose={() => setAsking(undefined)}>
-          <p>{sharedText(item.shared_by)}</p>
-          <span className="dialog-actions">
-            <Button kind="text" onClick={() => setAsking(undefined)}>
-              {t("OK")}
-            </Button>
-          </span>
-        </Dialog>
-      )}
-      {asking === "shield" && item.shield && (
-        <Dialog title={t("Who sent this")} onClose={() => setAsking(undefined)}>
-          <p>{shieldText(item.shield)}</p>
-          <p className="muted">{shieldMeaning(item.shield)}</p>
-          <span className="dialog-actions">
-            <Button kind="text" onClick={() => setAsking(undefined)}>
-              {t("OK")}
-            </Button>
-          </span>
-        </Dialog>
-      )}
-      {asking === "report" && (
-        <ConfirmDialog
-          title={t("Report this message?")}
-          text={t("It is reported to those who run your server. Nobody in the conversation is told.")}
-          action={t("Report")}
-          onConfirm={async () => {
-            await timeline?.report(item.id, reason.trim() || undefined);
-            setAsking(undefined);
-            setReason("");
-            say(t("Reported."));
-          }}
-          onCancel={() => setAsking(undefined)}
-        >
-          <TextInput label={t("Reason (optional)")} value={reason} onChange={setReason} limit={300} />
-        </ConfirmDialog>
-      )}
-      {asking === "delete" && (
-        <ConfirmDialog
-          title={t("Delete this message?")}
-          text={t("It is deleted for everyone in the conversation.")}
-          action={t("Delete")}
-          onConfirm={async () => {
-            await timeline?.deleteMessage(item.id);
-            setAsking(undefined);
-          }}
-          onCancel={() => setAsking(undefined)}
-        />
+      {/* (Not in this row, as its menu is not. After a dialog in the row was left, Chromium
+          often took the words in it for pointed at and the row itself not: none of its buttons
+          came until the pointer had left it. 35 times of 40 after More, Report, Escape.) */}
+      {asking && asking !== "reaction" && createPortal(
+        <>
+          {asking === "forward" && (
+            <ChooseRooms
+              client={client}
+              rooms={elsewhere}
+              onChosen={(to) => {
+                setAsking(undefined);
+                setProblem(undefined);
+                forwardTo([item.id], to);
+              }}
+              onClose={() => setAsking(undefined)}
+            />
+          )}
+          {asking === "versions" && timeline && <EditHistory timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />}
+          {asking === "source" && timeline && <EventSourceDialog timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />}
+          {asking === "details" && item.body.type === "media" && (
+            <MediaDetailsDialog
+              client={client}
+              media={detailedOf(item.body)}
+              from={{ id: item.sender, name: sender, avatar: item.sender_avatar, timestamp: item.timestamp }}
+              onClose={() => setAsking(undefined)}
+            />
+          )}
+          {asking === "shared" && item.shared_by && (
+            <Dialog title={t("Shared history")} onClose={() => setAsking(undefined)}>
+              <p>{sharedText(item.shared_by)}</p>
+              <span className="dialog-actions">
+                <Button kind="text" onClick={() => setAsking(undefined)}>
+                  {t("OK")}
+                </Button>
+              </span>
+            </Dialog>
+          )}
+          {asking === "shield" && item.shield && (
+            <Dialog title={t("Who sent this")} onClose={() => setAsking(undefined)}>
+              <p>{shieldText(item.shield)}</p>
+              <p className="muted">{shieldMeaning(item.shield)}</p>
+              <span className="dialog-actions">
+                <Button kind="text" onClick={() => setAsking(undefined)}>
+                  {t("OK")}
+                </Button>
+              </span>
+            </Dialog>
+          )}
+          {asking === "report" && reports && timeline && (
+            <ReportMessageDialog client={client} timeline={timeline} item={item} onClose={() => setAsking(undefined)} />
+          )}
+          {asking === "delete" && timeline && item.actionable && (item.is_own || mayDeleteOthers) && (
+            <DeleteMessageDialog timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />
+          )}
+        </>,
+        overPage(),
       )}
       {reacted && (
         <WhoReacted
@@ -3726,6 +3725,87 @@ const EventRow = memo(function EventRow({
     </li>
   );
 });
+
+/**
+ * Reports a message to those who run the server, and, only where that is ticked, ignores who
+ * wrote it, in every room. Two requests: the second only once the server took the first, and a
+ * refusal of the second never offers the first again. It begins with no reason and unticked
+ * each time. The message corrected or deleted meanwhile leaves the question standing: it is
+ * the event that is reported, and its writer must not be able to take the question away.
+ */
+function ReportMessageDialog({ client, timeline, item, onClose }: {
+  client: Client;
+  timeline: Timeline;
+  item: EventItem;
+  onClose: () => void;
+}) {
+  const say = useContext(Toasts);
+  const [reason, setReason] = useState("");
+  const [ignore, setIgnore] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const label = t("Also ignore this person");
+  return (
+    <ConfirmDialog
+      title={t("Report this message?")}
+      text={t("It is reported to those who run your server. Nobody in the conversation is told.")}
+      action={t("Report")}
+      lockWhileBusy
+      onConfirm={async () => {
+        setBusy(true);
+        try {
+          await timeline.report(item.id, reason.trim() || undefined);
+        } catch (error) {
+          setBusy(false);
+          throw error;
+        }
+        // (Ignoring takes this row out of the conversation, maybe before the answer is here:
+        // the toast is the conversation's, and goes on.)
+        const ignored = !ignore || (await client.setIgnored(item.sender, true).then(() => true, () => false));
+        onClose();
+        say(ignored ? t("Reported.") : t("Reported, but this person could not be ignored."));
+      }}
+      onCancel={onClose}
+    >
+      <TextInput label={t("Reason (optional)")} value={reason} onChange={setReason} limit={300} autoComplete="off" disabled={busy} />
+      <ListRow
+        className="outset"
+        density="compact"
+        wrap
+        disabled={busy}
+        leading={{ check: { checked: ignore, onChange: setIgnore, label } }}
+        headline={label}
+        supporting={<bdi>{item.sender}</bdi>}
+      />
+    </ConfirmDialog>
+  );
+}
+
+/** The question before a message that was sent is deleted, with why if the user says: that is the room's to read. */
+function DeleteMessageDialog({ timeline, id, onClose }: { timeline: Timeline; id: string; onClose: () => void }) {
+  const [reason, setReason] = useState("");
+  return (
+    <ConfirmDialog
+      title={t("Delete this message?")}
+      text={t("It is deleted for everyone in the conversation.")}
+      action={t("Delete")}
+      lockWhileBusy
+      onConfirm={async () => {
+        await timeline.deleteMessageWithReason(id, reason.trim());
+        onClose();
+      }}
+      onCancel={onClose}
+    >
+      <TextInput
+        label={t("Reason (optional)")}
+        supporting={t("Others in the room can see the reason.")}
+        value={reason}
+        onChange={setReason}
+        limit={300}
+        autoComplete="off"
+      />
+    </ConfirmDialog>
+  );
+}
 
 /**
  * Why a message was not sent, in the same words on all three apps: the app's own for the
@@ -4016,7 +4096,7 @@ function useVoiceSpeed(): [number, () => void] {
 }
 
 /** A voice message: its loudness drawn as bars, and a button that plays it in place. */
-function Voice({ client, body }: { client: Client; body: MediaBody }) {
+function Voice({ client, body, file }: { client: Client; body: Pick<MediaBody, "source" | "mime" | "duration" | "waveform">; file?: File }) {
   const [wanted, setWanted] = useState(false);
   const [speed, faster] = useVoiceSpeed();
   const [playing, setPlaying] = useState(false);
@@ -4024,7 +4104,18 @@ function Voice({ client, body }: { client: Client; body: MediaBody }) {
   // Where to go once the sound is there, when the bars were touched before it was.
   const goTo = useRef<number | undefined>(undefined);
   const player = useRef<HTMLAudioElement>(null);
-  const url = useMedia(client, wanted ? body.source : undefined, body.mime);
+  const fetched = useMedia(client, wanted && !file ? body.source : undefined, body.mime);
+  // (One recorded here and not sent yet is at hand: `file`.)
+  const [at, setAt] = useState<string>();
+  useEffect(() => {
+    if (!file) return;
+    const made = URL.createObjectURL(file);
+    setAt(made);
+    return () => URL.revokeObjectURL(made);
+  }, [file]);
+  const url = file ? (wanted ? at : undefined) : fetched;
+  /** How long it is, in seconds: a browser's own recording often does not say so itself. */
+  const lengthOf = (audio: HTMLAudioElement) => (Number.isFinite(audio.duration) ? audio.duration : (body.duration ?? 0) / 1000);
   const bars = body.waveform.length > 0 ? body.waveform : FLAT;
   const length = body.duration != null ? playTime(body.duration) : undefined;
 
@@ -4033,12 +4124,12 @@ function Voice({ client, body }: { client: Client; body: MediaBody }) {
     const to = Math.min(1, Math.max(0, fraction));
     setProgress(to);
     const audio = player.current;
-    if (!audio || !Number.isFinite(audio.duration)) {
+    if (!audio || audio.readyState === 0 || lengthOf(audio) === 0) {
       goTo.current = to;
       setWanted(true);
       return;
     }
-    audio.currentTime = to * audio.duration;
+    audio.currentTime = to * lengthOf(audio);
     if (audio.paused) void audio.play().catch(() => setPlaying(false));
   }
 
@@ -4092,14 +4183,17 @@ function Voice({ client, body }: { client: Client; body: MediaBody }) {
       </span>
       <span className={url === "failed" ? "error-text" : "muted small"}>{url === "failed" ? t("Could not be loaded") : wanted && !url ? t("Loading…") : length}</span>
       {/* Faster or slower, as Element X has it: for every voice message from then on. */}
-      <button type="button" className="voice-speed" aria-label={t("Playback speed: {speed}", { speed: `${speed}×` })} onClick={faster}>
-        {`${speed}×`}
-      </button>
+      {!file && (
+        <button type="button" className="voice-speed" aria-label={t("Playback speed: {speed}", { speed: `${speed}×` })} onClick={faster}>
+          {`${speed}×`}
+        </button>
+      )}
       {url && url !== "failed" && (
         <audio
           ref={(element) => {
             player.current = element;
-            if (element) element.playbackRate = speed;
+            // (One's own recording, listened to before it goes, plays as it was said.)
+            if (element) element.playbackRate = file ? 1 : speed;
           }}
           src={url}
           autoPlay
@@ -4107,18 +4201,58 @@ function Voice({ client, body }: { client: Client; body: MediaBody }) {
           onPause={() => setPlaying(false)}
           onLoadedMetadata={(e) => {
             const audio = e.currentTarget;
-            if (goTo.current != null && Number.isFinite(audio.duration)) audio.currentTime = goTo.current * audio.duration;
+            if (goTo.current != null && lengthOf(audio) > 0) audio.currentTime = goTo.current * lengthOf(audio);
             goTo.current = undefined;
           }}
           onEnded={() => setProgress(0)}
           onTimeUpdate={(e) => {
             const audio = e.currentTarget;
-            if (Number.isFinite(audio.duration) && audio.duration > 0) setProgress(audio.currentTime / audio.duration);
+            if (lengthOf(audio) > 0) setProgress(Math.min(1, audio.currentTime / lengthOf(audio)));
           }}
           onError={() => setPlaying(false)}
         />
       )}
     </span>
+  );
+}
+
+/** How long, in milliseconds, "Send recording" waits after "Stop", whose place it takes: the second of two quick clicks must not send. */
+const NOT_A_SECOND_CLICK = 500;
+
+/**
+ * A voice message recorded here and not sent yet, in place of the box: played and paused, its
+ * loudness and its length, and the two ways on, deleting and sending it. It lies ready in the
+ * conversation as a picked file does (drafts.ts), so that it is there again after another
+ * conversation, a call or a new load of the page.
+ */
+function RecordedPreview({ client, file, voice, onDelete, onSend }: { client: Client; file: File; voice: Voiced; onDelete: () => void; onSend: () => void }) {
+  const [settled, setSettled] = useState(false);
+  const row = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const settling = setTimeout(() => setSettled(true), NOT_A_SECOND_CLICK);
+    // The button that stopped is gone, and the focus with it: on to playing.
+    if (document.activeElement === document.body) row.current?.querySelector<HTMLElement>(".voice-play")?.focus();
+    return () => clearTimeout(settling);
+  }, []);
+  const body = useMemo(
+    () => ({ source: "", mime: file.type, duration: voice.duration, waveform: voice.waveform.map((level) => Math.round(Math.min(1, Math.max(0, level)) * 1024)) }),
+    [file, voice],
+  );
+  return (
+    <div
+      ref={row}
+      className="recorded"
+      role="group"
+      aria-label={t("Voice message to send")}
+      onKeyDown={(e) => {
+        // (Enter still held down from stopping plays nothing and sends nothing.)
+        if (e.key === "Enter" && e.repeat) e.preventDefault();
+      }}
+    >
+      <Voice client={client} body={body} file={file} />
+      <IconButton icon="delete" label={t("Delete recording")} onClick={onDelete} />
+      <IconButton icon="send" label={t("Send recording")} className="filled" disabled={!settled} onClick={onSend} />
+    </div>
   );
 }
 
@@ -4642,7 +4776,10 @@ function Composer({
   // back to it, also after the page was loaded anew (drafts.ts). What shows a picture is let
   // go of when the picture is sent or taken away, not when the conversation is left.
   const [picked, setPicked] = useState<Picked[]>(() => laidReadyIn<Picked>(client.userId, kept));
-  const attachments = useMemo(() => pickedForDisplay(picked), [picked]);
+  // (A voice message recorded here goes by itself, from a row of its own: RecordedPreview.)
+  const files = useMemo(() => picked.filter((one) => !one.voice), [picked]);
+  const attachments = useMemo(() => pickedForDisplay(files), [files]);
+  const recorded = draft.kind === "edit" ? undefined : picked.find((one) => one.voice && one.file);
   // After a new load of the page, what was kept comes back from the browser's database in
   // its own time, before anything laid ready since. What the box holds is kept from then on
   // only: until then it does not know all that lies ready here.
@@ -4723,13 +4860,42 @@ function Composer({
     const tick = setInterval(() => setRecordedFor(performance.now() - started), 250);
     return () => clearInterval(tick);
   }, [recording]);
-  // A recording left running when the conversation closes is thrown away. (Through a
-  // ref: a cleanup on `recording` itself would also run when it is sent.)
+  // A recording left running when the conversation closes is ended: the microphone is let go
+  // of, and what was said lies ready there for when one comes back. (Through a ref: a cleanup
+  // on `recording` itself would also run when it is stopped.)
   const live = useRef<Recording>(undefined);
-  useEffect(() => () => live.current?.cancel(), []);
-  const hasFiles = draft.kind !== "edit" && picked.length > 0;
+  // While the browser asks for the microphone; answered once the conversation was left, it
+  // begins no recording.
+  const asking = useRef<object>(undefined);
+  useEffect(
+    () => () => {
+      asking.current = undefined;
+      const going = live.current;
+      live.current = undefined;
+      if (!going) return;
+      const giveBack = toGiveBack(client.userId, kept);
+      going.stop().then((said) => said && giveBack({ things: [layReady(said)] }), () => undefined);
+    },
+    [client, kept],
+  );
+  // Closing or loading the page anew while someone speaks asks first: what is being recorded
+  // is kept once it was stopped, and not before.
+  useEffect(() => {
+    if (!recording) return;
+    const ask = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [recording]);
+  // Deleted or sent, the recording gives its place back to the box, and the focus with it
+  // (not where that would bring a keyboard up on the screen).
+  const hadRecorded = useRef(false);
+  useEffect(() => {
+    if (hadRecorded.current && !recorded && !touching() && document.activeElement === document.body) box.current?.focus();
+    hadRecorded.current = recorded !== undefined;
+  }, [recorded]);
+  const hasFiles = draft.kind !== "edit" && files.length > 0;
   const replyTo = draft.kind === "reply" ? draft.to.id : undefined;
-  const filled = text.trim() !== "" || hasFiles || recording !== undefined;
+  const filled = text.trim() !== "" || hasFiles || recording !== undefined || recorded !== undefined;
   useEffect(() => onFilled?.(filled), [filled, onFilled]);
 
   // Typing goes to the message, wherever the last click was, as in Element: a click on a
@@ -4760,44 +4926,60 @@ function Composer({
   }, []);
 
   async function record() {
+    if (asking.current || live.current || recorded) return;
     setProblem(undefined);
+    const mine = {};
+    asking.current = mine;
     try {
-      const started = await startRecording();
+      // (The microphone taken out ends it too: what was said until then can be listened to.)
+      const started = await startRecording(() => void stopRecording());
+      if (asking.current !== mine) return started.cancel();
       live.current = started;
+      setRecordedFor(0);
       setRecording(started);
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (asking.current === mine) asking.current = undefined;
     }
   }
 
-  async function sendRecording() {
-    if (!recording) return;
+  /** Ends the recording: what was said lies ready, to be listened to, and goes from there. */
+  async function stopRecording() {
+    const going = live.current;
+    if (!going) return;
     live.current = undefined;
-    setRecording(undefined);
+    const giveBack = toGiveBack(client.userId, kept);
+    try {
+      const said = await going.stop();
+      // (Also where the conversation was left meanwhile: it waits there.)
+      if (said) giveBack({ things: [layReady(said)] });
+    } catch (e) {
+      // (As on Android and iOS, a recording with no sound in it is nothing to send.)
+      setProblem(e instanceof NothingRecorded ? t("Nothing was recorded.") : e instanceof Error ? e.message : String(e));
+    } finally {
+      // (After what was given back is there: the box does not come between the two rows.)
+      setTimeout(() => setRecording(undefined), 0);
+    }
+  }
+
+  /** Sends the voice message that was listened to, by itself: as an answer, where one is being given. */
+  const sentRecorded = useRef<string>(undefined);
+  function sendRecorded(one: Picked) {
+    // (Once, also where a second click comes before the first has taken it from the screen.)
+    if (sentRecorded.current === one.key) return;
+    sentRecorded.current = one.key;
+    const writing = draft;
     const open = opened();
     const giveBack = toGiveBack(client.userId, kept);
-    let said: File | undefined;
-    // Ended at once; sent in its place among what is sent here (sendOrder.ts). (A recording
-    // that fails to end is told of below, once its turn has come.)
-    const ended = recording.stop();
-    ended.catch(() => undefined);
-    try {
-      await inOrder(roomId, async () => {
-        const recorded = await ended;
-        if (!recorded) return;
-        const { name, mime, bytes, duration, waveform } = recorded;
-        said = new File([bytes as BlobPart], name, { type: mime });
-        const timeline = await open;
-        // Sent, it brings the reader to the latest, as what is written does.
-        toLatest();
-        await timeline.sendFile({ name, mime, bytes, duration, voice: waveform });
-      });
-    } catch (e) {
-      // Not lost: it lies ready above the box, as a file.
-      if (said) giveBack({ things: [{ key: laidReadyKey(), file: said }] });
-      // (As on Android and iOS, a recording with no sound in it is not sent.)
-      setProblem(e instanceof NothingRecorded ? t("Nothing was recorded.") : e instanceof Error ? e.message : String(e));
-    }
+    setProblem(undefined);
+    setPicked((were) => were.filter((other) => other.key !== one.key));
+    // Sent, it brings the reader to the latest, as what is written does.
+    toLatest();
+    void inOrder(roomId, () => sendOne(open, one, undefined, replyTo, giveBack, [])).then((accepted) => {
+      if (!accepted) sentRecorded.current = undefined;
+      else if (writing.kind === "reply") onDone(writing);
+    });
   }
 
   // The people in the room are fetched once someone starts to be named, and kept.
@@ -4969,7 +5151,11 @@ function Composer({
   ) {
     try {
       const open = await opening;
-      if (one.file) {
+      if (one.file && one.voice) {
+        const bytes = new Uint8Array(await one.file.arrayBuffer());
+        const { duration, waveform } = one.voice;
+        await open.sendFile({ name: one.file.name, mime: one.file.type, bytes, duration, voice: Float32Array.from(waveform), caption, replyTo: target });
+      } else if (one.file) {
         setPreparing((now) => now + 1);
         const read = await readFile(one.file).finally(() => setPreparing((now) => now - 1));
         await open.sendFile({ ...read, caption, replyTo: target });
@@ -5160,8 +5346,8 @@ function Composer({
     if (hasFiles) {
       // Reserve all send turns now, before the first file is read. The words are the
       // first file's caption, including when every file answers the same message.
-      const sent = picked.map((one, i) => inOrder(roomId, () => sendOne(open, one, i === 0 ? message || undefined : undefined, replyTo, giveBack, mentions)));
-      setPicked([]);
+      const sent = files.map((one, i) => inOrder(roomId, () => sendOne(open, one, i === 0 ? message || undefined : undefined, replyTo, giveBack, mentions)));
+      setPicked((were) => were.filter((one) => one.voice));
       setProblem(undefined);
       setText("");
       setMentions([]);
@@ -5288,6 +5474,26 @@ function Composer({
     if (draft.kind === "reply") onDone(draft);
   }
 
+  // What is being answered or corrected: a card at the top of the box, its sender over up to
+  // two lines of it, as Element X has it.
+  const drafting = subject && (
+    <div
+      className="drafting"
+      role="group"
+      aria-label={
+        draft.kind === "reply"
+          ? t("Replying to {who}: {text}", { who: subject.sender_name ?? localpart(subject.sender), text: preview(subject) || t("a message") })
+          : t("Editing your message")
+      }
+    >
+      <span className="drafting-words" aria-hidden="true">
+        <strong>{draft.kind === "reply" ? (subject.sender_name ?? localpart(subject.sender)) : t("Editing your message")}</strong>
+        {draft.kind === "reply" && <span>{preview(subject) || t("a message")}</span>}
+      </span>
+      <IconButton icon="close" label={t("Cancel")} onClick={cancel} />
+    </div>
+  );
+
   return (
     <>
     <form
@@ -5353,7 +5559,7 @@ function Composer({
           ))}
         </ul>
       )}
-      {!hasFiles && !recording && <OutgoingCard client={client} encrypted={encrypted} outgoing={outgoing} setOutgoing={setOutgoing} />}
+      {!hasFiles && !recording && !recorded && <OutgoingCard client={client} encrypted={encrypted} outgoing={outgoing} setOutgoing={setOutgoing} />}
       {pickerAt && timeline && (
         <Picker
           client={client}
@@ -5412,8 +5618,9 @@ function Composer({
         ))}
       {/* As on Android, and as WhatsApp has it: what is added to a message at the start of
           the box, inside it, emoji at its end, and the button that sends right of it. With
-          nothing to send, that button records a voice message: one place for both
-. A recording takes the whole row until it is sent or not. */}
+          nothing to send, that button records a voice message: one place for both.
+          A recording takes the whole row until it is stopped, and then until it is sent or
+          deleted (RecordedPreview). */}
       {recording ? (
         <>
           <span className="recording" role="status">
@@ -5424,12 +5631,36 @@ function Composer({
             icon="close"
             label={t("Cancel")}
             onClick={() => {
-              recording.cancel();
+              // (Not once it was stopped: then there is something to listen to.)
+              if (!live.current) return;
+              live.current.cancel();
               live.current = undefined;
               setRecording(undefined);
             }}
           />
-          <IconButton icon="send" label={t("Send recording")} className="filled" onClick={() => void sendRecording()} />
+          {/* (It has the focus the microphone had; Enter still held down does not stop it.) */}
+          <IconButton
+            icon="stop"
+            label={t("Stop recording")}
+            className="filled"
+            autoFocus
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && e.repeat) e.preventDefault();
+            }}
+            onClick={() => void stopRecording()}
+          />
+        </>
+      ) : recorded?.file && recorded.voice ? (
+        <>
+          {drafting}
+          <RecordedPreview
+            key={recorded.key}
+            client={client}
+            file={recorded.file}
+            voice={recorded.voice}
+            onDelete={() => setPicked((were) => were.filter((one) => one.key !== recorded.key))}
+            onSend={() => sendRecorded(recorded)}
+          />
         </>
       ) : (
         <>
@@ -5515,25 +5746,7 @@ function Composer({
               lines come and go. As on Android (ComposerRow.kt) and iOS. */}
           <div className="entry">
           <div className="box">
-            {/* What is being answered or corrected: a card at the top of the box, its sender over
-                up to two lines of it, as Element X has it. */}
-            {subject && (
-              <div
-                className="drafting"
-                role="group"
-                aria-label={
-                  draft.kind === "reply"
-                    ? t("Replying to {who}: {text}", { who: subject.sender_name ?? localpart(subject.sender), text: preview(subject) || t("a message") })
-                    : t("Editing your message")
-                }
-              >
-                <span className="drafting-words" aria-hidden="true">
-                  <strong>{draft.kind === "reply" ? (subject.sender_name ?? localpart(subject.sender)) : t("Editing your message")}</strong>
-                  {draft.kind === "reply" && <span>{preview(subject) || t("a message")}</span>}
-                </span>
-                <IconButton icon="close" label={t("Cancel")} onClick={cancel} />
-              </div>
-            )}
+            {drafting}
             {/* What goes into a message besides words: a panel of round buttons, as Signal and
                 WhatsApp have it (asked for on 2026-12-04; AttachPanel.tsx). A plus, as it leads to
                 more than files. */}

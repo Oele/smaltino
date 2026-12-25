@@ -100,8 +100,14 @@ export function keepMentions(userId: string, roomId: string, mentions: Mention[]
 // while such a thing lies ready (update.ts). Taken out, sent, or in a conversation that was
 // left for good, a thing is no longer kept; signing out removes the database.
 
-/** Something laid ready to send: a file, or a sticker from a pack; `url` shows a picture. */
-export type LaidReady = { key: string; file?: File; sticker?: PackImage; url?: string };
+/** What a voice message recorded here is, beside its sound: its length in milliseconds, and its loudness from 0 to 1. */
+export type Voiced = { duration: number; waveform: number[] };
+
+/**
+ * Something laid ready to send: a file, or a sticker from a pack; `url` shows a picture. A
+ * file with `voice` is a voice message recorded here, which can be listened to before it goes.
+ */
+export type LaidReady = { key: string; file?: File; sticker?: PackImage; url?: string; voice?: Voiced };
 
 /**
  * How much of the files laid ready the browser keeps, in all. A homeserver takes a file of
@@ -119,7 +125,7 @@ const STORE = "laid-ready";
 /** Set while what was kept is to be removed, until it is: a reload in between finishes it. */
 const FORGOTTEN = "smaltino.drafts-forgotten";
 
-type KeptItem = { key: string; laid: number; sticker?: PackImage };
+type KeptItem = { key: string; laid: number; sticker?: PackImage; voice?: Voiced };
 type KeptList = { items: KeptItem[] };
 
 /** What lies ready, by conversation: what the page shows. */
@@ -259,7 +265,7 @@ function restore(userId: string): Promise<void> {
         const file = files.get(fileKey(conversation, item.key));
         if (item.sticker) back.push({ key: item.key, sticker: item.sticker });
         // (A file gone from under its list is left out, and out of the list at the next write.)
-        else if (file) back.push({ key: item.key, file, url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined });
+        else if (file) back.push({ key: item.key, file, url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined, ...(item.voice ? { voice: item.voice } : {}) });
         else continue;
         laidAt.set(item.key, typeof item.laid === "number" ? item.laid : 0);
       }
@@ -320,7 +326,9 @@ async function bringInLine() {
       for (const one of wanted) if (one.file && !were.includes(one.key)) store.put(one.file, fileKey(conversation, one.key));
       if (wanted.length === 0) store.delete(conversation);
       else {
-        const list: KeptList = { items: wanted.map(({ key: name, sticker }) => ({ key: name, laid: laidAt.get(name) ?? 0, ...(sticker ? { sticker } : {}) })) };
+        const list: KeptList = { items: wanted.map(({ key: name, sticker, voice }) => ({
+          key: name, laid: laidAt.get(name) ?? 0, ...(sticker ? { sticker } : {}), ...(voice ? { voice } : {}),
+        })) };
         store.put(list, conversation);
       }
       for (const name of were) if (!now.includes(name)) store.delete(fileKey(conversation, name));

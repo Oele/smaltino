@@ -4306,10 +4306,19 @@ impl TimelineHandle {
     /// Deletes a message for everyone. What remains is a note that a message was deleted.
     /// One that was not sent yet is only taken away here.
     pub async fn delete(&self, id: &str) -> Result<()> {
+        self.delete_with_reason(id, None).await
+    }
+
+    /// A reason for deleting a sent message goes to everyone in the room.
+    /// Cancelling a local send never supplies a reason, even if the send wins the race.
+    pub async fn delete_with_reason(&self, id: &str, reason: Option<&str>) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
         let item = self.item(id).await?;
         let unsent = item.local_echo_send_handle().is_some();
-        self.timeline().redact(&item.identifier(), None).await?;
+        let reason = reason
+            .map(str::trim)
+            .filter(|r| !r.is_empty() && item.event_id().is_some());
+        self.timeline().redact(&item.identifier(), reason).await?;
         // The SDK stops a room's sending when the server refuses a message, and starts it
         // again (`resume_sending_after_failures`, app.rs) only where trying again can mend
         // it. A message refused for good, deleted, left it stopped: what was written next

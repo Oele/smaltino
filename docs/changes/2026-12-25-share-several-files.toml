@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "You can share several files at once from another app. If one fails, sending goes on from that file."
+nl = "Je kunt vanuit een andere app meerdere bestanden tegelijk delen. Als er een mislukt, gaat het versturen verder vanaf dat bestand."
+es = "Puedes compartir varios archivos a la vez desde otra aplicación. Si uno falla, el envío continúa desde ese archivo."
