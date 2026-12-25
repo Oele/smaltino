@@ -941,6 +941,24 @@ JavaScript), or the timeline no longer asks for it at every comparison. Upstream
 neither. `date_dividers.rs` in matrix-rust-sdk's `main` of 2026-12-03 is as in 0.20.0; jiff 1.1.0
 (2026-12-02) is its newest release, and no issue about this was found in jiff's tracker.
 
+## matrix-sdk-ui 0.21.0 + a poll is ended only by who may end it
+
+Ours, added on 2026-12-25, in `src/timeline/event_handler.rs`, `src/timeline/traits.rs` and
+`src/timeline/controller/aggregations.rs`, each saying so at its top.
+
+Why it is needed: the specification has clients ignore an `m.poll.end` from anyone but the
+one who asked the poll and those who may redact the events of others in the room (homeservers
+do not look at it). The timeline ended a poll at the first event that said so, whoever sent
+it. Now the end carries its sender and whether they may redact the events of others by the
+room's power levels as they are, and is left alone where they are neither.
+(`crates/smaltino-core/src/polls.rs`, the list of a room's polls, goes by the same.)
+
+`a_poll_is_ended_only_by_who_may_end_it` in `crates/smaltino-core/tests/lab.rs` has somebody
+else end a poll, and then the room's maker.
+
+When it can go: when a release of matrix-sdk-ui looks at who ends a poll, and the test passes
+without the change.
+
 ## matrix-sdk-ui 0.21.0 + MSC4075's call invitation is an item
 
 Ours, added on 2026-12-08, in `src/timeline/event_handler.rs` (which says so at its top); some

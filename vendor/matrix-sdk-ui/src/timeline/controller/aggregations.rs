@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-25: a poll is ended only by who asked it or
+// may redact the events of others. See vendor/README.md and
+// vendor/matrix-sdk-ui.patch in the smaltino repository.
 
 //! An aggregation manager for the timeline.
 //!
@@ -114,6 +118,10 @@ pub(crate) enum AggregationKind {
         /// timestamp prior to this one should be taken into account (and all
         /// the responses with a timestamp after this one should be dropped).
         end_date: MilliSecondsSinceUnixEpoch,
+        /// smaltino: who ends it, and whether they may redact the events of
+        /// others: only they and the one who asked it can end a poll.
+        sender: OwnedUserId,
+        may_redact_others: bool,
     },
 
     /// This is a reaction to another event.
@@ -314,7 +322,14 @@ impl Aggregation {
                 }
             }
 
-            AggregationKind::PollEnd { end_date } => match poll_state_from_item(event) {
+            // smaltino: the end of a poll by one who may not end it is ignored.
+            AggregationKind::PollEnd { sender, may_redact_others: false, .. }
+                if event.sender() != sender =>
+            {
+                ApplyAggregationResult::LeftItemIntact
+            }
+
+            AggregationKind::PollEnd { end_date, .. } => match poll_state_from_item(event) {
                 Ok(state) => {
                     if !state.end(*end_date) {
                         return ApplyAggregationResult::Error(AggregationError::PollAlreadyEnded);

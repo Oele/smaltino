@@ -17,7 +17,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     room::MessagesOptions,
     ruma::{
-        OwnedUserId,
+        OwnedUserId, UserId,
         api::client::filter::RoomEventFilter,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
@@ -73,9 +73,9 @@ pub struct RoomPolls {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Further {
     from: String,
-    /// The polls whose end was seen.
+    /// The polls whose end was seen, each with who sent it.
     #[serde(default)]
-    ended: Vec<String>,
+    ended: Vec<(String, String)>,
     /// The polls whose question was changed: by whom, and to what (the latest change).
     #[serde(default)]
     changed: HashMap<String, (String, String)>,
@@ -89,8 +89,8 @@ enum Seen {
         timestamp: u64,
         question: String,
     },
-    /// The poll with this ID has ended.
-    End(String),
+    /// The poll with this ID has ended, says this sender.
+    End { poll: String, sender: String },
     /// The poll with this ID asks this now, as changed by this sender.
     Change {
         poll: String,
@@ -120,8 +120,9 @@ impl App {
             })
         });
         let mut from = further.as_ref().map(|f| f.from.clone());
-        let (mut ended, mut changed): (HashSet<String>, _) =
+        let (mut ended, mut changed): (HashSet<(String, String)>, _) =
             further.map_or_default(|f| (f.ended.into_iter().collect(), f.changed));
+        let rights = room.power_levels_or_default().await;
         let mut polls = Vec::new();
         let mut people: HashMap<OwnedUserId, Person> = HashMap::new();
         for _ in 0..PAGES {
@@ -132,8 +133,8 @@ impl App {
             let page = room.messages(options).await?;
             for event in &page.chunk {
                 match seen(event) {
-                    Some(Seen::End(poll)) => {
-                        ended.insert(poll);
+                    Some(Seen::End { poll, sender }) => {
+                        ended.insert((poll, sender));
                     }
                     // The latest change counts, and that is the first seen going back.
                     Some(Seen::Change {
@@ -158,8 +159,17 @@ impl App {
                             let person = Person::in_room(&room, &sender).await;
                             people.insert(sender.clone(), person);
                         }
+                        // Only the one who asked it may end it, and who may delete what others
+                        // sent.
+                        let over = ended.iter().any(|(poll, by)| {
+                            *poll == event_id
+                                && (by == sender.as_str()
+                                    || UserId::parse(by)
+                                        .is_ok_and(|by| rights.user_can_redact_event_of_other(&by)))
+                        });
+                        ended.retain(|(poll, _)| *poll != event_id);
                         polls.push(RoomPoll {
-                            ended: ended.remove(&event_id),
+                            ended: over,
                             event_id,
                             sender: people[&sender].clone(),
                             timestamp,
@@ -216,7 +226,10 @@ fn seen(event: &TimelineEvent) -> Option<Seen> {
             }
         }
         AnySyncMessageLikeEvent::UnstablePollEnd(SyncMessageLikeEvent::Original(end)) => {
-            Some(Seen::End(end.content.relates_to.event_id.to_string()))
+            Some(Seen::End {
+                poll: end.content.relates_to.event_id.to_string(),
+                sender: end.sender.to_string(),
+            })
         }
         _ => None,
     }

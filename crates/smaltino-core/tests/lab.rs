@@ -7543,6 +7543,94 @@ fn poll_in(items: &[TimelineItem]) -> Option<(String, Vec<smaltino_core::PollAns
     })
 }
 
+/// A poll goes on when somebody else in the room says that it has ended, and ends when one who
+/// may delete what others send says so: in the conversation and in the list of the room's polls.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poll_is_ended_only_by_who_may_end_it() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let names = ["pollmaker", "pollasker", "pollother"].map(|name| format!("{name}{run}"));
+    let mut ids = Vec::new();
+    for name in &names {
+        ids.push(register(&lab, name, "poll-secret-1").await.to_string());
+    }
+    let (maker, _maker_sub, _maker_rooms) = syncing(&store, &lab, &names[0], "poll-secret-1").await;
+    let (asker, _asker_sub, mut asker_rooms) =
+        syncing(&store, &lab, &names[1], "poll-secret-1").await;
+    let (other, _other_sub, mut other_rooms) =
+        syncing(&store, &lab, &names[2], "poll-secret-1").await;
+    let room = maker
+        .create_room(Some("Which clay"), &ids[1..], false, None)
+        .await
+        .unwrap();
+    for (app, rooms) in [(&asker, &mut asker_rooms), (&other, &mut other_rooms)] {
+        wait_for(rooms, "the invitation", |all| find(all, &room).map(|_| ())).await;
+        app.join_room(&room).await.unwrap();
+    }
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = asker.open_timeline(&room, on_items).await.unwrap();
+    let clays = ["Stoneware".to_owned(), "Porcelain".to_owned()];
+    timeline
+        .send_poll("Which clay?", &clays, false, false)
+        .await
+        .unwrap();
+    let poll = wait_for(&mut items, "the poll on the server", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                event_id: Some(id),
+                body: EventBody::Poll { .. },
+                ..
+            } => Some(id.clone()),
+            _ => None,
+        })
+    })
+    .await;
+    let ended = |items: &[TimelineItem]| poll_in(items).map(|(.., ended)| ended);
+    let end = async |by: &App| {
+        let room_id = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
+        let content = serde_json::json!({
+            "m.relates_to": { "rel_type": "m.reference", "event_id": poll },
+            "org.matrix.msc3381.poll.end": {},
+            "org.matrix.msc1767.text": "The poll has ended.",
+        });
+        let there = by.client().get_room(&room_id).unwrap();
+        there
+            .send_raw("org.matrix.msc3381.poll.end", content)
+            .await
+            .unwrap();
+        there
+            .send_raw(
+                "m.room.message",
+                serde_json::json!({ "msgtype": "m.text", "body": format!("so says {}", by.user_id()) }),
+            )
+            .await
+            .unwrap();
+    };
+
+    end(&other).await;
+    wait_for(&mut items, "what the other said after it", |items| {
+        has_text(items, &format!("so says {}", other.user_id()))
+    })
+    .await;
+    assert_eq!(ended(&items.borrow()), Some(false), "ended by anyone");
+    let listed = asker.room_polls(&room, None).await.unwrap().polls;
+    assert_eq!(listed.len(), 1);
+    assert!(!listed[0].ended, "ended by anyone, in the list");
+
+    end(&maker).await;
+    wait_for(&mut items, "the poll ended by who keeps order", |items| {
+        (ended(items) == Some(true)).then_some(())
+    })
+    .await;
+    let listed = asker.room_polls(&room, None).await.unwrap().polls;
+    assert!(listed[0].ended, "in the list too");
+}
+
 /// A poll is asked with a command, shows its answers to everyone, counts each person's
 /// latest vote, and takes no more once it has ended.
 #[tokio::test(flavor = "multi_thread")]

@@ -14,8 +14,9 @@
 //
 // Changed for smaltino on 2026-12-08: MSC4075's call invitation (`m.rtc.invite`), which ruma
 // does not know, is an item as the `m.rtc.notification` it replaces is; one that takes an
-// invitation back is none (`rtc_invitation`). See vendor/README.md and
-// vendor/matrix-sdk-ui.patch in the smaltino repository.
+// invitation back is none (`rtc_invitation`). On 2026-12-25: whether who ends a poll may redact
+// the events of others is looked at. See vendor/README.md and vendor/matrix-sdk-ui.patch in the
+// smaltino repository.
 
 use std::{borrow::Cow, sync::Arc};
 
@@ -164,7 +165,11 @@ pub(super) enum HandleAggregationKind {
     PollEdit { replacement: Replacement<NewUnstablePollStartEventContentWithoutRelation> },
 
     /// Ending a related poll.
-    PollEnd,
+    PollEnd {
+        /// smaltino: whether its sender may redact the events of others, and so
+        /// may end the polls of others.
+        may_redact_others: bool,
+    },
 
     /// A location update for a live location sharing session (MSC3489).
     BeaconUpdate { location: BeaconInfo },
@@ -189,7 +194,7 @@ impl HandleAggregationKind {
             HandleAggregationKind::Edit { .. } => "an edit",
             HandleAggregationKind::PollResponse { .. } => "a poll response",
             HandleAggregationKind::PollEdit { .. } => "a poll edit",
-            HandleAggregationKind::PollEnd => "a poll end",
+            HandleAggregationKind::PollEnd { .. } => "a poll end",
             HandleAggregationKind::BeaconUpdate { .. } => "a beacon location update",
             HandleAggregationKind::BeaconStop { .. } => "a beacon stop",
             HandleAggregationKind::CallDeclined => "a call decline",
@@ -345,6 +350,18 @@ impl TimelineAction {
                     }
                 }
 
+                // smaltino: who ends it is looked at.
+                Some(AnyMessageLikeEventContent::UnstablePollEnd(c)) => {
+                    vec![Self::HandleAggregation {
+                        related_event: c.relates_to.event_id,
+                        kind: HandleAggregationKind::PollEnd {
+                            may_redact_others: room_data_provider
+                                .may_redact_others(ev.sender())
+                                .await,
+                        },
+                    }]
+                }
+
                 Some(content) => {
                     vec![Self::from_content(content, in_reply_to, thread_root, thread_summary)]
                 }
@@ -489,7 +506,7 @@ impl TimelineAction {
 
             AnyMessageLikeEventContent::UnstablePollEnd(c) => Self::HandleAggregation {
                 related_event: c.relates_to.event_id,
-                kind: HandleAggregationKind::PollEnd,
+                kind: HandleAggregationKind::PollEnd { may_redact_others: false },
             },
 
             AnyMessageLikeEventContent::CallInvite(_) => {
@@ -741,8 +758,8 @@ impl<'a, 'o> TimelineEventHandler<'a, 'o> {
             HandleAggregationKind::PollEdit { replacement } => {
                 self.handle_edit(replacement.event_id.clone(), PendingEditKind::Poll(replacement));
             }
-            HandleAggregationKind::PollEnd => {
-                self.handle_poll_end(related_event);
+            HandleAggregationKind::PollEnd { may_redact_others } => {
+                self.handle_poll_end(related_event, may_redact_others);
             }
             HandleAggregationKind::BeaconUpdate { mut location } => {
                 // Propagate the encryption info from the event context into the
@@ -850,10 +867,13 @@ impl<'a, 'o> TimelineEventHandler<'a, 'o> {
         );
     }
 
-    fn handle_poll_end(&mut self, poll_event_id: OwnedEventId) {
+    fn handle_poll_end(&mut self, poll_event_id: OwnedEventId, may_redact_others: bool) {
         let target = TimelineEventItemId::EventId(poll_event_id);
-        let aggregation =
-            self.new_aggregation(AggregationKind::PollEnd { end_date: self.ctx.timestamp });
+        let aggregation = self.new_aggregation(AggregationKind::PollEnd {
+            end_date: self.ctx.timestamp,
+            sender: self.ctx.sender.clone(),
+            may_redact_others,
+        });
         self.meta.aggregations.add(target.clone(), aggregation.clone());
         find_item_and_apply_aggregation(
             &self.meta.aggregations,
