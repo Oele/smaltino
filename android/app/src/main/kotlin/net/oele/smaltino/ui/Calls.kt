@@ -4,6 +4,7 @@ import android.Manifest
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import android.content.ContextWrapper
 import android.app.Activity
 import android.content.Context
@@ -14,6 +15,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -28,8 +30,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -37,11 +42,13 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -56,6 +63,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -69,6 +77,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import io.livekit.android.renderer.TextureViewRenderer
 import net.oele.smaltino.Ringing
+import net.oele.smaltino.Rung
+import net.oele.smaltino.CallDevice
 import net.oele.smaltino.CallPicture
 import net.oele.smaltino.CallState
 import net.oele.smaltino.Calls
@@ -88,22 +98,34 @@ private fun allowed(context: Context, permission: String) =
  * first where it has not been; refused, the call is joined all the same, to listen.
  */
 @Composable
-fun rememberCallJoining(client: Client): (RoomSummary) -> Unit {
+fun rememberCallJoining(client: Client, answerIn: RoomSummary? = null): (RoomSummary) -> Unit {
     val context = LocalContext.current
-    var wanted by remember { mutableStateOf<RoomSummary?>(null) }
-    fun join(room: RoomSummary) = Calls.join(context, client, room.id, room.name.ifEmpty { t("Unnamed room") }, room.isEncrypted)
+    var wanted by remember(client) { mutableStateOf<(() -> Unit)?>(null) }
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        wanted?.let(::join)
+        wanted?.invoke()
         wanted = null
     }
-    return { room ->
+    fun start(room: RoomSummary, answer: Rung?) {
+        fun join() {
+            if (answer != null && !Ringing.takeAnswer(client, room.id, answer)) return
+            Calls.join(context, client, room.id, room.name.ifEmpty { t("Unnamed room") }, room.isEncrypted)
+        }
         if (allowed(context, Manifest.permission.RECORD_AUDIO)) {
-            join(room)
+            join()
         } else {
-            wanted = room
+            wanted = ::join
             microphone.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
+    // Only the conversation itself handles an answer. Its info page can also start a call.
+    if (answerIn != null) {
+        val answered by Ringing.answered.collectAsStateWithLifecycle()
+        LaunchedEffect(client, answerIn.id, answered) {
+            val rung = answered ?: return@LaunchedEffect
+            if (rung.belongsTo(client.userId(), answerIn.id)) start(answerIn, rung)
+        }
+    }
+    return { room -> start(room, null) }
 }
 
 /**
@@ -248,6 +270,16 @@ fun CallBar(
                         modifier = Modifier.testTag("call-speaker"),
                     )
                 }
+                if (state.offersDevices) {
+                    var choosing by remember(state.account, state.roomId) { mutableStateOf(false) }
+                    DrawnButton(
+                        Drawing.Settings,
+                        t("Call devices"),
+                        onClick = { choosing = true },
+                        modifier = Modifier.testTag("call-devices"),
+                    )
+                    if (choosing) CallDevices(state, onDismiss = { choosing = false })
+                }
                 // Lit while it is shown, as on the web.
                 DrawnButton(
                     Drawing.Screen,
@@ -301,6 +333,74 @@ fun CallBar(
             Icon(Drawing.Call.image, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
             saying(Modifier.weight(1f).padding(horizontal = Space.s))
             buttons()
+        }
+    }
+}
+
+private val CallState.offersDevices: Boolean
+    get() = !over && status != CallStatus.LEAVING && status != CallStatus.LEFT &&
+        (outputs.isNotEmpty() || microphones.isNotEmpty() || (camera && cameras.isNotEmpty()))
+
+/** Leave the choices open so a headset's output and microphone can be picked together. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun CallDevices(
+    state: CallState,
+    onDismiss: () -> Unit,
+    chooseOutput: (String) -> Unit = Calls::chooseOutput,
+    preferMicrophone: (String) -> Unit = Calls::preferMicrophone,
+    chooseCamera: (String) -> Unit = Calls::chooseCamera,
+) {
+    if (!state.offersDevices) return
+    val title = t("Call devices")
+    // The sheet has its own window, which otherwise loses the app's text size.
+    val density = LocalDensity.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        modifier = Modifier.semantics { paneTitle = title },
+    ) {
+        CompositionLocalProvider(LocalDensity provides density) {
+            Column(Modifier.fillMaxWidth().testTag("call-devices-sheet").verticalScroll(rememberScrollState()).padding(bottom = Space.l)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = Space.l).semantics { heading() },
+                )
+                DeviceChoices(t("Audio output"), "output", state.outputs, chooseOutput)
+                DeviceChoices(
+                    t("Preferred microphone"), "input", state.microphones, preferMicrophone,
+                    note = t("Android may use a different microphone."),
+                )
+                if (state.camera) DeviceChoices(t("Camera"), "camera", state.cameras, chooseCamera)
+            }
+        }
+    }
+}
+
+/** Read the choices and selection afresh from the call, including when a device goes away. */
+@Composable
+private fun DeviceChoices(title: String, kind: String, devices: List<CallDevice>, choose: (String) -> Unit, note: String? = null) {
+    if (devices.isEmpty()) return
+    SectionHeader(title)
+    if (note != null) {
+        Text(
+            note,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = Space.l),
+        )
+    }
+    Column(Modifier.selectableGroup()) {
+        for (device in devices) {
+            key(device.id) {
+                ListRow(
+                    device.name,
+                    Modifier.testTag("call-$kind-${device.id}"),
+                    leading = Leading.Radio(device.selected) { if (!device.selected) choose(device.id) },
+                    wrap = true,
+                )
+            }
         }
     }
 }
@@ -588,7 +688,7 @@ fun RingingBar(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.spacedBy(Space.s),
     ) {
         for (rung in rings) {
-            key(rung.ring.eventId) {
+            key(rung.account, rung.ring.eventId) {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -615,7 +715,7 @@ fun RingingBar(modifier: Modifier = Modifier) {
                             if (rung.ring.rings) t("Answer") else t("Join the call"),
                             ground = AnswerGreen,
                             ink = Color.White,
-                            onClick = { Ringing.answer(rung.account, rung.ring.roomId) },
+                            onClick = { Ringing.answer(rung) },
                             modifier = Modifier.testTag("ring-answer"),
                             size = 48.dp,
                         )
@@ -625,7 +725,7 @@ fun RingingBar(modifier: Modifier = Modifier) {
                                 t("Decline"),
                                 ground = MaterialTheme.colorScheme.error,
                                 ink = MaterialTheme.colorScheme.onError,
-                                onClick = { Ringing.decline(rung.account, rung.ring.roomId) },
+                                onClick = { Ringing.decline(rung) },
                                 modifier = Modifier.testTag("ring-decline"),
                                 size = 48.dp,
                             )
@@ -633,12 +733,63 @@ fun RingingBar(modifier: Modifier = Modifier) {
                             DrawnButton(
                                 Drawing.Close,
                                 t("Not now"),
-                                onClick = { Ringing.decline(rung.account, rung.ring.roomId) },
+                                onClick = { Ringing.decline(rung) },
                                 modifier = Modifier.testTag("ring-decline"),
                             )
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * What the window of a ringing call shows, over the lock screen too: who calls, and the two
+ * answers, drawn as the ring's bar has them ([RingingBar]), larger. Without a [caller] (where
+ * notifications are to show nothing) only that there is a call. Nothing of where the call is.
+ */
+@Composable
+internal fun IncomingCall(client: Client?, caller: Person?, onAnswer: () -> Unit, onDecline: () -> Unit) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(Space.xl).testTag("incoming-call"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            if (caller == null) {
+                Text(t("Incoming call"), style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+            } else {
+                val name = caller.displayName ?: localpart(caller.userId)
+                if (client != null) Avatar(client, caller.userId, caller.avatarUrl, name, 96.dp, Modifier.padding(bottom = Space.l))
+                Text(name, style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center)
+                Text(
+                    t("Incoming call"),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = Space.xs),
+                )
+            }
+            Row(Modifier.padding(top = Space.xxl), horizontalArrangement = Arrangement.spacedBy(Space.xxl)) {
+                RoundDrawnButton(
+                    Drawing.HangUp,
+                    t("Decline"),
+                    ground = MaterialTheme.colorScheme.error,
+                    ink = MaterialTheme.colorScheme.onError,
+                    onClick = onDecline,
+                    modifier = Modifier.testTag("incoming-decline"),
+                    size = 64.dp,
+                )
+                RoundDrawnButton(
+                    Drawing.Phone,
+                    t("Answer"),
+                    ground = AnswerGreen,
+                    ink = Color.White,
+                    onClick = onAnswer,
+                    modifier = Modifier.testTag("incoming-answer"),
+                    size = 64.dp,
+                )
             }
         }
     }

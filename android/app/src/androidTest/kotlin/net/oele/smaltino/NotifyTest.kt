@@ -5,10 +5,12 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import org.xmlpull.v1.XmlPullParser
 import org.json.JSONArray
@@ -34,8 +36,10 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.Lifecycle
 import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.core.EventBody
@@ -47,6 +51,7 @@ import net.oele.smaltino.core.Notifying
 import net.oele.smaltino.core.Role
 import net.oele.smaltino.core.SyncState
 import org.junit.After
+import org.junit.Assume.assumeTrue
 import androidx.compose.ui.semantics.getOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -728,6 +733,23 @@ class NotifyTest : AppTest() {
         assertEquals("missed calls", one, missed())
     }
 
+    /** With the ringtone silenced a push still shows the ring, and nothing is heard. */
+    @Test
+    fun aPushStillShowsAnIncomingCallWithTheRingtoneSilenced() {
+        val notifier = (context.applicationContext as SmaltinoApplication).notifier
+        val before = notifier.silentRingtone()
+        try {
+            instrumentation.runOnMainSync { notifier.silenceRingtone(true) }
+            wokenByARing { rung ->
+                assertFalse("a push played the silenced ringtone", Ringing.heard)
+                rung.giveUp()
+                waitUntil("the notification gone with the ring") { !rung.shown() }
+            }
+        } finally {
+            instrumentation.runOnMainSync { notifier.silenceRingtone(before) }
+        }
+    }
+
     /**
      * A ring heard out of sight, through a push that woke the syncing for it, goes as soon as
      * the one who called gives up, however late, and "Missed call" takes its place. The
@@ -738,23 +760,340 @@ class NotifyTest : AppTest() {
      * to the app as UnifiedPush would give it.
      */
     @Test
-    fun aRingOutOfSightGoesAtOnceWhenItsCallerGivesUpLate() {
-        wakeForRing()
+    fun aRingOutOfSightGoesAtOnceWhenItsCallerGivesUpLate() = wokenByARing { rung ->
+        // Long after the push (whose work keeps the syncing awake for 18 seconds at most, and
+        // it rested a second after), he gives up.
+        Thread.sleep(21_000)
+        assertTrue("still ringing before he gave up", rung.shown())
+        rung.giveUp()
+        val gaveUp = System.currentTimeMillis()
+        while (rung.shown() && System.currentTimeMillis() - gaveUp < 10_000) Thread.sleep(100)
+        val after = System.currentTimeMillis() - gaveUp
+        assertFalse("the ring still shown ${after / 1000} s after he gave up (syncing at rest: ${resting()})", rung.shown())
+        waitUntil("the missed call said") { missed() == listOf(t("Missed call") to t("{name} in {room}", "name" to "bob$run", "room" to "Kiln")) }
+        android.util.Log.i("smaltino-test", "the ring went $after ms after he gave up")
     }
 
+    /**
+     * The window that a ring opens over the lock screen, after a push: who calls, and nothing
+     * else of the account; where notifications are to show nothing, not who either. It goes when
+     * the one who called gives up. (Android itself leaves a device in use on its current screen,
+     * so the window is opened here as the notification would.)
+     */
     @Test
-    fun aPushStillShowsAnIncomingCallWithTheRingtoneSilenced() {
+    fun aRingsWindowSaysWhoCallsAndNothingElseAndGoesWithTheRing() = wokenByARing { rung ->
+        val alert = manager.activeNotifications.single { it.id == rung.event.hashCode() }.notification
+        assertEquals(NotificationCompat.CATEGORY_CALL, alert.category)
+        assertEquals(listOf(t("Answer"), t("Decline")), alert.actions.orEmpty().map { it.title.toString() })
+        assertEquals(
+            "where Android hides what notifications say", t("Incoming call"),
+            alert.publicVersion?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+        )
+        val requested = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS).requestedPermissions
+        assertTrue("declared for calls", Manifest.permission.USE_FULL_SCREEN_INTENT in requested.orEmpty())
+        // (Android takes it out of the notification where full-screen access was taken away.)
+        if (Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()) {
+            assertTrue("the window has an intent of its own", alert.fullScreenIntent != null && alert.fullScreenIntent != alert.contentIntent)
+        }
+        val screen = Ringing.screen(context, rung.live())
+        val name = ComponentName(context, IncomingCallActivity::class.java)
+        assertEquals(name, screen.component)
+        assertFalse("another app cannot show it", context.packageManager.getActivityInfo(name, 0).exported)
         val notifier = (context.applicationContext as SmaltinoApplication).notifier
-        val before = notifier.silentRingtone()
         try {
-            instrumentation.runOnMainSync { notifier.silenceRingtone(true) }
-            wakeForRing(silent = true)
+            ActivityScenario.launch<IncomingCallActivity>(screen).use {
+                waitFor("the call's window", hasTestTag("incoming-call"))
+                waitFor("who calls", hasText("bob$run"))
+                waitFor("that it is a call", hasText(t("Incoming call")))
+                app.onNodeWithContentDescription(t("Answer")).assertExists()
+                app.onNodeWithContentDescription(t("Decline")).assertExists()
+                assertTrue("not where", app.onAllNodes(hasText("Kiln", substring = true)).fetchSemanticsNodes().isEmpty())
+                assertTrue("the window did not cancel its own notification", rung.shown())
+                assertEquals(null, Calls.state.value)
+                shotInEach("incoming-call")
+            }
+            notifier.show(NotificationShows.NOTHING)
+            ActivityScenario.launch<IncomingCallActivity>(screen).use { window ->
+                waitFor("the call's window, with nothing", hasTestTag("incoming-call"))
+                waitFor("that it is a call, with nothing", hasText(t("Incoming call")))
+                assertTrue("not who, with nothing", app.onAllNodes(hasText("bob$run", substring = true)).fetchSemanticsNodes().isEmpty())
+                rung.giveUp()
+                waitUntil("the window gone with the ring") { window.state == Lifecycle.State.DESTROYED }
+                waitUntil("the notification gone with the ring") { !rung.shown() }
+                assertEquals("nothing joined", null, Calls.state.value)
+            }
         } finally {
-            instrumentation.runOnMainSync { notifier.silenceRingtone(before) }
+            notifier.show(NotificationShows.ALL)
         }
     }
 
-    private fun wakeForRing(silent: Boolean = false) {
+    /**
+     * The device dark, and locked where it has a lock: a push lights it with the call's window,
+     * without a touch, and the window goes when the one who called gives up.
+     */
+    @Test
+    fun aRingLightsADarkScreenWithItsWindow() {
+        assumeTrue("Android lets the app cover the lock screen", Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent())
+        val device = UiDevice.getInstance(instrumentation)
+        try {
+            wokenByARing(before = { device.sleep(); waitUntil("the screen dark") { !device.isScreenOn } }) { rung ->
+                waitFor("the call's window", hasTestTag("incoming-call"))
+                waitFor("who calls", hasText("bob$run"))
+                waitUntil("the screen lit") { device.isScreenOn }
+                rung.giveUp()
+                waitUntil("the window gone with the ring") {
+                    app.onAllNodes(hasTestTag("incoming-call")).fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+                }
+                assertEquals("nothing joined", null, Calls.state.value)
+            }
+        } finally {
+            device.wakeUp()
+            shell("wm dismiss-keyguard")
+        }
+    }
+
+    /**
+     * Full-screen access taken away, by the user or by Google Play (from Android 14 on): the
+     * ring is an ordinary notification, with its two answers, and goes with the ring.
+     */
+    @Test
+    fun aRingWithoutFullScreenAccessIsAnOrdinaryNotification() {
+        assumeTrue("Android 14 on", Build.VERSION.SDK_INT >= 34)
+        shell("cmd appops set ${context.packageName} USE_FULL_SCREEN_INTENT deny")
+        try {
+            waitUntil("full-screen access taken away") { !manager.canUseFullScreenIntent() }
+            wokenByARing { rung ->
+                val alert = manager.activeNotifications.single { it.id == rung.event.hashCode() }.notification
+                assertEquals(null, alert.fullScreenIntent)
+                assertEquals(t("{name} is calling, in {room}", "name" to "bob$run", "room" to "Kiln"), alert.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+                assertEquals(listOf(t("Answer"), t("Decline")), alert.actions.orEmpty().map { it.title.toString() })
+                rung.giveUp()
+                waitUntil("the notification gone with the ring") { !rung.shown() }
+            }
+        } finally {
+            shell("cmd appops set ${context.packageName} USE_FULL_SCREEN_INTENT default")
+        }
+    }
+
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }.decodeToString()
+
+    /**
+     * Its notification swiped away, a ring is silent out of sight and not put up again; it is
+     * not declined: with the app on screen the bar still offers it, for as long as it is on.
+     */
+    @Test
+    fun aRingWhoseNotificationIsSwipedAwayFallsSilentAndIsNotDeclined() = wokenByARing { rung ->
+        assertTrue("heard", Ringing.heard)
+        // (As Android does when it is swiped away: the notification taken down, and this sent.)
+        val away = manager.activeNotifications.single { it.id == rung.event.hashCode() }.notification.deleteIntent
+        manager.cancel(rung.event.hashCode())
+        away.send()
+        waitUntil("silent") { !Ringing.heard }
+        goOnFor(2_000)
+        assertFalse("not put up again", rung.shown())
+        assertEquals("still on", rung.event, rung.live().ring.eventId)
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor("the bar", hasTestTag("ring-told"))
+        rung.giveUp()
+        waitUntil("given up") { Ringing.rings.value.none { it.ring.eventId == rung.event } }
+        waitUntil("silent once given up") { !Ringing.heard }
+    }
+
+    /**
+     * From Android 14 on, a ring out of sight has a service in the foreground, without which
+     * Android freezes the app under it: with the ring's own notification, not a second one, and
+     * gone with the ring. (That the app is not frozen then cannot be seen from here: Android
+     * never freezes an app that is being tested.)
+     */
+    @Test
+    fun aRingOutOfSightHasAServiceInTheForegroundUntilItIsOver() {
+        assumeTrue("Android 14 on", Build.VERSION.SDK_INT >= 34)
+        wokenByARing { rung ->
+            waitUntil("the ring's service in the foreground") { ringsService()?.foreground == true }
+            fun ofRings() = manager.activeNotifications.filter { it.notification.channelId == "rings" }
+            waitUntil("the ring's notification as the service's own") {
+                ofRings().singleOrNull()?.let { it.id == rung.event.hashCode() && it.notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0 } == true
+            }
+            rung.giveUp()
+            waitUntil("the notification gone with the ring") { ofRings().isEmpty() }
+            waitUntil("the service gone with the ring") { ringsService() == null }
+
+            // Over before the service was there, and asked for again while one is leaving:
+            // Android stops the whole app, and this test with it, where one never got to the
+            // foreground.
+            val another = 77 to Ringing.over(context)
+            instrumentation.runOnMainSync {
+                for (rings in listOf(mapOf(another), emptyMap(), mapOf(another), emptyMap())) RingingService.want(context, rings)
+            }
+            waitUntil("the service gone again") { ringsService() == null }
+            instrumentation.runOnMainSync { RingingService.want(context, mapOf(another)) }
+            waitUntil("the service there for another") { ringsService()?.foreground == true }
+            instrumentation.runOnMainSync {
+                for (rings in listOf(emptyMap(), mapOf(another), emptyMap())) RingingService.want(context, rings)
+            }
+            goOnFor(3_000)
+            assertEquals("no service left", null, ringsService())
+            assertTrue("no notification left", ofRings().isEmpty())
+        }
+    }
+
+    /** The ring's service as Android has it, while it runs. */
+    @Suppress("DEPRECATION") // (Still told of the app's own services.)
+    private fun ringsService() = context.getSystemService(android.app.ActivityManager::class.java).getRunningServices(Int.MAX_VALUE)
+        .firstOrNull { it.service.className == RingingService::class.java.name }
+
+    /** Declined from the window: the ring is over, here and in what Android still holds of it. */
+    @Test
+    fun aRingDeclinedInItsWindowIsOver() = wokenByARing { rung ->
+        val live = rung.live()
+        val screen = Ringing.screen(context, live)
+        val answer = Ringing.opening(context, live, true)
+        assertEquals(live, Ringing.live(screen))
+        assertEquals(live, Ringing.live(answer))
+        ActivityScenario.launch<IncomingCallActivity>(screen).use { window ->
+            waitFor("the call's window", hasTestTag("incoming-call"))
+            app.onNodeWithTag("incoming-decline").performClick()
+            waitUntil("declined and closed") { Ringing.live(screen) == null && !rung.shown() && window.state == Lifecycle.State.DESTROYED }
+        }
+        // A tap on what is left of it does nothing any more.
+        assertEquals(null, Ringing.live(answer))
+        instrumentation.runOnMainSync { Ringing.answer(live) }
+        assertEquals(null, Ringing.answered.value)
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        goOnFor(2_000)
+        assertEquals(null, Calls.state.value)
+        rung.giveUp()
+    }
+
+    /**
+     * An answer is for the ring that was touched, for as long as it is on: not for an older or
+     * a later call in the same conversation, nor another account's. Given up while the
+     * microphone is asked for, nothing is joined: a call would have been started instead, with
+     * the microphone on, and rung the one who had just hung up.
+     */
+    @Test
+    fun anAnswerIsForTheRingThatWasTouchedAndOnlyWhileItIsOn() = wokenByARing { rung ->
+        val live = rung.live()
+        val stale = live.copy(ring = live.ring.copy(eventId = "\$older"))
+        assertEquals(null, Ringing.live(Ringing.opening(context, stale, true)))
+        assertEquals(null, Ringing.live(Ringing.screen(context, stale)))
+        val active = listOf(live)
+        assertTrue(live.stillOn(active, live.ring.until - 1uL))
+        assertFalse(live.stillOn(active, live.ring.until))
+        assertFalse(live.stillOn(emptyList()))
+        assertFalse(live.stillOn(listOf(live.copy(account = "@other:example.org"))))
+        assertFalse(live.belongsTo("@other:example.org", rung.room))
+        assertFalse(stale.stillOn(active))
+        instrumentation.runOnMainSync {
+            Ringing.answer(stale)
+            Ringing.decline(stale)
+        }
+        instrumentation.waitForIdleSync()
+        assertEquals(null, Ringing.answered.value)
+        assertEquals("the ring is untouched", live, rung.live())
+
+        // Touched, and the microphone asked for (the app is out of sight here, so that its
+        // conversation does not take the answer at once): silent meanwhile, and still on.
+        instrumentation.runOnMainSync { Ringing.answer(live) }
+        assertEquals(live, Ringing.answered.value)
+        waitUntil("no longer ringing while it is answered") { !rung.shown() }
+        assertEquals(live, rung.live())
+        rung.giveUp()
+        waitUntil("given up") { Ringing.rings.value.none { it.ring.eventId == rung.event } }
+        var taken = true
+        instrumentation.runOnMainSync { taken = Ringing.takeAnswer(account.everyone().single(), rung.room, live) }
+        assertFalse("an answer to a call that was given up", taken)
+        assertEquals(null, Ringing.answered.value)
+        // Nor once its conversation is on screen, which is where an answer joins the call.
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor("the conversation", hasTestTag("composer"))
+        goOnFor(2_000)
+        assertEquals(null, Calls.state.value)
+    }
+
+    /**
+     * With the app's own lock on, "Answer" opens the app at its code, and the call is joined
+     * once that is given, not before: joining opens the microphone.
+     */
+    @Test
+    fun anAnswerWaitsForTheAppsOwnLock() = wokenByARing { rung -> answerBehindTheLock(rung) }
+
+    /**
+     * The same on a device that has just signed in and is still to be confirmed
+     * (ui/DeviceCheck.kt): the answer goes past that step, but not before the app's own lock is
+     * open. What a hand on the lock screen touches does not take the step away.
+     */
+    @Test
+    fun anAnswerGoesPastTheStepAfterSigningInOnlyOnceTheAppIsUnlocked() = wokenByARing(confirming = true) { rung ->
+        answerBehindTheLock(rung) { assertTrue("the step after signing in still open behind the lock", confirming()) }
+        assertFalse("past the step after signing in", confirming())
+        waitUntil("the step gone") { app.onAllNodes(hasTestTag("device-check")).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /** Declined on the lock screen, or answered too late, the step after signing in is there as it was. */
+    @Test
+    fun aRingThatIsNotAnsweredLeavesTheStepAfterSigningInOpen() = wokenByARing(confirming = true) { rung ->
+        val live = rung.live()
+        val answer = Ringing.opening(context, live, true)
+        ActivityScenario.launch<IncomingCallActivity>(Ringing.screen(context, live)).use {
+            waitFor("the call's window", hasTestTag("incoming-call"))
+            app.onNodeWithTag("incoming-decline").performClick()
+            waitUntil("declined") { Ringing.live(answer) == null }
+        }
+        assertTrue("the step after signing in, once declined", confirming())
+        rung.giveUp()
+        context.startActivity(answer)
+        waitFor("the step after signing in", hasTestTag("device-check"))
+        goOnFor(2_000)
+        assertTrue("the step after signing in, answered too late", confirming())
+        assertEquals(null, Calls.state.value)
+    }
+
+    private fun confirming() = (account.stage.value as Stage.SignedIn).confirming
+
+    /** "Answer" from outside the app while its own lock is on: joined once the code is given, not before; [behind] looks meanwhile. */
+    private fun answerBehindTheLock(rung: ByPush, behind: () -> Unit = {}) {
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        try {
+            instrumentation.runOnMainSync {
+                AppLock.set(context, "4711")
+                AppLock.lockNow()
+            }
+            context.startActivity(Ringing.opening(context, rung.live(), true))
+            waitFor("the app's lock", hasTestTag("lock-code"))
+            goOnFor(2_000)
+            assertEquals("not joined behind the lock", null, Calls.state.value)
+            behind()
+            assertEquals("still on behind the lock", rung.event, rung.live().ring.eventId)
+            instrumentation.runOnMainSync { AppLock.tryCode(context, "4711") }
+            waitUntil("answered once the code was given") { Calls.state.value?.roomId == rung.room }
+            waitUntil("the ring over") { Ringing.rings.value.none { it.ring.eventId == rung.event } }
+        } finally {
+            instrumentation.runOnMainSync {
+                Calls.leave()
+                AppLock.clear(context)
+            }
+            rung.giveUp()
+        }
+    }
+
+    /** A ring that a push woke the app for ([wokenByARing]). */
+    private inner class ByPush(val room: String, val event: String, val giveUp: () -> Unit) {
+        /** Whether its notification is up. */
+        fun shown() = manager.activeNotifications.any { it.id == event.hashCode() }
+
+        fun live() = Ringing.rings.value.single { it.ring.eventId == event }
+    }
+
+    private fun resting() = account.sync.value.let { it is SyncState.Stopped || it is SyncState.Idle }
+
+    /**
+     * Ann's app out of sight, its syncing at rest ([before] then); bob calls her, and a push wakes
+     * it for the ring: [then]. With [confirming], her app has just signed in beside a device that
+     * is verified, and still shows the step that asks to confirm it.
+     */
+    private fun wokenByARing(before: () -> Unit = {}, confirming: Boolean = false, then: (ByPush) -> Unit) {
         val ann = register("ann$run", "ann-secret-1")
         val bob = register("bob$run", "bob-secret-1")
         val signedIn = JSONObject(
@@ -772,10 +1111,18 @@ class NotifyTest : AppTest() {
             send("POST", "/_matrix/client/v3/createRoom", JSONObject().put("name", "Kiln").put("invite", JSONArray().put(ann)), token),
         ).getString("room_id")
         val inRoom = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}"
-        signIn("ann$run", "ann-secret-1")
-        waitFor("the invitation", hasText("Kiln"))
-        val annsHere = account.everyone().single()
-        waitUntil("ann in Kiln") { runBlocking { runCatching { annsHere.joinRoom(room) }.isSuccess } }
+        if (confirming) {
+            val first = peer("ann$run", "ann-secret-1")
+            waitUntil("a recovery key, by her first device") { runBlocking { runCatching { first.newRecoveryKey() }.isSuccess } }
+            waitUntil("ann in Kiln") { runBlocking { runCatching { first.joinRoom(room) }.isSuccess } }
+            signIn("ann$run", "ann-secret-1")
+            waitFor("the step after signing in", hasTestTag("cannot-confirm"))
+        } else {
+            signIn("ann$run", "ann-secret-1")
+            waitFor("the invitation", hasText("Kiln"))
+            val annsHere = account.everyone().single()
+            waitUntil("ann in Kiln") { runBlocking { runCatching { annsHere.joinRoom(room) }.isSuccess } }
+        }
 
         // Bob in the room's call, as a call app puts him there; then ann's app out of sight,
         // and its syncing at rest.
@@ -795,8 +1142,8 @@ class NotifyTest : AppTest() {
         )
         Resting.after = 1_000
         app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-        fun resting() = account.sync.value.let { it is SyncState.Stopped || it is SyncState.Idle }
         waitUntil("syncing at rest") { resting() }
+        before()
 
         // He rings, for a minute and a half; the push for it wakes the syncing, and the ring
         // is heard and shown.
@@ -809,25 +1156,9 @@ class NotifyTest : AppTest() {
         val ring = JSONObject(send("PUT", "$inRoom/send/org.matrix.msc4075.rtc.notification/late$run", word, token)).getString("event_id")
         val pushed = JSONObject().put("notification", JSONObject().put("event_id", ring).put("room_id", room))
         UnifiedPushing.messageArrived(context, pushed.toString().toByteArray())
-        fun ringShown() = manager.activeNotifications.any { it.id == ring.hashCode() }
-        waitUntil("the ring shown, out of sight") { ringShown() }
-        if (silent) {
-            var playing = false
-            instrumentation.runOnMainSync { playing = Ringing.heard }
-            assertFalse("a push played the silenced ringtone", playing)
-        }
-
-        // Long after the push (whose work keeps the syncing awake for 18 seconds at most, and
-        // it rested a second after), he gives up.
-        Thread.sleep(21_000)
-        assertTrue("still ringing before he gave up", ringShown())
-        send("PUT", his, JSONObject(), token)
-        val gaveUp = System.currentTimeMillis()
-        while (ringShown() && System.currentTimeMillis() - gaveUp < 10_000) Thread.sleep(100)
-        val after = System.currentTimeMillis() - gaveUp
-        assertFalse("the ring still shown ${after / 1000} s after he gave up (syncing at rest: ${resting()})", ringShown())
-        waitUntil("the missed call said") { missed() == listOf(t("Missed call") to t("{name} in {room}", "name" to "bob$run", "room" to "Kiln")) }
-        android.util.Log.i("smaltino-test", "the ring went $after ms after he gave up")
+        val rung = ByPush(room, ring) { send("PUT", his, JSONObject(), token) }
+        waitUntil("the ring shown, out of sight") { rung.shown() }
+        then(rung)
         app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
     }
 

@@ -22,14 +22,20 @@ final class GivenBack {
 
     private func key(_ place: String, _ userId: String) -> String { "\(userId) \(place)" }
 
+    /// How many ever came back to a conversation: for the box to hear of each. (Not how many
+    /// wait: where a second came back right after the first was taken, that went from one to
+    /// none to one before the view looked, which saw no change and left the second out.)
+    private var given: [String: Int] = [:]
+
     func give(_ one: Unsent, to place: String, for userId: String) {
         waiting[key(place, userId), default: []].append(one)
+        given[key(place, userId), default: 0] += 1
     }
 
-    func count(in place: String, for userId: String) -> Int { waiting[key(place, userId)]?.count ?? 0 }
+    func given(to place: String, for userId: String) -> Int { given[key(place, userId)] ?? 0 }
 
     func take(from place: String, for userId: String) -> [Unsent] {
-        guard count(in: place, for: userId) > 0 else { return [] }
+        guard waiting[key(place, userId)] != nil else { return [] }
         return waiting.removeValue(forKey: key(place, userId)) ?? []
     }
 

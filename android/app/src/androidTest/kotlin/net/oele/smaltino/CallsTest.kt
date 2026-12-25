@@ -3,6 +3,10 @@ package net.oele.smaltino
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.CountDownLatch
@@ -33,9 +37,11 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
 import org.json.JSONArray
@@ -46,6 +52,60 @@ import org.junit.runner.RunWith
 /** Calls: seeing that one is going on and who is in it, and being in one. */
 @RunWith(AndroidJUnit4::class)
 class CallsTest : AppTest() {
+    /** No timing assumptions about LiveKit. Hold an enable until after the next tap. */
+    @Test
+    fun aReconnectCannotUndoMuteOrCameraOff() = runBlocking {
+        val microphone = CallInput(true)
+        val camera = CallInput(false)
+        camera.choose(true)
+        for (input in listOf(microphone, camera)) {
+            val release = CompletableDeferred<Unit>()
+            val results = mutableListOf<Boolean>()
+            val old = launch(start = CoroutineStart.UNDISPATCHED) {
+                input.publish { on, current ->
+                    assertTrue(on)
+                    release.await()
+                    if (current()) results.add(on)
+                }
+            }
+            input.disconnected()
+            input.choose(false)
+            // The replacement connection must not wait for, or accept, the old result.
+            val replacement = launch(start = CoroutineStart.UNDISPATCHED) {
+                input.publish { on, current -> if (current()) results.add(on) }
+            }
+            assertTrue(replacement.isCompleted)
+            release.complete(Unit)
+            old.join()
+            assertEquals(listOf(false), results)
+
+            // When the connection survived, the actual disable must run after the pending
+            // enable. A delayed result must not turn the button back on.
+            val finish = CompletableDeferred<Unit>()
+            val sent = mutableListOf<Boolean>()
+            input.choose(true)
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                input.publish { on, current ->
+                    finish.await()
+                    sent.add(on)
+                    if (current()) results.add(on)
+                }
+            }
+            input.choose(false)
+            val disable = launch(start = CoroutineStart.UNDISPATCHED) {
+                input.publish { on, current ->
+                    sent.add(on)
+                    if (current()) results.add(on)
+                }
+            }
+            finish.complete(Unit)
+            disable.join()
+            assertEquals(listOf(true, false), sent)
+            assertEquals(listOf(false, false), results)
+            assertTrue(!input.wanted)
+        }
+    }
+
     @Test
     fun aCallGoingOnShowsOnTheRoomAndInIt() {
         val ann = register("ann$run", "ann-secret-1")
@@ -581,7 +641,17 @@ class CallsTest : AppTest() {
         // Bob joins, and each is told of the other.
         val atBob = AtomicReference<CallState?>(null)
         val bobs = CallSession(context, bob, room, "Wheel", true) { atBob.set(it) }
-        instrumentation.runOnMainSync { bobs.start() }
+        instrumentation.runOnMainSync {
+            bobs.start()
+            // Before the first connection, exactly as between connections, no local
+            // participant can yet be told. The controls still take effect immediately.
+            bobs.mute(true)
+            bobs.film(true)
+            assertTrue(atBob.get()?.let { !it.connected && it.muted && it.camera } == true)
+            bobs.film(false)
+            bobs.mute(false)
+            assertTrue(atBob.get()?.let { !it.connected && !it.muted && !it.camera } == true)
+        }
         waitFor("the call, with bob in it", hasTestTag("call-told") and hasText(t("In the call with {name}.", "name" to "bob$run")))
         waitUntil("no longer calling") { app.onAllNodes(hasTestTag("call-calling")).fetchSemanticsNodes().isEmpty() }
         waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 && atBob.get()?.connected == true }
@@ -608,6 +678,36 @@ class CallsTest : AppTest() {
             cornered && shaped
         }
         shot("call-camera")
+        waitUntil("the live camera and audio output, and a microphone to choose") {
+            val now = Calls.state.value ?: return@waitUntil false
+            now.cameras.count { it.selected } == 1 && now.outputs.count { it.selected } == 1 && now.microphones.isNotEmpty()
+        }
+        fun openDevices() {
+            app.onNodeWithTag("call-devices").performClick()
+            waitFor("the devices offered in the call", hasTestTag("call-devices-sheet"))
+        }
+        fun closeDevices() {
+            UiDevice.getInstance(instrumentation).pressBack()
+            waitUntil("the choices put away") { app.onAllNodes(hasTestTag("call-devices-sheet")).fetchSemanticsNodes().isEmpty() }
+        }
+        openDevices()
+        val now = Calls.state.value!!
+        val output = now.outputs.single { it.selected }
+        waitFor("Android's current output", hasTestTag("call-output-${output.id}") and isSelected())
+        val original = now.cameras.single { it.selected }
+        waitFor("the current camera", hasTestTag("call-camera-${original.id}") and isSelected())
+        shotInEach("call-devices")
+        // Ask by name as well as using the shortcut below. Check the picture at the other end.
+        now.cameras.firstOrNull { !it.selected }?.let { other ->
+            for (device in listOf(other, original)) {
+                val tag = "call-camera-${device.id}"
+                app.onNodeWithTag(tag).performScrollTo().performClick()
+                waitFor("the chosen camera active", hasTestTag(tag) and isSelected())
+                waitUntil("her camera still at bob") { atBob.get()?.pictures?.size == 1 }
+                framesOf("her chosen camera, at bob", atBob.get()!!.pictures.single())
+            }
+        }
+        closeDevices()
         // The other camera, where the phone has two: the one on its back, and the front one
         // again; bob goes on seeing her camera.
         if (Calls.state.value?.cameraChoice == true) {
@@ -627,6 +727,13 @@ class CallsTest : AppTest() {
         // The microphone can be kept silent and let be heard again.
         app.onNodeWithTag("call-microphone").performClick()
         waitFor("the microphone, silent", hasContentDescription(t("Unmute the microphone")))
+        openDevices()
+        val input = Calls.state.value!!.microphones.first()
+        val tag = "call-input-${input.id}"
+        app.onNodeWithTag(tag).performScrollTo().performClick()
+        waitFor("the microphone preference", hasTestTag(tag) and isSelected())
+        closeDevices()
+        assertTrue("choosing an input did not unmute the call or start the camera", Calls.state.value?.let { it.muted && !it.camera } == true)
         app.onNodeWithTag("call-microphone").performClick()
         waitFor("the microphone, heard again", hasContentDescription(t("Mute the microphone")))
 
@@ -1252,9 +1359,10 @@ class CallsTest : AppTest() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
         // (Long enough for an answer to have joined: the ring bar's answer is in in a second or two.)
-        Thread.sleep(8_000)
+        goOnFor(8_000)
         instrumentation.waitForIdleSync()
         assertTrue("still rung", Ringing.rings.value.any { it.ring.roomId == room })
+        assertTrue("no answer taken", Ringing.answered.value == null)
         assertTrue("in no call", Calls.state.value == null)
         assertTrue("hal alone in his call", (atHal.get()?.members?.size ?: 1) <= 1)
         instrumentation.runOnMainSync { hals.leave() }
@@ -1377,6 +1485,31 @@ class CallsTest : AppTest() {
         app.onNodeWithTag("call-camera").performClick()
         waitUntil("her camera, at bob") { atBob.get()?.pictures?.size == 1 }
         together("after the homeserver restarted")
+        waitUntil("a microphone to choose") { atAnn()?.microphones?.isNotEmpty() == true }
+        val preferred = atAnn()!!.microphones.first().id
+        instrumentation.runOnMainSync { Calls.preferMicrophone(preferred) }
+        fun choicesBack() {
+            var observed = "no call"
+            try {
+                waitUntil("output, preferred microphone and camera on the new connection") {
+                    val now = atAnn()
+                    if (now == null) {
+                        observed = "no call"
+                        return@waitUntil false
+                    }
+                    val output = now.outputs.any { it.selected }
+                    val microphone = now.microphones.any { it.id == preferred && it.selected }
+                    val camera = now.cameras.any { it.selected }
+                    // Report the last check without exposing device names or IDs.
+                    observed = "output=$output of ${now.outputs.size}, preferred mic=$microphone of ${now.microphones.size}, " +
+                        "camera=$camera of ${now.cameras.size}, muted=${now.muted}"
+                    output && microphone && camera
+                }
+            } catch (e: AssertionError) {
+                throw AssertionError("${e.message} ($observed)", e)
+            }
+        }
+        choicesBack()
 
         // Ann mutes. It dies and comes straight back: Ann is told, and both are back by
         // themselves, Ann muted still. She unmutes. Through the new SFU, her camera, turned
@@ -1386,6 +1519,7 @@ class CallsTest : AppTest() {
         restartLab(proxy, "restart-server", "kill")
         waitUntil("ann told") { atAnn()?.problem == reconnecting }
         together("after the SFU came straight back", annMuted = true)
+        choicesBack()
         app.onNodeWithTag("call-microphone").performClick()
         waitUntil("ann unmuted") { atAnn()?.muted == false }
         together("after ann unmuted")
@@ -1409,6 +1543,7 @@ class CallsTest : AppTest() {
         restarting.join()
         failed?.let { throw it }
         together("after the SFU was back")
+        choicesBack()
         waitUntil("her camera on again, at bob") { atBob.get()?.pictures?.size == 1 }
         shot("call-back")
 

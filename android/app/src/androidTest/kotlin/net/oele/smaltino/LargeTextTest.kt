@@ -19,10 +19,15 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -34,10 +39,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.MediaKind
+import net.oele.smaltino.core.Person
 import net.oele.smaltino.ui.AnswerGreen
 import net.oele.smaltino.ui.Avatar
+import net.oele.smaltino.ui.CallDevices
 import net.oele.smaltino.ui.DraftCard
 import net.oele.smaltino.ui.Drawing
+import net.oele.smaltino.ui.IncomingCall
 import net.oele.smaltino.ui.RingCard
 import net.oele.smaltino.ui.RoundButtons
 import net.oele.smaltino.ui.RoundDrawnButton
@@ -127,6 +135,39 @@ class LargeTextTest {
         assertTrue("the answer under the words: $answer, the words $said", answer.top >= said.bottom)
         assertTrue("the answer where the words begin: $answer, the words $said", abs(answer.left.value - said.left.value) < 1f)
         assertTrue("the two answers side by side: $answer, $decline", abs(answer.top.value - decline.top.value) < 1f && decline.left > answer.right)
+    }
+
+    /**
+     * The window of a ringing call, over the lock screen: the caller's name wraps between its
+     * words at twice the size, and the two answers stay side by side under it, in reach on a
+     * narrow screen; at the usual size the same.
+     */
+    @Test
+    fun aCallersNameStaysWholeInTheCallsWindow() {
+        var scale by mutableStateOf(1f)
+        val name = "Bartholomew Vermeer"
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    Column(Modifier.widthIn(max = 360.dp)) {
+                        IncomingCall(nobody, Person("@bart:example.org", name, null), onAnswer = {}, onDecline = {})
+                    }
+                }
+            }
+        }
+        for (size in listOf(1f, 2f)) {
+            scale = size
+            compose.waitForIdle()
+            shot(if (size == 1f) "incoming-call-usual" else "incoming-call-large")
+            val window = bounds("incoming-call")
+            assertTrue("$size: the name whole", wholeWords(name))
+            for (tag in listOf("incoming-decline", "incoming-answer")) compose.onNodeWithTag(tag).performScrollTo().assertIsDisplayed()
+            val decline = bounds("incoming-decline")
+            val answer = bounds("incoming-answer")
+            assertTrue("$size: side by side, declining first: $decline, $answer", abs(answer.top.value - decline.top.value) < 1f && answer.left > decline.right)
+            assertTrue("$size: within the window: $decline, $answer, $window", decline.left >= window.left && answer.right <= window.right)
+            assertTrue("$size: under the name", decline.top >= words(name).bottom)
+        }
     }
 
     /**
@@ -318,6 +359,78 @@ class LargeTextTest {
         }
         assertEquals("every language, width and size laid out", 3 * 3 * 41, layouts)
         assertTrue("commands cut where a line ends, ${cut.size}: ${cut.take(12)}", cut.isEmpty())
+    }
+
+    /** The emulator has no headset. Exercise the same sheet with a headset coming and going. */
+    @Test
+    fun callDevicesFollowTheHeadsetAndRemainReachableAtTwiceTheTextSize() {
+        val speaker = CallDevice("speaker", "Loudspeaker", true)
+        val headset = CallDevice("headset", "Bluetooth headset", false)
+        val phone = CallDevice("phone", "Built-in microphone", false)
+        var call by mutableStateOf(
+            CallState(
+                "ann", "wheel", "Wheel", connected = true, muted = true, camera = true,
+                outputs = listOf(speaker),
+                microphones = listOf(phone),
+                cameras = listOf(CallDevice("front", "Front camera", true), CallDevice("back", "Back camera", false)),
+            ),
+        )
+        var scale by mutableStateOf(1f)
+        fun List<CallDevice>.choose(id: String) = map { it.copy(selected = it.id == id) }
+        compose.setContent {
+            SmaltinoTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    CallDevices(
+                        call, onDismiss = {},
+                        chooseOutput = { call = call.copy(outputs = call.outputs.choose(it)) },
+                        preferMicrophone = { call = call.copy(microphones = call.microphones.choose(it)) },
+                        chooseCamera = { call = call.copy(cameras = call.cameras.choose(it)) },
+                    )
+                }
+            }
+        }
+        fun row(tag: String) = compose.onNodeWithTag("call-$tag").performScrollTo().assertIsDisplayed()
+        row("output-speaker").assertIsSelected()
+        compose.onNodeWithTag("call-output-headset").assertDoesNotExist()
+        compose.runOnIdle {
+            call = call.copy(outputs = listOf(speaker, headset), microphones = listOf(phone, headset))
+        }
+        row("output-headset").assertIsNotSelected().performClick()
+        row("output-headset").assertIsSelected()
+        row("output-speaker").assertIsNotSelected()
+        row("input-headset").assertIsNotSelected()
+        // Measure the label in the sheet's own window. Changing the activity's density
+        // alone used to leave the choices at their usual size in both pictures.
+        val usual = layout(speaker.name)
+        assertEquals("usual scale inside the sheet", 1f, usual.layoutInput.density.fontScale, 0f)
+        shot("call-devices-usual")
+        compose.runOnIdle { scale = 2f }
+        row("output-speaker").assertIsNotSelected()
+        val large = layout(speaker.name)
+        assertEquals("double scale inside the sheet", 2f, large.layoutInput.density.fontScale, 0f)
+        assertTrue("the L in Loudspeaker grew", large.getBoundingBox(0).height > usual.getBoundingBox(0).height)
+        row("output-speaker").performClick()
+        row("output-speaker").assertIsSelected()
+        row("output-headset").assertIsNotSelected().performClick()
+        row("output-headset").assertIsSelected()
+        row("input-headset").performClick()
+        row("input-headset").assertIsSelected()
+        row("camera-back").performClick()
+        row("camera-front").assertIsNotSelected()
+        row("camera-back").assertIsSelected()
+        shot("call-devices-large")
+        compose.runOnIdle {
+            assertTrue(call.muted)
+            call = call.copy(outputs = listOf(speaker), microphones = listOf(phone), camera = false)
+        }
+        row("output-speaker").assertIsSelected()
+        compose.onNodeWithTag("call-output-headset").assertDoesNotExist()
+        compose.onNodeWithTag("call-input-headset").assertDoesNotExist()
+        compose.onNodeWithTag("call-camera-back").assertDoesNotExist()
+        // Without permission there are no inputs to offer. The output remains available.
+        compose.runOnIdle { call = call.copy(microphones = emptyList()) }
+        compose.onNodeWithTag("call-input-phone").assertDoesNotExist()
+        row("output-speaker").assertIsSelected()
     }
 
     private fun tagged(tag: String) = Modifier.testTag(tag)

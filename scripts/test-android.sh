@@ -222,6 +222,31 @@ case "$ANDROID_SERIAL" in
         ;;
 esac
 
+# Whether a window has the focus on one of our emulators, with its home screen up; if none has,
+# SystemUI is started anew. It can leave every window unseen (the home screen empty, the app's
+# window at alpha 0): no window then gets the focus, and the first key a test presses ends the app
+# after a minute, "Application does not have a focused window" (25 December 2026: the first test,
+# and the same again in its second run). Its own su, not `adb root`: that starts adb's side of the
+# device anew, and the reversed ports are gone.
+focus() {
+    local try wait
+    case "$ANDROID_SERIAL" in emulator-5554|emulator-5556) ;; *) return 0 ;; esac
+    for try in 1 2 3; do
+        "$adb" shell input keyevent KEYCODE_HOME > /dev/null 2>&1 || true
+        for wait in 1 2 3 4 5 6; do
+            sleep 0.5
+            # (Read to its end, not cut short by `grep -q`: pipefail would take that for a failure.)
+            ! "$adb" shell dumpsys input 2> /dev/null | awk '/FocusedWindows:/ && !past { getline; past = 1; seen = /displayId=0, name=/ } END { exit !seen }' || return 0
+        done
+        [ "$try" -lt 3 ] || break
+        echo "android: no window has the focus on $ANDROID_SERIAL; starting its SystemUI anew" >&2
+        "$adb" shell "su 0 sh -c 'kill \$(pidof com.android.systemui)'" > /dev/null 2>&1 || true
+        sleep 12
+    done
+    echo "android: still no window has the focus on $ANDROID_SERIAL" >&2
+}
+focus
+
 kept=android/app/build/outputs/androidTest-results
 # The port of the lab's ntfy server: NTFY_PORT in scripts/ex-peer.py.
 ntfy_port=38480
@@ -288,6 +313,7 @@ instrument() {
         elif ! grep -q '^INSTRUMENTATION_CODE: -1' "$kept/$name.txt" && grep -q '^INSTRUMENTATION_STATUS_CODE: 1' "$kept/$name.txt"; then
             died="the app"
             before=1
+            focus
         fi
     fi
     if [ -n "$died" ]; then

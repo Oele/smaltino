@@ -326,6 +326,17 @@ abstract class AppTest {
     }
 
     /**
+     * Lets the app go on for [ms], to see that something does not happen in that time. Not a
+     * plain sleep: the rule's second version runs the app's effects (an answered call is joined
+     * in one) only while it waits, so that after a sleep nothing had happened whatever the app does.
+     */
+    protected fun goOnFor(ms: Long) {
+        val until = SystemClock.uptimeMillis() + ms
+        app.waitUntil(ms + TIMEOUT) { SystemClock.uptimeMillis() >= until }
+        app.waitForIdle()
+    }
+
+    /**
      * What [look] finds once it has stopped changing: the same at every look, with the app idle,
      * for [STILL_MS] on end, the keyboard standing still with it (it moves what is on the screen
      * outside Compose's clock). Two looks alike 150 ms apart were taken as rest before: on a

@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "A call rings over the lock screen and shows who is calling."
+nl = "Een oproep gaat over op het vergrendelscherm en toont wie er belt."
+es = "Una llamada suena sobre la pantalla de bloqueo y muestra quién llama."

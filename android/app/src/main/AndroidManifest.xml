@@ -5,10 +5,13 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Asked for when the user turns notifications on, from Android 13. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- A ringing call may cover the lock screen. Android decides whether it may. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- Asked for when the user first records a voice message. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Services that Android leaves running, with a notification: a call (InCall), a place
-         shared as it changes (LocationService), and in the website build "Stay connected"
+         shared as it changes (LocationService), a call that rings out of sight
+         (RingingService), and in the website build "Stay connected"
          (src/website/AndroidManifest.xml). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Calls: the camera (the microphone is asked for above), and a service that tells
@@ -98,6 +101,13 @@
             android:targetActivity=".MainActivity"
             android:exported="false" />
 
+        <!-- A call can wake the screen, never a conversation or the app's own window. -->
+        <activity
+            android:name=".IncomingCallActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="" />
+
         <!-- "Share" in another app: words or one file, for a conversation chosen here.
              Handed on at once to smaltino's own window, so that none is left in the other
              app's (ShareActivity.kt). -->
@@ -153,8 +163,15 @@
             android:name=".LocationService"
             android:exported="false"
             android:foregroundServiceType="location" />
+        <!-- A ring out of sight: Android 14 and later would freeze the app under it. -->
+        <service
+            android:name=".RingingService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
         <!-- "Decline" on the notification of a ring. -->
         <receiver android:name=".Ringing$Declined" android:exported="false" />
+        <!-- The notification of a ring swiped away, or taken down as its time was up. -->
+        <receiver android:name=".Ringing$PutAway" android:exported="false" />
         <!-- "Reply" and "Mark as read" on the notification of a message. -->
         <receiver android:name=".Notifier$Answered" android:exported="false" />
         <receiver android:name=".Notifier$Read" android:exported="false" />

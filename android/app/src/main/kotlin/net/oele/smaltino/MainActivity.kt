@@ -1,5 +1,6 @@
 package net.oele.smaltino
 
+import android.app.KeyguardManager
 import androidx.core.content.IntentCompat
 import android.net.Uri
 import net.oele.smaltino.ui.JoinFailedToast
@@ -17,6 +18,7 @@ import net.oele.smaltino.ui.PICTURES_SETTING
 import net.oele.smaltino.ui.LocalMediaAsked
 import net.oele.smaltino.ui.MediaAsked
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.statusBars
@@ -43,12 +45,14 @@ import net.oele.smaltino.ui.CallScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.compositionLocalOf
 import android.util.Rational
 import android.os.Build
 import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.app.PictureInPictureParams
+import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -214,19 +218,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         }
     }
 
-    /**
-     * Drawn to the edges, under the status bar and the navigation bar, whose icons are
-     * dark on a light app and light on a dark one: as light or dark was chosen in the
-     * settings, not only as the phone is set (the scrims are Android's own).
-     */
-    private fun barsFor(dark: Boolean) = enableEdgeToEdge(
-        statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark },
-        navigationBarStyle = SystemBarStyle.auto(
-            android.graphics.Color.argb(0xE6, 0xFF, 0xFF, 0xFF),
-            android.graphics.Color.argb(0x80, 0x1B, 0x1B, 0x1B),
-        ) { dark },
-    )
-
     override fun onStart() {
         super.onStart()
         Built.updates?.seen(true)
@@ -268,9 +259,24 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         pip.value = isInPictureInPictureMode
     }
 
+    private var answerWhenVisible: Intent? = null
+    private var answering: Job? = null
+
     override fun onResume() {
         super.onResume()
         Built.updates?.front(true)
+        // "Answer" on a ring's notification or its window. Joining opens the microphone, so the
+        // device must be unlocked, and the app too: where its lock is on (onStart has just
+        // looked), the call is joined once the code is given, if it is still ringing then.
+        // Leaving the app meanwhile lets go of the answer (onStop).
+        val answer = answerWhenVisible ?: return
+        answerWhenVisible = null
+        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
+        answering?.cancel()
+        answering = lifecycleScope.launch {
+            AppLock.locked.first { !it }
+            Ringing.live(answer)?.let(Ringing::answer)
+        }
     }
 
     override fun onPause() {
@@ -281,6 +287,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     override fun onStop() {
         Built.updates?.seen(false)
         AppLock.left()
+        answering?.cancel()
         super.onStop()
     }
 
@@ -337,13 +344,27 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         if (intent.getBooleanExtra(Ringing.ANSWER, false) && account != null) {
             // Taken once: turning the screen must not answer again.
             intent.removeExtra(Ringing.ANSWER)
-            return Ringing.answer(account, room)
+            answerWhenVisible = intent
+            return
         }
         // A notification of another account than the one on screen: that one first.
         account?.let((application as SmaltinoApplication).account::show)
         (application as SmaltinoApplication).notifier.wanted.value = room
     }
 }
+
+/**
+ * Drawn to the edges, under the status bar and the navigation bar, whose icons are
+ * dark on a light app and light on a dark one: as light or dark was chosen in the
+ * settings, not only as the phone is set (the scrims are Android's own).
+ */
+internal fun ComponentActivity.barsFor(dark: Boolean) = enableEdgeToEdge(
+    statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark },
+    navigationBarStyle = SystemBarStyle.auto(
+        android.graphics.Color.argb(0xE6, 0xFF, 0xFF, 0xFF),
+        android.graphics.Color.argb(0x80, 0x1B, 0x1B, 0x1B),
+    ) { dark },
+)
 
 /**
  * Whether the app is in Android's small window, where the call alone shows, over the app as

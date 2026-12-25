@@ -236,12 +236,12 @@ class PictureFeedbackTest : AppTest() {
         waitUntil("the second picture in the conversation, the first once") { picturesIn(seen) == listOf("first.png", "second.png") }
         val sent = hasTestTag("receipt") and hasText(t("Sent"))
         waitFor("the latest, a picture of kai's, said to be sent", sent)
-        assertTrue(
-            "said under the second picture",
-            // (Its words are its own merged into it: as a screen reader has it.)
-            app.onNode(sent).fetchSemanticsNode().boundsInWindow.top >=
-                app.onNode(hasContentDescription(t("Picture: {name}", "name" to "second.png"))).fetchSemanticsNode().boundsInWindow.bottom - 1,
-        )
+        // (Its words are its own merged into it: as a screen reader has it. Both looked at once nothing moves.)
+        val (said, pictured) = atRest("the second picture and what is said of it") {
+            app.onNode(sent).fetchSemanticsNode().boundsInWindow to
+                app.onNode(hasContentDescription(t("Picture: {name}", "name" to "second.png"))).fetchSemanticsNode().boundsInWindow
+        }
+        assertTrue("said under the second picture: $said, $pictured", said.top >= pictured.bottom - 1)
         shot("picture-sent")
         // Read by lea, it says who read it instead.
         runBlocking { leas.markAsRead() }
@@ -451,13 +451,16 @@ class PictureFeedbackTest : AppTest() {
             assertTrue("red at the start of $name: ${Integer.toHexString(left)}", Color.red(left) > 180 && Color.green(left) < 75)
             assertTrue("green at the end of $name: ${Integer.toHexString(right)}", Color.green(right) > 180 && Color.red(right) < 75)
             // Its time, ground and all, under it; none on it.
-            val times = app.onAllNodes(hasTestTag("time-under-picture"), useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInWindow }
+            // (Looked at together, once nothing moves: a line that comes under the last message moves them all.)
+            fun places(tag: String) = app.onAllNodes(hasTestTag(tag), useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInWindow }
+            val (still, times, on) = atRest("$name and the times") {
+                Triple(app.onNode(tile).fetchSemanticsNode().boundsInWindow, places("time-under-picture"), places("time-on-picture"))
+            }
             assertTrue(
-                "the time under $name at $place: $times",
-                times.any { it.top >= place.bottom - 1 && it.top < place.bottom + 24 * dp && it.right <= place.right + 1 && it.left >= place.left - 1 },
+                "the time under $name at $still: $times",
+                times.any { it.top >= still.bottom - 1 && it.top < still.bottom + 24 * dp && it.right <= still.right + 1 && it.left >= still.left - 1 },
             )
-            val on = app.onAllNodes(hasTestTag("time-on-picture"), useUnmergedTree = true).fetchSemanticsNodes().map { it.boundsInWindow }
-            assertTrue("no time on $name", on.none { place.contains(it.center) })
+            assertTrue("no time on $name", on.none { still.contains(it.center) })
         }
         shot("picture-panoramic")
         // A picture of a usual shape has its time on it, as before.
