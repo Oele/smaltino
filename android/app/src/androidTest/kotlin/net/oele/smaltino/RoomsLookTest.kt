@@ -292,7 +292,7 @@ class RoomsLookTest : AppTest() {
         // a conversation on its own and none matches both.
         toggleConversationFilter("Rooms")
         checkFilters("Rooms", "Favourites")
-        waitFor("no favourite rooms", hasText("No conversations match this filter."))
+        waitFor("no favourite rooms", hasText(t("No conversations match this filter.")))
         gone(chatName)
         gone("Workshop")
         toggleConversationFilter("Invitations")
