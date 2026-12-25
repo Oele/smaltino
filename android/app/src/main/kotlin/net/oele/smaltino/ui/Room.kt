@@ -178,6 +178,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.focus.FocusRequester
@@ -3803,6 +3804,18 @@ private fun Modifier.leavingOffers(least: Int, own: Dp): Modifier = layout { mea
     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
 }
 
+/**
+ * [room] over and under the words of the box. Where the box is not given that much and a
+ * [line] of words as well (a device on its side, with a high keyboard), the room gives way, so
+ * that the line being written is in sight.
+ */
+private fun Modifier.roomAroundWords(room: Dp, line: Dp): Modifier = layout { measurable, constraints ->
+    val wanted = room.roundToPx()
+    val over = if (constraints.hasBoundedHeight) ((constraints.maxHeight - line.roundToPx()) / 2).coerceIn(0, wanted) else wanted
+    val placeable = measurable.measure(constraints.offset(vertical = -2 * over))
+    layout(placeable.width, constraints.constrainHeight(placeable.height + 2 * over)) { placeable.place(0, over) }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun Composer(
@@ -4658,7 +4671,7 @@ private fun Composer(
                     decorator = { field ->
                         // (Its words start 12 after the plus's drawing and end 12 before the
                         // emoji's: the buttons' own room.)
-                        Box(Modifier.padding(vertical = Space.m), contentAlignment = Alignment.CenterStart) {
+                        Box(Modifier.roomAroundWords(Space.m, oneLine - Space.m * 2), contentAlignment = Alignment.CenterStart) {
                             if (text.isEmpty()) {
                                 Text(
                                     if (picked.isNotEmpty() || pickedStickers.isNotEmpty()) t("Add a few words") else t("Message…"),
