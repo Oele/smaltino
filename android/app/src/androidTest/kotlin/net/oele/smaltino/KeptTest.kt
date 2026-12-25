@@ -229,7 +229,7 @@ class KeptTest : AppTest() {
 
             app.onNodeWithTag("sign-out-instead").performClick()
             waitUntil("let go of") { started.accounts.value.isEmpty() }
-            assertFalse("its file gone, as chosen", file.exists())
+            waitUntil("its file gone, as chosen") { !file.exists() }
             waitUntil("the form for anyone") { (started.stage.value as? Stage.SignedOut)?.let { it.unread == null && it.notice == null } == true }
             val server = app.onNodeWithTag("server").fetchSemanticsNode()
             assertEquals("ordinary sign-in still suggests the last server", lab, server.config.getOrNull(SemanticsProperties.EditableText)?.text)
