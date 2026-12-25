@@ -544,7 +544,7 @@ final class NotificationService: UNNotificationServiceExtension {
         // take the ring over and the ring not be missed (CallNotifications.swift).
         let missed = UNMutableNotificationContent()
         CallNotification.sayMissed(ring, after: standing.rings, in: missed, for: userId, several: several, shows: shows)
-        CallNotification.keep(standing, on: missed)
+        CallNotification.keep(standing, on: missed, before: ring)
         let then = UNTimeIntervalNotificationTrigger(timeInterval: max(1, left), repeats: false)
         do {
             try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: missed, trigger: then))

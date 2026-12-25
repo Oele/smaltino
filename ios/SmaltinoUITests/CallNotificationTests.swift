@@ -379,8 +379,14 @@ final class CallNotificationTests: RoomTest {
         // Hal is in the call, and rings twice; each ring runs out: one notification, which
         // counts both and says who called, quietly the second time.
         try await hal.joinCall(in: roomId)
-        try await ringsOut(hal, roomId, "hal\(run) is calling", "the first ring")
+        let first = try await ringsOut(hal, roomId, "hal\(run) is calling", "the first ring")
         try await missedCalls(["Missed call | hal\(run) | sound"], from: "hal\(run)", "the first missed call")
+        // It goes on, as Hal was gone for a moment only: not missed after all; run out, one call
+        // missed, not two.
+        try await ringsOut(hal, roomId, "hal\(run) is calling", "the first ring, going on", goingOnFrom: first) {
+            try await self.missedCalls([], from: "hal\(run)", "the missed call taken back", seconds: 15)
+        }
+        try await missedCalls(["Missed call | hal\(run) | sound"], from: "hal\(run)", "the call that went on, missed once")
         try await ringsOut(hal, roomId, "hal\(run) is calling", "the second ring")
         try await missedCalls(["2 missed calls | hal\(run) | silent"], from: "hal\(run)",
                               "one notification of two missed calls")
@@ -436,10 +442,14 @@ final class CallNotificationTests: RoomTest {
         try await jem.ring(in: roomId, for: 20)
         XCTAssertTrue(ringing.waitForExistence(timeout: 60), "the first ring, through Apple")
         XCTAssertTrue(notification("Missed call").waitForExistence(timeout: 60), "the first missed call")
-        try await jem.ring(in: roomId, for: 20)
+        let second = try await jem.ring(in: roomId, for: 20)
         XCTAssertTrue(ringing.waitForExistence(timeout: 60), "the second ring, through Apple")
         let twice = notification("2 missed calls")
         XCTAssertTrue(twice.waitForExistence(timeout: 60), "two missed calls, once the second ring is over")
+        // The second goes on, as Jem was gone for a moment only: counted once.
+        try await jem.ring(in: roomId, for: 20, goingOnFrom: second)
+        XCTAssertTrue(ringing.waitForExistence(timeout: 60), "the second ring, going on, through Apple")
+        XCTAssertTrue(twice.waitForExistence(timeout: 60), "still two missed calls, once it is over")
         Thread.sleep(forTimeInterval: 0.7)
         shot("two-missed-calls-out-of-sight")
         app.activate()
@@ -706,12 +716,17 @@ final class CallNotificationTests: RoomTest {
     }
 
     /// `caller` rings in `roomId` for twenty seconds; the ring shows over the app (`told`),
-    /// and goes once its time is over.
-    private func ringsOut(_ caller: Someone, _ roomId: String, _ told: String, _ what: String) async throws {
-        try await caller.ring(in: roomId, for: 20)
+    /// and goes once its time is over. `first` is the ring it goes on from; `meanwhile` is done
+    /// while it is on. Returns the ring's event.
+    @discardableResult
+    private func ringsOut(_ caller: Someone, _ roomId: String, _ told: String, _ what: String,
+                          goingOnFrom first: String? = nil, _ meanwhile: () async throws -> Void = {}) async throws -> String {
+        let event = try await caller.ring(in: roomId, for: 20, goingOnFrom: first)
         let ring = element("ring-told")
         try await eventually(what, seconds: 60) { ring.exists && ring.label == told }
+        try await meanwhile()
         try await eventually("\(what), over", seconds: 60) { !self.element("ring").exists }
+        return event
     }
 
     /// The notifications of calls from `caller` missed that iOS shows for the app, as the
@@ -744,9 +759,13 @@ final class CallNotificationTests: RoomTest {
 
     /// Out of a call answered here, whether it got through or not.
     private func outOfTheCall() async throws {
+        // (Once for each: the button stands until the homeserver has the leave, and a second touch
+        // came as it went.)
+        var touched: Set<String> = []
         try await eventually("out of the call", seconds: 60) {
-            for way in ["call-leave", "call-close"] where self.element(way).exists {
+            for way in ["call-leave", "call-close"] where !touched.contains(way) && self.element(way).exists {
                 self.element(way).tap()
+                touched.insert(way)
                 break
             }
             return !self.element("call-screen").exists && !self.element("in-call-bar").exists
@@ -891,15 +910,20 @@ extension Someone {
     }
 
     /// Rings the others of the room for the call this account is in, as a call app does
-    /// (MSC4075): a word in the room for everyone in it, good for `seconds`.
+    /// (MSC4075): a word in the room for everyone in it, good for `seconds`. With `first`, it
+    /// says that it goes on from that ring, as Smaltino's own does when the homeserver had ended
+    /// its caller's membership of the call.
     @discardableResult
-    func ring(in roomId: String, for seconds: Int) async throws -> String {
+    func ring(in roomId: String, for seconds: Int, goingOnFrom first: String? = nil) async throws -> String {
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
         let room = roomId.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))!
-        let answer = try await lab.call("PUT", "/_matrix/client/v3/rooms/\(room)/send/org.matrix.msc4075.rtc.notification/\(UUID().uuidString)", [
+        var word: [String: Any] = [
             "m.mentions": ["room": true], "notification_type": "ring", "m.call.intent": "audio",
             "sender_ts": now, "lifetime": seconds * 1000,
-        ], token: token)
+        ]
+        word["net.oele.smaltino.goes_on_from"] = first
+        let path = "/_matrix/client/v3/rooms/\(room)/send/org.matrix.msc4075.rtc.notification/\(UUID().uuidString)"
+        let answer = try await lab.call("PUT", path, word, token: token)
         return answer["event_id"] as! String
     }
 }
@@ -914,7 +938,7 @@ private final class PeerCallHeard: CallListener, @unchecked Sendable {
     func onUpdate(update: CallUpdate) {
         switch update {
         case let .declined(userId, _): lock.withLock { declined = userId }
-        case let .members(members, _): lock.withLock { count = members.count }
+        case let .members(members, _, _): lock.withLock { count = members.count }
         default: break
         }
     }

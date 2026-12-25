@@ -33,4 +33,10 @@ until: number,
 /**
  * The event that said so: tells one ring from the next in the same room.
  */
-event_id: string, };
+event_id: string, 
+/**
+ * The event of the ring that this one goes on from, where the one who called was gone for
+ * a moment and rings again (`ring_again.rs`): the same call. If that ring was said to be a
+ * missed call, it is not any more: the apps take that back.
+ */
+goes_on_from: string | null, };

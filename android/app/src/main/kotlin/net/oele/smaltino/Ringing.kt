@@ -67,8 +67,8 @@ object Ringing {
     /** The rings a notification is up for, by their event. */
     private val noticed = HashMap<String, Notice>()
 
-    /** The rings whose notification was swiped away, by their event: silent out of sight, and not put up again. */
-    private val putAway = HashSet<String>()
+    /** The latest rings whose notification was swiped away, by their event: silent out of sight, and not put up again. */
+    private val putAway = ArrayDeque<String>()
     private var wasRinging = false
 
     /**
@@ -97,6 +97,7 @@ object Ringing {
                     for (ring in rings) {
                         if (ring.eventId !in wereOn) {
                             wereOn.addLast(ring.eventId)
+                            app?.notifier?.ringsAgain(ring, account)
                             // A ring is the notice of its call, not a message the core
                             // announces: a push that woke the app for it is done now (Push).
                             app?.notifier?.announced?.tryEmit(ring.eventId)
@@ -207,7 +208,9 @@ object Ringing {
         val now = System.currentTimeMillis().toULong()
         val pending = waiting.value?.takeIf { it.stillOn(rings.value, now) }
         waiting.value = pending
-        putAway.retainAll(rings.value.mapTo(HashSet()) { it.ring.eventId })
+        // One that goes on from a ring swiped away is that same call.
+        putAway += rings.value.map { it.ring }.filter { it.eventId !in putAway && it.goesOnFrom in putAway }.map { it.eventId }
+        while (putAway.size > 32) putAway.removeFirst()
         val ringing = rings.value.filter {
             it.ring.rings && it.ring.until > now && pending?.ring?.eventId != it.ring.eventId && (inFront || it.ring.eventId !in putAway)
         }

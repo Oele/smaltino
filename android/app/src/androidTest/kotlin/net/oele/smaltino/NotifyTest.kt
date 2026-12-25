@@ -552,16 +552,18 @@ class NotifyTest : AppTest() {
         waitUntil("ann in Wheel") { runBlocking { runCatching { annsHere.joinRoom(room) }.isSuccess } }
         waitFor("the room in the list", hasText("Wheel"))
         var rung = 0
-        fun ring() {
+        fun ring(goingOnFrom: String? = null): String {
             rung += 1
             val word = JSONObject()
+                .put("net.oele.smaltino.goes_on_from", goingOnFrom)
                 .put("m.mentions", JSONObject().put("user_ids", JSONArray().put(ann)))
                 .put("notification_type", "ring")
                 .put("m.call.intent", "audio")
                 .put("sender_ts", System.currentTimeMillis())
                 .put("lifetime", 60_000)
-            send("PUT", "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/send/org.matrix.msc4075.rtc.notification/ring$run-$rung", word, token)
+            val sent = send("PUT", "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/send/org.matrix.msc4075.rtc.notification/ring$run-$rung", word, token)
             waitFor("ring $rung", hasTestTag("ring-told") and hasText(t("{name} is calling, in {room}", "name" to "bob$run", "room" to "Wheel")))
+            return JSONObject(sent).getString("event_id")
         }
         fun ringGone() = app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().isEmpty()
         val one = listOf(t("Missed call") to t("{name} in {room}", "name" to "bob$run", "room" to "Wheel"))
@@ -569,7 +571,7 @@ class NotifyTest : AppTest() {
         // Bob calls and gives up: a missed call, said so. The ring was its notice, and nothing
         // else stands of it: it was announced as a message too ("bob in Wheel", "Call"), which
         // stood beside the missed call, until 4 December 2026.
-        ring()
+        val first = ring()
         waitUntil("the first ring given up") { ringGone() }
         waitUntil("the missed call said") { missed() == one }
         val saidAsMessages = manager.activeNotifications.map { it.notification }
@@ -580,6 +582,12 @@ class NotifyTest : AppTest() {
             }
             .map { it.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() }
         assertEquals("the ring, said as a message too", emptyList<String?>(), saidAsMessages)
+        // It goes on, as he was gone for a moment only: not missed after all. Given up, that is
+        // one call missed.
+        ring(goingOnFrom = first)
+        waitUntil("the missed call taken back") { missed().isEmpty() }
+        waitUntil("the ring that went on given up") { ringGone() }
+        waitUntil("the call that went on, missed once") { missed() == one }
         // He calls again: while it rings, the missed call stands as it was. Given up, the one
         // notification counts both, without a sound this time.
         ring()

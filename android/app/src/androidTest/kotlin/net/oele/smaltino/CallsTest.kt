@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -1508,6 +1509,104 @@ class CallsTest : AppTest() {
             instrumentation.runOnMainSync { bobs.leave() }
         }
         waitUntil("bob out of the call") { atBob.get()?.over == true }
+    }
+
+    /**
+     * A homeserver that does not hear from someone in a call for a while ends their membership of
+     * it, though they talk on through the SFU. The other waits for them, and says so, rather than
+     * taking them to have left; the call goes on at both ends, in Android's notification too, and
+     * they are in it as before once their homeserver has them again. First bob's app is cut off,
+     * then ann's. Hanging up still ends the call at once. As the web's and iOS's test of the same.
+     */
+    @Test
+    fun aCallOfTwoOutlastsEitherLosingTheirHomeserverForAWhile() {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue("asked for with -e smaltinoSfu PORT", arguments.getString("smaltinoSfu") != null)
+        val proxy = arguments.getString("smaltinoProxy")
+        assumeTrue("through the lab proxy, named in smaltinoProxy", proxy != null)
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val ann = register("awayann$run", "ann-secret-1")
+        register("awaybob$run", "bob-secret-1")
+        val bob = peer("awaybob$run", "bob-secret-1", server = proxy!!)
+        runBlocking { bob.setDisplayName("Bob Lark") }
+        val room = runBlocking { bob.createRoom("Glaze", listOf(ann), true, null) }
+        signIn("awayann$run", "ann-secret-1", server = proxy)
+        waitFor("the invitation", hasText("Glaze"))
+        app.onNodeWithText("Glaze").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        waitFor("the way into a call", hasTestTag("call-start"))
+        app.onNodeWithTag("call-start").performClick()
+        waitUntil("the SFU reached") { Calls.state.value?.connected == true }
+
+        // Everything bob's end of the call is told, from the first.
+        val atBob = CopyOnWriteArrayList<CallState>()
+        val bobs = CallSession(context, bob, room, "Glaze", true) { atBob += it }
+        // Nothing the session of `whose` asks its homeserver arrives, until it is let go.
+        var cut: Int? = null
+        fun cutOff(whose: Client) {
+            val token = JSONObject(whose.session()).getString("access_token")
+            val rule = JSONObject().put("action", "fail").put("token", token)
+            cut = JSONObject(send("POST", "/_proxy/rules", rule, null, to = proxy)).getInt("id")
+        }
+        fun letGo() {
+            cut?.let { runCatching { send("DELETE", "/_proxy/rules/$it", "", null, to = proxy) } }
+            cut = null
+        }
+        val named = hasTestTag("call-told") and hasText(t("In the call with {name}.", "name" to "Bob Lark"))
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        fun inNotification() = notifications.activeNotifications.any { it.notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() == t("Smaltino is in a call") }
+        try {
+            instrumentation.runOnMainSync { bobs.start() }
+            waitFor("the call, with bob in it by his name", named)
+            waitUntil("ann in the call, at bob") { atBob.lastOrNull()?.members?.size == 2 && atBob.last().connected }
+            waitUntil("bob heard, at ann") { Calls.state.value?.heard?.isNotEmpty() == true }
+            waitUntil("ann heard, at bob") { atBob.last().heard.isNotEmpty() }
+            waitUntil("the call's notification") { inNotification() }
+
+            // Ann's homeserver hears nothing of her: her call goes on, and bob waits for her. (Hers
+            // first: just back herself, her app takes some seconds longer to hear that he hung up.)
+            cutOff(account.everyone().single())
+            app.waitUntil(60_000) { atBob.last().away.any { it.userId == ann } }
+            Thread.sleep(5000)
+            app.onNodeWithTag("call-screen").assertIsDisplayed()
+            assertTrue("the call goes on for Android", inNotification())
+            assertTrue("the call goes on for bob: ${atBob.last()}", !atBob.last().over && atBob.last().members.size == 2)
+            letGo()
+            waitUntil("ann back in it, at bob") { atBob.last().let { it.away.isEmpty() && it.members.size == 2 } }
+            waitFor("and bob at ann's", named)
+
+            // Now bob's of him: she waits for him, in the call still.
+            cutOff(bob)
+            val waiting = t("Waiting for {name}…", "name" to "Bob Lark")
+            app.waitUntil(60_000) { app.onAllNodes(hasTestTag("call-waiting") and hasText(waiting)).fetchSemanticsNodes().isNotEmpty() }
+            waitFor("the call's bar, saying the same", hasTestTag("call-told") and hasText(waiting))
+            shotInEach("call-waiting")
+            Thread.sleep(5000)
+            app.onNodeWithTag("call-waiting").assertIsDisplayed()
+            assertTrue("not said to have left", app.onAllNodes(hasTestTag("call-left")).fetchSemanticsNodes().isEmpty())
+            assertTrue("the call goes on for Android", inNotification())
+            assertTrue("bob heard still, at ann", Calls.state.value?.heard?.isNotEmpty() == true)
+            letGo()
+            waitFor("bob back in it", named)
+            assertTrue("nobody said to have left, at bob", atBob.none { it.left != null })
+
+            // He hangs up: she is told at once that he left, or her call is over with his already.
+            instrumentation.runOnMainSync { bobs.leave() }
+            app.waitUntil(5_000) { Calls.state.value?.let { it.left != null && it.away.isEmpty() } ?: true }
+        } finally {
+            letGo()
+            instrumentation.runOnMainSync {
+                bobs.leave()
+                Calls.leave()
+            }
+        }
+        waitUntil("bob out of the call") { atBob.last().over }
     }
 
     /**

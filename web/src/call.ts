@@ -20,6 +20,7 @@ import KeysWorker from "livekit-client/e2ee-worker?worker";
 import type { Client, JoinedCall } from "./core";
 import { t } from "./i18n";
 import { localpart } from "./format";
+import type { CallAway } from "./core/generated/CallAway";
 import type { CallKey } from "./core/generated/CallKey";
 import type { CallLeaver } from "./core/generated/CallLeaver";
 import type { CallEmoji } from "./core/generated/CallEmoji";
@@ -44,6 +45,8 @@ export interface CallState {
   status: CallStatus | "connecting";
   /** Who is in it, longest first: ourselves among them once others can see us. */
   members: CallMember[];
+  /** Those of them who are waited for: their homeserver has not heard from them for a while, and they are there still. */
+  away: CallAway[];
   /**
    * Who left it last, of those who were in it with us, if anyone has: with nobody else in
    * it, that they left is said, not that they are being called.
@@ -159,6 +162,8 @@ export class Call {
   private cameraChosen = false;
   /** Whether the microphone was last asked to be heard (a try again must not undo a later mute). */
   private wantsMicrophone = true;
+  /** Whom the core was last told the SFUs have. */
+  private toldAtSfu?: string;
 
   constructor(
     private readonly client: Client,
@@ -166,7 +171,7 @@ export class Call {
     private readonly encrypted: boolean,
     private readonly onChange: (state: CallState) => void,
   ) {
-    this.state = { roomId, status: "connecting", members: [], left: null, hands: [], emoji: [], muted: false, hearing: true, camera: false, screen: false, pictures: [], heard: [], unreachable: {}, over: false };
+    this.state = { roomId, status: "connecting", members: [], away: [], left: null, hands: [], emoji: [], muted: false, hearing: true, camera: false, screen: false, pictures: [], heard: [], unreachable: {}, over: false };
   }
 
   private change(more: Partial<CallState>) {
@@ -239,6 +244,7 @@ export class Call {
         if (late > 0) console.info(`smaltino-call: ${late} picture(s) named once the core told of their member`);
         this.change({
           members: update.members,
+          away: update.away,
           left: update.left,
           heard: this.state.heard.filter((id) => update.members.some((m) => m.member_id === id)),
           pictures,
@@ -342,6 +348,9 @@ export class Call {
     });
     // What it does not get back, or what the SFU sent away for good, is ours to get back.
     room.on(RoomEvent.Disconnected, (reason) => this.lost(connection, reason));
+    for (const event of [RoomEvent.ParticipantConnected, RoomEvent.ParticipantDisconnected, RoomEvent.ConnectionStateChanged] as const) {
+      room.on(event, () => this.tellAtSfu());
+    }
     try {
       if (keys) {
         await room.setE2EEEnabled(true);
@@ -356,7 +365,24 @@ export class Call {
       throw e;
     }
     connection.up = true;
+    this.tellAtSfu();
     return connection;
+  }
+
+  /**
+   * Tells the core whom the SFUs have besides us, or that we cannot know while a connection to
+   * one is being got back: someone whose homeserver loses them for a while is waited for as
+   * long as they are there, rather than taken to have left.
+   */
+  private tellAtSfu() {
+    if (!this.joined || this.left || this.ended) return;
+    const reached = this.connections.filter((c) => c.up);
+    const known = reached.some((c) => c.own) && reached.every((c) => c.room.state === ConnectionState.Connected);
+    const there = known ? reached.flatMap((c) => [...c.room.remoteParticipants.keys()]).sort() : undefined;
+    const told = JSON.stringify(there ?? null);
+    if (told === this.toldAtSfu) return;
+    this.toldAtSfu = told;
+    this.joined.atSfu(there);
   }
 
   /**
@@ -368,6 +394,7 @@ export class Call {
   private lost(connection: Connection, reason?: DisconnectReason) {
     if (this.ended || !connection.up || !this.connections.includes(connection)) return;
     this.connections = this.connections.filter((c) => c !== connection);
+    this.tellAtSfu();
     // Any new attempt below gets a new room and its own encryption worker.
     void connection.room.dispose();
     // What came through it is gone.

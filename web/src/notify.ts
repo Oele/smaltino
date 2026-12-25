@@ -246,6 +246,8 @@ export function takenElsewhere(): (list: RoomList) => void {
 interface MissedCount {
   missed: number;
   account: string;
+  /** The ring counted last: its event's ID. */
+  last?: string;
 }
 
 /**
@@ -292,8 +294,44 @@ export function announceMissed(client: Client, ring: Ring, onOpen: () => void): 
   return inTurn(() => sayMissed(client, ring, onOpen));
 }
 
+/** What the notification of missed calls in the room of `ring` counts for this account, where one stands. */
+async function standingMissed(client: Client, ring: Ring): Promise<Partial<MissedCount> | undefined> {
+  const tag = `missed ${ring.room_id}`;
+  const worker = await showingWorker();
+  // Kept with it, so that one the user closed counts no more.
+  const standing = worker
+    ? ((await worker.getNotifications({ tag }).catch(() => []))[0]?.data as Partial<MissedCount> | undefined)
+    : missedHere.get(tag);
+  return standing?.account === client.userId ? standing : undefined;
+}
+
 async function sayMissed(client: Client, ring: Ring, onOpen: () => void): Promise<void> {
   if (notifyState() !== "on") return;
+  const standing = await standingMissed(client, ring);
+  const counted = Number(standing?.missed) || 0;
+  // One that went on from the ring counted last is the same call.
+  const same = ring.goes_on_from !== null && standing?.last === ring.goes_on_from;
+  // Quietly where it never rang here.
+  await showMissed(client, ring, same ? counted : counted + 1, ring.event_id, !wereOn.includes(ring.event_id), onOpen);
+}
+
+/**
+ * A ring is on (`ring`) that goes on from an earlier one, whose caller was gone for a moment
+ * (`Ring.goes_on_from`): the call said to be missed then is not, and goes from the
+ * notification of missed calls; what else that counted stays.
+ */
+export function ringsAgain(client: Client, ring: Ring, onOpen: () => void): Promise<void> {
+  return inTurn(async () => {
+    const standing = await standingMissed(client, ring);
+    if (!standing || standing.last !== ring.goes_on_from) return;
+    const others = (Number(standing.missed) || 0) - 1;
+    if (others > 0) await showMissed(client, ring, others, undefined, true, onOpen);
+    else await closeMissed(ring.room_id);
+  });
+}
+
+/** Has the notification of missed calls in the room of `ring` say that `missed` were, `last` the last of them. */
+async function showMissed(client: Client, ring: Ring, missed: number, last: string | undefined, silent: boolean, onOpen: () => void): Promise<void> {
   const shows = notificationShows();
   const picture = shows === "nothing" ? undefined : (ring.room_avatar ?? ring.caller.avatar_url);
   const icon = picture
@@ -301,16 +339,8 @@ async function sayMissed(client: Client, ring: Ring, onOpen: () => void): Promis
     : undefined;
   const body = missedCallBody(ring, shows);
   const tag = `missed ${ring.room_id}`;
-  // What the notification that stands counts: kept with it, so that one the user closed counts no more.
-  const worker = await showingWorker();
-  const standing: Partial<MissedCount> | undefined = worker
-    ? ((await worker.getNotifications({ tag }).catch(() => []))[0]?.data as Partial<MissedCount> | undefined)
-    : missedHere.get(tag);
-  const missed = 1 + (standing?.account === client.userId ? Number(standing.missed) || 0 : 0);
-  const count = { missed, account: client.userId };
+  const count = { missed, account: client.userId, last };
   const title = missed > 1 ? t("{n} missed calls", { n: missed }) : t("Missed call");
-  // Quietly where it never rang here.
-  const silent = !wereOn.includes(ring.event_id);
   const shown = await show(title, { body, icon, tag, silent }, { room_id: ring.room_id, ...count }, onOpen);
   if (!shown) {
     missedHere.delete(tag);
@@ -337,11 +367,13 @@ function missedCallBody(ring: Ring, shows: NotificationShows): string {
  * call there. Their notification goes, and a call missed there later counts from one.
  */
 export function takeMissed(roomId: string): Promise<void> {
-  return inTurn(async () => {
-    const tag = `missed ${roomId}`;
-    missedHere.get(tag)?.shown.close();
-    missedHere.delete(tag);
-    const worker = await showingWorker();
-    for (const shown of (await worker?.getNotifications({ tag }).catch(() => [])) ?? []) shown.close();
-  });
+  return inTurn(() => closeMissed(roomId));
+}
+
+async function closeMissed(roomId: string): Promise<void> {
+  const tag = `missed ${roomId}`;
+  missedHere.get(tag)?.shown.close();
+  missedHere.delete(tag);
+  const worker = await showingWorker();
+  for (const shown of (await worker?.getNotifications({ tag }).catch(() => [])) ?? []) shown.close();
 }

@@ -45,6 +45,7 @@ import livekit.org.webrtc.FrameCryptorKeyDerivationAlgorithm
 import livekit.org.webrtc.FrameCryptorKeyProvider
 import net.oele.smaltino.core.CallKey
 import net.oele.smaltino.core.CallLeaver
+import net.oele.smaltino.core.CallAway
 import net.oele.smaltino.core.CallEmoji
 import net.oele.smaltino.core.CallMember
 import net.oele.smaltino.core.CallSfu
@@ -63,6 +64,8 @@ data class CallState(
     val status: CallStatus? = null,
     /** Who is in it, longest first: ourselves among them once others can see us. */
     val members: List<CallMember> = emptyList(),
+    /** Those of them who are waited for: their homeserver has not heard from them for a while, and they are there still. */
+    val away: List<CallAway> = emptyList(),
     /**
      * Who left it last, of those who were in it with us, if anyone has: with nobody else in
      * it, that they left is said, not that they are being called.
@@ -332,6 +335,9 @@ private class Keys : KeyProvider {
 private class Connection(val url: String, val room: Room, val keys: Keys?, val own: Boolean) {
     var up = false
 
+    /** Whether LiveKit's library is getting the connection back, by resuming it or by joining again. */
+    var reconnecting = false
+
     /**
      * The identities whose sound or pictures came through it and could be decrypted, until
      * they are gone from it: kept also for those the core has not told of yet, whose sound
@@ -486,6 +492,7 @@ internal class CallSession(
                 change {
                     copy(
                         members = now,
+                        away = update.away,
                         left = update.left,
                         heard = kept + through.keys,
                         pictures = pictures,
@@ -571,10 +578,30 @@ internal class CallSession(
             throw e
         }
         connection.up = true
+        tellAtSfu()
         // Also on getting a new connection after losing the old one. The rooms through
         // which we only hear other members must never supply our controls.
         if (own && !ended && !leaving) devices.bind(room)
         return connection
+    }
+
+    /** Whom the core was last told the SFUs have. */
+    private var toldAtSfu: List<String>? = null
+
+    /**
+     * Tells the core whom the SFUs have besides us, or that we cannot know while a connection to
+     * one is being got back: someone whose homeserver loses them for a while is waited for as
+     * long as they are there, rather than taken to have left. As the web's.
+     */
+    private fun tellAtSfu() {
+        val call = joined ?: return
+        if (ended || leaving) return
+        val reached = connections.filter { it.up }
+        val known = reached.any { it.own } && reached.all { !it.reconnecting && it.room.state == Room.State.CONNECTED }
+        val there = if (known) reached.flatMap { it.room.remoteParticipants.keys }.map { it.value }.sorted() else null
+        if (there == toldAtSfu) return
+        toldAtSfu = there
+        call.atSfu(there)
     }
 
     /**
@@ -585,6 +612,7 @@ internal class CallSession(
      */
     private fun lost(connection: Connection, reason: DisconnectReason?) {
         if (ended || !connection.up || !connections.remove(connection)) return
+        tellAtSfu()
         val room = connection.room
         if (connection.own) {
             microphone.disconnected()
@@ -657,6 +685,15 @@ internal class CallSession(
     private fun on(connection: Connection, event: RoomEvent) {
         if (connection !in connections) return
         val room = connection.room
+        when (event) {
+            is RoomEvent.Reconnecting -> connection.reconnecting = true
+            is RoomEvent.Reconnected -> connection.reconnecting = false
+            else -> Unit
+        }
+        when (event) {
+            is RoomEvent.ParticipantConnected, is RoomEvent.ParticipantDisconnected, is RoomEvent.Reconnecting, is RoomEvent.Reconnected -> tellAtSfu()
+            else -> Unit
+        }
         when (event) {
             // On a full reconnect LiveKit can announce Reconnected before republishing
             // the camera. Follow the local track when it actually comes back, too.

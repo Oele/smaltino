@@ -16784,7 +16784,7 @@ async fn a_rung_call_of_two_ends_when_the_caller_hangs_up(direct: bool) {
         .iter()
         .rev()
         .find_map(|u| match u {
-            CallUpdate::Members { members, left } => Some((members.clone(), left.clone())),
+            CallUpdate::Members { members, left, .. } => Some((members.clone(), left.clone())),
             _ => None,
         })
         .expect("who is in the call, at yuri");

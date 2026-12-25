@@ -61,6 +61,7 @@ enum CallNotifications {
     /// The core's rings now (`on`), and those that were and are over (`gone`): what the
     /// extension said of them makes way for the app.
     static func heard(_ on: [Ring], gone: [Ring]) {
+        for ring in on { ringsAgain(ring) }
         let over = Set(gone.map(\.eventId))
         // On screen the app rings itself, and says what becomes of the ring; out of sight it
         // may not run to the ring's end (see above).
@@ -119,6 +120,30 @@ enum CallNotifications {
                 try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
             } catch {
                 NSLog("smaltino: the missed call was not said: \(error)")
+            }
+        }
+    }
+
+    /// A ring is on that goes on from an earlier one, whose caller was gone for a moment
+    /// (`Ring.goesOnFrom`): the call said to be missed then is not, and goes from the room's
+    /// notification of missed calls; what else that counted stays, without a sound.
+    private static func ringsAgain(_ ring: Ring) {
+        guard let from = ring.goesOnFrom else { return }
+        inTurn {
+            let center = UNUserNotificationCenter.current()
+            await takeBack(waiting: [from])
+            for shown in await center.deliveredNotifications().map(\.request)
+            where shown.content.userInfo[CallNotification.missed] != nil
+                && (shown.content.userInfo[CallNotification.counted] as? [String] ?? []).contains(from) {
+                guard let others = CallNotification.without(from, shown.content) else {
+                    center.removeDeliveredNotifications(withIdentifiers: [shown.identifier])
+                    continue
+                }
+                do {
+                    try await center.add(UNNotificationRequest(identifier: shown.identifier, content: others, trigger: nil))
+                } catch {
+                    NSLog("smaltino: the other missed calls were not shown again: \(error)")
+                }
             }
         }
     }

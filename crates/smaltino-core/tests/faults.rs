@@ -30,6 +30,7 @@ use smaltino_core::{
 };
 use tokio::sync::watch;
 
+mod call_outage;
 mod common;
 mod dead_connection;
 mod other_app;

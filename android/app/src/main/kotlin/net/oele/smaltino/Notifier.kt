@@ -417,12 +417,34 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
      * user answers for them ([seen], [callAnswered]); swiped away, the count starts again
      * from nothing, as it does once it went: the count is kept with the notification. Without
      * a sound at all for a ring that never rang here ([Ringing.wasOn]): its caller had left
-     * before the app heard it.
+     * before the app heard it. A ring that went on from the one counted last is the same call.
      */
     private fun missed(ring: Ring, account: String) {
         if (!enabled()) return
+        val before = standing(missedId(account, ring.roomId))?.extras
+        val counted = before?.getInt(MISSED) ?: 0
+        val same = ring.goesOnFrom != null && before?.getString(MISSED_LAST) == ring.goesOnFrom
+        sayMissed(ring, account, if (same) counted else counted + 1, ring.eventId, quietly = !Ringing.wasOn(ring.eventId))
+    }
+
+    /**
+     * A ring is on that goes on from an earlier one, whose caller was gone for a moment
+     * ([Ring.goesOnFrom]): the call said to be missed then is not, and goes from the
+     * notification of missed calls; what else that counted stays.
+     */
+    fun ringsAgain(ring: Ring, account: String) {
+        val from = ring.goesOnFrom ?: return
         val id = missedId(account, ring.roomId)
-        val calls = 1 + (standing(id)?.extras?.getInt(MISSED) ?: 0)
+        val before = standing(id)?.extras ?: return
+        if (before.getString(MISSED_LAST) != from) return
+        val others = before.getInt(MISSED) - 1
+        if (others > 0) sayMissed(ring, account, others, null, quietly = true) else take(id)
+        recount()
+    }
+
+    /** Has the notification of missed calls in the room of `ring` say that `calls` were, by who rang it last; `last` is the last one's event. */
+    private fun sayMissed(ring: Ring, account: String, calls: Int, last: String?, quietly: Boolean) {
+        val id = missedId(account, ring.roomId)
         val name = ring.caller.displayName ?: localpart(ring.caller.userId)
         // Who called, and where; nothing of that where a notification is to say nothing of who.
         val text = when {
@@ -447,7 +469,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
             .setWhen(System.currentTimeMillis())
             .setShowWhen(true)
             .setOnlyAlertOnce(true)
-            .setSilent(!Ringing.wasOn(ring.eventId))
+            .setSilent(quietly)
             .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
@@ -455,7 +477,12 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
             .apply { if (listening.size > 1) setSubText(account) }
             // One on the icon, where the launcher counts (see [recount]).
             .setNumber(1)
-            .addExtras(about(ring.roomId).apply { putInt(MISSED, calls) })
+            .addExtras(
+                about(ring.roomId).apply {
+                    putInt(MISSED, calls)
+                    putString(MISSED_LAST, last)
+                },
+            )
             .build()
         put(id, notification)
         recount()
@@ -839,6 +866,9 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
 
         /** The extra of a notification of missed calls that says how many calls it counts. */
         private const val MISSED = "net.oele.smaltino.missed"
+
+        /** Beside it: the ring counted last (its event's ID). */
+        private const val MISSED_LAST = "net.oele.smaltino.missed_last"
 
         /** The most recent event in a conversation notification, for actions that complete later. */
         private const val EVENT = "net.oele.smaltino.event"
