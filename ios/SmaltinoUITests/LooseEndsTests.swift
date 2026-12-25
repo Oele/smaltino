@@ -317,11 +317,14 @@ final class LooseEndsTests: FurnitureTest {
         XCTAssertTrue(showing("Could not open the conversation").waitForExistence(timeout: 60), "said")
         // (One after another, as each was sent.)
         try await eventually("all of it in the box") { composer.value as? String == "it is warm\nand still warm\nhalf a thought" }
-        // (Once it has faded in: touched before that, the button is not touched.)
+        // (Once it has faded in.)
         let again = app.buttons["Try again"]
-        try await eventually("the way to try again") { again.isHittable }
+        XCTAssertTrue(again.waitForExistence(timeout: 10), "the way to try again")
+        try await Task.sleep(for: .seconds(2))
         shot("not-opened")
-        again.tap()
+        // (Where it is seen: with the keyboard up, XCTest says that it cannot be touched, and
+        // `tap()` misses it; a finger does not.)
+        again.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertTrue(again.waitForNonExistence(timeout: 15), "tried again")
         XCTAssertEqual(composer.value as? String, "it is warm\nand still warm\nhalf a thought", "the box, still with all of it")
         shot("not-opened-given-back")
