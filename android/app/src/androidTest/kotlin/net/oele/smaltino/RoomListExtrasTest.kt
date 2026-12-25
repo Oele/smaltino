@@ -92,7 +92,7 @@ class RoomListExtrasTest : AppTest() {
         register("lev$run", "lev-secret-1")
         val lev = peer("lev$run", "lev-secret-1")
         signIn("ira$run", "ira-secret-1", server = proxy!!)
-        waitFor("the empty list", hasText("No conversations yet."))
+        waitFor("the empty list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         val rooms = AtomicReference<List<RoomSummary>>(emptyList())
         val watching = mine.subscribeRooms(object : RoomListListener {
@@ -129,25 +129,25 @@ class RoomListExtrasTest : AppTest() {
                 waitFor("the invitation opened", hasTestTag("decline-report"))
                 app.onNodeWithTag("decline-report").performScrollTo().performClick()
             } else {
-                val row = hasTestTag("row-decline-report") and hasContentDescription("Decline and report: $name")
+                val row = hasTestTag("row-decline-report") and hasContentDescription(t("Decline and report: {name}", "name" to name))
                 waitFor("the report action naming $name", row)
                 app.onNode(row).performClick()
             }
-            waitFor("the target of the report", hasText("Decline and report $name?"))
-            waitFor("who gets the report", hasText("It is reported to those who run your server. Nobody in it is told."))
+            waitFor("the target of the report", hasText(t("Decline and report {name}?", "name" to name)))
+            waitFor("who gets the report", hasText(t("It is reported to those who run your server. Nobody in it is told.")))
             val reason = app.onNodeWithTag("report-room-reason").fetchSemanticsNode()
             assertEquals("a fresh reason", "", reason.config[SemanticsProperties.EditableText].text)
         }
         fun gone(id: String) {
             waitUntil("the invitation gone") { rooms.get().none { it.id == id } }
-            waitFor("the list again", hasText("No conversations yet."))
+            waitFor("the list again", hasText(t("No conversations yet.")))
             assertTrue("the inviter is not ignored", runBlocking { mine.ignoredPeople() }.isEmpty())
         }
         try {
             val first = invite("Rota")
             ask("Rota")
             app.onNodeWithTag("report-room-reason").performTextReplacement("cancelled")
-            app.onNodeWithText("Cancel").performClick()
+            app.onNodeWithText(t("Cancel")).performClick()
             waitUntil("the question closed") { app.onAllNodes(confirm).fetchSemanticsNodes().isEmpty() }
             assertTrue("still invited", invited(first))
             assertEquals(0, requests(report).length())
@@ -181,7 +181,7 @@ class RoomListExtrasTest : AppTest() {
             refusing(leave) {
                 ask("Rounds")
                 app.onNode(confirm).performClick()
-                waitFor("only declining failed", hasText("The room was reported. The invitation may still be open."))
+                waitFor("only declining failed", hasText(t("The room was reported. The invitation may still be open.")))
                 app.onNodeWithTag("row-decline-report").assertIsNotEnabled()
                 assertTrue("still invited", invited(third))
             }
