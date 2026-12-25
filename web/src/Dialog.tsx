@@ -1,5 +1,5 @@
 import { t } from "./i18n";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "./Button";
 import { IconButton } from "./Icon";
 import { ErrorText, errorWords } from "./ErrorText";
@@ -45,6 +45,13 @@ export function Dialog({
     // dialog that is open, has it from React itself.)
     dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   }, []);
+  // Closed before it is taken out of the page, as Escape does: the focus goes back to where it
+  // was opened from. (Taken out while open the focus is lost, and Chromium may show nothing
+  // under a pointer that stays on the message, or the row, that it was opened from.)
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    return () => dialog?.close();
+  }, []);
   const heading = useRef<HTMLHeadingElement>(null);
   const shown = useRef(page);
   useEffect(() => {
@@ -67,7 +74,7 @@ export function Dialog({
       // Only its own closing: that of a dialog opened from within it (a picture by itself)
       // passes by here as well.
       onClose={(event) => {
-        if (!busy && event.target === ref.current) onClose();
+        if (!busy && event.target === ref.current && !ref.current.open) onClose();
       }}
       onClick={(event) => {
         // A click on the backdrop lands on the dialog element itself. (Not the second of a double

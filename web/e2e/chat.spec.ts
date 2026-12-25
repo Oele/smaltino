@@ -3387,9 +3387,8 @@ test("replies, edits, reactions and deleting", async ({ browser }) => {
   await deleting.getByRole("button", { name: "Cancel" }).click();
   await expect(deleting).toHaveCount(0);
   await expect(message(a, "too hot for the blue")).toBeVisible();
-  // (Off the message first: Chromium shows nothing under a pointer that stays on what a dialog
-  // was opened from and taken out of.)
-  await b.mouse.move(5, 5);
+  // The focus is back where it was, and the message shows its buttons under the pointer again.
+  await expect(reply.getByRole("button", { name: "Delete" })).toBeFocused();
   await reply.hover();
   await reply.getByRole("button", { name: "Delete" }).click();
   await expect(why).toHaveValue("");
