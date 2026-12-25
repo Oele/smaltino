@@ -153,7 +153,6 @@ struct PollSheet: View {
         case change(Message, MessageWork)
     }
     private let purpose: Purpose
-    private let roomId: String
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.suspended) private var suspended
@@ -162,20 +161,16 @@ struct PollSheet: View {
     @State private var several = false
     @State private var hidden = false
     @State private var busy = false
-    /// Whether the poll could not be changed any more while the form was open.
-    @State private var withdrawn = false
     @State private var problem: String?
     @FocusState private var asking: Bool
 
     /// `sent`: called when it was asked: the reader is brought to the latest, where it stands.
     init(conversation: Conversation, replyTo: String?, sent: @escaping () -> Void) {
         purpose = .ask(conversation, replyTo: replyTo, sent: sent)
-        roomId = conversation.roomId
     }
 
     init(changing message: Message, work: MessageWork) {
         purpose = .change(message, work)
-        roomId = work.roomId
         guard case let .poll(question, answers, maximum, showsVotes, _) = message.body else { return }
         _question = State(initialValue: question)
         let texts = answers.map(\.text)
@@ -272,10 +267,12 @@ struct PollSheet: View {
             }
         }
         .interactiveDismissDisabled(changing && busy)
-        // (Its own change comes in before the server's answer to it: that closes it as well.)
-        .onChange(of: allowed, initial: true) { _, now in
-            guard !now else { return }
-            withdrawn = true
+        // Closes by itself, and says why, once the poll cannot be changed any more. Not while
+        // its own change is on its way: the poll can read as that already, or have been voted
+        // in, and the core says how it went.
+        .onChange(of: allowed || busy, initial: true) { _, open in
+            guard !open, case let .change(_, work) = purpose else { return }
+            work.tell(t("This poll can no longer be changed. Nothing was saved."))
             dismiss()
         }
     }
@@ -284,28 +281,46 @@ struct PollSheet: View {
         busy = true
         problem = nil
         let question = question.trimmed, answers = filled, several = several, hidden = hidden
-        SendOrder.run(in: roomId) {
-            do {
-                switch purpose {
-                case let .ask(conversation, replyTo, sent):
-                    // (Asked before the conversation was open: it goes once it is.)
-                    guard let timeline = await conversation.atHand() else {
-                        problem = t("Could not open the conversation")
-                        busy = false
-                        return
-                    }
+        switch purpose {
+        case let .ask(conversation, replyTo, sent):
+            // In its place among what is sent in the room.
+            SendOrder.run(in: conversation.roomId) {
+                // (Asked before the conversation was open: it goes once it is.)
+                guard let timeline = await conversation.atHand() else {
+                    problem = t("Could not open the conversation")
+                    busy = false
+                    return
+                }
+                await finish {
                     try await timeline.sendPoll(question: question, answers: answers, several: several, hidden: hidden, replyTo: replyTo)
                     sent()
-                case let .change(message, work):
-                    // (Gone meanwhile, behind what was still being sent: nothing goes.)
-                    guard !withdrawn else { return }
-                    _ = try await work.editPoll(message, question, answers, several: several, hidden: hidden)
+                    return true
                 }
-                if !withdrawn { dismiss() }
-            } catch {
-                problem = said(error)
+            }
+        case let .change(message, work):
+            // At once: a change to a poll comes to the same before what is being sent as after
+            // it, and does not wait for a video that is being made ready (as on the web,
+            // `besideOrder`).
+            Task {
+                await finish {
+                    try await work.editPoll(message, question, answers, several: several, hidden: hidden)
+                }
+            }
+        }
+    }
+
+    /// Closes the form once what it is for is done. Where that failed it stays, with why; and
+    /// where the poll could not be changed any more (false), it closes by itself.
+    private func finish(_ done: () async throws -> Bool) async {
+        do {
+            if try await done() {
+                dismiss()
+            } else {
                 busy = false
             }
+        } catch {
+            problem = said(error)
+            busy = false
         }
     }
 }
