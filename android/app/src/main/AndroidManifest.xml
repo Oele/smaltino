@@ -164,6 +164,8 @@
             android:foregroundServiceType="location" />
         <!-- "Decline" on the notification of a ring. -->
         <receiver android:name=".Ringing$Declined" android:exported="false" />
+        <!-- The notification of a ring swiped away, or taken down as its time was up. -->
+        <receiver android:name=".Ringing$PutAway" android:exported="false" />
         <!-- "Reply" and "Mark as read" on the notification of a message. -->
         <receiver android:name=".Notifier$Answered" android:exported="false" />
         <receiver android:name=".Notifier$Read" android:exported="false" />

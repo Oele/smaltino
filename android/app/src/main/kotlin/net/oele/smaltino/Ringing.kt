@@ -57,8 +57,14 @@ object Ringing {
     private var inFront = false
     private var sounding: Ringtone? = null
 
+    /** Whether the ringtone plays now: for the tests. */
+    internal val heard get() = sounding != null
+
     /** The rings a notification is up for, by their event, and the account each was put up for. */
     private val noticed = HashMap<String, String>()
+
+    /** The rings whose notification was swiped away, by their event: silent out of sight, and not put up again. */
+    private val putAway = HashSet<String>()
     private var wasRinging = false
 
     /**
@@ -185,7 +191,10 @@ object Ringing {
         val now = System.currentTimeMillis().toULong()
         val pending = waiting.value?.takeIf { it.stillOn(rings.value, now) }
         waiting.value = pending
-        val ringing = rings.value.filter { it.ring.rings && it.ring.until > now && pending?.ring?.eventId != it.ring.eventId }
+        putAway.retainAll(rings.value.mapTo(HashSet()) { it.ring.eventId })
+        val ringing = rings.value.filter {
+            it.ring.rings && it.ring.until > now && pending?.ring?.eventId != it.ring.eventId && (inFront || it.ring.eventId !in putAway)
+        }
         // Out of sight a ring is heard only where a notification can show it, with its answers:
         // with notifications off there would be nothing to stop the sound with.
         val announce = !inFront && app.notifier.enabled()
@@ -276,6 +285,7 @@ object Ringing {
             Intent(app, Declined::class.java).forRing(rung),
             flags,
         )
+        val away = PendingIntent.getBroadcast(app, id, Intent(app, PutAway::class.java).forRing(rung), flags)
         val hideNames = app.notifier.shows() == NotificationShows.NOTHING
         fun bare() = NotificationCompat.Builder(app, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
@@ -296,6 +306,7 @@ object Ringing {
             // full-screen access was taken away (by the user, or by Google Play).
             .setFullScreenIntent(fullScreen, true)
             .setContentIntent(open)
+            .setDeleteIntent(away)
             .addAction(0, t("Answer"), answer)
             .addAction(0, t("Decline"), decline)
             .apply { if (!hideNames && listening.size > 1) setSubText(rung.account) }
@@ -316,6 +327,19 @@ object Ringing {
     class Declined : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             live(intent)?.let { decline(it) }
+        }
+    }
+
+    /**
+     * The notification of a ring went without its answer: swiped away, as Android lets the user
+     * do from Android 14 on, or taken down by Android once the ring's time was up. With it
+     * goes the sound, which nothing on the screen could stop any more. (Told by Android, this
+     * also wakes an app that it had frozen, whose ringtone would go on without end.)
+     */
+    class PutAway : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            live(intent)?.let { putAway += it.ring.eventId }
+            follow()
         }
     }
 }

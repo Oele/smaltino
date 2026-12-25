@@ -856,6 +856,28 @@ class NotifyTest : AppTest() {
     private fun shell(command: String): String =
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).use { it.readBytes() }.decodeToString()
 
+    /**
+     * Its notification swiped away, a ring is silent out of sight and not put up again; it is
+     * not declined: with the app on screen the bar still offers it, for as long as it is on.
+     */
+    @Test
+    fun aRingWhoseNotificationIsSwipedAwayFallsSilentAndIsNotDeclined() = wokenByARing { rung ->
+        assertTrue("heard", Ringing.heard)
+        // (As Android does when it is swiped away: the notification taken down, and this sent.)
+        val away = manager.activeNotifications.single { it.id == rung.event.hashCode() }.notification.deleteIntent
+        manager.cancel(rung.event.hashCode())
+        away.send()
+        waitUntil("silent") { !Ringing.heard }
+        goOnFor(2_000)
+        assertFalse("not put up again", rung.shown())
+        assertEquals("still on", rung.event, rung.live().ring.eventId)
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor("the bar", hasTestTag("ring-told"))
+        rung.giveUp()
+        waitUntil("given up") { Ringing.rings.value.none { it.ring.eventId == rung.event } }
+        waitUntil("silent once given up") { !Ringing.heard }
+    }
+
     /** Declined from the window: the ring is over, here and in what Android still holds of it. */
     @Test
     fun aRingDeclinedInItsWindowIsOver() = wokenByARing { rung ->
