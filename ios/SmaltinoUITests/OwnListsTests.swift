@@ -15,22 +15,12 @@ final class OwnListsTests: RoomListTest {
     private func room(_ name: String) -> XCUIElement { app.buttons["room \(name)"] }
     private var more: XCUIElement { app.buttons["own-list-more"] }
 
-    /// Brings a chip after the filters within reach: the row scrolls sideways.
-    private func reachChip(_ chip: XCUIElement, _ what: String) {
-        let strip = element("conversation-filters")
-        XCTAssertTrue(strip.waitForExistence(timeout: 30), "the row of filters")
-        XCTAssertTrue(chip.waitForExistence(timeout: 30), "the chip: \(what)")
-        for _ in 0..<8 where !chip.isHittable {
-            if chip.frame.midX < strip.frame.midX { strip.swipeRight() } else { strip.swipeLeft() }
-        }
-        still(chip)
-        XCTAssertTrue(chip.isHittable, "within reach: \(what)")
-    }
-
     /// Chooses a list above the conversations, or (`shown` false) shows all again.
     private func choose(_ name: String, shown: Bool = true) {
         let chip = list(name)
+        XCTAssertTrue(chip.waitForExistence(timeout: 30), "the list \(name)")
         reachChip(chip, name)
+        still(chip)
         chip.tap()
         let changed = NSPredicate(format: shown ? "isSelected == true" : "isSelected == false")
         XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: changed, evaluatedWith: chip)], timeout: 10), .completed, "\(name), \(shown ? "shown" : "no longer")")
@@ -64,7 +54,9 @@ final class OwnListsTests: RoomListTest {
         // Made from "New list", with one conversation; it is shown at once.
         let new = app.buttons["own-list-new"]
         let save = app.buttons["own-list-save"]
+        XCTAssertTrue(new.waitForExistence(timeout: 30), "a new list")
         reachChip(new, "New list")
+        still(new)
         XCTAssertFalse(more.exists, "nothing to do about a list before one is shown")
         tap(new, until: element("own-list-name"), "the new list's sheet")
         writeAtOnce("Work", in: "own-list-name")
@@ -112,7 +104,9 @@ final class OwnListsTests: RoomListTest {
         XCTAssertTrue(list("Work").isSelected, "still the list")
 
         // Renamed, with one conversation more and one less: it stays the one that is shown.
-        tap(more, until: app.buttons["own-list-edit"], "what can be done with the list")
+        // (Its menu from a long press on its chip here; from the dots beside the chips further on.)
+        reachChip(list("Work"), "the list's chip")
+        press(list("Work"), until: app.buttons["own-list-edit"], "what can be done with the list")
         settle()
         shot("own-list-menu")
         XCTAssertFalse(app.buttons["own-list-left"].isEnabled || app.buttons["own-list-right"].isEnabled, "nowhere to move the only list")
@@ -140,7 +134,11 @@ final class OwnListsTests: RoomListTest {
         XCTAssertTrue(list("Family").waitForExistence(timeout: 30), "the other app's list")
         choose("Family")
         try await holds(["Glaze"], of: rooms, "the other app's list")
-        tap(more, until: app.buttons["own-list-left"], "what can be done with it")
+        // (The menu of the chip that is held, not of the first in the row: that has nowhere to go.)
+        press(list("Family"), until: app.buttons["own-list-left"], "what can be done with it")
+        settle()
+        shot("own-list-menu-of-two")
+        XCTAssertTrue(app.buttons["own-list-left"].isEnabled && !app.buttons["own-list-right"].isEnabled, "the last list's menu")
         app.buttons["own-list-left"].tap()
         try await eventually("moved to the front") { self.list("Family").frame.minX < self.list("Work & play").frame.minX }
         tend("Glaze", "room-lists", says: "Lists…")
@@ -199,7 +197,7 @@ final class OwnListsTests: RoomListTest {
             XCTAssertTrue(room("Bookings").waitForExistence(timeout: 60), "the conversations")
             choose("Work")
             try await eventually("the list") { self.room("Tools").exists && !self.room("Bookings").exists }
-            XCTAssertTrue(more.isHittable && app.buttons["conversation-filter-clear"].isHittable, "beside the chips")
+            XCTAssertTrue(more.exists && more.isHittable && app.buttons["conversation-filter-clear"].isHittable, "beside the chips")
             settle()
             shot("own-lists-\(look)")
             tend("Tools", "room-lists", says: "Lists…")

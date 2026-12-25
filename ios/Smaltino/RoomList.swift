@@ -789,11 +789,17 @@ struct RoomListView<Notices: View>: View {
                         }
                         ForEach(own.lists ?? [], id: \.name) { list in
                             let shown = own.shown?.name == list.name
-                            Chip(list.name, badge: list.unread > 0 ? AnyView(UnreadBadge(count: UInt64(list.unread), named: list.mentions > 0)) : nil,
-                                 chosen: shown) { own.choose(shown ? nil : list.name) }
-                                .contextMenu { if !locked { OwnListMenu(own: own, list: list, reorder: reorder) } }
-                                .accessibilityIdentifier("own-list \(list.name)")
-                                .id("list \(list.name)")
+                            let unread = list.unread > 0 ? AnyView(UnreadBadge(count: UInt64(list.unread), named: list.mentions > 0)) : nil
+                            let choose = { own.choose(shown ? nil : list.name) }
+                            Group {
+                                if locked {
+                                    Chip(list.name, badge: unread, chosen: shown, action: choose)
+                                } else {
+                                    Chip(list.name, badge: unread, chosen: shown, action: choose, held: { OwnListMenu(own: own, list: list, reorder: reorder) })
+                                }
+                            }
+                            .accessibilityIdentifier("own-list \(list.name)")
+                            .id("list \(list.name)")
                         }
                         // (The lists stay as they are while parental control holds.)
                         if own.lists != nil && !locked {
@@ -824,7 +830,8 @@ struct RoomListView<Notices: View>: View {
             // press is not found by everybody.
             if let list = own.shown, !locked {
                 Menu { OwnListMenu(own: own, list: list, reorder: reorder) } label: {
-                    Image(systemName: "ellipsis").font(.titleLarge).frame(minWidth: Touch.least).touchArea()
+                    // (Room at its sides for where larger text makes it wider than a touch needs.)
+                    Image(systemName: "ellipsis").font(.titleLarge).padding(.horizontal, Space.s).frame(minWidth: Touch.least).touchArea()
                 }
                 .accessibilityLabel(t("More about the list {name}", ["name": list.name]))
                 .accessibilityIdentifier("own-list-more")
