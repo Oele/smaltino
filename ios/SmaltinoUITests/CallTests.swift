@@ -3,6 +3,117 @@ import XCTest
 
 /// Calls: seeing that one is going on in a room and who is in it, and being in one.
 final class CallTests: RoomTest {
+    /// From the sender's page over a group, Ann calls Bob alone: they have no conversation yet,
+    /// so she is told that one is made and he is invited to it, and nothing is made while she
+    /// says no. From his page in the conversation of two she calls again, with video, and is
+    /// asked nothing. On a server without an SFU the conversation is still made and the app
+    /// explains why the call ended.
+    func testAPersonIsCalledByVoiceAndThenByVideo() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ann\(run)"
+        let mine = try await lab.register(me, "ann-secret-1")
+        let bob = try await lab.register("bob\(run)", "bob-secret-1", signedIn: true)
+        let name = "Bob Potter"
+        _ = try await lab.call("PUT", "/_matrix/client/v3/profile/\(bob.userId)/displayname", ["displayname": name], token: bob.token)
+        let cas = try await lab.register("cas\(run)", "cas-secret-1", signedIn: true)
+        let room = "Wheel \(run)"
+        let group = try await bob.createRoomForCalls(named: room, invite: [mine.userId, cas.userId])
+        try await cas.join(group)
+        try await bob.send("ready for a call", to: group)
+        let peer = try await Peer.signIn(lab, "bob\(run)", "bob-secret-1")
+        let atBob = PeerRooms()
+        let watching = peer.client.subscribeRooms(listener: atBob)
+        defer { watching.cancel() }
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(lab, me, "ann-secret-1")
+        accept(room, saying: "ready for a call")
+        touchSender(of: "ready for a call")
+        let voice = element("person-voice-call")
+        let video = element("person-video-call")
+        XCTAssertTrue(voice.waitForExistence(timeout: 30), "a call to Bob")
+        XCTAssertTrue(video.exists)
+        try await says(element("person-name"), name, "Bob's profile")
+        shot("person-calls")
+        voice.tap()
+        // Asked first; "Cancel" makes nothing.
+        let question = app.alerts["Call \(name)?"]
+        XCTAssertTrue(question.waitForExistence(timeout: 30), "what comes before the call")
+        shot("person-call-new")
+        question.buttons["Cancel"].tap()
+        XCTAssertTrue(question.waitForNonExistence(timeout: 15))
+        let none = try await bob.invitations()
+        XCTAssertTrue(none.isEmpty, "a conversation made without a yes")
+        try await eventually("his page, as it was") { voice.isEnabled }
+        voice.tap()
+        XCTAssertTrue(question.waitForExistence(timeout: 30), "asked again")
+        question.buttons["Invite and call"].tap()
+
+        let screen = element("call-screen")
+        let sfu = !(ProcessInfo.processInfo.environment["SMALTINO_SFU"] ?? "").isEmpty
+        func checkName() async throws {
+            try await says(element("call-name"), name, "the person called")
+            if sfu { try await says(element("call-calling"), "Calling \(name)…", "calling Bob") }
+        }
+        XCTAssertTrue(screen.waitForExistence(timeout: 60), "the voice call over the conversation")
+        // Check the name while Bob is still only invited to the new conversation.
+        try await checkName()
+        try await eventually("Bob invited to a conversation of two", seconds: 60) {
+            atBob.rooms.contains { $0.isDirect && $0.membership == .invited }
+        }
+        let talk = try XCTUnwrap(atBob.rooms.first { $0.isDirect && $0.membership == .invited }?.id)
+        XCTAssertNotEqual(talk, group)
+        try await peer.client.joinRoom(roomId: talk)
+        try await eventually("the new conversation encrypted") {
+            atBob.rooms.contains { $0.id == talk && $0.isEncrypted && $0.membership == .joined }
+        }
+        let members = try await bob.joined(in: talk)
+        XCTAssertEqual(Set(members), [mine.userId, bob.userId])
+
+        let told = element("call-told")
+        let camera = picture("Camera of You")
+        for filming in [false, true] {
+            if filming {
+                touch(app.buttons["room-title"], until: element("direct-person"), "the conversation's info")
+                touch(element("direct-person"), until: video, "Bob's page again")
+                try await says(element("person-name"), name, "Bob's direct profile")
+                video.tap()
+                XCTAssertTrue(screen.waitForExistence(timeout: 60), "the video call")
+                try await checkName()
+            }
+            if sfu {
+                try await eventually("the SFU reached", seconds: 60) { self.value(of: told).contains("connected") }
+                try await eventually("Ann calling in the same private conversation", seconds: 60) {
+                    atBob.rooms.first { $0.id == talk }?.inCall.contains { $0.userId == mine.userId } == true
+                }
+                if filming { XCTAssertTrue(camera.waitForExistence(timeout: 30), "the camera on at once") }
+                XCTAssertEqual(camera.exists, filming)
+                XCTAssertEqual(element("call-camera").label, filming ? "Turn the camera off" : "Turn the camera on")
+                shot(filming ? "person-call-video" : "person-call-voice")
+            } else {
+                try await eventually("told why the call ended") {
+                    told.exists && told.label.hasPrefix("The call ended") && self.element("call-close").exists
+                }
+                XCTAssertFalse(camera.exists, "no camera without a connection")
+                if !filming { shot("person-call-no-sfu") }
+            }
+            XCTAssertTrue(atBob.rooms.first { $0.id == group }?.inCall.isEmpty == true, "no group call")
+            let leave = element(sfu ? "call-leave" : "call-close")
+            still(leave)
+            leave.tap()
+            try await eventually("the call over, back in the conversation or its info") {
+                !screen.exists && !self.element("in-call-bar").exists
+                    && (self.element("composer").exists || (filming && self.element("direct-person").exists))
+                    && atBob.rooms.first { $0.id == talk }?.inCall.isEmpty == true
+            }
+        }
+        let more = try await bob.invitations()
+        XCTAssertTrue(more.isEmpty, "no second conversation")
+        let events = try await cas.events(in: group)
+        XCTAssertFalse(events.contains { $0["type"] as? String == callMember }, "no call in the group")
+    }
+
     /// The state of a room says who is in its call. Two others, over the API alone, come
     /// into the call of a room and leave it, as call apps do: the room's row in the list
     /// is marked while anyone is in it, and a line over the conversation names them. The
@@ -752,13 +863,23 @@ final class CallTests: RoomTest {
             // Each round, as large as the others, and on the screen.
             let microphone = element("call-microphone")
             let window = app.windows.firstMatch.frame
-            for id in ["call-microphone", "call-camera", "call-speaker", "call-share-screen", "call-back", "call-leave"] {
+            let reactions = element("call-reactions")
+            XCTAssertTrue(reactions.waitForExistence(timeout: 30), "in the call, with the way to a hand and the emoji")
+            for id in ["call-microphone", "call-camera", "call-speaker", "call-share-screen", "call-reactions", "call-back", "call-leave"] {
                 let button = element(id).frame
                 XCTAssertEqual(button.width, button.height, accuracy: 1, "\(id), round: \(button)")
                 XCTAssertEqual(button.height, microphone.frame.height, accuracy: 1, "\(id), as large as the others")
                 XCTAssertTrue(button.minX >= window.minX && button.maxX <= window.maxX, "\(id), on the screen: \(button)")
             }
             shot("call-way-out-\(language)-largest")
+            let hand = app.buttons["call-hand"]
+            tap(reactions, until: hand, "the hand and the emoji")
+            for one in [hand, app.buttons["call-react 👍"], app.buttons["call-react 👎"]] {
+                XCTAssertTrue(one.isHittable && window.contains(one.frame), "on the screen: \(one.frame)")
+            }
+            shot("call-reactions-\(language)-largest")
+            hand.tap()
+            try await eventually("our hand over the call", seconds: 30) { self.element("call-gesture").exists }
 
             // In the bar over the conversation, where the others are bare drawings: a red
             // circle, smaller, on the screen.
@@ -865,6 +986,85 @@ final class CallTests: RoomTest {
         bobs.leave()
         try await eventually("the ring gone, given up", seconds: 60) { !ring.exists }
         XCTAssertFalse(element("in-call-bar").exists, "in no call")
+    }
+
+    /// A raised hand and an emoji, both ways: ours by the button of the call's screen, Bob's at
+    /// his end; a hand until it is lowered or its owner leaves, an emoji for a moment. As
+    /// Android's `handsAndEmojiAreSeenByEverybodyInTheCall`.
+    func testHandsAndEmojiAreSeenByEverybodyInTheCall() async throws {
+        try needsAnSfu()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ann\(run)"
+        let mine = try await lab.register(me, "ann-secret-1")
+        try await lab.register("bob\(run)", "bob-secret-1")
+        let bob = try await Peer.signIn(lab, "bob\(run)", "bob-secret-1")
+        let room = "Applause \(run)"
+        let roomId = try await bob.client.createRoom(name: room, invite: [mine.userId], encrypted: true, space: nil)
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(lab, me, "ann-secret-1")
+        let start = element("call-start")
+        expandSection("Invites")
+        let accept = app.buttons["accept \(room)"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        tap(accept, until: start, "the conversation")
+        let reactions = app.buttons["call-reactions"]
+        tap(start, until: element("call-screen"), "the call's own screen")
+        let atBob = CallSeen()
+        let bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atBob.state = $0 }
+        bobs.start()
+        defer { bobs.leave() }
+        try await says(element("call-told"), "In the call with bob\(run).", "in the call with bob")
+        try await atBob.eventually("both in the call, at bob", seconds: 60, in: self) { atBob.state?.members.count == 2 && atBob.state?.status == .joined }
+        /// Whether each hand that is up at Bob is his own.
+        func up() -> [Bool] { atBob.state?.hands.map { of in atBob.state?.members.first { $0.memberId == of }?.own == true } ?? [] }
+        func seen(_ words: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'call-gesture' AND label == %@", words)).firstMatch
+        }
+
+        XCTAssertTrue(reactions.waitForExistence(timeout: 30), "the way to them")
+        XCTAssertEqual(reactions.label, "Reactions")
+        let hand = app.buttons["call-hand"]
+        tap(reactions, until: hand, "the hand and the emoji")
+        XCTAssertEqual(hand.label, "Raise hand")
+        let window = app.windows.firstMatch.frame
+        for (emoji, name) in [("👍", "Thumbs up"), ("🎉", "Party"), ("👏", "Clapping"), ("🥰", "Love"), ("😄", "Laugh"), ("👎", "Thumbs down")] {
+            let one = app.buttons["call-react \(emoji)"]
+            XCTAssertTrue(one.isHittable && window.contains(one.frame), emoji)
+            XCTAssertEqual(one.label, name)
+        }
+        shot("call-reactions")
+        hand.tap()
+        let ours = seen("You raised a hand")
+        XCTAssertTrue(ours.waitForExistence(timeout: 30), "our hand over the call")
+        XCTAssertEqual(reactions.label, "Reactions, your hand is up")
+        try await atBob.eventually("ann's hand at bob", in: self) { up() == [false] }
+
+        tap(reactions, until: hand, "the emoji")
+        app.buttons["call-react 👏"].tap()
+        try await atBob.eventually("ann's applause at bob", in: self) { atBob.state?.emoji.map(\.emoji) == ["👏"] }
+        try await atBob.eventually("over, and the hand still up", in: self) { atBob.state?.emoji.isEmpty == true && up() == [false] }
+
+        bobs.gesture { try await $0.setHand(raised: true) }
+        let his = seen("bob\(run) raised a hand")
+        // (Awaited: his session runs on the main actor, which a wait for an element would hold.)
+        try await eventually("bob's hand", seconds: 30) { his.exists }
+        bobs.gesture { try await $0.react(emoji: "🎉") }
+        let party = seen("bob\(run) reacted with 🎉")
+        try await eventually("bob's emoji", seconds: 30) { party.exists }
+        shot("call-gestures")
+        XCTAssertTrue(party.waitForNonExistence(timeout: 10), "for a moment")
+        XCTAssertTrue(ours.exists && his.exists)
+
+        tap(reactions, until: hand, "the hand to lower")
+        XCTAssertEqual(hand.label, "Lower hand")
+        hand.tap()
+        XCTAssertTrue(ours.waitForNonExistence(timeout: 30), "our hand down")
+        try await atBob.eventually("ann's hand down at bob", in: self) { up() == [true] }
+        // He leaves with his hand up: it goes with him.
+        bobs.leave()
+        try await eventually("bob's hand gone with him", seconds: 30) { !his.exists }
     }
 
     /// Rung on a device that has just signed in and is still to be confirmed (DeviceCheckView.swift):
@@ -1027,7 +1227,7 @@ final class CallTests: RoomTest {
 
         app.launchArguments += ["--no-microphone"]
         signIn(lab, me, "ann-secret-1")
-        let start = element("call-start")
+        let start = element(direct ? "call-voice" : "call-start")
         expandSection("Invites")
         let accept = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'accept '")).firstMatch
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to talk")

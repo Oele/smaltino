@@ -441,9 +441,14 @@ class ActionsLookTest : AppTest() {
         app.onNode(hasText("Ada Vermeer") and hasText(ada)).performClick()
         waitFor("what can be done about her", hasText(t("Remove from room")))
         waitFor("to the end of it", hasText(t("Ban from room")))
+        waitFor("the voice call button", hasTestTag("person-voice-call"))
+        waitFor("the video call button", hasTestTag("person-video-call"))
         still("person")
         val inDialog = hasAnyAncestor(isDialog())
         if (checking) {
+            // With the call buttons the last rows may start below the fold.
+            app.onNodeWithTag("person-close").performScrollTo()
+            app.waitForIdle()
             for (action in listOf("Slap", "Remove from room", "Ban from room", "Ignore", "Report")) {
                 row(action, hasText(t(action)) and inDialog, 56)
                 // The drawing where the dialog's padding ends (the row reaches out over it), the words 16 after.
@@ -473,6 +478,7 @@ class ActionsLookTest : AppTest() {
         )) {
             app.onNode(row and inDialog).performScrollTo().performClick()
             waitFor("the question to $name her", hasText(t("Cancel")) and inDialog)
+            app.onNodeWithTag(answer).performScrollTo()
             still("person-$name")
             if (checking) {
                 val answered = hasTestTag(answer)

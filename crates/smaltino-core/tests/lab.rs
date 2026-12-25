@@ -16008,6 +16008,289 @@ async fn two_in_a_call_know_of_each_other_and_have_each_others_keys() {
     .await;
 }
 
+/// A raised hand and an emoji in a call, as Element Call has them (`gestures.rs`): seen by the
+/// others in it and by whom they are of, an emoji for a moment; a hand by who joins later as
+/// well, until it is lowered, or its owner leaves with it up. In the conversation and in the
+/// list of rooms nothing shows of them.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)]
+async fn hands_and_emoji_are_seen_in_a_call_and_nowhere_else() {
+    use smaltino_core::{CallStatus, CallUpdate};
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let names = ["una", "vic", "wim", "xan"].map(|name| format!("hand{name}{run}"));
+    let mut ids = Vec::new();
+    for name in &names {
+        ids.push(register(&lab, name, "hand-secret-1").await.to_string());
+    }
+    let (una, _una_sub, mut una_rooms) = syncing(&store, &lab, &names[0], "hand-secret-1").await;
+    let (vic, _vic_sub, mut vic_rooms) = syncing(&store, &lab, &names[1], "hand-secret-1").await;
+    let (wim, _wim_sub, mut wim_rooms) = syncing(&store, &lab, &names[2], "hand-secret-1").await;
+    // (Not in the call.)
+    let (xan, _xan_sub, mut xan_rooms) = syncing(&store, &lab, &names[3], "hand-secret-1").await;
+    let room = una
+        .create_room(Some("Kiln"), &ids[1..], true, None)
+        .await
+        .unwrap();
+    for (app, rooms) in [
+        (&vic, &mut vic_rooms),
+        (&wim, &mut wim_rooms),
+        (&xan, &mut xan_rooms),
+    ] {
+        app.join_room(&room).await.unwrap();
+        wait_for(rooms, "the room", |rooms| {
+            find(rooms, &room)
+                .filter(|r| r.membership == Membership::Joined)
+                .map(|_| ())
+        })
+        .await;
+    }
+    wait_for(&mut una_rooms, "everybody in the room", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.member_count == 4)
+            .map(|_| ())
+    })
+    .await;
+
+    let (to_una, mut una_heard) = common::collecting::<CallUpdate>();
+    let unas = una.join_call(&room, to_una).await.unwrap();
+    let joined = wait_for(&mut una_heard, "una joined, or told why not", |all| {
+        all.iter().find_map(|u| match u {
+            CallUpdate::Status {
+                status: CallStatus::Joined,
+            } => Some(true),
+            CallUpdate::Ended { .. } => Some(false),
+            _ => None,
+        })
+    })
+    .await;
+    if !joined {
+        eprintln!("SKIPPED: this homeserver offers no calls");
+        return;
+    }
+    let (to_vic, mut vic_heard) = common::collecting::<CallUpdate>();
+    let vics = vic.join_call(&room, to_vic).await.unwrap();
+    // Who has a hand up, by user, and the emoji shown now.
+    let said = |all: &Vec<CallUpdate>| {
+        let members = all.iter().rev().find_map(|u| match u {
+            CallUpdate::Members { members, .. } => Some(members.clone()),
+            _ => None,
+        })?;
+        let user = |id: &str| {
+            members
+                .iter()
+                .find(|m| m.member_id == id)
+                .map(|m| m.user_id.clone())
+        };
+        all.iter().rev().find_map(|u| match u {
+            CallUpdate::Gestures { hands, emoji } => Some((
+                hands.iter().filter_map(|id| user(id)).collect::<Vec<_>>(),
+                emoji
+                    .iter()
+                    .filter_map(|e| Some((user(&e.member_id)?, e.emoji.clone())))
+                    .collect::<Vec<_>>(),
+            )),
+            _ => None,
+        })
+    };
+    let up = |whose: &str| {
+        let whose = whose.to_owned();
+        move |all: &Vec<CallUpdate>| {
+            said(all)
+                .filter(|(hands, _)| *hands == [whose.clone()])
+                .map(|_| ())
+        }
+    };
+    let none_up =
+        |all: &Vec<CallUpdate>| said(all).filter(|(hands, _)| hands.is_empty()).map(|_| ());
+    let shown = |whose: &str, emoji: &str| {
+        let wanted = vec![(whose.to_owned(), emoji.to_owned())];
+        move |all: &Vec<CallUpdate>| said(all).filter(|(_, emoji)| *emoji == wanted).map(|_| ())
+    };
+    let none_shown =
+        |all: &Vec<CallUpdate>| said(all).filter(|(_, emoji)| emoji.is_empty()).map(|_| ());
+    let count = |members: usize| {
+        move |all: &Vec<CallUpdate>| {
+            all.iter()
+                .rev()
+                .find_map(|u| match u {
+                    CallUpdate::Members { members, .. } => Some(members.len()),
+                    _ => None,
+                })
+                .filter(|now| *now == members)
+                .map(|_| ())
+        }
+    };
+    wait_for(&mut una_heard, "both in the call, at una", count(2)).await;
+    wait_for(&mut vic_heard, "both in the call, at vic", count(2)).await;
+
+    vics.set_hand(true).await.unwrap();
+    wait_for(&mut vic_heard, "vic's hand, at vic", up(&ids[1])).await;
+    wait_for(&mut una_heard, "vic's hand, at una", up(&ids[1])).await;
+    // An emoji, for a moment; and nothing that is no emoji.
+    assert!(unas.react("come here").await.is_err());
+    unas.react("👍").await.unwrap();
+    wait_for(&mut una_heard, "una's emoji, at una", shown(&ids[0], "👍")).await;
+    wait_for(&mut vic_heard, "una's emoji, at vic", shown(&ids[0], "👍")).await;
+    wait_for(&mut una_heard, "una's emoji gone, at una", none_shown).await;
+    wait_for(&mut vic_heard, "una's emoji gone, at vic", none_shown).await;
+
+    // Wim comes later: vic's hand is up for him too.
+    let (to_wim, mut wim_heard) = common::collecting::<CallUpdate>();
+    let wims = wim.join_call(&room, to_wim).await.unwrap();
+    wait_for(&mut wim_heard, "vic's hand, at wim", up(&ids[1])).await;
+    vics.set_hand(false).await.unwrap();
+    for heard in [&mut una_heard, &mut vic_heard, &mut wim_heard] {
+        wait_for(heard, "vic's hand lowered", none_up).await;
+    }
+    // Up again, and gone with vic, who lowers nothing. Come back, he has it down.
+    vics.set_hand(true).await.unwrap();
+    wait_for(&mut wim_heard, "vic's hand again, at wim", up(&ids[1])).await;
+    wait_for(&mut una_heard, "vic's hand again, at una", up(&ids[1])).await;
+    vics.leave();
+    wait_for(&mut una_heard, "vic's hand gone with him, at una", none_up).await;
+    wait_for(&mut wim_heard, "vic's hand gone with him, at wim", none_up).await;
+    let (to_vic, mut vic_heard) = common::collecting::<CallUpdate>();
+    let vics = vic.join_call(&room, to_vic).await.unwrap();
+    wait_for(&mut una_heard, "vic back, at una", count(3)).await;
+    wait_for(&mut vic_heard, "all three, at vic", count(3)).await;
+    assert_eq!(
+        said(&una_heard.borrow_and_update()).unwrap().0,
+        Vec::<String>::new()
+    );
+
+    // Neither is something said in the conversation: of all this only what una writes now is
+    // unread, and in the conversation.
+    let (on_items, _) = channel::<Vec<TimelineItem>>();
+    let at_una = una.open_timeline(&room, on_items).await.unwrap();
+    at_una.send_text("said out loud").await.unwrap();
+    let unread = wait_for(&mut xan_rooms, "what una wrote, unread", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.latest.as_ref().is_some_and(|l| l.text == "said out loud"))
+            .map(|r| (r.unread_messages, r.unread_mentions))
+    })
+    .await;
+    assert_eq!(unread, (1, 0));
+    let (on_items, mut at_xan) = channel::<Vec<TimelineItem>>();
+    let _reading = xan.open_timeline(&room, on_items).await.unwrap();
+    let all = wait_for(&mut at_xan, "what una wrote", |items| {
+        sent_message(items, "said out loud").map(|_| items.clone())
+    })
+    .await;
+    let all = format!("{all:?}");
+    assert!(!all.contains("👍") && !all.contains("🖐"), "{all}");
+    drop((unas, vics, wims));
+}
+
+/// A call to one person goes to an encrypted conversation with just them: made only when asked
+/// for, found again after that, and never one that a third was invited to or has joined, also
+/// where it is still marked as the conversation with them. The room list offers it (or not) by
+/// the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_call_rechecks_invited_and_joined_members() {
+    use smaltino_core::{CallUpdate, Error};
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let caller = format!("profileivy{run}");
+    let friend = format!("profilejack{run}");
+    let third = format!("profilekim{run}");
+    let me = register(&lab, &caller, "ivy-secret-1").await;
+    let peer = register(&lab, &friend, "jack-secret-1").await;
+    let extra = register(&lab, &third, "kim-secret-1").await;
+    let (ivy, _i, mut rooms) = syncing(&store, &lab, &caller, "ivy-secret-1").await;
+    let (jack, _j, mut invites) = syncing(&store, &lab, &friend, "jack-secret-1").await;
+    let (kim, _k, mut others) = syncing(&store, &lab, &third, "kim-secret-1").await;
+
+    assert!(matches!(
+        ivy.direct_call_room(me.as_str(), true).await,
+        Err(Error::NotAPersonCall)
+    ));
+    let found = || async { ivy.direct_call_room(peer.as_str(), false).await.unwrap() };
+    assert_eq!(found().await, None, "none is made unasked");
+    let made = ivy.direct_call_room(peer.as_str(), true).await.unwrap();
+    let room = made.expect("a conversation with Jack");
+    wait_for(&mut invites, "only Jack invited", |list| {
+        find(list, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    wait_for(&mut rooms, "encrypted direct room", |list| {
+        find(list, &room)
+            .filter(|r| r.is_encrypted && r.call_partner.as_deref() == Some(peer.as_str()))
+            .map(|_| ())
+    })
+    .await;
+    assert_eq!(found().await.as_deref(), Some(room.as_str()));
+    jack.join_room(&room).await.unwrap();
+    wait_for(&mut rooms, "Jack joined", |list| {
+        find(list, &room)
+            .filter(|r| r.member_count == 2)
+            .map(|_| ())
+    })
+    .await;
+    assert_eq!(found().await.as_deref(), Some(room.as_str()));
+    let listener = || common::collecting::<CallUpdate>().0;
+    assert!(matches!(
+        ivy.join_person_call(&room, extra.as_str(), false, listener())
+            .await,
+        Err(Error::NotAPersonCall)
+    ));
+
+    // The room changed while the user was answering the permission question.
+    ivy.invite(&room, extra.as_str()).await.unwrap();
+    wait_for(
+        &mut rooms,
+        "nobody to call where a third is invited",
+        |list| {
+            find(list, &room)
+                .filter(|r| {
+                    r.call_partner.is_none() && r.direct_with.as_deref() == Some(peer.as_str())
+                })
+                .map(|_| ())
+        },
+    )
+    .await;
+    wait_for(&mut others, "Kim invited", |list| {
+        find(list, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    assert!(matches!(
+        ivy.join_person_call(&room, peer.as_str(), false, listener())
+            .await,
+        Err(Error::NotAPersonCall)
+    ));
+    assert_eq!(found().await, None, "a room with a third is not theirs");
+    let made = ivy.direct_call_room(peer.as_str(), true).await.unwrap();
+    let replacement = made.expect("a new conversation with Jack");
+    assert_ne!(replacement, room);
+    kim.join_room(&room).await.unwrap();
+    wait_for(&mut rooms, "Kim joined the old room", |list| {
+        find(list, &room)
+            .filter(|r| r.member_count == 3)
+            .map(|_| ())
+    })
+    .await;
+    assert!(matches!(
+        ivy.join_person_call(&room, peer.as_str(), false, listener())
+            .await,
+        Err(Error::NotAPersonCall)
+    ));
+    assert_eq!(found().await.as_deref(), Some(replacement.as_str()));
+}
+
 /// A call in a conversation of two is a phone call: answered, and hung up by the one who
 /// called, it is over at the other end too, and nobody is rung again. An iPhone that
 /// answered a ring from Element X stayed in the call alone and rang the caller back when they
@@ -16081,7 +16364,13 @@ async fn a_rung_call_of_two_ends_when_the_caller_hangs_up(direct: bool) {
 
     // Xena calls: yuri is rung.
     let (to_xena, mut xena_heard) = common::collecting::<CallUpdate>();
-    let xenas = match xena.join_call(&room, to_xena).await {
+    let joined = if direct {
+        xena.join_person_call(&room, yuri_id.as_str(), true, to_xena)
+            .await
+    } else {
+        xena.join_call(&room, to_xena).await
+    };
+    let xenas = match joined {
         Ok(call) => call,
         // A homeserver without an SFU has no calls to join: nothing to test against it.
         Err(e) if e.to_string().contains("transport") || e.to_string().contains("SFU") => {
@@ -16114,6 +16403,7 @@ async fn a_rung_call_of_two_ends_when_the_caller_hangs_up(direct: bool) {
     })
     .await;
     assert!(ring.rings, "a conversation of two is rung");
+    assert_eq!(ring.video, direct, "as xena called: by video, or to talk");
 
     // Yuri answers, as the apps do: the ring goes, and he joins.
     yuri.dismiss_ring(&room);
@@ -16385,7 +16675,7 @@ async fn parental_control_shows_only_what_it_allows() {
     );
     let kid_id = register(&lab, &kid_name, "kid-secret-1").await;
     let pal_id = register(&lab, &pal_name, "pal-secret-1").await;
-    register(&lab, &odd_name, "odd-secret-1").await;
+    let odd_id = register(&lab, &odd_name, "odd-secret-1").await;
     let (kid, _kid_sub, mut kid_rooms) = syncing(&store, &lab, &kid_name, "kid-secret-1").await;
     let (pal, _pal_sub, _pal_rooms) = syncing(&store, &lab, &pal_name, "pal-secret-1").await;
     let (odd, _odd_sub, _odd_rooms) = syncing(&store, &lab, &odd_name, "odd-secret-1").await;
@@ -16445,6 +16735,26 @@ async fn parental_control_shows_only_what_it_allows() {
     // Open while its settings are open; locked as they are left.
     assert!(on.enabled && !on.locked && on.has_code, "{on:?}");
     assert!(kid.lock_parental().locked);
+
+    // Calling the friend goes on, in the conversation there is; not anyone else, nor in a new one.
+    assert_eq!(
+        kid.direct_call_room(pal_id.as_str(), true).await.unwrap(),
+        Some(with_pal.clone())
+    );
+    assert!(matches!(
+        kid.direct_call_room(odd_id.as_str(), true).await,
+        Err(smaltino_core::Error::ParentalControl)
+    ));
+    assert!(matches!(
+        kid.join_person_call(
+            &elsewhere,
+            odd_id.as_str(),
+            false,
+            common::collecting::<smaltino_core::CallUpdate>().0
+        )
+        .await,
+        Err(smaltino_core::Error::ParentalControl)
+    ));
 
     // Only the class and the conversation with the friend are listed.
     wait_for(&mut kid_rooms, "only what is allowed listed", |rooms| {

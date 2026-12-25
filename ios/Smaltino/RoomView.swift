@@ -562,6 +562,8 @@ struct RoomView: View {
     /// At an accessibility size of text the room's name and the line under it stand under
     /// the bar, where they wrap (LargeText.swift): the bar keeps its height.
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// Whether the bar has no room for three buttons beside the name (RoomBarButtons.swift).
+    @State private var narrowBar = false
 
     /// The open room: of this view's own, or the room as it goes on that the conversation around
     /// it keeps open (Found.swift, `live`).
@@ -747,8 +749,7 @@ struct RoomView: View {
 
     /// The way into the room's call, where it is offered (`joinCall`).
     private var callJoining: (() -> Void)? {
-        guard let room, room.membership == .joined, thread == nil,
-              Calls.shared.state?.roomId != room.id || Calls.shared.state?.over == true else { return nil }
+        guard let room, thread == nil, RoomCall.offer(room, in: session) != nil else { return nil }
         return { [session] in Task { await Calls.shared.join(session, room: room) } }
     }
 
@@ -756,6 +757,7 @@ struct RoomView: View {
         // What moves the conversation is at hand in all of it: sending a message leads to
         // its latest.
         ScrollViewReader { scroller in page(scroller) }
+            .onGeometryChange(for: Bool.self) { RoomBarButtons.narrow($0.size.width) } action: { narrowBar = $0 }
             // (For a picker of emoji opened anywhere in the room: EmojiPicker.swift.)
             .environment(\.emojiHome, EmojiHome(session: session, roomId: roomId))
     }
@@ -945,11 +947,11 @@ struct RoomView: View {
             // The call and the search, close together as on Android; at an accessibility size
             // of text in "More", with the room's info (RoomBarButtons.swift).
             ToolbarItem(placement: .topBarTrailing) {
-                RoomBarButtons(session: session, room: room, large: typeSize.isAccessibilitySize,
+                RoomBarButtons(session: session, room: room, large: typeSize.isAccessibilitySize, narrow: narrowBar,
                                search: {
                                    if let pages { pages(.search(roomId: roomId)) } else { searching = true }
                                },
-                               info: { openInfo(nil) })
+                               info: { openInfo(nil) }, failed: { work.tell($0) })
             }
             .ofTheRoom(thread)
         }

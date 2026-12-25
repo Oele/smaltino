@@ -4,7 +4,7 @@ import { KnownRooms } from "./known-rooms";
 import { type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject, createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Avatar } from "./Avatar";
-import { CallBar, CallsContext, CallStage } from "./CallBar";
+import { CallBar, CallsContext, CallStage, roomCallActions } from "./CallBar";
 import { EmojiPicker, picked, quickReactions, usePickedMostOften } from "./EmojiPicker";
 import { Picker, Sticker } from "./StickerPicker";
 import { ReactionKey, reactionName } from "./PackPicture";
@@ -256,6 +256,8 @@ export function RoomView({
   onOpenRoom: (roomId: string) => void;
 }) {
   const calls = useContext(CallsContext);
+  const suspended = useSuspended();
+  const callActions = roomCallActions(calls, room, suspended);
   const [asking, setAsking] = useState<"invite" | "leave">();
   // Every command there is, while it is shown after "/help".
   const [help, setHelp] = useState<CommandHelp[]>();
@@ -421,7 +423,7 @@ export function RoomView({
 
   return (
     <section className="room" aria-label={name}>
-      <header>
+      <header data-call-choice={callActions.length === 2 || undefined}>
         <IconButton
           icon="back"
           label={backToSearch ? t("Back to search results") : t("Back to rooms")}
@@ -503,10 +505,11 @@ export function RoomView({
                 onClick={() => setSide(side === "pinned" ? undefined : "pinned")}
               />
             )}
-            {/* A call: begun here if there is none, joined if there is. Not offered while in it. */}
-            {calls.state?.roomId !== room.id && (
-              <IconButton icon="call" label={room.in_call.length > 0 ? t("Join the call") : t("Start a call")} onClick={() => calls.join(room)} />
-            )}
+            {/* A call: begun here if there is none (in a conversation of two by voice or by
+                video), joined if there is. Not offered while in it. */}
+            {callActions.map(({ icon, label, onSelect }) => (
+              <IconButton key={label} icon={icon} label={label} className="room-call" onClick={onSelect} />
+            ))}
             {/* Pins, call, search: in Android's order. (Inviting, leaving and the rest are in
                 the room's info, behind its name.) */}
             <IconButton
@@ -524,8 +527,8 @@ export function RoomView({
         )}
         {/* At an accessibility size of text (textSize.ts) the bar is one row: the way back, the
             picture, the name on one line, and this, which holds the bar's buttons above and the
-            room's info, in their order (styles.css shows it there, and hides them); as Android
-            and iOS have it (docs/STYLE.md, "Large text"). Below that size it is not shown. */}
+            room's info, in their order (docs/STYLE.md, "Large text"). On narrow screens
+            it also leaves room for both direct call buttons. */}
         {joined && (
           <IconButton
             icon="more"
@@ -553,9 +556,7 @@ export function RoomView({
                     },
                   ]
                 : []),
-              ...(calls.state?.roomId !== room.id
-                ? [{ label: room.in_call.length > 0 ? t("Join the call") : t("Start a call"), icon: "call" as const, onSelect: () => calls.join(room) }]
-                : []),
+              ...callActions,
               {
                 label: t("Search"),
                 icon: "search",
@@ -596,7 +597,7 @@ export function RoomView({
               text={inCallLine(room.in_call, client.userId) ?? ""}
               icon="call"
               className="call-bar"
-              actions={joined ? [{ label: t("Join the call"), main: true, onClick: () => calls.join(room) }] : []}
+              actions={joined && !suspended ? [{ label: t("Join the call"), main: true, onClick: () => calls.join(room) }] : []}
             />
           )}
         </Unfold>
@@ -645,7 +646,7 @@ export function RoomView({
             {joined && <JoinRequests client={client} roomId={room.id} />}
             {/* The way back to an older room this one replaced, where the user is in it. */}
             <Unfold>{joined && room.replaces && known.some((r) => r.id === room.replaces) && <Continues onOlder={() => onOpenRoom(room.replaces!)} />}</Unfold>
-            <JoinTimelineCall.Provider value={joined && calls.state?.roomId !== room.id ? () => calls.join(room) : undefined}>
+            <JoinTimelineCall.Provider value={joined && !suspended && calls.state?.roomId !== room.id ? () => calls.join(room) : undefined}>
             <Conversation
               client={client}
               roomId={room.id}
@@ -693,16 +694,7 @@ export function RoomView({
             start={infoAt}
             onClose={() => setSide(undefined)}
             onInvite={() => setAsking("invite")}
-            // The room's call, from the head of its info, as from its button over the
-            // conversation: the info makes way for it. Not offered while in it.
-            onCall={
-              joined && calls.state?.roomId !== room.id
-                ? () => {
-                    setSide(undefined);
-                    calls.join(room);
-                  }
-                : undefined
-            }
+            callActions={callActions}
             onLeave={() => setAsking("leave")}
             onSaid={say}
             // Someone in its people, looked at closely, takes the info's place beside the conversation.

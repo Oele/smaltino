@@ -3050,6 +3050,119 @@ async fn a_verification_request_that_arrives_before_its_key_is_asked_again() {
     pair.compare_to_the_end().await;
 }
 
+/// While the homeserver is asked for its SFU, a third person is invited to the conversation
+/// that a call to one person is to be joined in. Even before they accept, nobody is called
+/// there any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_call_rechecks_invites_after_transport_discovery() {
+    Box::pin(change_during_transport_discovery(CallRoomChange::Invite)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_call_rechecks_m_direct_after_transport_discovery() {
+    Box::pin(change_during_transport_discovery(CallRoomChange::Unmark)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_call_skips_a_room_with_a_joined_successor() {
+    Box::pin(change_during_transport_discovery(CallRoomChange::Replace)).await;
+}
+
+#[derive(Debug)]
+enum CallRoomChange {
+    Invite,
+    Unmark,
+    Replace,
+}
+
+async fn change_during_transport_discovery(change: CallRoomChange) {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let run = common::run();
+    let case = format!("{change:?}").to_ascii_lowercase();
+    let name = format!("callivy{case}{run}");
+    register(&lab, &name, "ivy-secret-1").await;
+    let peer = register(&lab, &format!("calljack{case}{run}"), "jack-secret-1").await;
+    let (ivy, _sub, mut rooms) = syncing(&store_in(&dir), proxy.url(), &name, "ivy-secret-1").await;
+    let room = ivy
+        .direct_call_room(peer.as_str(), true)
+        .await
+        .unwrap()
+        .unwrap();
+    wait_for(&mut rooms, "the encrypted direct room", |list| {
+        find(list, &room)
+            .filter(|r| r.is_encrypted && r.call_partner.as_deref() == Some(peer.as_str()))
+            .map(|_| ())
+    })
+    .await;
+
+    let dm = ivy
+        .client()
+        .get_room(&matrix_sdk::ruma::RoomId::parse(&room).unwrap())
+        .unwrap();
+    let transports = json!({ "method": "GET", "path": "/rtc/transports", "token": token(&ivy) });
+    let held = proxy
+        .add(&with(&transports, json!({ "action": "hold", "times": 1 })))
+        .await;
+    let (listener, updates) = collecting::<CallUpdate>();
+    let (joined, ()) = tokio::join!(
+        ivy.join_person_call(&room, peer.as_str(), true, listener),
+        async {
+            proxy
+                .wait_for("the call service lookup held back", &transports, one_held)
+                .await;
+            match change {
+                CallRoomChange::Invite => {
+                    let extra =
+                        register(&lab, &format!("callkim{case}{run}"), "kim-secret-1").await;
+                    ivy.invite(&room, extra.as_str()).await.unwrap();
+                }
+                CallRoomChange::Unmark => {
+                    // Only the account data changes. Both people are still there.
+                    dm.set_is_direct(false).await.unwrap();
+                    wait_for(&mut rooms, "the room removed from m.direct", |list| {
+                        find(list, &room)?.direct_with.is_none().then_some(())
+                    })
+                    .await;
+                }
+                CallRoomChange::Replace => {
+                    let next = ivy
+                        .create_room(Some("New kiln"), &[], false, None)
+                        .await
+                        .unwrap();
+                    dm.send_state_event_raw(
+                        "m.room.tombstone",
+                        "",
+                        json!({ "body": "Moved", "replacement_room": next }),
+                    )
+                    .await
+                    .unwrap();
+                    wait_for(&mut rooms, "the old DM and its joined successor", |list| {
+                        let old = find(list, &room)?;
+                        (old.direct_with.as_deref() == Some(peer.as_str())
+                            && old.replaced_by.as_deref() == Some(next.as_str())
+                            && find(list, &next)?.membership == Membership::Joined)
+                            .then_some(())
+                    })
+                    .await;
+                }
+            }
+            proxy.remove(held).await;
+        }
+    );
+    assert!(matches!(joined, Err(smaltino_core::Error::NotAPersonCall)));
+    assert!(updates.borrow().is_empty());
+    // Neither a call membership nor a ring went out, even in encrypted form.
+    let outgoing = json!({ "method": "PUT", "path": "/rooms/[^/]+/(send/|state/.*call)" });
+    assert!(proxy.log(&outgoing).await.is_empty());
+    // There is no conversation to call them in now: a new one is for the user to choose.
+    assert_eq!(
+        ivy.direct_call_room(peer.as_str(), false).await.unwrap(),
+        None
+    );
+}
+
 /// The word that a call has started reaches the one called before the key that reads it,
 /// which travels on the other connection: it is often the first thing the caller says in
 /// the room. The room shows the caller in the call, and nothing rings; the ring comes on

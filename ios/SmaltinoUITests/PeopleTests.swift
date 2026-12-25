@@ -519,6 +519,7 @@ final class PeopleTests: RoomTest {
             XCTAssertTrue(element("person-marks").waitForExistence(timeout: 30), "\(look): what marks him")
             settle()
             shot("step9c-person-\(look)")
+            reach(element("report-person"), "\(look): the last action on his page")
             rowsTouch(from: element("person-remove"), to: element("report-person"), "\(look): what can be done about him")
             back()
             // (By her name where the server keeps it with her ban; by her account's where not.)

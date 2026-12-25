@@ -1,5 +1,7 @@
 package net.oele.smaltino
 
+import android.Manifest
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -10,6 +12,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.TimelineItem
+import java.net.URLEncoder
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -43,6 +47,74 @@ class RestrictedTest : AppTest() {
     }
 
     private fun shown(tag: String) = app.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
+
+    /** A call already on screen stays readable. None of its entry points survives suspension. */
+    @Test
+    fun suspensionWithdrawsEveryWayIntoTheCall() {
+        assumeTrue("the lab proxy, named in smaltinoProxy", proxy != null)
+        instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, Manifest.permission.RECORD_AUDIO)
+        val ann = register("ann$run", "ann-secret-1")
+        val bobId = register("bob$run", "bob-secret-1")
+        val bob = peer("bob$run", "bob-secret-1")
+        val room = runBlocking { bob.createRoom("Workshop", listOf(ann), false, null) }
+        signIn("ann$run", "ann-secret-1")
+        waitFor("the invitation", hasText("Workshop"))
+        app.onNodeWithText("Workshop").performClick()
+        waitFor("the invitation open", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the room open", hasTestTag("composer"))
+        val mine = account.everyone().single()
+        val other = runBlocking { bob.createRoom("Kiln", listOf(ann), false, null) }
+        val token = JSONObject(bob.session()).getString("access_token")
+        val device = bob.deviceId()
+        val path = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}"
+        val member = "$path/state/org.matrix.msc3401.call.member/" + URLEncoder.encode("_${bobId}_$device", "UTF-8")
+        send(
+            "PUT", member,
+            JSONObject()
+                .put("application", "m.call").put("call_id", "").put("scope", "m.room").put("device_id", device)
+                .put("expires", 3_600_000)
+                .put("focus_active", JSONObject().put("type", "livekit").put("focus_selection", "oldest_membership"))
+                .put("foci_preferred", JSONArray().put(JSONObject().put("type", "livekit")
+                    .put("livekit_service_url", "https://sfu.example").put("livekit_alias", room))),
+            token,
+        )
+        send(
+            "PUT", "$path/send/org.matrix.msc4075.rtc.notification/word$run",
+            JSONObject().put("m.mentions", JSONObject().put("room", true)).put("notification_type", "notification")
+                .put("m.call.intent", "audio").put("sender_ts", System.currentTimeMillis()).put("lifetime", 30_000),
+            token,
+        )
+        val controls = listOf("call-start", "call-join", "call-item-join")
+        val stale = controls.map { tag ->
+            waitFor("$tag before suspension", hasTestTag(tag))
+            app.onNodeWithTag(tag).fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        }
+        assumeTrue("the lab server can suspend an account", admin("suspend", ann))
+        try {
+            // The same refusal as accepting the second invitation, staying on this screen.
+            assertTrue("the second room refused", runCatching { runBlocking { mine.joinRoom(other) } }.isFailure)
+            waitFor("word of the suspension", hasTestTag("account-suspended"))
+            waitFor("the call still visible", hasTestTag("call-bar"))
+            waitFor("the announcement still visible", hasText(t("{name} started a call", "name" to "bob$run")))
+            waitUntil("all ways into it gone") { (controls + "ring-answer").none { shown(it) } }
+            app.runOnIdle {
+                stale.forEach { it() }
+                assertTrue("a delayed action cannot join", Calls.state.value == null && Ringing.answered.value == null)
+            }
+            shot("suspended-call")
+            app.onNodeWithTag("room-title").performClick()
+            waitFor("the rest of the info is available", hasTestTag("head-share"))
+            assertTrue("no call from the info", !shown("head-call"))
+            back()
+        } finally {
+            assertTrue(admin("unsuspend", ann))
+        }
+        waitFor("the composer restored", hasTestTag("composer"))
+        waitFor("join restored in the banner", hasTestTag("call-join"))
+        send("PUT", member, JSONObject(), token)
+        waitUntil("the call over") { !shown("call-join") }
+    }
 
     @Test
     fun aSuspendedOrLockedAccountIsToldSoAndWhatStillWorksKeepsWorking() {

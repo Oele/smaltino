@@ -32,7 +32,7 @@ struct CallScreenToldLabel: View {
 /// `--call-screen-ring WHEN ACCOUNT ROOM EVENT CALLER SECONDS` with it hands the app a ring, as
 /// the extension does, which lasts that long: `start` as the app starts (what iOS starts it
 /// for), `away` a second after it is no longer active, `front` three seconds after the start,
-/// without iOS asking for a call to be told of.
+/// without iOS asking for a call to be told of. With `--call-screen-ring-video` a video call.
 @MainActor
 final class StandInCallScreen: SystemCallScreen {
     private let does: [(what: String, after: Double)]
@@ -69,6 +69,7 @@ final class StandInCallScreen: SystemCallScreen {
             "room_id": ring[2], "event_id": ring[3], "account": ring[1], "who": ring[4],
             "words": t("{name} is calling", ["name": ring[4]]),
             "until": NSNumber(value: (Date().timeIntervalSince1970 + (Double(ring[5]) ?? 30)) * 1000),
+            "video": NSNumber(value: ProcessInfo.processInfo.arguments.contains("--call-screen-ring-video")),
         ]
         func come(must: Bool) {
             CallScreenLog.note("push\(must ? "" : " (in front)")", nil)
@@ -150,8 +151,8 @@ final class StandInCallScreen: SystemCallScreen {
         }
     }
 
-    func ring(_ id: UUID, from who: String, taken: @escaping @MainActor (SystemCallRefused?) -> Void) {
-        CallScreenLog.note("ring \(who)", id)
+    func ring(_ id: UUID, from who: String, video: Bool, taken: @escaping @MainActor (SystemCallRefused?) -> Void) {
+        CallScreenLog.note("ring \(who)\(video ? " (video)" : "")", id)
         Task {
             if has("refuse") { return taken(.other("as the test wants it")) }
             if has("quiet") { return taken(.quiet) }
@@ -166,8 +167,8 @@ final class StandInCallScreen: SystemCallScreen {
         CallScreenLog.note("over \(why.rawValue)", id)
     }
 
-    func begin(_ id: UUID, with who: String) async throws {
-        CallScreenLog.note("begin \(who)", id)
+    func begin(_ id: UUID, with who: String, video: Bool) async throws {
+        CallScreenLog.note("begin \(who)\(video ? " (video)" : "")", id)
         if has("refuse") { throw SystemCallRefused.other("as the test wants it") }
         play(id)
         sound()

@@ -1,6 +1,7 @@
 package net.oele.smaltino
 
 import androidx.test.platform.app.InstrumentationRegistry
+import net.oele.smaltino.ui.callPermissions
 import org.junit.Assume.assumeTrue
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
@@ -15,6 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import io.livekit.android.room.track.Track
 import kotlin.concurrent.thread
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import android.Manifest
 import android.os.Build
@@ -32,11 +35,13 @@ import androidx.test.uiautomator.Until
 import java.io.ByteArrayOutputStream
 import java.util.regex.Pattern
 import livekit.org.webrtc.VideoSink
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -103,6 +108,307 @@ class CallsTest : AppTest() {
             assertEquals(listOf(true, false), sent)
             assertEquals(listOf(false, false), results)
             assertTrue(!input.wanted)
+        }
+    }
+
+    /** Both choices start in the conversation on screen, including when a call cannot connect. */
+    @Test
+    fun voiceAndVideoCallOnlyTheOpenConversation() {
+        assertEquals(listOf(Manifest.permission.RECORD_AUDIO), callPermissions(false).toList())
+        assertEquals(listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA), callPermissions(true).toList())
+        val sfu = InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null
+        val pkg = instrumentation.targetContext.packageName
+        instrumentation.uiAutomation.grantRuntimePermission(pkg, Manifest.permission.RECORD_AUDIO)
+        val ann = register("ann$run", "ann-secret-1")
+        val bobId = register("bob$run", "bob-secret-1")
+        val bob = peer("bob$run", "bob-secret-1")
+        signIn("ann$run", "ann-secret-1")
+        waitFor("the empty list", hasText(t("No conversations yet.")))
+        val mine = account.everyone().single()
+        val room = runBlocking {
+            bob.setDisplayName("Bob Potters")
+            mine.startDirectChat(bobId).also { bob.joinRoom(it) }
+        }
+        waitFor("the conversation", hasText("Bob Potters"))
+        app.onNodeWithText("Bob Potters").performClick()
+        val voice = hasTestTag("voice-call") and hasContentDescription(t("Voice call"))
+        val video = hasTestTag("video-call") and hasContentDescription(t("Video call"))
+        waitFor("the phone", voice)
+        waitFor("the camera", video)
+        app.onNode(voice).assertIsDisplayed()
+        app.onNode(video).assertIsDisplayed()
+        app.onNodeWithTag("call-start").assertDoesNotExist()
+        shot("dm-call-bar")
+
+        fun checkCall(camera: Boolean) {
+            waitFor("the whole call screen", hasTestTag("call-screen"))
+            if (sfu) {
+                waitUntil("connected with the requested media") {
+                    val state = Calls.state.value
+                    assertTrue("ended before connecting: ${state?.problem}", state?.over != true)
+                    state?.connected == true && (!camera || state.camera)
+                }
+                if (camera) waitFor("our picture", hasTestTag("call-picture"))
+            } else {
+                waitUntil("the lab without a call service") { Calls.state.value?.over == true }
+                assertEquals(noCallServer, Calls.state.value!!.problem)
+                waitFor("the failure shown", hasTestTag("call-told") and hasText(t("The call ended: {problem}", "problem" to noCallServer)))
+            }
+            val state = Calls.state.value!!
+            assertEquals("the signed-in account", ann, state.account)
+            assertEquals("the exact open DM", room, state.roomId)
+            assertEquals("connected only with a call service", sfu, state.connected)
+            if (sfu) assertEquals("the camera on for a video call only", camera, state.camera)
+            assertEquals("pictures only for explicit video", sfu && camera, state.pictures.isNotEmpty())
+        }
+        fun finish() {
+            if (sfu) app.onNodeWithTag("call-leave").performClick()
+            else app.onNode(hasContentDescription(t("Close")) and hasAnyAncestor(hasTestTag("in-call-bar"))).performClick()
+            waitUntil("out of the call") { Calls.state.value == null && !Calls.screen.value }
+        }
+        try {
+            app.onNode(voice).performClick()
+            checkCall(camera = false)
+            shot("dm-call-voice")
+            finish()
+            waitFor("the conversation again", voice)
+            app.onNodeWithTag("room-title").performClick()
+            waitFor("voice from the info", hasTestTag("head-voice-call") and hasText(t("Voice call")))
+            waitFor("video from the info", hasTestTag("head-video-call") and hasText(t("Video call")))
+            app.onNodeWithTag("head-call").assertDoesNotExist()
+            shot("dm-call-info")
+            instrumentation.uiAutomation.grantRuntimePermission(pkg, Manifest.permission.CAMERA)
+            app.onNodeWithTag("head-video-call").performScrollTo().performClick()
+            checkCall(camera = true)
+            shot("dm-call-video")
+            finish()
+            waitFor("the info again", hasTestTag("head-video-call"))
+            // With a third invited, Bob is not called from here any more: a call here is the
+            // room's. (That the core refuses one asked for just before: tests/faults.rs.)
+            val stale = app.onNodeWithTag("head-video-call").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+            val cor = register("cor$run", "cor-secret-1")
+            runBlocking { mine.invite(room, cor) }
+            waitFor("a call of the room instead", hasTestTag("head-call") and hasText(t("Call")))
+            app.onNodeWithTag("head-voice-call").assertDoesNotExist()
+            app.onNodeWithTag("head-video-call").assertDoesNotExist()
+            instrumentation.runOnMainSync { stale() }
+            assertTrue("a button from before calls nobody", Calls.state.value == null)
+        } finally {
+            instrumentation.runOnMainSync {
+                Calls.leave()
+                Calls.dismiss()
+            }
+        }
+    }
+
+    /** The same DM switches to one Join action in each place while a peer is in its call. */
+    @Test
+    fun aDirectCallInProgressCanOnlyBeJoined() {
+        val ann = register("ann$run", "ann-secret-1")
+        val bobId = register("bob$run", "bob-secret-1")
+        val bob = peer("bob$run", "bob-secret-1")
+        val room = runBlocking { bob.startDirectChat(ann) }
+        signIn("ann$run", "ann-secret-1")
+        val invitation = hasText(t("Invitation from {name}", "name" to "bob$run"), substring = true)
+        waitFor("Bob's invitation", invitation)
+        app.onNode(invitation).performClick()
+        waitFor("the invitation open", hasTestTag("accept"))
+        app.onNodeWithTag("voice-call").assertDoesNotExist()
+        app.onNodeWithTag("video-call").assertDoesNotExist()
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the choice before the call", hasTestTag("video-call"))
+        val old = app.onNodeWithTag("video-call").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        val token = JSONObject(bob.session()).getString("access_token")
+        val device = bob.deviceId()
+        val path = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/state/org.matrix.msc3401.call.member/" +
+            URLEncoder.encode("_${bobId}_$device", "UTF-8")
+        send(
+            "PUT", path,
+            JSONObject()
+                .put("application", "m.call").put("call_id", "").put("scope", "m.room").put("device_id", device)
+                .put("expires", 3_600_000)
+                .put("focus_active", JSONObject().put("type", "livekit").put("focus_selection", "oldest_membership"))
+                .put("foci_preferred", JSONArray().put(JSONObject().put("type", "livekit")
+                    .put("livekit_service_url", "https://sfu.example").put("livekit_alias", room))),
+            token,
+        )
+        waitFor("join from the bar", hasTestTag("call-start") and hasContentDescription(t("Join the call")))
+        app.onNodeWithTag("voice-call").assertDoesNotExist()
+        app.onNodeWithTag("video-call").assertDoesNotExist()
+        instrumentation.runOnMainSync { old() }
+        assertTrue("a stale button cannot start a second call", Calls.state.value == null)
+        shot("dm-call-join")
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("join from the info", hasTestTag("head-call") and hasText(t("Join")))
+        app.onNodeWithTag("head-voice-call").assertDoesNotExist()
+        app.onNodeWithTag("head-video-call").assertDoesNotExist()
+        send("PUT", path, JSONObject(), token)
+        waitFor("the voice choice returns", hasTestTag("head-voice-call"))
+        waitFor("the video choice returns", hasTestTag("head-video-call"))
+        app.onNodeWithTag("head-call").assertDoesNotExist()
+    }
+
+    private val noCallServer get() = t("This homeserver has no call server, so calls can't be made here.")
+
+    /** Where there is no conversation with Bob yet, that he is invited to one is said, and asked, first. */
+    private fun inviteAndCall() {
+        waitFor("what comes before the call", hasTestTag("person-call-new") and hasText("bob$run", substring = true))
+        assertTrue("no call before that is answered", Calls.state.value == null)
+        shot("profile-call-new")
+        app.onNodeWithTag("person-call-new-confirm").performScrollTo().performClick()
+    }
+
+    private fun fromBobsProfile(call: (ann: String, bob: Client, bobId: String, group: String) -> Unit) {
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val ann = register("ann$run", "ann-secret-1")
+        val bobId = register("bob$run", "bob-secret-1")
+        val cor = register("cor$run", "cor-secret-1")
+        val bob = peer("bob$run", "bob-secret-1")
+        val group = runBlocking { bob.createRoom("Workshop", listOf(ann, cor), false, null) }
+        signIn("ann$run", "ann-secret-1")
+        waitFor("the Workshop invitation", hasText("Workshop"))
+        app.onNodeWithText("Workshop").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val bobs = runBlocking {
+            bob.openTimeline(group, object : TimelineListener {
+                override fun onUpdate(items: List<net.oele.smaltino.core.TimelineItem>) = Unit
+            })
+        }
+        try {
+            runBlocking { bobs.sendText("the kiln is hot") }
+            waitFor("Bob's message", hasText("the kiln is hot"))
+            waitFor("Bob's name", hasText("bob$run"))
+            app.onNodeWithText("bob$run").performClick()
+            waitFor("Bob's profile", hasTestTag("person-id") and hasText(bobId))
+            call(ann, bob, bobId, group)
+        } finally {
+            instrumentation.runOnMainSync {
+                Calls.leave()
+                Calls.dismiss()
+            }
+            bobs.close()
+        }
+    }
+
+    @Test
+    fun personCallsGoOnlyToTheChosenPerson() {
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, Manifest.permission.CAMERA)
+        fromBobsProfile { _, bob, bobId, group ->
+            fun assertCallingBob() {
+                val screen = hasAnyAncestor(hasTestTag("call-screen"))
+                app.onNode(screen and isHeading() and hasText("bob$run")).assertIsDisplayed()
+                app.onNode(screen and hasTestTag("call-calling") and hasText(t("Calling {name}…", "name" to "bob$run"))).assertIsDisplayed()
+            }
+
+            // Tap and close in the same frame so the lookup cannot finish first.
+            fun tap(tag: String) = app.onNodeWithTag(tag).fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+            val video = tap("person-video-call")
+            val close = tap("person-close")
+            instrumentation.runOnMainSync { video(); close() }
+            waitUntil("Bob's profile closed") { app.onAllNodes(hasTestTag("person-id")).fetchSemanticsNodes().isEmpty() }
+            assertTrue("closing before joining abandoned the call", Calls.state.value == null)
+            // From the message, a new encrypted conversation: what it does is said first. (The
+            // group has two joined members too, but Cor is invited there.)
+            app.onNodeWithText("bob$run").performClick()
+            waitFor("Bob's profile", hasTestTag("person-id") and hasText(bobId))
+            app.onNodeWithTag("person-voice-call").performScrollTo().performClick()
+            inviteAndCall()
+            waitUntil("a voice call connected") {
+                val state = Calls.state.value
+                assertTrue("voice call ended before connecting: ${state?.problem}", state?.over != true)
+                state?.connected == true
+            }
+            val voice = Calls.state.value!!
+            assertTrue("the group was not called", voice.roomId != group)
+            assertTrue("a voice call keeps the camera off", !voice.camera && voice.pictures.isEmpty())
+            waitFor("the whole call screen", hasTestTag("call-screen"))
+            assertTrue("the profile closed", app.onAllNodes(hasTestTag("person-id")).fetchSemanticsNodes().isEmpty())
+            assertEquals("no second call bar behind the full screen", 1, app.onAllNodes(hasTestTag("in-call-bar")).fetchSemanticsNodes().size)
+            assertCallingBob()
+            shot("profile-voice")
+            runBlocking { bob.joinRoom(voice.roomId) }
+            app.onNodeWithTag("call-leave").performClick()
+            waitUntil("the voice call over") { Calls.state.value == null }
+
+            // From the group's members page this time. Reuse that conversation
+            // and turn the camera on only for the explicit video request.
+            waitFor("the Workshop behind the call", hasTestTag("room-title") and hasText("Workshop", substring = true))
+            app.onNodeWithTag("room-title").performClick()
+            // Wait for the complete list, including Cor's invitation, before opening it.
+            waitFor("the group's people", hasTestTag("people-row") and hasText(t("People ({size})", "size" to 3)))
+            app.onNodeWithTag("people-row").performScrollTo().performClick()
+            waitFor("the group's people page", hasTestTag("people-search"))
+            val bobRow = hasTestTag("room-person") and hasText(bobId)
+            waitFor("Bob in the group", bobRow)
+            app.onNode(bobRow).performClick()
+            waitFor("a video call to Bob", hasTestTag("person-video-call"))
+            app.onNodeWithTag("person-video-call").performScrollTo().performClick()
+            waitUntil("camera on in the same direct room") {
+                val state = Calls.state.value
+                assertTrue("video call ended before publishing: ${state?.problem}", state?.over != true)
+                state?.let { it.roomId == voice.roomId && it.connected && it.camera } == true
+            }
+            waitFor("our picture", hasTestTag("call-picture"))
+            assertEquals("one hang-up button for the video call", 1, app.onAllNodes(hasTestTag("call-leave")).fetchSemanticsNodes().size)
+            assertCallingBob()
+            shot("profile-video")
+            app.onNodeWithTag("call-leave").performClick()
+            waitUntil("the video call over") { Calls.state.value == null }
+        }
+    }
+
+    /** The lab Synapse has no call transport. The failure belongs to Bob's direct conversation. */
+    @Test
+    fun aPersonCallWithoutAnSfuFailsOnlyInTheDirectRoom() {
+        assumeTrue("the lab without an SFU", InstrumentationRegistry.getArguments().getString("smaltinoSfu") == null)
+        fromBobsProfile { ann, _, bobId, group ->
+            app.onNodeWithTag("person-voice-call").performScrollTo().performClick()
+            inviteAndCall()
+            waitUntil("the call ended without an SFU") { Calls.state.value?.over == true }
+            val failed = Calls.state.value!!
+            assertEquals(ann, failed.account)
+            assertTrue("the group was not called", failed.roomId != group)
+            assertTrue("no active media", !failed.connected && !failed.camera && failed.pictures.isEmpty())
+            assertEquals(noCallServer, failed.problem)
+
+            // Check the destination independently on the server. Cor is invited to Workshop only.
+            val token = JSONObject(account.everyone().single().session()).getString("access_token")
+            fun path(id: String) = URLEncoder.encode(id, "UTF-8")
+            fun get(resource: String) = JSONObject(send("GET", "/_matrix/client/v3/$resource", "", token))
+            val direct = get("user/${path(ann)}/account_data/m.direct").getJSONArray(bobId)
+            assertEquals(1, direct.length())
+            assertEquals(direct.getString(0), failed.roomId)
+            val room = "rooms/${path(failed.roomId)}"
+            assertEquals("m.megolm.v1.aes-sha2", get("$room/state/m.room.encryption").getString("algorithm"))
+            val members = get("$room/members").getJSONArray("chunk")
+            val membership = (0 until members.length()).associate { i ->
+                val event = members.getJSONObject(i)
+                event.getString("state_key") to event.getJSONObject("content").getString("membership")
+            }
+            assertEquals(mapOf(ann to "join", bobId to "invite"), membership)
+
+            val bar = hasTestTag("in-call-bar")
+            val close = hasContentDescription(t("Close")) and hasAnyAncestor(bar)
+            waitFor("why the call ended", hasTestTag("call-told") and hasText(t("The call ended: {problem}", "problem" to noCallServer)))
+            app.onNodeWithTag("call-screen").assertIsDisplayed()
+            app.onNode(hasText("bob$run", substring = true) and hasAnyAncestor(hasTestTag("call-screen"))).assertIsDisplayed()
+            app.onNodeWithTag("call-told").assertIsDisplayed()
+            app.onNodeWithTag("person-id").assertDoesNotExist()
+            app.onNodeWithTag("call-leave").assertDoesNotExist()
+            assertEquals("one call bar", 1, app.onAllNodes(bar).fetchSemanticsNodes().size)
+            assertEquals("one way to dismiss the failure", 1, app.onAllNodes(close).fetchSemanticsNodes().size)
+            shot("profile-call-failed")
+            app.onNode(close).performClick()
+            waitUntil("the call dismissed") { Calls.state.value == null && !Calls.screen.value }
+            waitFor("back in Workshop", hasTestTag("room-title") and hasText("Workshop", substring = true))
+            app.onNodeWithTag("composer").assertIsDisplayed()
+            app.onNodeWithTag("call-screen").assertDoesNotExist()
+            app.onNode(bar).assertDoesNotExist()
+            shot("profile-call-dismissed")
         }
     }
 
@@ -886,7 +1192,7 @@ class CallsTest : AppTest() {
      * tests of the call in Android's small window. Gives bob's side of the call, and his name as
      * the call's screen says it.
      */
-    private fun inACallWithBobLark(room: String): Pair<CallSession, String> {
+    private fun inACallWithBobLark(room: String, tell: (CallState) -> Unit = {}): Pair<CallSession, String> {
         val context = instrumentation.targetContext
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
         // The call's notification is what the user goes back and leaves by.
@@ -907,12 +1213,75 @@ class CallsTest : AppTest() {
         app.onNodeWithTag("call-start").performClick()
         waitUntil("the SFU reached") { Calls.state.value?.connected == true }
         val atBob = AtomicReference<CallState?>(null)
-        val bobs = CallSession(context, bob, roomId, room, true) { atBob.set(it) }
+        val bobs = CallSession(context, bob, roomId, room, true) {
+            atBob.set(it)
+            tell(it)
+        }
         instrumentation.runOnMainSync { bobs.start() }
         val named = t("In the call with {name}.", "name" to "Bob Lark")
         waitFor("the call, with bob in it by his name", hasTestTag("call-told") and hasText(named))
         waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 && atBob.get()?.connected == true }
         return bobs to named
+    }
+
+    /**
+     * A raised hand and an emoji, both ways: ours by the button of the call's screen, bob's at
+     * his end; a hand until it is lowered, an emoji for a moment.
+     */
+    @Test
+    fun handsAndEmojiAreSeenByEverybodyInTheCall() {
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        val atBob = AtomicReference<CallState?>(null)
+        val (bobs, _) = inACallWithBobLark("Applause", atBob::set)
+        fun seen(words: String) = hasContentDescription(words) and hasAnyAncestor(hasTestTag("call-gestures"))
+        fun gone(words: String) = app.onAllNodes(seen(words)).fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+        fun raisedAtBob() = atBob.get()!!.let { bob -> bob.hands.map { of -> bob.members.single { it.memberId == of }.own } }
+        val mine = hasTestTag("call-reactions") and hasContentDescription(t("Reactions"))
+        val raised = hasTestTag("call-reactions") and hasContentDescription(t("Reactions, your hand is up"))
+        try {
+            waitFor("the way to them", mine)
+            app.onNode(mine).performClick()
+            waitFor("the hand to raise", hasTestTag("call-hand") and hasText(t("Raise hand")))
+            for ((emoji, label) in listOf(
+                "👍" to "Thumbs up", "🎉" to "Party", "👏" to "Clapping", "🥰" to "Love", "😄" to "Laugh", "👎" to "Thumbs down",
+            )) {
+                app.onNode(hasTestTag("call-react-$emoji") and hasContentDescription(t(label))).assertIsDisplayed()
+            }
+            shot("call-reactions")
+            app.onNodeWithTag("call-hand").performClick()
+            waitFor("our hand up", raised)
+            waitFor("our hand over the call", seen(t("{name} raised a hand", "name" to t("You"))))
+            waitUntil("ann's hand at bob") { raisedAtBob() == listOf(false) }
+
+            app.onNode(raised).performClick()
+            waitFor("the emoji", hasTestTag("call-react-👏"))
+            app.onNodeWithTag("call-react-👏").performClick()
+            waitUntil("ann's applause at bob") { atBob.get()!!.emoji.any { it.emoji == "👏" } }
+            waitUntil("it is over at both ends, and the hand is still up") {
+                atBob.get()!!.emoji.isEmpty() && Calls.state.value!!.emoji.isEmpty() && raisedAtBob() == listOf(false)
+            }
+
+            instrumentation.runOnMainSync { bobs.gesture { it.setHand(true) } }
+            val his = t("{name} raised a hand", "name" to "Bob Lark")
+            waitFor("bob's hand", seen(his))
+            instrumentation.runOnMainSync { bobs.gesture { it.react("🎉") } }
+            waitFor("bob's emoji", seen(t("{name} reacted with {emoji}", "name" to "Bob Lark", "emoji" to "🎉")))
+            shotNow("call-gestures")
+
+            app.onNode(raised).performClick()
+            waitFor("the hand to lower", hasTestTag("call-hand") and hasText(t("Lower hand")))
+            app.onNodeWithTag("call-hand").performClick()
+            waitFor("our hand down", mine)
+            waitUntil("ann's hand down at bob") { raisedAtBob() == listOf(true) }
+            // He leaves with his hand up: it goes with him.
+            instrumentation.runOnMainSync { bobs.leave() }
+            waitUntil("bob's hand gone with him") { gone(his) }
+        } finally {
+            instrumentation.runOnMainSync {
+                Calls.leave()
+                bobs.leave()
+            }
+        }
     }
 
     /** What the nodes [matcher] finds say, now. */
@@ -1283,7 +1652,18 @@ class CallsTest : AppTest() {
         instrumentation.runOnMainSync { bobs.start() }
         waitFor("the second ring", hasTestTag("ring-told") and hasText(t("{name} is calling, in {room}", "name" to "bob$run", "room" to "Wheel")))
         // Answered: the ring is gone and she is in the call with him.
-        app.onNodeWithTag("ring-answer").performClick()
+        // A profile lookup finishing in this same frame must not start another call.
+        val answer = app.onNodeWithTag("ring-answer").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        val manual = app.onNodeWithTag("call-start").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        app.runOnIdle {
+            assertTrue(Calls.canCallPerson())
+            answer()
+            // The manual room action must leave the answer to its own handler.
+            manual()
+            assertEquals(room, Ringing.answered.value?.ring?.roomId)
+            assertEquals(null, Calls.state.value)
+            assertTrue(!Calls.canCallPerson())
+        }
         waitUntil("the ring gone, answered") { app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().isEmpty() }
         waitFor("in the call with bob", hasTestTag("call-told") and hasText(t("In the call with {name}.", "name" to "bob$run")))
         waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 }

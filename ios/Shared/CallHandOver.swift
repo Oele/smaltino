@@ -32,6 +32,9 @@ enum CallHandOver {
         let who: String
         /// The same in a sentence, for a notification in the call screen's place.
         let words: String
+        /// Whether it is a video call: said by the one who calls, for the call screen alone. The
+        /// camera here stays off either way until it is turned on.
+        let video: Bool
         /// When the ring is over by itself.
         let until: Date
 
@@ -68,7 +71,7 @@ enum CallHandOver {
         [
             "room_id": ring.roomId, "event_id": ring.eventId, "account": account,
             "who": who(ring, shows: shows), "words": ringNotificationWording(ring, shows: shows),
-            "until": NSNumber(value: ring.until),
+            "until": NSNumber(value: ring.until), "video": NSNumber(value: ring.video),
         ]
     }
 
@@ -78,7 +81,8 @@ enum CallHandOver {
               let account = payload["account"] as? String, let until = payload["until"] as? NSNumber else { return nil }
         let who = payload["who"] as? String ?? t("Incoming call")
         return Handed(roomId: roomId, eventId: eventId, account: account, who: who,
-                      words: payload["words"] as? String ?? who, until: Date(timeIntervalSince1970: until.doubleValue / 1000))
+                      words: payload["words"] as? String ?? who,
+                      video: (payload["video"] as? NSNumber)?.boolValue == true, until: Date(timeIntervalSince1970: until.doubleValue / 1000))
     }
 
     /// Who is calling, and where if that is not said by who; or only that someone is.

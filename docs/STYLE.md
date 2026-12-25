@@ -199,6 +199,11 @@ At those sizes:
   theirs; held, the name is shown large and whole. (The name and the line under it wrapped,
   in a band under the bar on iOS and Android and on a line of their own in the bar on the
   web: bar and band took a third of a device's screen.) Other bars' titles keep one line.
+- A conversation of two has two buttons for a call, by voice (the receiver) and by video (the
+  camera), in the place of the one: in its bar, in its “More” and at the head of its info, and
+  the same two on a person's page. Where the bar has no room for them beside the picture and
+  the least of the name, they go into “More” together, at the usual sizes of text too, never
+  one without the other.
 - A preview of what was said keeps three lines: a room's last message in the room list, a
   thread in the room's threads and under its message, and the message a reply quotes (over
   the message box too, while the answer is written, whose heading wraps). The whole is a

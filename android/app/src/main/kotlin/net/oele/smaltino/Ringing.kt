@@ -128,7 +128,7 @@ object Ringing {
     fun answer(rung: Rung) {
         val app = app ?: return
         val client = client(rung.account) ?: return
-        if (!rung.stillOn(rings.value)) return
+        if (!rung.stillOn(rings.value) || !app.account.mayAnswer(rung.account)) return
         // Past the step after signing in, should it still be open (ui/DeviceCheck.kt): the call would
         // wait behind it, and be joined with the microphone on whenever the step was done. The
         // conversations go on saying that this device is not verified. (Only now: the device and
@@ -140,13 +140,22 @@ object Ringing {
         follow()
     }
 
+    /** The server has locked or suspended this account while its call was being answered: not joined, then. */
+    internal fun cancelAnswer(client: Client) {
+        val pending = waiting.value ?: return
+        if (client(pending.account) !== client) return
+        waiting.value = null
+        follow()
+    }
+
     /** Called once the microphone question, if any, has been answered too. */
     fun takeAnswer(client: Client, roomId: String, rung: Rung): Boolean {
         val app = app ?: return false
         if (waiting.value != rung || !rung.belongsTo(client.userId(), roomId)) return false
         waiting.value = null
         if (!rung.stillOn(rings.value) || (app.account.stage.value as? Stage.SignedIn)?.client !== client ||
-            AppLock.locked.value || app.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+            !app.account.mayAnswer(rung.account) || AppLock.locked.value ||
+            app.getSystemService(KeyguardManager::class.java).isKeyguardLocked
         ) {
             follow()
             return false

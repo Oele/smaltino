@@ -46,6 +46,7 @@ struct CallScreen: View {
                             .font(.headlineSmall)
                             .foregroundStyle(callInk)
                             .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("call-name")
                         // Nobody else in it: they are being called, while nobody has been
                         // here yet; once someone was, who left last, until the call ends.
                         if !state.over && others.isEmpty {
@@ -81,21 +82,24 @@ struct CallScreen: View {
             }
             // Over the top of the call, as on Android and the web.
             .overlay(alignment: .top) {
-                if !unreachable.isEmpty {
-                    VStack(spacing: Space.xs) {
-                        ForEach(unreachable, id: \.self) { why in
-                            Text(why)
-                                .font(.bodyMedium)
-                                .multilineTextAlignment(.center)
-                                .foregroundStyle(Theme.onErrorContainer)
-                                .padding(.horizontal, Space.m)
-                                .padding(.vertical, Space.xs)
-                                .background(Theme.errorContainer, in: RoundedRectangle(cornerRadius: Radius.l))
+                VStack(spacing: Space.m) {
+                    if !unreachable.isEmpty {
+                        VStack(spacing: Space.xs) {
+                            ForEach(unreachable, id: \.self) { why in
+                                Text(why)
+                                    .font(.bodyMedium)
+                                    .multilineTextAlignment(.center)
+                                    .foregroundStyle(Theme.onErrorContainer)
+                                    .padding(.horizontal, Space.m)
+                                    .padding(.vertical, Space.xs)
+                                    .background(Theme.errorContainer, in: RoundedRectangle(cornerRadius: Radius.l))
+                            }
                         }
+                        .frame(maxWidth: .infinity)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("call-unreachable")
                     }
-                    .frame(maxWidth: .infinity)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("call-unreachable")
+                    CallGestures(state: state, name: name)
                 }
             }
             .padding(Space.m)

@@ -10,43 +10,65 @@ import SwiftUI
 /// owner's choice, 2026-12-11; as Android's RoomBar.kt and the web's RoomView.tsx have it): the
 /// way back, the room's picture, its name on one line, and in the place of these "More", iOS's
 /// own menu, which holds them, in their order, and the room's info after them, apart.
+///
+/// In a conversation of two a call has two buttons, by voice and by video (PersonCalls.swift):
+/// three with the search, for which a bar as narrow as an iPhone SE's has no room beside the
+/// name (`narrow`): "More" there too.
 struct RoomBarButtons: View {
     let session: Session
     let room: RoomSummary?
     var large = false
+    var narrow = false
     let search: () -> Void
     /// Shows the room's info (from "More").
     var info: () -> Void = {}
+    /// Says why a call could not be begun.
+    let failed: (String) -> Void
+
+    /// A call to one person being got ready: ended where the conversation is left meanwhile.
+    @State private var pending: Task<Void, Never>?
+
+    /// Whether three buttons leave the name too little room in a bar `width` wide: the way back,
+    /// the picture, the lock and the least of the name stand beside them.
+    @MainActor static func narrow(_ width: CGFloat) -> Bool {
+        width < Touch.least + 32 + Space.m + RoomLock.titleWordsLeast + 2 * Space.xl + 3 * Touch.least
+    }
 
     var body: some View {
-        if large {
-            if let room, room.membership == .joined { more(room) }
-        } else {
-            HStack(spacing: 0) {
-                // A call: begun here, or joined (Calls.swift).
-                CallStartButton(session: session, room: room)
-                Button(action: search) { Image(systemName: "magnifyingglass") }
-                    .accessibilityLabel(t("Search"))
-                    .accessibilityIdentifier("room-search")
-                    // (Not while parental control holds: Parental.swift.)
-                    .unlessParental()
+        // (A call: begun here, or joined, as the room offers it.)
+        let offer = room.flatMap { RoomCall.offer($0, in: session) }
+        Group {
+            if large || narrow && offer?.count == 2 {
+                if let room, room.membership == .joined { more(room, offer) }
+            } else {
+                row(offer)
             }
-            .buttonStyle(RoomBarButtonStyle())
+        }
+        .onDisappear {
+            pending?.cancel()
+            pending = nil
         }
     }
 
-    /// "More": the call (as `CallStartButton` offers it), the search, and the room's info, for
-    /// those in the room.
-    private func more(_ room: RoomSummary) -> some View {
+    private func row(_ offer: RoomCall?) -> some View {
+        HStack(spacing: 0) {
+            if let room, let offer {
+                RoomCallButtons(session: session, room: room, offer: offer, place: .bar, pending: $pending, failed: failed)
+            }
+            Button(action: search) { Image(systemName: "magnifyingglass") }
+                .accessibilityLabel(t("Search"))
+                .accessibilityIdentifier("room-search")
+                // (Not while parental control holds: Parental.swift.)
+                .unlessParental()
+        }
+        .buttonStyle(RoomBarButtonStyle())
+    }
+
+    /// "More": the call, the search, and the room's info, for those in the room.
+    private func more(_ room: RoomSummary, _ offer: RoomCall?) -> some View {
         Menu {
-            // A call: begun here, or joined; not while this app is in it (Calls.swift).
-            if Calls.shared.state?.roomId != room.id || Calls.shared.state?.over == true {
-                Button {
-                    Task { await Calls.shared.join(session, room: room) }
-                } label: {
-                    Label(room.inCall.isEmpty ? t("Start a call") : t("Join the call"), systemImage: "video")
-                }
-                .accessibilityIdentifier("more-call")
+            if let offer {
+                RoomCallButtons(session: session, room: room, offer: offer, place: .more, pending: $pending, failed: failed)
             }
             // (Not while parental control holds: Parental.swift.)
             if !ParentalControl.shared.locked {

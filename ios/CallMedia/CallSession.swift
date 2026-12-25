@@ -37,6 +37,12 @@ struct CallState {
     /// Who left it last, of those who were in it with us, if anyone has: with nobody else in
     /// it, that they left is said, not that they are being called (`callLeft`).
     var left: CallLeaver?
+    /// Who has a hand up, longest up first, and the emoji shown for a moment: by the ids the
+    /// members go by.
+    var hands: [String] = []
+    var emoji: [CallEmoji] = []
+    /// An emoji of ours, or our hand, that could not be sent: said until the next one.
+    var unsaid = false
     /// Whether the SFU our own sound goes to has been reached.
     var connected = false
     /// Whether our microphone is kept silent.
@@ -70,6 +76,12 @@ struct CallState {
     var unreachable: [String: String] = [:]
     /// The call is over; nothing more will come of it.
     var over = false
+
+    /// Whether our hand is up; nil while an emoji or a hand of ours could reach nobody.
+    var ownHand: Bool? {
+        guard !over, status == .joined, let own = members.first(where: \.own) else { return nil }
+        return hands.contains(own.memberId)
+    }
 }
 
 /// Something to see in a call: someone's camera or screen, to be drawn by a view of LiveKit's.
@@ -288,8 +300,10 @@ final class CallSession {
     /// and which noise suppression is made to take away (a steady sound): as it is.
     private var microphoneOptions: AudioCaptureOptions? { standIn ? .noProcessing : nil }
 
-    /// Begins: the membership first, then the SFU and the microphone.
-    func start() {
+    /// Begins: the membership first, then the SFU and the microphone. It is the room's call, or
+    /// one to `person` alone, which with `video` has the camera on from the start (allowed
+    /// already: PersonCalls.swift).
+    func start(person: String? = nil, video: Bool = false) {
         let cameras = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera], mediaType: .video, position: .unspecified).devices
         state.cameraChoice = !standIn && cameras.contains { $0.position == .front } && cameras.contains { $0.position == .back }
         // Where the sound goes: a phone has an earpiece besides the loudspeaker, and LiveKit
@@ -320,7 +334,12 @@ final class CallSession {
         work.append(Task {
             do {
                 NSLog("smaltino-call: joining the call of %@", state.roomId)
-                let call = try await client.joinCall(roomId: state.roomId, listener: CallHeard { telling.yield($0) })
+                let listener = CallHeard { telling.yield($0) }
+                let call = if let person {
+                    try await client.joinPersonCall(roomId: state.roomId, userId: person, video: video, listener: listener)
+                } else {
+                    try await client.joinCall(roomId: state.roomId, listener: listener)
+                }
                 joined = call
                 // Left before it had begun: said to the others now that it can be, and over
                 // when the core says so.
@@ -343,6 +362,7 @@ final class CallSession {
                         $0.problem = .microphone(nil)
                     }
                 }
+                if video { film(true) }
             } catch {
                 if !ended { finish(callSaid(error)) }
             }
@@ -412,6 +432,11 @@ final class CallSession {
                 } catch {
                     NSLog("smaltino-call: could not reach the SFU of %@: %@", member.userId, callSaid(error))
                 }
+            }
+        case let .gestures(hands, emoji):
+            change {
+                $0.hands = hands
+                $0.emoji = emoji
             }
         case .key(let key):
             keys.append(key)
@@ -952,6 +977,20 @@ final class CallSession {
         screenFrames?.end()
         screenFrames = nil
         if state.screen && ScreenBroadcast.here && ScreenBroadcast.going { ScreenBroadcast.stop() }
+    }
+
+    /// An emoji or a hand of ours. (What is seen of it, the core tells.)
+    func gesture(_ send: @escaping (Call) async throws -> Void) {
+        guard let call = joined, !ended, !leaving else { return }
+        change { $0.unsaid = false }
+        Task {
+            do {
+                try await send(call)
+            } catch {
+                NSLog("smaltino-call: a gesture was not sent: %@", callSaid(error))
+                if !ended && !leaving { change { $0.unsaid = true } }
+            }
+        }
     }
 
     /// Leaves the call.

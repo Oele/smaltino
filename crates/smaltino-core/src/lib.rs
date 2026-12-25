@@ -35,6 +35,7 @@ mod export;
 mod files;
 mod forwards;
 mod full_rooms;
+mod gestures;
 mod gifs;
 mod hearing;
 #[cfg(not(target_family = "wasm"))]
@@ -53,6 +54,7 @@ mod one_line;
 mod parental;
 mod pause;
 mod people;
+mod person_calls;
 mod pictures;
 mod pins;
 mod places;
@@ -101,7 +103,9 @@ pub use announcements::Announcement;
 pub use app::{App, StoreConfig, SyncState};
 pub use bundled::{BundledPreview, OutgoingPreview};
 pub use call_items::CallStanding;
-pub use calls::{CallHandle, CallKey, CallLeaver, CallMember, CallSfu, CallStatus, CallUpdate};
+pub use calls::{
+    CallEmoji, CallHandle, CallKey, CallLeaver, CallMember, CallSfu, CallStatus, CallUpdate,
+};
 pub use commands::{CommandHelp, Commanded, command_help};
 pub use details::{Banned, Member, Role, RoomDetails, Standing};
 pub use devices::Device;

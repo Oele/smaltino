@@ -1,5 +1,8 @@
 import { t } from "./i18n";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { LEAVING_ACCOUNT, useSuspended } from "./account";
+import { CallsContext } from "./CallBar";
+import { HeadAction } from "./RoomDetails";
 import { OwnPicture } from "./OwnPicture";
 import type { Client, Person, RoomDetails, RoomSummary, Standing, Role } from "./core";
 import { localpart } from "./format";
@@ -43,7 +46,7 @@ export function PersonPanel({
    */
   ask?: { what: PersonAsk };
   onClose?: () => void;
-  /** Called with the room to talk to this person in, once "Message" has found or made it. */
+  /** Called with the direct conversation for a message or call. */
   onOpenRoom: (roomId: string) => void;
 }) {
   // As a member of this room, if they are one; the room's details know that best.
@@ -103,7 +106,7 @@ export function PersonPanel({
     };
   }, [client, room.id, userId, details, awaited, changed]);
 
-  const [busy, setBusy] = useState<"message" | "verify" | "unban" | "ignore" | "role" | "slap">();
+  const [busy, setBusy] = useState<"message" | "verify" | "unban" | "ignore" | "role" | "slap" | "call">();
   // Whether the user may give roles in this room.
   const [mayGiveRoles, setMayGiveRoles] = useState(false);
   useEffect(() => {
@@ -145,6 +148,67 @@ export function PersonPanel({
   const banned = standing?.membership === "banned";
   const isOwn = userId === client.userId;
   const isInvited = member?.membership === "invited";
+  const calls = useContext(CallsContext);
+  const suspended = useSuspended();
+  const canCall = !isOwn && !suspended && (!calls.state || calls.state.over) && !asking && !reporting;
+  // Asked first where there is no conversation to call them in: whether to make one, by video or not.
+  const [newCall, setNewCall] = useState<{ video: boolean }>();
+  useEffect(() => setNewCall(undefined), [client, userId]);
+  const pending = useRef<(() => void) | undefined>(undefined);
+  // Closing this panel, or looking at someone else or from another account, begins no call
+  // after it, also where the server is still making the conversation.
+  useLayoutEffect(() => {
+    const cancel = () => pending.current?.();
+    window.addEventListener(LEAVING_ACCOUNT, cancel);
+    window.addEventListener("pagehide", cancel);
+    return () => {
+      window.removeEventListener(LEAVING_ACCOUNT, cancel);
+      window.removeEventListener("pagehide", cancel);
+      cancel();
+    };
+  }, [client, room.id, userId, canCall]);
+  function callPerson(video: boolean, make = false) {
+    if (!canCall || busy || pending.current) return;
+    setBusy("call");
+    setProblem(undefined);
+    let watch: ReturnType<Client["watchRooms"]> | undefined;
+    const finish = () => {
+      pending.current = undefined;
+      clearTimeout(timer);
+      watch?.stop();
+      setBusy(undefined);
+    };
+    pending.current = finish;
+    const timer = setTimeout(() => {
+      finish();
+      setProblem(t("The conversation could not be opened. Try again."));
+    }, 30_000);
+    // In the conversation with just them, wherever they are looked at: it is asked for by
+    // itself, as it may have been made just now, or be far down the list.
+    client.directCallRoom(userId, make).then((id) => {
+      if (pending.current !== finish) return;
+      if (id === undefined) {
+        finish();
+        setNewCall({ video });
+        return;
+      }
+      watch = client.watchRooms(({ rooms }) => {
+        if (pending.current !== finish) return;
+        // (It may be there before the word that it is the conversation with them.)
+        const target = rooms.find((r) => r.id === id && r.membership === "joined" && r.call_partner === userId);
+        if (!target) return;
+        finish();
+        if (calls.join(target, { userId, name, video })) {
+          onClose?.();
+          onOpenRoom(id);
+        }
+      }, "all", [id]);
+    }).catch((e) => {
+      if (pending.current !== finish) return;
+      finish();
+      setProblem(e instanceof Error ? e.message : String(e));
+    });
+  }
   // In a few words on one line, as on Android: "You · Admin · Verified".
   const marks = [isOwn ? t("You") : undefined, member && ROLES[member.role], isInvited ? t("Invited") : undefined, member?.verified ? t("Verified") : undefined].filter(Boolean);
   const removal = isInvited ? t("Take back invitation") : space ? t("Remove from space") : t("Remove from room");
@@ -185,6 +249,13 @@ export function PersonPanel({
         />
       )}
       <div className="person-actions">
+        {!isOwn && !suspended && (
+          <div className="room-info-actions">
+            <HeadAction icon="phone" label={t("Voice call")} disabled={!canCall || !!busy} onClick={() => callPerson(false)} />
+            <HeadAction icon="call" label={t("Video call")} disabled={!canCall || !!busy} onClick={() => callPerson(true)} />
+          </div>
+        )}
+        {busy === "call" && <LoadingInline words={t("Opening…")} />}
         {/* In a conversation between two, this is that conversation already. */}
         {!isOwn && !room.is_direct && (
           <button className="filled" disabled={busy !== undefined} onClick={() => attempt("message", client.startDirectChat(userId).then(onOpenRoom))}>
@@ -255,6 +326,20 @@ export function PersonPanel({
         >
           <TextInput label={t("Reason (optional)")} value={why} onChange={setWhy} limit={300} />
         </ConfirmDialog>
+      )}
+      {/* Before a conversation is made, and they are invited to it, for a call: what comes of it. */}
+      {newCall && (
+        <ConfirmDialog
+          title={t("Call {name}?", { name })}
+          text={t("You have no encrypted conversation with {name} yet. One is made, and {name} is invited to it. They can answer once they have accepted the invitation.", { name })}
+          action={t("Invite and call")}
+          danger={false}
+          onConfirm={async () => {
+            setNewCall(undefined);
+            callPerson(newCall.video, true);
+          }}
+          onCancel={() => setNewCall(undefined)}
+        />
       )}
       {/* Taking them out and banning them, asked first in a dialog, as on Android and iOS
           (the question stood in the panel, its red answer filled and first). */}

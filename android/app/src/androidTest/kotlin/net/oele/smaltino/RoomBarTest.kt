@@ -20,6 +20,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import java.net.URLEncoder
 import kotlin.math.abs
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -88,6 +89,45 @@ class RoomBarTest : AppTest() {
         SmaltinoApplication.forgetLeftBehind(context)
         assertTrue("its file deleted", !file.exists())
         assertTrue("nothing left of it", context.getSharedPreferences("reading", Context.MODE_PRIVATE).all.isEmpty())
+    }
+
+    @Test
+    fun bothDirectCallChoicesMoveIntoMoreAtLargeText() {
+        register("ida$run", "ida-secret-1")
+        val jon = register("jon$run", "jon-secret-1")
+        val other = peer("jon$run", "jon-secret-1")
+        signIn("ida$run", "ida-secret-1")
+        waitFor("the empty list", hasText(t("No conversations yet.")))
+        val mine = account.everyone().single()
+        runBlocking {
+            other.setDisplayName("Jon Potters")
+            other.joinRoom(mine.startDirectChat(jon))
+        }
+        val name = hasText("Jon Potters")
+        waitFor("the conversation", name)
+        app.onNode(name).performClick()
+        waitFor("the voice button", hasTestTag("voice-call"))
+        waitFor("the video button", hasTestTag("video-call"))
+        fontScale(2f)
+        startAgain()
+        waitUntil("the app at twice the size") { shown(hasTestTag("composer")) || shown(name and hasClickAction()) }
+        if (!shown(hasTestTag("composer"))) app.onAllNodes(name and hasClickAction()).onFirst().performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        waitFor("More", hasTestTag("room-more"))
+        for (tag in listOf("voice-call", "video-call", "call-start")) {
+            assertTrue("no $tag in the bar", !shown(hasTestTag(tag)))
+        }
+        app.onNodeWithTag("room-more").performClick()
+        val voice = hasTestTag("room-more-voice-call") and hasText(t("Voice call"))
+        val video = hasTestTag("room-more-video-call") and hasText(t("Video call"))
+        waitFor("voice in More", voice)
+        waitFor("video in More", video)
+        assertTrue("voice before video", at(hasTestTag("room-more-voice-call")).bottom <= at(hasTestTag("room-more-video-call")).top)
+        assertTrue("no third call action", !shown(hasTestTag("room-more-call")))
+        assertTrue("room info is still present", shown(hasTestTag("room-more-info")))
+        shot("dm-call-more")
+        back()
+        waitUntil("the menu away") { !shown(hasTestTag("room-more-info")) }
     }
 
     @Test

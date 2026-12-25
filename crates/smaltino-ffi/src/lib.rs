@@ -1483,6 +1483,37 @@ impl Client {
         .await
     }
 
+    /// The encrypted conversation with just this person, made if `make`: see
+    /// `App::direct_call_room`.
+    pub async fn direct_call_room(
+        self: Arc<Self>,
+        user_id: String,
+        make: bool,
+    ) -> Result<Option<String>, ClientError> {
+        in_runtime(async move { Ok(self.app.direct_call_room(&user_id, make).await?) }).await
+    }
+
+    /// Calls one person: see `App::join_person_call`.
+    pub async fn join_person_call(
+        self: Arc<Self>,
+        room_id: String,
+        user_id: String,
+        video: bool,
+        listener: Arc<dyn CallListener>,
+    ) -> Result<Arc<Call>, ClientError> {
+        in_runtime(async move {
+            let on_update = Box::new(move |update| listener.on_update(update));
+            let handle = self
+                .app
+                .join_person_call(&room_id, &user_id, video, on_update)
+                .await?;
+            Ok(Arc::new(Call {
+                handle: Mutex::new(Some(Arc::new(handle))),
+            }))
+        })
+        .await
+    }
+
     /// Opens a room at one of its events: see `App::open_timeline_at`.
     pub async fn open_timeline_at(
         self: Arc<Self>,
@@ -3019,6 +3050,16 @@ impl Call {
         member_id: String,
     ) -> Result<Option<CallSfu>, ClientError> {
         in_runtime(async move { Ok(self.handle()?.sfu_of(&member_id).await?) }).await
+    }
+
+    /// Raises our hand in the call, or lowers it.
+    pub async fn set_hand(self: Arc<Self>, raised: bool) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.handle()?.set_hand(raised).await?) }).await
+    }
+
+    /// Shows an emoji to everybody in the call for a moment.
+    pub async fn react(self: Arc<Self>, emoji: String) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.handle()?.react(&emoji).await?) }).await
     }
 
     /// Leaves the call; the listener is told when that is done.

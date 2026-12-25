@@ -149,6 +149,13 @@ final class ParentalTests: RoomTest {
         XCTAssertTrue(app.buttons["room-title"].waitForExistence(timeout: 15), "the bar over the conversation")
         XCTAssertFalse(app.buttons["room-search"].exists, "no search in the room")
         shot("parental-room")
+        // The class is allowed; a call to its teacher alone, in a conversation still to be made, is not.
+        touchSender(of: "welcome to class")
+        XCTAssertTrue(element("person-name").waitForExistence(timeout: 30), "the sender in the allowed room")
+        XCTAssertFalse(element("person-voice-call").exists)
+        XCTAssertFalse(element("person-video-call").exists)
+        element("person-close").tap()
+        XCTAssertTrue(element("person-close").waitForNonExistence(timeout: 15), "the conversation again")
         touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
         XCTAssertTrue(element("copy-link").waitForExistence(timeout: 15), "what the info still offers")
         app.swipeUp()

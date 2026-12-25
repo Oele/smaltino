@@ -45,10 +45,12 @@ import livekit.org.webrtc.FrameCryptorKeyDerivationAlgorithm
 import livekit.org.webrtc.FrameCryptorKeyProvider
 import net.oele.smaltino.core.CallKey
 import net.oele.smaltino.core.CallLeaver
+import net.oele.smaltino.core.CallEmoji
 import net.oele.smaltino.core.CallMember
 import net.oele.smaltino.core.CallSfu
 import net.oele.smaltino.core.CallStatus
 import net.oele.smaltino.core.CallUpdate
+import net.oele.smaltino.core.RoomSummary
 
 /** What a call looks like from outside, for whatever shows it. */
 data class CallState(
@@ -66,6 +68,11 @@ data class CallState(
      * it, that they left is said, not that they are being called.
      */
     val left: CallLeaver? = null,
+    /** Who has a hand up, longest up first, and the emoji shown for a moment: by the ids the members go by. */
+    val hands: List<String> = emptyList(),
+    val emoji: List<CallEmoji> = emptyList(),
+    /** An emoji of ours, or our hand, that could not be sent: said until the next one. */
+    val unsaid: Boolean = false,
     /** Whether the SFU our own sound goes to has been reached. */
     val connected: Boolean = false,
     /** Whether our microphone is kept silent. */
@@ -105,7 +112,11 @@ data class CallState(
     val unreachable: Map<String, String> = emptyMap(),
     /** The call is over; nothing more will come of it. */
     val over: Boolean = false,
-)
+) {
+    /** Whether our hand is up; none while an emoji or a hand of ours could reach nobody. */
+    val ownHand: Boolean?
+        get() = if (over || status != CallStatus.JOINED) null else members.firstOrNull { it.own }?.let { it.memberId in hands }
+}
 
 /** Something to see in a call: someone's camera or screen, to be drawn by a view of the room it came through. */
 class CallPicture(
@@ -158,6 +169,32 @@ object Calls {
     /** Joins the call of a room, or starts it; leaves the one that was going on elsewhere. */
     fun join(context: Context, client: Client, roomId: String, roomName: String, encrypted: Boolean) {
         session?.leave()
+        begin(context, client, roomId, roomName, encrypted, person = null, video = false)
+    }
+
+    /** Whether one person can be called now: not from within a call, nor before a ring that is being answered. */
+    internal fun canCallPerson() = state.value?.over != false && Ringing.answered.value == null
+
+    /**
+     * Calls one person, with the camera on for a [video] call, in the encrypted conversation
+     * with them, which the core looks at again before it joins. Never in the place of another
+     * call: one may have been answered while the conversation was looked for. The call goes by
+     * their [name]: a conversation just made may have none until they join.
+     */
+    fun joinPerson(context: Context, client: Client, room: RoomSummary, userId: String, name: String, video: Boolean) {
+        if (!canCallPerson() || room.callPartner != userId) return
+        begin(context, client, room.id, name.ifBlank { userId }, room.isEncrypted, userId, video)
+    }
+
+    private fun begin(
+        context: Context,
+        client: Client,
+        roomId: String,
+        roomName: String,
+        encrypted: Boolean,
+        person: String?,
+        video: Boolean,
+    ) {
         val app = context.applicationContext
         // Answered or joined: the calls missed there are answered for too.
         (app as? SmaltinoApplication)?.notifier?.callAnswered(roomId, client.userId())
@@ -179,7 +216,7 @@ object Calls {
         }
         session = begun
         screen.value = true
-        begun.start()
+        begun.start(person, video)
     }
 
     /** Gives the call the whole screen, or goes back to the conversation. */
@@ -210,6 +247,12 @@ object Calls {
      * asked (MediaProjection), good for this once. Or stops showing it.
      */
     fun share(on: Boolean, consent: Intent? = null) = session?.share(on, consent)
+
+    /** Shows an emoji in the call for a moment. */
+    fun react(emoji: String) = session?.gesture { it.react(emoji) }
+
+    /** Raises our hand, or lowers it. */
+    fun raiseHand(up: Boolean) = session?.gesture { it.setHand(up) }
 
     fun leave() = session?.leave()
 
@@ -371,21 +414,23 @@ internal class CallSession(
     private fun allowed(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     /** Begins: the membership first, then the SFU and the microphone. */
-    fun start() {
-        tell(state)
+    fun start(person: String? = null, video: Boolean = false) {
+        // A video call begins with the camera on: shown so at once, sent once the SFU is
+        // reached, and off again if that is chosen before then.
+        if (video) film(true) else tell(state)
         scope.launch {
             for (update in told) hear(update)
         }
         scope.launch {
             try {
-                val call = client.joinCall(
-                    state.roomId,
-                    object : CallListener {
-                        override fun onUpdate(update: CallUpdate) {
-                            told.trySend(update)
-                        }
-                    },
-                )
+                val listener = object : CallListener {
+                    override fun onUpdate(update: CallUpdate) {
+                        told.trySend(update)
+                    }
+                }
+                // (For one person: only where the conversation is with just them still.)
+                val call = if (person == null) client.joinCall(state.roomId, listener)
+                    else client.joinPersonCall(state.roomId, person, video, listener)
                 joined = call
                 // Left before it had begun: said to the others now that it can be, and over
                 // when the core says so.
@@ -473,6 +518,7 @@ internal class CallSession(
                     }
                 }
             }
+            is CallUpdate.Gestures -> change { copy(hands = update.hands, emoji = update.emoji) }
             is CallUpdate.Key -> {
                 keys += update.key
                 for (connection in connections) connection.keys?.set(update.key)
@@ -890,6 +936,21 @@ internal class CallSession(
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             change { copy(screen = false, problem = t("The screen could not be shown: {problem}", "problem" to (e.message ?: e.toString()))) }
+        }
+    }
+
+    /** An emoji or a hand of ours. (What is seen of it, the core tells.) */
+    fun gesture(send: suspend (Call) -> Unit) {
+        val call = joined ?: return
+        if (ended || leaving) return
+        change { copy(unsaid = false) }
+        scope.launch {
+            try {
+                send(call)
+            } catch (e: ClientException) {
+                Log.w(TAG, "a gesture was not sent: $e")
+                if (!ended && !leaving) change { copy(unsaid = true) }
+            }
         }
     }
 

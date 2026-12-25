@@ -188,6 +188,8 @@ struct RoomInfoView: View {
     @State private var requestsOpen = false
     /// Whether the room is being heard of again ("Unmute"): its button waits meanwhile.
     @State private var unmuting = false
+    /// A call to one person being got ready: ended where this is left meanwhile.
+    @State private var pendingCall: Task<Void, Never>?
     /// The link to the room, made as the info opens, for its "Share".
     @State private var link: URL?
     /// How many packs of pictures the room holds, for the row that leads to them: asked as
@@ -337,15 +339,15 @@ struct RoomInfoView: View {
     /// inviting, and sharing it. As many to a row as there are; at an accessibility size of
     /// text as many as fit with their names whole (`Rounds`).
     @ViewBuilder private var headActions: some View {
-        let callable = room.map { room in
-            room.membership == .joined && (Calls.shared.state?.roomId != room.id || Calls.shared.state?.over == true)
-        } ?? false
+        // (By voice or by video with one person: PersonCalls.swift.)
+        let offer = room.flatMap { RoomCall.offer($0, in: session) }
         // (Suspended: what changes the room for others is not offered: Restricted.swift. Nor
         // while parental control holds: Parental.swift; nor the settings, exporting, reporting
         // and leaving, below.)
         let invitable = info.details?.canInvite == true && !ParentalControl.shared.locked && !suspended
-        let count = 2 + (callable ? 1 : 0) + (invitable ? 1 : 0)
-        Rounds(spacing: Space.xs, lineSpacing: Space.s, large: typeSize.isAccessibilitySize, most: count) {
+        let count = 2 + (offer?.count ?? 0) + (invitable ? 1 : 0)
+        // (Five have their names whole only where they fit beside each other: else in two rows.)
+        Rounds(spacing: Space.xs, lineSpacing: Space.s, large: typeSize.isAccessibilitySize || offer?.count == 2, most: count) {
             if tending?.notifying == .mute {
                 Button(action: unmute) { HeadRound(title: t("Unmute"), symbol: "bell.slash") }
                     .buttonStyle(.pressed)
@@ -357,16 +359,11 @@ struct RoomInfoView: View {
                     .accessibilityIdentifier("head-mute")
             }
             // A call: begun if there is none, joined if there is, as over the conversation
-            // (Calls.swift). Not offered while in it.
-            if callable, let room {
-                Button {
-                    Task { await Calls.shared.join(session, room: room) }
-                } label: {
-                    HeadRound(title: room.inCall.isEmpty ? t("Call") : t("Join"), symbol: "video")
-                }
-                .buttonStyle(.pressed)
-                .accessibilityHint(room.inCall.isEmpty ? t("Start a call") : t("Join the call"))
-                .accessibilityIdentifier("head-call")
+            // (PersonCalls.swift). Not offered while in it.
+            if let room, let offer {
+                RoomCallButtons(session: session, room: room, offer: offer, place: .head,
+                                pending: $pendingCall, failed: { problem = $0 })
+                    .buttonStyle(.pressed)
             }
             if invitable {
                 Button { inviting = true } label: { HeadRound(title: t("Invite"), symbol: "person.badge.plus") }
@@ -456,6 +453,10 @@ struct RoomInfoView: View {
                 }
                 .buttonStyle(RoomBarButtonStyle())
             }
+        }
+        .onDisappear {
+            pendingCall?.cancel()
+            pendingCall = nil
         }
         .task { info.open(session, roomId: roomId) }
         .task { asking.open(session, roomId: roomId) }

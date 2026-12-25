@@ -5,7 +5,7 @@ import { chooseEffects, effectsOn } from "./effects";
 import { chooseDeveloperMode, useDeveloperMode } from "./developer";
 import { accounts, setAdding, switchTo } from "./core";
 import { chooseLanguage, chosenLanguage, type Language, LANGUAGES, t, tx, locale } from "./i18n";
-import { suspendedWords, useSuspended } from "./account";
+import { LEAVING_ACCOUNT, suspendedWords, useSuspended } from "./account";
 import { type FormEvent, type HTMLAttributes, type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
 import { OwnPicture } from "./OwnPicture";
 import type { Client, Device, EmailAddresses, Hearing, Notifying, Person, Privacy, Security, ShowMedia, SignOutRisk, Status, Verification } from "./core";
@@ -2592,7 +2592,10 @@ function FontChoice({ use, title }: { use: FontUse; title: string }) {
 function Accounts({ client }: { client: Client }) {
   const others = accounts().filter((account) => !account.active);
   // Only the account on screen notifies: this browser is no longer woken for this one.
-  const leave = () => leaveWebPush(client).catch(() => undefined);
+  const leave = () => {
+    window.dispatchEvent(new Event(LEAVING_ACCOUNT));
+    return leaveWebPush(client).catch(() => undefined);
+  };
   // A card of rows under its header, as on Android.
   return (
     <Part title={t("Accounts")} rows>

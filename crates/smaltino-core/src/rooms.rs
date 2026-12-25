@@ -144,12 +144,7 @@ impl ConversationScope {
         {
             return false;
         }
-        // Keep the old room reachable until its successor has actually been joined.
-        if room
-            .successor_room()
-            .and_then(|next| room.client().get_room(&next.room_id))
-            .is_some_and(|next| next.state() == RoomState::Joined)
-        {
+        if has_joined_successor(room) {
             return false;
         }
         if room.state() == RoomState::Invited && !accepted_lately(room) {
@@ -175,6 +170,13 @@ impl ConversationScope {
             RoomListFilter::Mentions => unread(room, gaps).await.mentions > 0,
         }
     }
+}
+
+// Keep the old room reachable until its successor has actually been joined.
+pub(crate) fn has_joined_successor(room: &Room) -> bool {
+    room.successor_room()
+        .and_then(|next| room.client().get_room(&next.room_id))
+        .is_some_and(|next| next.state() == RoomState::Joined)
 }
 
 fn name_filter(query: &str) -> BoxedFilterFn {
@@ -220,6 +222,9 @@ pub struct RoomSummary {
     /// For a conversation with one other person: who that is (their presence and status
     /// go with the conversation).
     pub direct_with: Option<String>,
+    /// Who can be called here by voice or by video: the other one of an encrypted conversation
+    /// of two, with nobody else in it or invited (`person_calls.rs`).
+    pub call_partner: Option<String>,
     /// The room that replaced this one in an upgrade, if one did: this one is no longer used.
     pub replaced_by: Option<String>,
     /// The room this one replaced in an upgrade, where the user is in it: its earlier
@@ -746,6 +751,14 @@ async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) ->
         None
     };
     let unread = unread(room, gaps).await;
+    let direct_with = {
+        let targets = room.direct_targets();
+        let mut people = targets.iter().filter_map(|target| target.as_user_id());
+        match (people.next(), people.next()) {
+            (Some(one), None) => Some(one.to_owned()),
+            _ => None,
+        }
+    };
     RoomSummary {
         id: room.room_id().to_string(),
         name,
@@ -760,14 +773,11 @@ async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) ->
         },
         // For an invitation this reads the invitation's own flag.
         is_direct: room.is_direct().await.unwrap_or(false),
-        direct_with: {
-            let targets = room.direct_targets();
-            let mut people = targets.iter().filter_map(|target| target.as_user_id());
-            match (people.next(), people.next()) {
-                (Some(one), None) => Some(one.to_string()),
-                _ => None,
-            }
-        },
+        call_partner: direct_with
+            .as_deref()
+            .filter(|other| crate::person_calls::callable(room, other))
+            .map(ToString::to_string),
+        direct_with: direct_with.map(|other| other.to_string()),
         replaced_by: room.successor_room().map(|s| s.room_id.to_string()),
         // Where the old room says so too: any room can name any other as the one it
         // replaced, and only the old room's admins can say which replaced it.
@@ -985,7 +995,7 @@ const ENCRYPTION_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 /// room asked for, from the moment the server answers, whatever sync says or keeps back
 /// (GHSA-pmx6-3xfv-mh87): this then returns at once, and stays as a check that costs
 /// nothing.
-async fn confirm_encrypted(room: &Room) -> Result<()> {
+pub(crate) async fn confirm_encrypted(room: &Room) -> Result<()> {
     for _ in 0..ENCRYPTION_CHECKS {
         // Asks the server if sync has said nothing about the room yet.
         if room.latest_encryption_state().await?.is_encrypted() {

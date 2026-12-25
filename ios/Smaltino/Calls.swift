@@ -20,7 +20,11 @@ final class Calls {
 
     @ObservationIgnored private var session: CallSession?
     /// Which call `session` is, so that what an earlier one still says is not taken for its.
-    @ObservationIgnored private var turn = 0
+    @ObservationIgnored private(set) var turn = 0
+    /// How many calls are being joined (`join`), what iOS asks first included.
+    @ObservationIgnored private(set) var joining = 0
+    /// Whether a call to one person is being got ready (PersonCalls.swift): one at a time.
+    var dialing = false
     /// What the extension that broadcasts the screen tells (ScreenBroadcast.swift).
     @ObservationIgnored private var broadcasts: AnyCancellable?
 
@@ -52,7 +56,13 @@ final class Calls {
     ///
     /// The call is on iOS's own call screen too, where there is one: answered there (`answered`,
     /// as it goes by there), or told of there now (SystemCalls.swift).
-    func join(_ account: Session, room: RoomSummary, answered: UUID? = nil) async {
+    ///
+    /// Where it is a call to one person (PersonCalls.swift, whence it comes), `person` says whom,
+    /// and whether the camera is on from the start: the core joins it only while they, and they
+    /// alone, would be reached.
+    func join(_ account: Session, room: RoomSummary, answered: UUID? = nil, person: CallPerson? = nil) async {
+        joining += 1
+        defer { joining -= 1 }
         // The room's missed calls are answered with it (CallNotifications.swift).
         CallNotifications.answered(room.id, account: account.userId)
         await askForTheMicrophone()
@@ -62,9 +72,9 @@ final class Calls {
         Sounds.shared.stop()
         turn += 1
         let mine = turn
-        let name = room.name.isEmpty ? t("Unnamed room") : room.name
+        let name = person?.name ?? (room.name.isEmpty ? t("Unnamed room") : room.name)
         var bySystem = answered != nil
-        if answered == nil { bySystem = await SystemCalls.shared.join(with: name) }
+        if answered == nil { bySystem = await SystemCalls.shared.join(with: name, video: person?.video == true) }
         // (Another call was joined meanwhile.)
         guard mine == turn else { return }
         let began = CallSession(client: account.client, roomId: room.id, roomName: name,
@@ -74,7 +84,7 @@ final class Calls {
         }
         session = began
         screen = true
-        began.start()
+        began.start(person: person?.id, video: person?.video == true)
     }
 
     /// Has iOS ask for the microphone where it has not: only while the app is in front. Asked
@@ -158,6 +168,16 @@ final class Calls {
             return
         }
         session.share(going)
+    }
+
+    /// Shows an emoji in the call for a moment.
+    func react(_ emoji: String) {
+        session?.gesture { try await $0.react(emoji: emoji) }
+    }
+
+    /// Raises our hand, or lowers it.
+    func raiseHand(_ up: Bool) {
+        session?.gesture { try await $0.setHand(raised: up) }
     }
 
     func leave() {
@@ -250,6 +270,7 @@ struct CallBar: View {
         var said = elsewhere ? "\(state.roomName): " : ""
         said += callStanding(state, people: people, ownId: ownId)
         if !state.over, let problem = state.problem { said += " " + callProblemWords(problem) }
+        if !state.over, state.unsaid { said += " " + t("Could not send the reaction.") }
         return said
     }
 
@@ -347,6 +368,7 @@ struct CallBar: View {
                                label: state.screen ? t("Stop showing your screen") : t("Show your screen"),
                                id: "call-share-screen", large: true, lit: state.screen) { Calls.shared.shareScreen(!state.screen) }
                 }
+                if let up = state.ownHand { CallReactionsButton(up: up) }
                 CallButton(symbol: "text.bubble.fill", label: t("Back to the conversation"), id: "call-back", large: true, act: onBack)
             } else if !elsewhere {
                 CallButton(symbol: "arrow.up.left.and.arrow.down.right", label: t("Show the call"), id: "call-show", large: false) {
@@ -369,7 +391,7 @@ struct CallBar: View {
 /// of anything to be touched (and Android's are over 48), also where its circle is drawn
 /// smaller: in the bar over a conversation. `lit`, it is drawn on white: what it switches on
 /// is on (the screen that is shown).
-private struct CallButton: View {
+struct CallButton: View {
     let symbol: String
     let label: String
     let id: String
@@ -495,25 +517,6 @@ struct CallElsewhere: View {
     var body: some View {
         if let state = Self.call(session, outside: roomId) {
             CallBar(state: state, people: [], ownId: session.userId, elsewhere: true)
-        }
-    }
-}
-
-/// The way into a room's call, in the conversation's top bar: begun here if there is none,
-/// joined if there is. Not offered while in it, nor in a room not joined.
-struct CallStartButton: View {
-    let session: Session
-    let room: RoomSummary?
-
-    var body: some View {
-        if let room, room.membership == .joined, Calls.shared.state?.roomId != room.id || Calls.shared.state?.over == true {
-            Button {
-                Task { await Calls.shared.join(session, room: room) }
-            } label: {
-                Image(systemName: "video")
-            }
-            .accessibilityLabel(room.inCall.isEmpty ? t("Start a call") : t("Join the call"))
-            .accessibilityIdentifier("call-start")
         }
     }
 }

@@ -6,12 +6,15 @@
 //! the SFU. The media itself (the SFU's client, the microphone, what is heard) belongs to
 //! each client: the browser's is JavaScript, Android's is native.
 
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashSet, VecDeque},
+    time::Duration,
+};
 
-use futures_util::StreamExt;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use matrix_sdk::{
     room::MessagesOptions,
-    ruma::{OwnedUserId, time::Instant},
+    ruma::{OwnedUserId, UserId, events::AnySyncTimelineEvent, serde::Raw, time::Instant},
     sleep::sleep,
 };
 use matrix_sdk_ui::sync_service::State;
@@ -23,8 +26,10 @@ use vermiculatum_matrix_sdk::SfuAccess;
 
 use crate::{
     App, Callback, Error, Result, Subscription,
-    rings::{Rung, heard_of, in_two, now_ms},
+    gestures::{self, Gestures, Heard, Wanted},
+    rings::{AUDIO, Rung, VIDEO, heard_of, in_two, now_ms},
     rooms::{call_members_as_read, in_call, membership_since},
+    status::is_one_emoji,
 };
 
 /// How long before the call was joined its ring may have gone out, by the homeserver's
@@ -142,6 +147,16 @@ pub struct CallLeaver {
     pub name: Option<String>,
 }
 
+/// An emoji someone in a call shows, for a moment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CallEmoji {
+    /// Whose it is, by the id their device goes by in the call.
+    pub member_id: String,
+    pub emoji: String,
+}
+
 /// Something that happened in a call this device is in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -172,6 +187,12 @@ pub enum CallUpdate {
         /// Their display name in the room, if they have one.
         name: Option<String>,
     },
+    /// What is said without a sound, all of it as it is now (`gestures.rs`): who has a hand
+    /// up, by the ids the devices go by, longest up first, and the emoji shown for a moment.
+    Gestures {
+        hands: Vec<String>,
+        emoji: Vec<CallEmoji>,
+    },
     /// The call is over for this device; with why, if it was not left on purpose.
     Ended {
         problem: Option<String>,
@@ -201,6 +222,7 @@ enum Asked {
     OwnSfu(oneshot::Sender<Result<CallSfu>>),
     /// The SFU of the member that goes by this id, if it has one we can get into.
     SfuOf(String, oneshot::Sender<Result<Option<CallSfu>>>),
+    Gesture(Wanted, oneshot::Sender<Result<()>>),
     Leave,
 }
 
@@ -232,6 +254,30 @@ impl CallHandle {
         let (answer, answered) = oneshot::channel();
         self.asked
             .send(Asked::SfuOf(member_id.to_owned(), answer))
+            .map_err(|_| Error::Call(crate::words::t("the call is over")))?;
+        answered
+            .await
+            .map_err(|_| Error::Call(crate::words::t("the call is over")))?
+    }
+
+    /// Raises our hand, or lowers it. It is up, as the listener is told
+    /// ([`CallUpdate::Gestures`]), once the homeserver has it.
+    pub async fn set_hand(&self, raised: bool) -> Result<()> {
+        self.gesture(Wanted::Hand(raised)).await
+    }
+
+    /// Shows an emoji to everybody in the call for a moment, and here.
+    pub async fn react(&self, emoji: &str) -> Result<()> {
+        if !is_one_emoji(emoji) {
+            return Err(Error::Call(crate::words::t("Could not send the reaction.")));
+        }
+        self.gesture(Wanted::Emoji(emoji.to_owned())).await
+    }
+
+    async fn gesture(&self, wanted: Wanted) -> Result<()> {
+        let (answer, answered) = oneshot::channel();
+        self.asked
+            .send(Asked::Gesture(wanted, answer))
             .map_err(|_| Error::Call(crate::words::t("the call is over")))?;
         answered
             .await
@@ -279,6 +325,15 @@ impl App {
             config.sticky_event_type = vermiculatum_matrix_sdk::StickyEventType::Stable;
         }
         config.notify = notify;
+        // What it says of itself: what the ring it answers said. A call that rings is one to
+        // talk, unless it is begun as a video call ([`App::join_person_call`]).
+        if let Some(video) = answering
+            .as_ref()
+            .and_then(|rung| rung.video)
+            .or((notify == Some(Kind::Ring)).then_some(false))
+        {
+            config.upkeep.intent = Some(if video { VIDEO } else { AUDIO }.to_owned());
+        }
         tracing::info!(
             room_id = %room.room_id(),
             ?notify,
@@ -291,12 +346,41 @@ impl App {
     /// Joins the call of a room, or starts it if nobody is in one, and calls `on_update`
     /// with what happens in it from then on. The media is the caller's to see to, with
     /// the keys and the SFU it is told of.
-    // One task that hears all that the call is told, in one place: in parts, they would
-    // pass the call, its list and its company back and forth.
-    #[allow(clippy::too_many_lines)]
     pub async fn join_call(
         &self,
         room_id: &str,
+        on_update: Callback<CallUpdate>,
+    ) -> Result<CallHandle> {
+        self.join_call_in(room_id, None, on_update).await
+    }
+
+    /// Calls one person: as [`App::join_call`], but only in an encrypted conversation with just
+    /// them (`person_calls.rs`), which is looked at again right before the call is joined;
+    /// refused otherwise ([`Error::NotAPersonCall`]). `video`: whether to say that it is a
+    /// video call. The camera itself is the caller's to see to.
+    pub async fn join_person_call(
+        &self,
+        room_id: &str,
+        user_id: &str,
+        video: bool,
+        on_update: Callback<CallUpdate>,
+    ) -> Result<CallHandle> {
+        let person = <&UserId>::try_from(user_id)?;
+        let room = self.room(room_id)?;
+        self.parental.check_room(&room)?;
+        // (Before anything is asked of the call service, too.)
+        self.check_person(&room, person).await?;
+        self.join_call_in(room_id, Some((person, video)), on_update)
+            .await
+    }
+
+    // One task that hears all that the call is told, in one place: in parts, they would
+    // pass the call, its list and its company back and forth.
+    #[allow(clippy::too_many_lines)]
+    async fn join_call_in(
+        &self,
+        room_id: &str,
+        person: Option<(&UserId, bool)>,
         on_update: Callback<CallUpdate>,
     ) -> Result<CallHandle> {
         let room = self.room(room_id)?;
@@ -325,6 +409,13 @@ impl App {
             .map_err(crate::transport::call_error)?;
         config.transports = crate::transport::call_transports(offered)?;
         let mut company = self.beginning(&room, &mut config).await?;
+        if let Some((person, video)) = person {
+            config.upkeep.intent = Some(if video { VIDEO } else { AUDIO }.to_owned());
+            // Someone may have been invited, or parental control locked, while the homeserver
+            // was asked for its SFU.
+            self.check_person(&room, person).await?;
+            self.parental.check_room(&room)?;
+        }
         // Where the homeserver offers no SFU to publish on (the lab Synapse), the call ends
         // here, as it would in vermiculatum: at once (why, in our words: `problem_of`). Not
         // through `join`, which, told of no transports, asks the homeserver for them again
@@ -338,6 +429,23 @@ impl App {
         }
         // (Listening before the ring goes out, so that no decline of it is missed.)
         let mut declines = self.ringer.declines.subscribe();
+        // Hands and emoji, from before anyone can see that this device is in the call.
+        let (hear, mut to_hear) = mpsc::unbounded_channel();
+        let hearing = room
+            .client()
+            .event_handler_drop_guard(room.add_event_handler({
+                let hear = hear.clone();
+                move |raw: Raw<AnySyncTimelineEvent>| {
+                    if let Some(heard) = raw
+                        .deserialize_as_unchecked()
+                        .ok()
+                        .and_then(|event| Heard::read(&event))
+                    {
+                        let _ = hear.send(heard);
+                    }
+                    async {}
+                }
+            }));
         // Every event of the room reaches the call from here on, also while the room is not
         // open: who joins, a decline of the ring (see `FullRooms`).
         let in_full = self.full_rooms.call(room.room_id()).await;
@@ -354,12 +462,44 @@ impl App {
         let running = Subscription::spawn(async move {
             // For as long as the call goes on here.
             let _in_full = in_full;
+            let _hearing = hearing;
             let mut seen = Seen::default();
             // The list of who is in it as the apps are to be told, while it settles.
             let mut held: Option<Held> = None;
             let mut hearing_declines = true;
             let mut hearing_sync = true;
+            let mine = |m: &&Member| {
+                Some(&m.user_id) == own.0.as_ref() && Some(&m.device_id) == own.1.as_ref()
+            };
+            let mut gestures = Gestures::default();
+            // What our user wants to say, one after the other; and what goes out now.
+            let mut wanting: VecDeque<(Wanted, Option<oneshot::Sender<Result<()>>>)> =
+                VecDeque::new();
+            let mut saying = FuturesUnordered::new();
+            // The hands that were up before: asked for once the call is seen, and again when the
+            // homeserver was out of reach.
+            let mut asking_hands: Option<Subscription> = None;
+            let mut out_of_reach = false;
             let problem = loop {
+                if saying.is_empty()
+                    && let Some((wanted, answer)) = wanting.pop_front()
+                {
+                    if let Some(me) = seen.members.iter().find(mine) {
+                        saying.push(gestures.steps(wanted, me).run(room.clone(), answer));
+                    } else if let Some(answer) = answer {
+                        let _ = answer.send(Err(Error::Call(crate::words::t(
+                            "Could not send the reaction.",
+                        ))));
+                    }
+                }
+                if let Some(now) = gestures.tell(Instant::now()) {
+                    // (Who is in the call first: a hand is one of theirs.)
+                    pass_on(&mut held, &on_update);
+                    on_update(now);
+                }
+                let shown_for = gestures
+                    .next()
+                    .map(|goes| goes.saturating_duration_since(Instant::now()));
                 let settles_in = held
                     .as_ref()
                     .map(|held| held.until.saturating_duration_since(Instant::now()));
@@ -378,8 +518,29 @@ impl App {
                             break call.leave().await.err().map(|e| e.to_string());
                         }
                     }
+                    () = sleep(shown_for.unwrap_or_default()), if shown_for.is_some() => {}
+                    Some(heard) = to_hear.recv() => {
+                        gestures.hear(heard, Instant::now(), now_ms());
+                    }
+                    Some((answer, heard, said)) = saying.next(), if !saying.is_empty() => {
+                        for heard in heard {
+                            gestures.hear(heard, Instant::now(), now_ms());
+                        }
+                        if let Err(e) = &said {
+                            tracing::warn!("could not say it in the call: {e}");
+                        }
+                        if let Some(answer) = answer {
+                            let _ = answer.send(said);
+                        }
+                    }
                     state = syncing.next(), if hearing_sync => match state {
                         Some(state) => {
+                            let offline = matches!(state, State::Offline);
+                            if out_of_reach && !offline && asking_hands.is_some() {
+                                let others = gestures.others(&seen.members, seen.members.iter().find(mine));
+                                asking_hands = Some(Subscription::spawn(gestures::ask(room.clone(), others, hear.clone())));
+                            }
+                            out_of_reach = offline;
                             if let Some(company) = company.as_mut() {
                                 company.reach(&state);
                             }
@@ -410,7 +571,22 @@ impl App {
                         Err(RecvError::Closed) => hearing_declines = false,
                     },
                     event = call.events().next() => match event {
-                        Some(Event::Members(now)) => seen.change(now, &room, &own, company.as_mut(), &mut held).await,
+                        Some(Event::Members(now)) => {
+                            seen.change(now, &room, &own, company.as_mut(), &mut held).await;
+                            gestures.members(&seen.members, Instant::now());
+                            let me = seen.members.iter().find(mine);
+                            let others = gestures.others(&seen.members, me);
+                            if asking_hands.is_none() && !others.is_empty() {
+                                asking_hands = Some(Subscription::spawn(gestures::ask(room.clone(), others, hear.clone())));
+                            }
+                            // Our membership was said anew, for someone who joined say: they
+                            // are to see that our hand is up.
+                            if me.is_some_and(|me| gestures.behind(me))
+                                && !wanting.iter().any(|(wanted, _)| *wanted == Wanted::Renew)
+                            {
+                                wanting.push_back((Wanted::Renew, None));
+                            }
+                        }
                         Some(event) => report(event, &mut held, &on_update),
                         // The stream ends when the call does.
                         None => break call.ended().await.err().map(|e| problem_of(&e)),
@@ -426,6 +602,7 @@ impl App {
                             };
                             let _ = answer.send(found);
                         }
+                        Some(Asked::Gesture(wanted, answer)) => wanting.push_back((wanted, Some(answer))),
                         // Asked to leave, or the handle was dropped.
                         Some(Asked::Leave) | None => break call.leave().await.err().map(|e| problem_of(&e)),
                     },
@@ -817,6 +994,7 @@ async fn who_rang(room: &matrix_sdk::Room, mut rung: Rung) -> Rung {
         }
         rung.caller.get_or_insert(heard.caller);
         rung.sent.get_or_insert(heard.sent);
+        rung.video.get_or_insert(heard.video);
     }
     rung
 }

@@ -72,6 +72,9 @@ pub enum Error {
     EncryptionUnconfirmed(String),
     UnknownRoom(String),
     NotInRoom,
+    /// A call to one person, in a conversation that is not (or no longer) an encrypted one with
+    /// just them (`calls.rs`, `join_person_call`).
+    NotAPersonCall,
     /// A space, or what it holds, is no longer as the page that asks shows it (`spaces.rs`).
     SpaceChanged,
     /// The server gave the same part of a space's rooms again (`spaces.rs`).
@@ -236,6 +239,9 @@ impl std::fmt::Display for Error {
                 t_with("room {room} is not known to this client", &[("room", room)])
             }
             Self::NotInRoom => t("you are not in this room"),
+            Self::NotAPersonCall => t(
+                "Nobody was called: this is no longer an encrypted conversation with just the two of you.",
+            ),
             Self::SpaceChanged => {
                 t("the rooms in this space have changed: check the list and try again")
             }

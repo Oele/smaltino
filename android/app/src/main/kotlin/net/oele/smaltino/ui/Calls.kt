@@ -1,6 +1,10 @@
 package net.oele.smaltino.ui
 
 import android.Manifest
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.DisposableEffect
@@ -53,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +88,10 @@ import net.oele.smaltino.CallPicture
 import net.oele.smaltino.CallState
 import net.oele.smaltino.Calls
 import net.oele.smaltino.Client
+import net.oele.smaltino.AppLock
+import net.oele.smaltino.Stage
+import net.oele.smaltino.core.AccountState
+import net.oele.smaltino.core.Membership
 import net.oele.smaltino.SmaltinoApplication
 import net.oele.smaltino.core.CallLeaver
 import net.oele.smaltino.core.CallStatus
@@ -93,39 +102,153 @@ import net.oele.smaltino.t
 private fun allowed(context: Context, permission: String) =
     ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
+/** A call to one person needs the microphone, and the camera only where video was chosen. */
+internal fun callPermissions(video: Boolean) = if (video) {
+    arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+} else {
+    arrayOf(Manifest.permission.RECORD_AUDIO)
+}
+
+internal fun callAllowed(context: Context, video: Boolean) = callPermissions(video).all { allowed(context, it) }
+
+/** What can be done about a call in a room: the same over the conversation and at the head of its info. */
+internal class RoomCallAction(
+    val drawing: Drawing,
+    val label: String,
+    val tag: String,
+    val infoLabel: String = label,
+    val start: () -> Unit,
+)
+
+/** Whether [client] is the account on screen, unlocked and past its first steps, and may call. */
+internal fun mayCall(context: Context, client: Client): Boolean {
+    val account = (context.applicationContext as SmaltinoApplication).account
+    val stage = account.stage.value as? Stage.SignedIn ?: return false
+    return stage.client === client && !stage.confirming && !AppLock.locked.value && account.accountState.value == AccountState.Usable
+}
+
 /**
- * The way into a room's call: joins it, or starts it. Android is asked for the microphone
- * first where it has not been; refused, the call is joined all the same, to listen.
+ * The calls [room] offers, none while the app is in its call: joined where one is going on; in a
+ * conversation of two begun by voice or by video; else begun with [join], as before. [denied] is
+ * called where Android does not let the app use what the call needs.
  */
 @Composable
-fun rememberCallJoining(client: Client, answerIn: RoomSummary? = null): (RoomSummary) -> Unit {
-    val context = LocalContext.current
-    var wanted by remember(client) { mutableStateOf<(() -> Unit)?>(null) }
-    val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        wanted?.invoke()
-        wanted = null
+internal fun roomCallActions(client: Client, room: RoomSummary, join: () -> Unit, denied: () -> Unit): List<RoomCallAction> {
+    if (room.isSpace || room.membership != Membership.JOINED || LocalSuspended.current || appLocked()) return emptyList()
+    val other = room.callPartner
+    val going = room.inCall.isNotEmpty()
+    if (going || other == null) {
+        return listOf(
+            RoomCallAction(
+                Drawing.Call, if (going) t("Join the call") else t("Start a call"), "call",
+                if (going) t("Join") else t("Call"),
+                start = join,
+            ),
+        )
     }
-    fun start(room: RoomSummary, answer: Rung?) {
-        fun join() {
-            if (answer != null && !Ringing.takeAnswer(client, room.id, answer)) return
-            Calls.join(context, client, room.id, room.name.ifEmpty { t("Unnamed room") }, room.isEncrypted)
+
+    // A call to one person takes no other call's place, nor that of a ring being answered.
+    val call by Calls.state.collectAsStateWithLifecycle()
+    val answer by Ringing.answered.collectAsStateWithLifecycle()
+    if (call?.over == false || answer != null) return emptyList()
+
+    return key(client, room.id, other) {
+        val context = LocalContext.current
+        val latest by rememberUpdatedState(room)
+        var mounted by remember { mutableStateOf(true) }
+        var pending by remember { mutableStateOf<Boolean?>(null) }
+        DisposableEffect(Unit) { onDispose { mounted = false } }
+
+        fun current() = mounted && mayCall(context, client) && Calls.canCallPerson() &&
+            latest.inCall.isEmpty() && latest.callPartner == other
+        fun begin(video: Boolean) {
+            if (!current()) return
+            if (!callAllowed(context, video)) return denied()
+            // The core looks at the room and at who is in it again before it joins: refused, it
+            // is not begun as a call of the room instead.
+            Calls.joinPerson(context, client, latest, other, latest.name, video)
         }
-        if (allowed(context, Manifest.permission.RECORD_AUDIO)) {
-            join()
-        } else {
-            wanted = ::join
-            microphone.launch(Manifest.permission.RECORD_AUDIO)
+        val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            val video = pending ?: return@rememberLauncherForActivityResult
+            pending = null
+            begin(video)
         }
+        fun start(video: Boolean) {
+            if (pending != null || !current()) return
+            if (callAllowed(context, video)) {
+                begin(video)
+            } else {
+                pending = video
+                request.launch(callPermissions(video))
+            }
+        }
+        listOf(
+            RoomCallAction(Drawing.Phone, t("Voice call"), "voice-call") { start(false) },
+            RoomCallAction(Drawing.Call, t("Video call"), "video-call") { start(true) },
+        )
     }
-    // Only the conversation itself handles an answer. Its info page can also start a call.
-    if (answerIn != null) {
-        val answered by Ringing.answered.collectAsStateWithLifecycle()
-        LaunchedEffect(client, answerIn.id, answered) {
-            val rung = answered ?: return@LaunchedEffect
-            if (rung.belongsTo(client.userId(), answerIn.id)) start(answerIn, rung)
+}
+
+/**
+ * The way into [room]'s call: joins it, or starts it; null where this account cannot. Android is
+ * asked for the microphone first where it has not been; refused, the call is joined all the same,
+ * to listen. The conversation itself ([answerHere]) also joins it for a ring that was answered.
+ */
+@Composable
+fun rememberCallJoining(client: Client, room: RoomSummary, answerHere: Boolean = false): (() -> Unit)? {
+    if (room.isSpace || room.membership != Membership.JOINED || LocalSuspended.current || appLocked()) return null
+    return key(client, room.id) {
+        val context = LocalContext.current
+        val latest by rememberUpdatedState(room)
+        var mounted by remember { mutableStateOf(true) }
+        var wanted by remember { mutableStateOf<(() -> Unit)?>(null) }
+        DisposableEffect(Unit) { onDispose { mounted = false } }
+
+        fun current() = mounted && mayCall(context, client) && latest.membership == Membership.JOINED
+        val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            val join = wanted
+            wanted = null
+            join?.invoke()
         }
+        fun start(answer: Rung?) {
+            // A ring being answered goes before a call the user begins.
+            if (!current() || (answer == null && Ringing.answered.value != null)) return
+            val before = Calls.state.value
+            val going = latest.inCall.isNotEmpty()
+            fun join() {
+                // While Android asked, the account or the app may have been locked.
+                if (!current()) return
+                if (answer != null) {
+                    if (!Ringing.takeAnswer(client, room.id, answer)) return
+                } else {
+                    // Nor is what was asked for then begun after a ring that was answered since, or
+                    // another call; and a call that was to be joined is not begun anew, ringing
+                    // everyone, because the others have left it.
+                    if (Ringing.answered.value != null || Calls.state.value !== before) return
+                    if (going && latest.inCall.isEmpty()) return
+                }
+                Calls.join(context, client, room.id, latest.name.ifEmpty { t("Unnamed room") }, latest.isEncrypted)
+            }
+            if (wanted != null) {
+                // Android is asking already: its answer is for the ring too.
+                if (answer != null) wanted = ::join
+            } else if (allowed(context, Manifest.permission.RECORD_AUDIO)) {
+                join()
+            } else {
+                wanted = ::join
+                microphone.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+        if (answerHere) {
+            val answered by Ringing.answered.collectAsStateWithLifecycle()
+            LaunchedEffect(answered) {
+                val rung = answered ?: return@LaunchedEffect
+                if (rung.belongsTo(client.userId(), room.id)) start(rung)
+            }
+        }
+        val manual: () -> Unit = { start(null) }
+        manual
     }
-    return { room -> start(room, null) }
 }
 
 /**
@@ -196,6 +319,7 @@ fun CallBar(
         if (elsewhere) append(state.roomName).append(": ")
         append(standing(state, people, client.userId()))
         if (!state.over) state.problem?.let { append(' ').append(it) }
+        if (!state.over && state.unsaid) append(' ').append(t("Could not send the reaction."))
     }
     val bar = Modifier
         .fillMaxWidth()
@@ -294,6 +418,18 @@ fun CallBar(
                     selected = state.screen,
                     modifier = Modifier.testTag("call-share-screen"),
                 )
+                state.ownHand?.let { up ->
+                    var choosing by remember(state.account, state.roomId) { mutableStateOf(false) }
+                    // Lit while our hand is up, as on the web.
+                    DrawnButton(
+                        if (up) Drawing.Hand else Drawing.Emoji,
+                        if (up) t("Reactions, your hand is up") else t("Reactions"),
+                        onClick = { choosing = true },
+                        selected = up,
+                        modifier = Modifier.testTag("call-reactions"),
+                    )
+                    if (choosing) CallReactions(up, onDismiss = { choosing = false })
+                }
                 DrawnButton(Drawing.Chat, t("Back to the conversation"), onClick = onBack!!, modifier = Modifier.testTag("call-back"))
             } else if (!elsewhere) {
                 DrawnButton(Drawing.Open, t("Show the call"), onClick = { Calls.showScreen(true) }, modifier = Modifier.testTag("call-show"))
@@ -333,6 +469,101 @@ fun CallBar(
             Icon(Drawing.Call.image, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
             saying(Modifier.weight(1f).padding(horizontal = Space.s))
             buttons()
+        }
+    }
+}
+
+/**
+ * What can be said in a call without a sound, as on the web and iOS: an emoji for a moment, and
+ * a raised hand, which stays up until it is lowered.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CallReactions(up: Boolean, onDismiss: () -> Unit) {
+    val title = t("Reactions")
+    // The sheet has its own window, which otherwise loses the app's text size.
+    val density = LocalDensity.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        modifier = Modifier.semantics { paneTitle = title },
+    ) {
+        CompositionLocalProvider(LocalDensity provides density) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = Space.l)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = Space.l).semantics { heading() },
+                )
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.s),
+                    horizontalArrangement = Arrangement.spacedBy(Space.xs, Alignment.CenterHorizontally),
+                ) {
+                    for ((emoji, label) in listOf(
+                        "👍" to t("Thumbs up"), "🎉" to t("Party"), "👏" to t("Clapping"),
+                        "🥰" to t("Love"), "😄" to t("Laugh"), "👎" to t("Thumbs down"),
+                    )) {
+                        TextButton(
+                            onClick = {
+                                Calls.react(emoji)
+                                onDismiss()
+                            },
+                            contentPadding = PaddingValues(Space.xs),
+                            modifier = Modifier.testTag("call-react-$emoji").semantics { contentDescription = label },
+                        ) {
+                            Text(emoji, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.clearAndSetSemantics {})
+                        }
+                    }
+                }
+                ListRow(
+                    if (up) t("Lower hand") else t("Raise hand"),
+                    Modifier.testTag("call-hand"),
+                    leading = Leading.Icon(Drawing.Hand),
+                    onClick = {
+                        Calls.raiseHand(!up)
+                        onDismiss()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Who has a hand up, and the emoji shown just now, each with whose it is: over the top of the call. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CallGestures(state: CallState, nameOf: (String) -> String) {
+    // (Whether it is a hand, by itself: a ✋ can also be sent as an emoji.)
+    val said = state.hands.map { Triple(it, "✋", true) } + state.emoji.map { Triple(it.memberId, it.emoji, false) }
+    if (state.over || said.isEmpty()) return
+    FlowRow(
+        Modifier.testTag("call-gestures"),
+        horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(Space.s),
+    ) {
+        for ((of, emoji, hand) in said) {
+            key(of, emoji, hand) {
+                val name = if (state.members.any { it.own && it.memberId == of }) t("You") else nameOf(of)
+                val words = if (hand) t("{name} raised a hand", "name" to name) else t("{name} reacted with {emoji}", "name" to name, "emoji" to emoji)
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = CircleShape,
+                    modifier = Modifier.clearAndSetSemantics {
+                        contentDescription = words
+                        liveRegion = LiveRegionMode.Polite
+                    },
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = Space.m, vertical = Space.xs),
+                        horizontalArrangement = Arrangement.spacedBy(Space.s),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(emoji, style = MaterialTheme.typography.titleLarge)
+                        Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
         }
     }
 }
@@ -589,31 +820,34 @@ fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Bool
             // core's words: over the top of the call, as on the web and iOS, in the order they
             // are in it, a person's devices once.
             val unreachable = if (state.over) emptyList() else state.members.mapNotNull { state.unreachable[it.memberId] }.distinct()
-            if (unreachable.isNotEmpty()) {
-                Column(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .testTag("call-unreachable")
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(Space.xs),
-                ) {
-                    for (why in unreachable) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            shape = RoundedCornerShape(Radius.l),
-                        ) {
-                            Text(
-                                why,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = Space.m, vertical = Space.xs),
-                            )
+            Column(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Space.m),
+            ) {
+                if (unreachable.isNotEmpty()) {
+                    Column(
+                        Modifier.testTag("call-unreachable").semantics { liveRegion = LiveRegionMode.Polite },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(Space.xs),
+                    ) {
+                        for (why in unreachable) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                shape = RoundedCornerShape(Radius.l),
+                            ) {
+                                Text(
+                                    why,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = Space.m, vertical = Space.xs),
+                                )
+                            }
                         }
                     }
                 }
+                CallGestures(state, ::nameOf)
             }
         }
         CallBar(client, state, people, onBack = onBack)
@@ -709,8 +943,9 @@ fun RingingBar(modifier: Modifier = Modifier) {
                         words = wording(rung.ring),
                     ) {
                         // Drawn as a telephone's, without words: the words are
-                        // what a screen reader says, and what a long press shows.
-                        RoundDrawnButton(
+                        // what a screen reader says, and what a long press shows. (Not
+                        // offered while the server has this account locked or suspended.)
+                        if (account.mayAnswer(rung.account)) RoundDrawnButton(
                             Drawing.Phone,
                             if (rung.ring.rings) t("Answer") else t("Join the call"),
                             ground = AnswerGreen,

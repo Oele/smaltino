@@ -1,7 +1,6 @@
 // A call, as the page has it: the Matrix side is the core's (who is in it, the keys, the
 // way into the SFU: crates/smaltino-core/src/calls.rs, which is vermiculatum's work), the
-// media is LiveKit's browser client, here. Sound only for now: the microphone goes out,
-// what the others say is played.
+// media is LiveKit's browser client, here.
 //
 // Media is encrypted end to end where the room is: each device's sound with its own key,
 // which the core hands over for every member as it arrives. LiveKit's client keeps the
@@ -23,14 +22,24 @@ import { t } from "./i18n";
 import { localpart } from "./format";
 import type { CallKey } from "./core/generated/CallKey";
 import type { CallLeaver } from "./core/generated/CallLeaver";
+import type { CallEmoji } from "./core/generated/CallEmoji";
 import type { CallMember } from "./core/generated/CallMember";
 import type { CallSfu } from "./core/generated/CallSfu";
 import type { CallStatus } from "./core/generated/CallStatus";
 import type { CallUpdate } from "./core/generated/CallUpdate";
 
+/** One person who is called, by voice or by video, in the conversation with just them: refused by the core where others are in it by then. */
+export interface PersonCall {
+  readonly userId: string;
+  readonly name: string;
+  readonly video: boolean;
+}
+
 /** What a call looks like from outside, for whatever shows it. */
 export interface CallState {
   roomId: string;
+  /** Whoever is called, by name: a conversation just made for it may have none of its own yet. */
+  personName?: string;
   /** Our own standing in the call, as the core tells it; "connecting" before it has told. */
   status: CallStatus | "connecting";
   /** Who is in it, longest first: ourselves among them once others can see us. */
@@ -40,6 +49,11 @@ export interface CallState {
    * it, that they left is said, not that they are being called.
    */
   left: CallLeaver | null;
+  /** Who has a hand up, longest up first, and the emoji shown for a moment: by the ids the members go by. */
+  hands: string[];
+  emoji: CallEmoji[];
+  /** An emoji of ours, or our hand, that could not be sent: said until the next one. */
+  unsaid?: boolean;
   /** Whether our microphone is kept silent. */
   muted: boolean;
   /** Whether what the others say is played: the speaker on, or off. */
@@ -142,6 +156,7 @@ export class Call {
   private reason?: string;
   /** Whether the camera was last asked to be on (a try again must not undo a later "off"). */
   private wantsCamera = false;
+  private cameraChosen = false;
   /** Whether the microphone was last asked to be heard (a try again must not undo a later mute). */
   private wantsMicrophone = true;
 
@@ -151,7 +166,7 @@ export class Call {
     private readonly encrypted: boolean,
     private readonly onChange: (state: CallState) => void,
   ) {
-    this.state = { roomId, status: "connecting", members: [], left: null, muted: false, hearing: true, camera: false, screen: false, pictures: [], heard: [], unreachable: {}, over: false };
+    this.state = { roomId, status: "connecting", members: [], left: null, hands: [], emoji: [], muted: false, hearing: true, camera: false, screen: false, pictures: [], heard: [], unreachable: {}, over: false };
   }
 
   private change(more: Partial<CallState>) {
@@ -159,11 +174,22 @@ export class Call {
     this.onChange(this.state);
   }
 
-  /** Begins: the membership first, then the SFU and the microphone. */
-  async start(): Promise<void> {
-    this.onChange(this.state);
+  /** Whether it is over: nothing more comes of it. */
+  get over(): boolean {
+    return this.ended;
+  }
+
+  /**
+   * Begins: the membership first, then the SFU and the microphone; and the camera, where one
+   * `person` is called by video.
+   */
+  async start(person?: PersonCall): Promise<void> {
+    this.change({ personName: person && (person.name.trim() || person.userId) });
     try {
-      const joined = await this.client.joinCall(this.state.roomId, (update) => void this.hear(update));
+      const listen = (update: CallUpdate) => void this.hear(update);
+      const joined = person
+        ? await this.client.joinPersonCall(this.state.roomId, person.userId, person.video, listen)
+        : await this.client.joinCall(this.state.roomId, listen);
       // Leaving before the worker returned the handle still releases our membership.
       if (this.ended) return joined.close();
       this.joined = joined;
@@ -178,6 +204,11 @@ export class Call {
         this.wantsMicrophone = false;
         this.change({ muted: true, problem: t("The microphone could not be used: {problem}", { problem: e instanceof Error ? e.message : String(e) }) });
       }
+      // A video call begins with the camera on, asked for once there is sound, which need not
+      // wait for that answer. What was chosen since goes before it: turned off, it stays off,
+      // and one turned on before the SFU was reached goes out now.
+      const camera = this.cameraChosen ? this.state.camera : person?.video;
+      if (camera && !this.left && !this.ended) await this.film(true);
     } catch (e) {
       // (Left while its SFU was being reached, which LiveKit's library then gives up as
       // "Client initiated disconnect": simply left.)
@@ -232,6 +263,9 @@ export class Call {
         }
         break;
       }
+      case "gestures":
+        this.change({ hands: update.hands, emoji: update.emoji });
+        break;
       case "key":
         this.allKeys.push(update.key);
         await Promise.all(this.connections.map((c) => c.keys?.set(update.key)));
@@ -473,8 +507,21 @@ export class Call {
     if (this.state.pictures.some((p) => p.id === id)) this.change({ pictures: this.state.pictures.filter((p) => p.id !== id) });
   }
 
+  /** Shows an emoji in the call for a moment, or raises our hand, or lowers it. (What is seen of it, the core tells.) */
+  async gesture(what: string | boolean): Promise<void> {
+    if (!this.joined || this.left || this.ended) return;
+    this.change({ unsaid: false });
+    try {
+      await (typeof what === "string" ? this.joined.react(what) : this.joined.setHand(what));
+    } catch (e) {
+      console.warn("smaltino-call: a gesture was not sent:", e);
+      if (!this.left && !this.ended) this.change({ unsaid: true });
+    }
+  }
+
   /** Turns our camera on or off. */
   async film(on: boolean): Promise<void> {
+    this.cameraChosen = true;
     await this.publish("camera", on);
   }
 
@@ -505,6 +552,7 @@ export class Call {
 
   private async publish(what: "camera" | "screen", on: boolean, tries = 0): Promise<void> {
     const own = await this.settledOwn();
+    if (this.left || this.ended) return;
     // Being got back: the camera goes out as it is wanted once it is (see getBack).
     if (!own) {
       if (what === "camera" && !this.ended) this.change({ camera: on });
@@ -522,6 +570,11 @@ export class Call {
     const again = () => what === "camera" && on && this.wantsCamera && own.shaken !== shaken && tries < 3 && !this.ended;
     try {
       const published = what === "camera" ? await me.setCameraEnabled(on) : await me.setScreenShareEnabled(on);
+      // The permission dialog can outlive the call.
+      if (this.left || this.ended) {
+        published?.track?.stop();
+        return;
+      }
       const track = on ? published?.track : undefined;
       if (!track && again()) return this.publish(what, on, tries + 1);
       if (track) {
@@ -536,6 +589,7 @@ export class Call {
       }
       this.change(what === "camera" ? { camera: Boolean(track), problem: undefined } : { screen: Boolean(track), problem: undefined });
     } catch (e) {
+      if (this.left || this.ended) return;
       if (again()) return this.publish(what, on, tries + 1);
       this.unsee(id);
       const problem = e instanceof Error ? e.message : String(e);

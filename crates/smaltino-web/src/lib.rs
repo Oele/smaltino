@@ -936,6 +936,39 @@ impl Client {
         })
     }
 
+    /// The encrypted conversation with just this person, made if `make`: see
+    /// `App::direct_call_room`.
+    #[wasm_bindgen(js_name = directCallRoom)]
+    pub async fn direct_call_room(
+        &self,
+        user_id: String,
+        make: bool,
+    ) -> Result<Option<String>, JsError> {
+        self.app
+            .direct_call_room(&user_id, make)
+            .await
+            .map_err(js_error)
+    }
+
+    /// Calls one person: see `App::join_person_call`.
+    #[wasm_bindgen(js_name = joinPersonCall)]
+    pub async fn join_person_call(
+        &self,
+        room_id: String,
+        user_id: String,
+        video: bool,
+        on_update: Function,
+    ) -> Result<Call, JsError> {
+        let handle = self
+            .app
+            .join_person_call(&room_id, &user_id, video, callback(on_update))
+            .await
+            .map_err(js_error)?;
+        Ok(Call {
+            handle: RefCell::new(Some(Rc::new(handle))),
+        })
+    }
+
     /// `on_update` receives the part of the room around one of its events, as
     /// `TimelineItem[]`.
     #[wasm_bindgen(js_name = openTimelineAt)]
@@ -2426,6 +2459,19 @@ impl Call {
         Ok(to_js(
             &handle.sfu_of(&member_id).await.map_err(named_js_error)?,
         )?)
+    }
+
+    /// Raises our hand in the call, or lowers it.
+    #[wasm_bindgen(js_name = setHand)]
+    pub async fn set_hand(&self, raised: bool) -> Result<(), JsError> {
+        let handle = self.handle()?;
+        handle.set_hand(raised).await.map_err(js_error)
+    }
+
+    /// Shows an emoji to everybody in the call for a moment.
+    pub async fn react(&self, emoji: String) -> Result<(), JsError> {
+        let handle = self.handle()?;
+        handle.react(&emoji).await.map_err(js_error)
     }
 
     /// Leaves the call; the listener is told when that is done.
