@@ -168,6 +168,9 @@ class RoomInfoRowsTest : AppTest() {
         waitUntil("ben invited") { runCatching { runBlocking { ben.standing(room, benId) }.membership }.getOrNull() == Membership.INVITED }
         back()
         waitUntil("the list gone again") { app.onAllNodes(hasTestTag("join-requests-none")).fetchSemanticsNodes().isEmpty() }
+        // (And the info as it stays: a row that moves under the finger is not touched.)
+        waitUntil("nobody at the row's end") { app.onAllNodes(hasTestTag("join-requests-row") and hasText("1")).fetchSemanticsNodes().isEmpty() }
+        app.waitForIdle()
 
         // Marked as unread from the info: the room is left for the list, where it has its dot.
         waitFor("the way to mark it unread", hasTestTag("mark-unread") and hasText(t("Mark as unread")))

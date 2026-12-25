@@ -99,7 +99,14 @@ class RestrictedTest : AppTest() {
             waitFor("the announcement still visible", hasText(t("{name} started a call", "name" to "bob$run")))
             waitUntil("all ways into it gone") { (controls + "ring-answer").none { shown(it) } }
             app.runOnIdle {
-                stale.forEach { it() }
+                // (Compose itself refuses a press on a button that is gone, with this exception: before
+                // it comes to what the button does.)
+                stale.forEach { press ->
+                    try {
+                        press()
+                    } catch (_: IllegalStateException) {
+                    }
+                }
                 assertTrue("a delayed action cannot join", Calls.state.value == null && Ringing.answered.value == null)
             }
             shot("suspended-call")

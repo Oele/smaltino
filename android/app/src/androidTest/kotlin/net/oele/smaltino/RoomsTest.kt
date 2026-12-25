@@ -549,8 +549,11 @@ class RoomsTest : AppTest() {
         waitFor("the same sheet back", hasTestTag("room-menu-head") and hasText("Glaze shelf"))
         expandSheet()
         app.onNodeWithTag("report-room-list").performScrollTo().assertIsDisplayed()
+        fun sheetGone() = app.onAllNodes(hasTestTag("room-menu-head")).fetchSemanticsNodes().isEmpty()
         back()
-        waitUntil("the sheet gone") { app.onAllNodes(hasTestTag("room-menu-head")).fetchSemanticsNodes().isEmpty() }
+        // (The keyboard of the question's field may still be on its way out, and take the first for itself.)
+        if (runCatching { app.waitUntil(5_000) { sheetGone() } }.isFailure) back()
+        waitUntil("the sheet gone") { sheetGone() }
         app.onNodeWithText(t("Reported.")).assertDoesNotExist()
 
         ask("Kiln rota", "nothing but noise")
