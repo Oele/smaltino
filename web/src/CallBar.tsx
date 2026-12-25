@@ -89,6 +89,20 @@ function leftWords(left: CallLeaver): string {
   return t("{who} left", { who: left.name ?? localpart(left.user_id) });
 }
 
+/**
+ * That someone is waited for, if anyone is: the homeserver has not heard from them for a while,
+ * and they are in the call still (as on Android and iOS).
+ */
+function waitWords(state: CallState): string | undefined {
+  const names = [...new Set(state.away.map((away) => away.name ?? localpart(away.user_id)))];
+  return names.length > 0 ? t("Waiting for {name}…", { name: names.join(", ") }) : undefined;
+}
+
+/** What a member goes by: as the room has them in its call, or, waited for, as the call has them. */
+function memberName(state: CallState, people: Person[], userId: string): string {
+  return (people.find((p) => p.user_id === userId)?.display_name || state.away.find((away) => away.user_id === userId)?.name) ?? localpart(userId);
+}
+
 /** What the bar says of where the call stands. */
 function standing(state: CallState, people: Person[], ownId: string): string {
   if (state.over) return state.problem ? t("The call ended: {problem}", { problem: state.problem }) : t("You left the call.");
@@ -96,11 +110,13 @@ function standing(state: CallState, people: Person[], ownId: string): string {
   if (state.status === "disconnected") return t("The call lost its connection, and is trying to get it back…");
   if (state.status === "leaving") return t("Leaving the call…");
   const others = state.members.filter((m) => !m.own && m.user_id !== ownId);
-  const name = (userId: string) => people.find((p) => p.user_id === userId)?.display_name ?? localpart(userId);
-  const names = [...new Set(others.map((m) => name(m.user_id)))];
+  const waiting = waitWords(state);
+  // Nobody else is there to talk to for sure: that is all there is to say.
+  if (waiting && others.every((m) => state.away.some((away) => away.member_id === m.member_id))) return waiting;
+  const names = [...new Set(others.map((m) => memberName(state, people, m.user_id)))];
   if (names.length === 0) return state.left ? leftWords(state.left) : t("You are in the call. Nobody else is yet.");
-  if (names.length === 1) return t("In the call with {name}.", { name: names[0]! });
-  return t("In the call with {names}.", { names: names.join(", ") });
+  const inIt = names.length === 1 ? t("In the call with {name}.", { name: names[0]! }) : t("In the call with {names}.", { names: names.join(", ") });
+  return waiting ? `${inIt} ${waiting}` : inIt;
 }
 
 function callName(state: CallState, room?: RoomSummary) {
@@ -357,7 +373,7 @@ export function CallStage({ ownId, room }: { ownId: string; room: RoomSummary })
     if (of === "own") return t("You");
     const member = state.members.find((m) => m.member_id === of);
     if (!member) return t("Someone");
-    return room.in_call.find((p) => p.user_id === member.user_id)?.display_name ?? localpart(member.user_id);
+    return memberName(state, room.in_call, member.user_id);
   };
   return (
     <div className="call-stage" role="group" aria-label={t("What is shown in the call")} data-own={ownId}>
@@ -381,7 +397,7 @@ export function CallScreen({ client, ownId, room }: { client: Client; ownId: str
   const nameOf = (of: string) => {
     const member = state.members.find((m) => m.member_id === of);
     if (!member) return t("Someone");
-    return room?.in_call.find((p) => p.user_id === member.user_id)?.display_name ?? localpart(member.user_id);
+    return memberName(state, room?.in_call ?? [], member.user_id);
   };
   const theirs = state.pictures.filter((p) => p.of !== "own");
   const ours = state.pictures.find((p) => p.of === "own" && !p.screen);
@@ -391,7 +407,9 @@ export function CallScreen({ client, ownId, room }: { client: Client; ownId: str
   // yet; once someone was, who left last, until the call ends.
   const name = callName(state, room);
   const two = (room?.member_count ?? 0) <= 2;
-  const waiting = !state.over && others.length === 0;
+  const alone = !state.over && others.length === 0;
+  // Or that the other is waited for, who may be back any moment.
+  const awaited = !state.over && others.every((m) => state.away.some((away) => away.member_id === m.member_id)) ? waitWords(state) : undefined;
   // Who cannot be heard or seen, and why (on an SFU this device may not use), in the core's
   // words: over the top of the call, as on Android and iOS, in the order they are in it, a
   // person's devices once.
@@ -413,7 +431,8 @@ export function CallScreen({ client, ownId, room }: { client: Client; ownId: str
           <div className="call-face">
             <Avatar client={client} id={room?.id ?? state.roomId} url={room?.avatar_url} name={name} />
             <h2>{name}</h2>
-            {waiting && (
+            {awaited && <p>{awaited}</p>}
+            {alone && (
               <p>{state.left ? leftWords(state.left) : two ? t("Calling {name}…", { name }) : t("Waiting for the others…")}</p>
             )}
           </div>

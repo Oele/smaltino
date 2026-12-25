@@ -311,6 +311,12 @@ export interface JoinedCall {
   ownSfu(): Promise<CallSfu>;
   /** The SFU a member's media comes from, if it is on one that can be got into. */
   sfuOf(memberId: string): Promise<CallSfu | undefined>;
+  /**
+   * Tells whom the SFU has besides us, by the identities they go by there: all of them, at every
+   * change; undefined while we are not connected to it ourselves. Someone whose membership goes
+   * while the SFU has them is waited for (`CallUpdate`, "members").
+   */
+  atSfu(identities: string[] | undefined): void;
   /** Raises our hand, or lowers it: the listener hears of it, as of everybody's. */
   setHand(raised: boolean): Promise<void>;
   /** Shows an emoji to everybody in the call for a moment, ourselves among them. */
@@ -1134,6 +1140,7 @@ export class Client {
     return {
       ownSfu: () => call<CallSfu>("ownSfu"),
       sfuOf: async (memberId) => (await call<CallSfu | null>("sfuOf", [memberId])) ?? undefined,
+      atSfu: (identities) => void call("atSfu", [identities]).catch(() => undefined),
       setHand: (raised) => call("setHand", [raised]),
       react: (emoji) => call("react", [emoji]),
       leave: () => void call("leave").catch(() => undefined),

@@ -883,6 +883,7 @@
   "The call": "La llamada",
   "Calling {name}…": "Llamando a {name}…",
   "Waiting for the others…": "Esperando a los demás…",
+  "Waiting for {name}…": "Esperando a {name}…",
   "Turn the loudspeaker on": "Activar el altavoz",
   "Turn the loudspeaker off": "Desactivar el altavoz",
   "Parental control": "Control parental",

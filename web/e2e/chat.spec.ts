@@ -24909,6 +24909,137 @@ function publishesMicrophone(message: string | Buffer): boolean {
   return fields(message).some(({ field, bytes }) => field === 4 && bytes !== undefined && fields(bytes).some((inner) => inner.field === 8 && inner.value === 2));
 }
 
+/**
+ * Keeps the pages' peer connections in sight, for [`hears`]: every one they make from here on.
+ * To be called before the page signs in.
+ */
+async function watchSound(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const made: RTCPeerConnection[] = [];
+    (window as unknown as { peerConnections: RTCPeerConnection[] }).peerConnections = made;
+    const Original = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends Original {
+      constructor(...args: ConstructorParameters<typeof RTCPeerConnection>) {
+        super(...args);
+        made.push(this);
+      }
+    } as typeof RTCPeerConnection;
+  });
+}
+
+/**
+ * Whether a page hears someone in its call right now: over a second and a half, sound came in
+ * that could be decrypted (it was decoded, rather than made up to fill a gap) and was not silent.
+ */
+async function hears(page: Page): Promise<boolean> {
+  return await page.evaluate(async () => {
+    const read = async () => {
+      const all = { samples: 0, concealed: 0, energy: 0, seconds: 0 };
+      for (const pc of (window as unknown as { peerConnections: RTCPeerConnection[] }).peerConnections) {
+        if (pc.connectionState === "closed") continue;
+        (await pc.getStats()).forEach((s: Record<string, unknown>) => {
+          if (s.type !== "inbound-rtp" || s.kind !== "audio") return;
+          all.samples += Number(s.totalSamplesReceived ?? 0);
+          all.concealed += Number(s.concealedSamples ?? 0);
+          all.energy += Number(s.totalAudioEnergy ?? 0);
+          all.seconds += Number(s.totalSamplesDuration ?? 0);
+        });
+      }
+      return all;
+    };
+    const before = await read();
+    await new Promise((done) => setTimeout(done, 1500));
+    const now = await read();
+    const samples = now.samples - before.samples;
+    const seconds = now.seconds - before.seconds;
+    return samples > 0 && seconds > 0 && samples - (now.concealed - before.concealed) > samples / 2 && (now.energy - before.energy) / seconds > 0.005 ** 2;
+  });
+}
+
+// A homeserver that does not hear from someone in a call for a while ends their membership of
+// it, though they are in it still: they talk on through the SFU. That was the end of a call of
+// two for the other, who had their app leave it with them (a homeserver restarting for eight
+// seconds, 25 December 2026). They are waited for instead, and said to be; hanging up still
+// ends the call at once.
+test("a call of two outlasts one of them losing their homeserver for a while", async ({ browser, browserName }) => {
+  test.setTimeout(240_000);
+  const run = runId();
+  const ann = await register(`awayann${run}`);
+  const ben = await register(`awayben${run}`);
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  await watchSound(a);
+  await watchSound(b);
+  await signIn(a, ann);
+  test.skip(browserName === "webkit" && (await keysStayInPage(a)), KEYS_STAY_IN_PAGE);
+  await signIn(b, ben);
+  await startNew(a, "Chat with someone");
+  await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
+  await a.getByRole("button", { name: ben.userId }).click();
+  await expandSection(b, "Invites");
+  await row(b, /Invitation from/).click();
+  await b.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
+  await a.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
+  const hers = a.locator(".in-call-bar");
+  const his = b.locator(".in-call-bar");
+  await expect(hers).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
+  test.skip(await hers.getByText(/The call ended/).isVisible(), "this homeserver offers no calls");
+  await b.getByRole("alert").filter({ hasText: `${ann.name} is calling` }).getByRole("button", { name: "Answer" }).click({ timeout: 30_000 });
+  await expect(hers).toContainText(`In the call with ${ben.name}.`, { timeout: 30_000 });
+  await expect(his).toContainText(`In the call with ${ann.name}.`, { timeout: 30_000 });
+  const heard = (page: Page, whose: string) => expect.poll(() => hears(page), { message: `${whose} is heard`, timeout: 30_000 }).toBe(true);
+  await heard(a, ben.name);
+  await heard(b, ann.name);
+  // Everything her call says from here on.
+  await a.evaluate(() => {
+    const said: string[] = [];
+    (window as unknown as { callSaid: string[] }).callSaid = said;
+    const look = () => {
+      for (const one of document.querySelectorAll(".call-screen .call-face p, .in-call-bar")) {
+        const text = one.textContent ?? "";
+        if (!said.includes(text)) said.push(text);
+      }
+    };
+    look();
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  const said = () => a.evaluate(() => (window as unknown as { callSaid: string[] }).callSaid);
+
+  // Nothing Ben's app asks the homeserver arrives. (Its way to the SFU, a WebSocket, stays.)
+  const homeserver = new URL(LAB).origin;
+  const away = (url: URL) => url.origin === homeserver;
+  await b.context().route(away, (route) => route.abort("connectionrefused"));
+  // It ends his membership of the call. Ann waits for him, and hears him still.
+  await expect(hers).toContainText(`Waiting for ${ben.name}…`, { timeout: 60_000 });
+  const screen = a.getByRole("region", { name: "The call" });
+  await expect(screen.locator(".call-face p")).toHaveText(`Waiting for ${ben.name}…`);
+  if (process.env.SHOTS) {
+    for (const colorScheme of ["light", "dark"] as const) {
+      await a.emulateMedia({ colorScheme });
+      await a.screenshot({ path: `../.lab/shots/call-waiting-${colorScheme}.png` });
+    }
+  }
+  await heard(a, ben.name);
+  await a.waitForTimeout(5000);
+  await expect(hers).toContainText(`Waiting for ${ben.name}…`);
+  await expect(hers.getByRole("button", { name: "Leave the call" })).toBeVisible();
+
+  // Back, he is in it as before, and each hears the other.
+  await b.context().unroute(away);
+  await expect(hers).toContainText(`In the call with ${ben.name}.`, { timeout: 60_000 });
+  await expect(hers).not.toContainText("Waiting for");
+  await expect(his).toContainText(`In the call with ${ann.name}.`);
+  await heard(a, ben.name);
+  await heard(b, ann.name);
+  expect((await said()).filter((text) => /left|Calling |Nobody else/.test(text)), "what her call said meanwhile").toEqual([]);
+
+  // He hangs up: that is the end of it for her at once.
+  await his.getByRole("button", { name: "Leave the call" }).click();
+  await expect(hers).toHaveCount(0, { timeout: 5_000 });
+  expect((await said()).some((text) => text.includes(`${ben.name} left`)), `her call said he left: ${JSON.stringify(await said())}`).toBe(true);
+});
+
 // What a call does when the homeserver it goes through, with the SFU inside it (as in
 // production since 2026-11-15), goes away for a while:
 // - it restarts while the call is being joined, with the microphone on its way to the SFU:
