@@ -12,11 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Changed for smaltino on 2026-12-25: `cancel_with_code`. See vendor/README.md and
+// vendor/matrix-sdk.patch in the smaltino repository.
+
 use futures_util::{Stream, StreamExt};
 use matrix_sdk_base::crypto::{
     CancelInfo, DeviceData, VerificationRequest as BaseVerificationRequest,
 };
-use ruma::{RoomId, events::key::verification::VerificationMethod};
+use ruma::{
+    RoomId,
+    events::key::verification::{VerificationMethod, cancel::CancelCode},
+};
 
 #[cfg(feature = "qrcode")]
 use super::{QrVerification, QrVerificationData};
@@ -205,6 +211,16 @@ impl VerificationRequest {
     /// Cancel the verification request
     pub async fn cancel(&self) -> Result<()> {
         if let Some(request) = self.inner.cancel() {
+            self.client.send_verification_request(request).await?;
+        }
+
+        Ok(())
+    }
+
+    /// Cancel the verification request, with a code that tells the other side
+    /// why.
+    pub async fn cancel_with_code(&self, code: CancelCode) -> Result<()> {
+        if let Some(request) = self.inner.cancel_with_code(code) {
             self.client.send_verification_request(request).await?;
         }
 
