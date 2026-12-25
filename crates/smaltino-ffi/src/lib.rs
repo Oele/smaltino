@@ -2248,6 +2248,12 @@ impl Client {
         in_runtime(async move { Ok(self.app.set_levels(&room_id, before, levels).await?) }).await
     }
 
+    /// Puts what it takes to do each thing in a room back to what it usually takes. Who has
+    /// which role stays.
+    pub async fn reset_levels(self: Arc<Self>, room_id: String) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.reset_levels(&room_id).await?) }).await
+    }
+
     /// Gives someone in a room a role.
     pub async fn set_role(
         self: Arc<Self>,

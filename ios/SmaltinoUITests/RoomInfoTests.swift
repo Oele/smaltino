@@ -119,9 +119,21 @@ final class RoomInfoTests: RoomTest {
         XCTAssertTrue(element("pinned-message").waitForNonExistence(timeout: 30), "the list gone")
         touch(title, until: element("people-row"), "the room's info again")
 
-        // Leaving: asked first; then the room is gone from the list, and Quin is alone in it.
-        XCTAssertTrue(element("people-row").waitForExistence(timeout: 30), "the info again")
+        // What it takes to do each thing is there to look at, and none of it to change.
+        reach(element("room-roles"), "the way to the room's roles")
+        touch(element("room-roles"), until: element("level-invite"), "the room's roles, to look at")
+        reach(element("levels-advanced"), "the roles apart")
+        touch(element("levels-advanced"), until: element("level-name"), "the roles for its name, topic and picture")
+        for name in ["describe", "name", "topic", "avatar"] {
+            XCTAssertFalse(element("level-\(name)").isEnabled, "\(name), not to change")
+        }
         app.swipeUp()
+        XCTAssertFalse(element("reset-levels").exists, "no reset")
+        back()
+
+        // Leaving: asked first; then the room is gone from the list, and Quin is alone in it.
+        XCTAssertTrue(element("room-roles").waitForExistence(timeout: 30), "the info again")
+        reach(app.buttons["leave-room"], "the way out of the room")
         let leave = app.alerts.buttons["Leave"]
         touch(app.buttons["leave-room"], until: leave, "the question before leaving")
         leave.tap()
@@ -470,6 +482,59 @@ final class RoomInfoTests: RoomTest {
         XCTAssertTrue(days.waitForNonExistence(timeout: 10), "the calendar, closed")
     }
 
+    /// One role goes for the name, the topic and the picture, or each has its own, under
+    /// "Advanced": then the one choice for all three says that they differ, until they agree.
+    func testNameTopicAndPictureTakeARoleEach() async throws {
+        let lab = try Lab()
+        let me = "ila\(Lab.run)"
+        let mine = try await lab.register(me, "ila-secret-1", signedIn: true)
+        let room = try await mine.createRoom(named: "Workshop", invite: [])
+        let kinds = ["m.room.name", "m.room.topic", "m.room.avatar"]
+        signIn(lab, me, "ila-secret-1")
+        tap(app.buttons["room Workshop"], until: element("composer"), "the workshop")
+        touch(app.buttons["room-title"], until: element("people-row"), "the room's info")
+        let (roles, group, more) = (element("room-roles"), element("level-describe"), element("levels-advanced"))
+        let (name, topic, avatar) = (element("level-name"), element("level-topic"), element("level-avatar"))
+        func shows(_ rule: XCUIElement, _ role: String) -> Bool {
+            rule.exists && (rule.value as? String == role || rule.label.contains(role))
+        }
+        func open() {
+            reach(roles, "the way to the room's roles")
+            touch(roles, until: group, "the room's roles")
+            reach(more, "the roles apart")
+            XCTAssertFalse(name.exists || topic.exists || avatar.exists, "folded at first")
+        }
+        func choose(_ rule: XCUIElement, _ role: String, _ expected: [Int]) async throws {
+            reach(rule, "the role to change")
+            try await eventually("it can be changed") { rule.isEnabled }
+            rule.tap()
+            let choice = app.buttons[role].firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 10), "the choices")
+            choice.tap()
+            try await eventually("the three as the server has them: \(expected)") {
+                guard let now = try await mine.state("m.room.power_levels", in: room) else { return false }
+                let (events, usual) = (now["events"] as? [String: Any] ?? [:], now["state_default"] as? Int ?? 50)
+                return kinds.map { events[$0] as? Int ?? usual } == expected
+            }
+            try await eventually("and here") { shows(rule, role) }
+        }
+
+        open()
+        XCTAssertTrue(group.isEnabled && shows(group, "Moderators and admins"), group.debugDescription)
+        touch(more, until: name, "the three roles")
+        try await choose(topic, "Everyone", [50, 0, 50])
+        XCTAssertTrue(shows(group, "Different roles") && !group.isEnabled, group.debugDescription)
+        shot("room-levels-advanced")
+        back()
+        XCTAssertTrue(roles.waitForExistence(timeout: 30), "the info again")
+        open()
+        XCTAssertTrue(shows(group, "Different roles") && !group.isEnabled, group.debugDescription)
+        touch(more, until: topic, "the roles as they were left")
+        try await choose(topic, "Moderators and admins", [50, 50, 50])
+        try await choose(group, "Admins only", [100, 100, 100])
+        XCTAssertTrue([name, topic, avatar].allSatisfy { shows($0, "Admins only") }, "one choice for all three")
+    }
+
     /// How a room is run, on a page behind its info: who may join, who may read what was
     /// said before, its address, what it takes to invite, and encryption; each as the server
     /// has it afterwards, and still so on a second look.
@@ -559,7 +624,26 @@ final class RoomInfoTests: RoomTest {
         try await eventually("only admins invite, at Xan") {
             try await xan.state("m.room.power_levels", in: roomId)?["invite"] as? Int == 100
         }
+        try await eventually("the settings read again") { invite.exists && invite.isEnabled }
         shot("room-levels")
+
+        // Put back: asked first, and left alone after "Cancel"; my own role stays.
+        let reset = element("reset-levels")
+        reach(reset, "the way to reset the permissions")
+        let confirm = app.alerts.buttons["Reset permissions"]
+        touch(reset, until: confirm, "the question before resetting")
+        shot("room-levels-reset")
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 10), "the question put away")
+        let kept = try await xan.state("m.room.power_levels", in: roomId)
+        XCTAssertEqual(kept?["invite"] as? Int, 100, "only admins invite, still")
+        touch(reset, until: confirm, "the question again")
+        confirm.tap()
+        try await eventually("anyone invites, and I am an admin still, at Xan") {
+            guard let now = try await xan.state("m.room.power_levels", in: roomId) else { return false }
+            // (A server may leave out what is the usual.)
+            return now["invite"] as? Int ?? 0 == 0 && (now["users"] as? [String: Any])?[myId] as? Int == 100
+        }
 
         // Back to the info, and in again: as it was left.
         back()

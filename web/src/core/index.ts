@@ -1358,6 +1358,11 @@ export class Client {
     return this.call("setLevels", [roomId, before, levels]);
   }
 
+  /** Puts what it takes to do each thing in a room back to what it usually takes. Who has which role stays. */
+  resetLevels(roomId: string): Promise<void> {
+    return this.call("resetLevels", [roomId]);
+  }
+
   /** Gives someone in a room a role: member, moderator or admin. */
   setRole(roomId: string, userId: string, role: Role): Promise<void> {
     return this.call("setRole", [roomId, userId, role]);

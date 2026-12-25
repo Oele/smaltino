@@ -13933,6 +13933,38 @@ async fn a_room_is_run_by_its_settings() {
     assert!(raised, "noor was not made a moderator");
     assert!(!noor.room_settings(&room).await.unwrap().may_set_levels);
 
+    // The topic is changed by anyone from now on, the name and the picture as before.
+    let mut topic = levels;
+    topic.topic = Role::Member;
+    mies.set_levels(&room, levels, topic).await.unwrap();
+    assert_eq!(mies.room_settings(&room).await.unwrap().levels, topic);
+
+    // All of it put back: not by Noor, and she is a moderator still.
+    assert!(noor.reset_levels(&room).await.is_err());
+    assert_eq!(mies.room_settings(&room).await.unwrap().levels, topic);
+    mies.reset_levels(&room).await.unwrap();
+    let reset = mies.room_settings(&room).await.unwrap();
+    assert_eq!(
+        reset.levels,
+        smaltino_core::Levels {
+            say: Role::Member,
+            invite: Role::Member,
+            remove: Role::Moderator,
+            ban: Role::Moderator,
+            delete: Role::Moderator,
+            name: Role::Moderator,
+            topic: Role::Moderator,
+            avatar: Role::Moderator,
+            settings: Role::Moderator,
+        }
+    );
+    assert_eq!(
+        (reset.joining, reset.history),
+        (Joining::Anyone, History::SinceJoined)
+    );
+    let kept = power_levels_at_server(&lab, &mies, &room).await;
+    assert_eq!(kept["users"][noor_id.as_str()], 50, "{kept}");
+
     // The address is taken away again; encryption is switched on, and stays on.
     mies.set_address(&room, None).await.unwrap();
     mies.encrypt_room(&room).await.unwrap();
@@ -14319,8 +14351,13 @@ async fn state_takes_fifty_where_the_power_levels_do_not_say() {
     );
     for settings in [&made, &ordinary, &moderator] {
         assert_eq!(
-            (settings.levels.settings, settings.levels.describe),
-            (Role::Moderator, Role::Moderator)
+            [
+                settings.levels.settings,
+                settings.levels.name,
+                settings.levels.topic,
+                settings.levels.avatar,
+            ],
+            [Role::Moderator; 4]
         );
     }
     // Hessel, at 0, is offered none of it; Wieke, at 50, and Tjitske all of it.

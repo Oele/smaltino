@@ -14852,7 +14852,7 @@ test("a room's settings and a member's role are changed by who may", async ({ br
   const token = await apiToken(yke);
   const server = yke.userId.split(":").slice(1).join(":");
   const name = `Wheel room ${run}`;
-  await createPublicRoom(token, name, `wheel-set-${run}`, "Throwing");
+  const room = await createPublicRoom(token, name, `wheel-set-${run}`, "Throwing");
   const y = await openPage(browser);
   const z = await openPage(browser);
   await signIn(y, yke);
@@ -14878,6 +14878,11 @@ test("a room's settings and a member's role are changed by who may", async ({ br
   await atZoe.getByRole("button", { name: "Close" }).click();
   const rolesAtZoe = await rolesOf(z);
   await expect(rolesAtZoe.getByLabel("Invite people")).toBeDisabled();
+  await rolesAtZoe.getByRole("button", { name: "Advanced", expanded: false }).click();
+  for (const label of ["Change name, topic and picture", "Change name", "Change topic", "Change picture"]) {
+    await expect(rolesAtZoe.getByLabel(label, { exact: true })).toBeDisabled();
+  }
+  await expect(rolesAtZoe.getByRole("button", { name: "Reset permissions" })).toHaveCount(0);
   await rolesAtZoe.getByRole("button", { name: "Close" }).click();
 
   // Yke, whose room it is, changes it: each choice holds at once and is there on a new look.
@@ -14924,7 +14929,100 @@ test("a room's settings and a member's role are changed by who may", async ({ br
   // The levels themselves stay with the admins.
   const levelsAtZoe = await rolesOf(z);
   await expect(levelsAtZoe.getByLabel("Invite people")).toBeDisabled();
+  await expect(levelsAtZoe.getByRole("button", { name: "Reset permissions" })).toHaveCount(0);
   await levelsAtZoe.getByRole("button", { name: "Close" }).click();
+
+  // Asked first, and left alone after "Cancel". Then anyone may invite again, and Zoe is
+  // still the moderator Yke made of them.
+  const powers = async () => (await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/state/m.room.power_levels/`, { headers: { authorization: `Bearer ${token}` } })).json();
+  await about.getByRole("button", { name: "Close" }).click();
+  rolesAtYke = await rolesOf(y);
+  const reset = rolesAtYke.getByRole("button", { name: "Reset permissions" });
+  const question = y.getByRole("alertdialog", { name: "Reset permissions?" });
+  await reset.click();
+  await expect(question).toContainText("People keep their roles.");
+  if (process.env.SHOTS) await y.screenshot({ path: "../.lab/shots/permissions-reset.png" });
+  await question.getByRole("button", { name: "Cancel" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(rolesAtYke.getByLabel("Invite people")).toHaveValue("moderator");
+  expect(await powers()).toMatchObject({ invite: 50 });
+  await reset.click();
+  await question.getByRole("button", { name: "Reset permissions" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(rolesAtYke.getByLabel("Invite people")).toHaveValue("member");
+  await expect(rolesAtYke.getByLabel("Write messages")).toHaveValue("member");
+  for (const label of ["Remove people", "Ban people", "Delete what others wrote", "Change name, topic and picture", "Change these settings"]) {
+    await expect(rolesAtYke.getByLabel(label)).toHaveValue("moderator");
+  }
+  const { invite = 0, users } = await powers();
+  expect(invite).toBe(0);
+  expect(users).toMatchObject({ [zoe.userId]: 50 });
+});
+
+// The name, the topic and the picture take one role together, or each its own, under
+// "Advanced"; then the one choice for all three says that they differ, until they agree.
+test("who may change a room's name, its topic and its picture is chosen for each apart", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`apart${run}`);
+  const token = await apiToken(ada);
+  const room = await createPlainRoom(token, `Workshop ${run}`);
+  const powers = async () => (await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/state/m.room.power_levels/`, { headers: { authorization: `Bearer ${token}` } })).json();
+  const each = (name: number, topic: number, picture: number) => ({ "m.room.name": name, "m.room.topic": topic, "m.room.avatar": picture });
+  const before = await powers();
+  await sendState(token, room, "m.room.power_levels", "", { ...before, kick: 75, events: { ...before.events, ...each(50, 50, 50) } });
+  const page = await openPage(browser);
+  await signIn(page, ada);
+  await openRow(page, `Workshop ${run}`);
+  const roles = await roomInfo(page, "Roles");
+  const field = (label: string) => roles.getByRole("combobox", { name: label, exact: true });
+  const [all, name, topic, picture] = [field("Change name, topic and picture"), field("Change name"), field("Change topic"), field("Change picture")];
+  const advanced = roles.getByRole("button", { name: "Advanced", exact: true });
+  const differ = async () => {
+    await expect(all).toBeDisabled();
+    await expect(all.locator("option:checked")).toHaveText("Different roles");
+  };
+  await expect(all).toHaveValue("moderator");
+  await expect(roles.getByRole("combobox")).toHaveCount(7);
+  await expect(advanced).toHaveAttribute("aria-expanded", "false");
+  await advanced.press("Enter");
+  await expect(advanced).toHaveAttribute("aria-expanded", "true");
+  for (const one of [name, topic, picture]) await expect(one).toHaveValue("moderator");
+  await topic.selectOption("member");
+  await expect(topic).toBeEnabled();
+  await differ();
+  // (Only that one is written: what stands between two roles stays as it was.)
+  expect(await powers()).toMatchObject({ kick: 75, events: each(50, 0, 50) });
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/permissions-advanced.png" });
+  await advanced.press("Space");
+  await expect(roles.getByRole("combobox")).toHaveCount(7);
+  await differ();
+  await roles.getByRole("button", { name: "Close" }).click();
+
+  // Looked at anew it is folded, and says so still; then the three agree again.
+  await roomInfo(page, "Roles");
+  await expect(advanced).toHaveAttribute("aria-expanded", "false");
+  await differ();
+  await advanced.click();
+  await topic.selectOption("moderator");
+  await expect(all).toBeEnabled();
+  await expect(all).toHaveValue("moderator");
+
+  // One choice for all three goes for each of them; and a reset for the one that differs.
+  await all.selectOption("admin");
+  await expect(all).toBeEnabled();
+  for (const one of [name, topic, picture]) await expect(one).toHaveValue("admin");
+  expect(await powers()).toMatchObject({ kick: 75, events: each(100, 100, 100) });
+  await picture.selectOption("member");
+  await expect(picture).toBeEnabled();
+  await differ();
+  await roles.getByRole("button", { name: "Reset permissions" }).click();
+  await page.getByRole("alertdialog", { name: "Reset permissions?" }).getByRole("button", { name: "Reset permissions" }).click();
+  await expect(all).toBeEnabled();
+  for (const one of [all, name, topic, picture]) await expect(one).toHaveValue("moderator");
+  // (A server or the SDK may leave out what is the usual.)
+  const { kick = 50, events } = await powers();
+  expect(kick).toBe(50);
+  for (const kind of Object.keys(each(0, 0, 0))) expect(events[kind] ?? 50, kind).toBe(50);
 });
 
 // A room made in a space lets the space's members in, as its settings say, naming the
