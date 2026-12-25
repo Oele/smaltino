@@ -2319,8 +2319,11 @@ impl Client {
     }
 
     /// Removes the room's own choice and returns the inherited notification mode.
-    pub async fn reset_notifying(&self, room_id: String) -> Result<Notifying, ClientError> {
-        in_runtime(async { Ok(self.app.reset_notifying(&room_id).await?) }).await
+    pub async fn reset_notifying(
+        self: Arc<Self>,
+        room_id: String,
+    ) -> Result<Notifying, ClientError> {
+        in_runtime(async move { Ok(self.app.reset_notifying(&room_id).await?) }).await
     }
 
     /// Hears of a muted room again, as the user's general settings have it (or every
@@ -2447,11 +2450,11 @@ impl Client {
 
     /// Reports an invited room. False means the report succeeded but the decline was not confirmed.
     pub async fn report_and_decline(
-        &self,
+        self: Arc<Self>,
         room_id: String,
         reason: String,
     ) -> Result<bool, ClientError> {
-        in_runtime(async { Ok(self.app.report_and_decline(&room_id, &reason).await?) }).await
+        in_runtime(async move { Ok(self.app.report_and_decline(&room_id, &reason).await?) }).await
     }
 
     /// Declines an invitation and ignores who sent it.
