@@ -34,6 +34,10 @@ struct Message {
     /// What it says as one line of plain words, where the text it was sent with is not that
     /// (Markdown, or a spoiler's words): to be shown through `oneLine`.
     var words: String?
+    /// Its links, each with what hides it, where it hides a part of itself (a spoiler); nil
+    /// where it hides nothing. As it is offered for what can be done with it, only those in
+    /// sight (`MessageView.asSeen`).
+    var links: [MessageLink]?
 
     /// Who sent it, by their name; with their Matrix ID after it where someone else in the
     /// room goes by the same name, so that one cannot pass for the other. As on Android and
@@ -52,7 +56,7 @@ extension Message: Equatable {}
 extension TimelineItem: Identifiable {
     public var id: String {
         switch self {
-        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
+        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
         case let .dateDivider(id, _): id
         case let .readMarker(id): id
         case let .timelineStart(id): id
@@ -62,13 +66,13 @@ extension TimelineItem: Identifiable {
     var message: Message? {
         guard case let .event(id, eventId, sender, senderName, senderNameAmbiguous, senderAvatar, timestamp, isOwn, body, edited,
                               sendState, reactions, replyTo, forwardedFrom, _, editable, actionable, _, highlighted, _, emojiOnly,
-                              _, _, linkPreview, words) = self else { return nil }
+                              _, _, linkPreview, words, links) = self else { return nil }
         return Message(id: id, eventId: eventId, sender: sender, senderName: senderName,
                        senderNameAmbiguous: senderNameAmbiguous, senderAvatar: senderAvatar,
                        timestamp: timestamp, isOwn: isOwn, body: body, edited: edited, sendState: sendState,
                        reactions: reactions, replyTo: replyTo, forwardedFrom: forwardedFrom, editable: editable,
                        actionable: actionable, highlighted: highlighted, emojiOnly: emojiOnly, linkPreview: linkPreview,
-                       words: words)
+                       words: words, links: links)
     }
 }
 
@@ -160,8 +164,14 @@ final class Conversation {
 
     #if DEBUG
     /// For the tests: started with `--timeline-late`, a room's timeline is at hand only a
-    /// while after its first items are shown, as on a busy server (`ReadAlong`).
-    private static let late = ProcessInfo.processInfo.arguments.contains("--timeline-late")
+    /// while after its first items are shown, as on a busy server (`ReadAlong`); with
+    /// `SMALTINO_TIMELINE_LATE` in its environment, after that many seconds; and with
+    /// `SMALTINO_TIMELINE_FAILS`, the first of them opened in a run is not to be had at all.
+    private static let late: Duration? = {
+        if let seconds = ProcessInfo.processInfo.environment["SMALTINO_TIMELINE_LATE"].flatMap(Double.init) { return .seconds(seconds) }
+        return ProcessInfo.processInfo.arguments.contains("--timeline-late") ? .milliseconds(600) : nil
+    }()
+    private static var fails = ProcessInfo.processInfo.environment["SMALTINO_TIMELINE_FAILS"] != nil
     #endif
 
     /// Opens the room as it goes on; or, with `at`, a part of it around that message
@@ -178,6 +188,13 @@ final class Conversation {
         if timeline != nil, self.session === session, self.roomId == roomId, opened.at == at, opened.thread == thread {
             mayDeleteOthers = (try? await session.client.mayDeleteOthers(roomId: roomId)) ?? false
             return
+        }
+        // The room hears of typing from the first letter on: it was heard of only once the
+        // conversation was open and its older messages were asked for.
+        if notice == nil || self.session !== session || self.roomId != roomId {
+            notice = TypingNotice { typing in
+                Task { try? await session.client.setTyping(roomId: roomId, typing: typing) }
+            }
         }
         self.session = session
         self.roomId = roomId
@@ -203,9 +220,6 @@ final class Conversation {
             return
         }
         postingHeard = adding
-        notice = TypingNotice { typing in
-            Task { try? await session.client.setTyping(roomId: roomId, typing: typing) }
-        }
         mayDeleteOthers = (try? await session.client.mayDeleteOthers(roomId: roomId)) ?? false
     }
 
@@ -308,7 +322,11 @@ final class Conversation {
                 let opened = try await session.client.openTimelineChanges(roomId: roomId, listener: heard)
                 #if DEBUG
                 // (Late, for the tests: as the core hands it over when the server is busy.)
-                if Self.late { try? await Task.sleep(for: .milliseconds(600)) }
+                if let late = Self.late { try? await Task.sleep(for: late) }
+                if Self.fails {
+                    Self.fails = false
+                    throw CocoaError(.coderInvalidValue)
+                }
                 #endif
                 timeline = opened
             }
@@ -450,11 +468,27 @@ final class Conversation {
         }, uniquingKeysWith: { first, _ in first })
     }
 
+    /// The open timeline: at once where it is at hand, else as soon as it is. The core shows
+    /// what the room holds before it hands the timeline over, up to seconds before on a slow
+    /// connection, and what was sent meanwhile was lost without a word (December 2026). Nil
+    /// where the conversation could not be opened, which is said in its place (`failed`).
+    func atHand() async -> Timeline? {
+        // (In the first moment of a conversation it is not being opened yet: a while for that.)
+        var looks = 0
+        while timeline == nil, failed == nil, opening || looks < 100, !Task.isCancelled {
+            looks += 1
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return timeline
+    }
+
     /// Sends what was written: a new message, an answer, or the new words of one; pointing at
     /// the people it names; with the preview of its link that was chosen (BoxPreview.swift).
-    func send(_ text: String, as draft: Draft, naming mentions: [Mention] = [], preview: OutgoingPreview? = nil) async {
+    /// False where it did not go.
+    @discardableResult
+    func send(_ text: String, as draft: Draft, naming mentions: [Mention] = [], preview: OutgoingPreview? = nil) async -> Bool {
         let named = mentions.filter { text.contains($0.text) }
-        await doing {
+        return await doing {
             switch draft {
             case .new:
                 if named.isEmpty && preview == nil {
@@ -482,7 +516,8 @@ final class Conversation {
     }
 
     /// Sends a sticker, as the sticker it is.
-    func send(_ sticker: PackImage) async {
+    @discardableResult
+    func send(_ sticker: PackImage) async -> Bool {
         await doing { try await $0.sendSticker(image: sticker) }
     }
 
@@ -498,20 +533,17 @@ final class Conversation {
         await doing { try await $0.deleteMessage(id: message.id) }
     }
 
-    private func doing(_ work: (Timeline) async throws -> Void) async {
-        guard let timeline else { return }
-        do {
-            try await work(timeline)
-        } catch {
-            tell(said(error))
-        }
+    /// Does something with the open timeline (`atHand`): false where it could not be done.
+    @discardableResult
+    private func doing(_ work: (Timeline) async throws -> Void) async -> Bool {
+        await asking(work) != nil
     }
 
     /// Asks something of the open timeline and gives its answer; nil where it could not be
     /// had, and why is said in the toast (`tell`). For what is done with a message from
     /// elsewhere (MessageWork.swift).
     func asking<Answer>(_ work: (Timeline) async throws -> Answer) async -> Answer? {
-        guard let timeline else { return nil }
+        guard let timeline = await atHand() else { return nil }
         do {
             return try await work(timeline)
         } catch {
@@ -563,6 +595,10 @@ struct RoomView: View {
     @State private var picked: [Picked] = []
     /// How many chosen files are being read.
     @State private var preparing = 0
+    /// What came back into the box because it could not be sent (GivenBack.swift): the words,
+    /// at its start, and how many of the files and stickers laid ready. What comes back after
+    /// it goes behind it, in the order in which it was sent.
+    @State private var cameBack = (words: "", files: 0, stickers: 0)
     @State private var queuingReplyFiles = false
     @State private var choosingPhotos = false
     @State private var photos: [PhotosPickerItem] = []
@@ -1043,6 +1079,38 @@ struct RoomView: View {
     private var sendableFiles: [Picked] { draft.isEdit ? [] : picked }
     private var sendableStickers: [PackImage] { draft.isNew ? pickedStickers : [] }
 
+    /// What was sent and could not go, given back to the box of this conversation.
+    private func giveBack(_ one: GivenBack.Unsent) {
+        GivenBack.shared.give(one, to: draftPlace(roomId, thread: thread), for: session.userId)
+    }
+
+    /// Takes back what could not be sent: before whatever was written and chosen since.
+    private func takeBack() {
+        for one in GivenBack.shared.take(from: draftPlace(roomId, thread: thread), for: session.userId) {
+            if one.draft.isEdit {
+                // (The message corrected again, what was in the box put aside. Not where
+                // something else is answered or corrected by now.)
+                guard draft.isNew else { continue }
+                write(one.draft)
+                words = one.text
+                continue
+            }
+            if draft.isNew, words.trimmed.isEmpty, picked.isEmpty { draft = one.draft }
+            picked.insert(contentsOf: one.files, at: min(cameBack.files, picked.count))
+            cameBack.files += one.files.count
+            pickedStickers.insert(contentsOf: one.stickers, at: min(cameBack.stickers, pickedStickers.count))
+            cameBack.stickers += one.stickers.count
+            guard !one.text.isEmpty else { continue }
+            let now = draft.isEdit ? aside : words
+            let before = !cameBack.words.isEmpty && now.hasPrefix(cameBack.words) ? cameBack.words : ""
+            let since = String(now.dropFirst(before.count)).trimmed
+            cameBack.words = before.isEmpty ? one.text : "\(before)\n\(one.text)"
+            let all = since.isEmpty ? cameBack.words : "\(cameBack.words)\n\(since)"
+            if draft.isEdit { aside = all } else { words = all }
+            mentions = one.mentions + mentions
+        }
+    }
+
     private func send() {
         guard !queuingReplyFiles, preparing == 0 else { return }
         let originalWords = words
@@ -1064,6 +1132,7 @@ struct RoomView: View {
         } else {
             words = ""
             mentions = []
+            cameBack = ("", 0, 0)
             if !files.isEmpty { picked = [] }
             if !stickers.isEmpty { pickedStickers = [] }
             // (Before the box is set back: after a correction it has what was written before
@@ -1089,12 +1158,13 @@ struct RoomView: View {
                         if outcome.done { return commanded(outcome) }
                     } catch {
                         conversation.tell(said(error))
-                        // Not lost: back in the box, unless something else was typed since.
-                        if words.isEmpty { words = text }
+                        // Not lost: back in the box.
+                        giveBack(.init(draft: what, text: text, mentions: named))
                         return
                     }
                 }
-                await conversation.send(text, as: what, naming: named, preview: preview)
+                let gone = await conversation.send(text, as: what, naming: named, preview: preview)
+                if !gone { giveBack(.init(draft: what, text: text, mentions: named)) }
                 return
             }
             // The words go under the first file; the others follow it.
@@ -1111,6 +1181,8 @@ struct RoomView: View {
                         words = ""
                         mentions = []
                     }
+                } else if !accepted {
+                    giveBack(.init(text: index == 0 ? text : "", mentions: index == 0 ? named : [], files: [file]))
                 }
             }
             if replyFiles, draft.replyId == what.replyId, words.isEmpty, picked.isEmpty, preparing == 0 {
@@ -1121,11 +1193,12 @@ struct RoomView: View {
                 // A sticker cannot carry words: with words it goes as the picture it is.
                 if index == 0, files.isEmpty, !text.isEmpty,
                    let bytes = try? await session.client.media(source: mediaSource(sticker.url)) {
-                    await conversation.send(Attachment(
+                    let gone = await conversation.send(Attachment(
                         filename: sticker.body.isEmpty ? sticker.name : sticker.body, mime: sticker.mime ?? "image/png", bytes: bytes,
                         width: sticker.width, height: sticker.height, duration: nil, caption: text, thumbnail: nil, voice: nil))
-                } else {
-                    await conversation.send(sticker)
+                    if !gone { giveBack(.init(text: text, mentions: named, stickers: [sticker])) }
+                } else if await !conversation.send(sticker) {
+                    giveBack(.init(stickers: [sticker]))
                 }
             }
         }
@@ -1418,6 +1491,8 @@ struct RoomView: View {
         }
         .onChange(of: picked.map(\.id)) { LaidReady.keep(picked, pickedStickers, in: draftPlace(roomId, thread: thread), for: session.userId) }
         .onChange(of: pickedStickers) { LaidReady.keep(picked, pickedStickers, in: draftPlace(roomId, thread: thread), for: session.userId) }
+        // What was sent from here and could not go (GivenBack.swift).
+        .onChange(of: GivenBack.shared.count(in: draftPlace(roomId, thread: thread), for: session.userId), initial: true) { takeBack() }
         .sheet(isPresented: Binding(get: { commands != nil }, set: { if !$0 { commands = nil } })) {
             CommandList(commands: commands ?? [])
         }
@@ -1609,7 +1684,10 @@ struct RoomView: View {
                     let message = try going.finish()
                     Haptics.done()
                     let conversation = self.conversation
-                    SendOrder.run(in: roomId) { await conversation.send(message) }
+                    SendOrder.run(in: roomId) {
+                        // (What was said is not lost: it lies ready above the box, as a file.)
+                        if await !conversation.send(message) { giveBack(.init(files: [Picked(attachment: message, preview: nil)])) }
+                    }
                     toLatest()
                 } catch {
                     NSLog("smaltino: the recording could not be sent: \(said(error))")
@@ -1740,7 +1818,7 @@ private struct ConversationRows: View {
     /// that says so (MessageLook.swift, `SentMark`), as on Android.
     private func latestWithServer(_ items: [TimelineItem]) -> String? {
         items.last {
-            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
+            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
             switch sendState {
             case .sending, .failed: return false
             default: return true
@@ -1855,8 +1933,18 @@ struct MessageView: View {
     @Environment(\.foundHere) private var found
     /// By day or by night: a mention's pill is drawn in the colours of either.
     @Environment(\.colorScheme) private var scheme
-    /// The parts its writer hid that were touched, and are shown.
-    @State private var shown: Set<Int> = []
+    /// The parts its writer hid that were touched, and are shown; and the formatting they are
+    /// parts of: once it was corrected, all it hides is covered again, as on Android and the web.
+    @State private var opened: (of: String?, parts: Set<Int>) = (nil, [])
+    private var shown: Set<Int> { opened.of == formattedOf(message.body) ? opened.parts : [] }
+    /// Its links in sight; nil where it hides nothing (LinkCard.swift).
+    private var inSight: [MessageLink]? { linksInSight(message.links, opened: shown) }
+    /// The message with only the links that are in sight, for what can be done with it.
+    private var asSeen: Message {
+        var seen = message
+        seen.links = inSight
+        return seen
+    }
 
     var body: some View {
         let introduced = first && !message.isOwn
@@ -1903,7 +1991,7 @@ struct MessageView: View {
             .messageHold(audioFile: audioFile, held: held)
             .accessibilityElement(children: audioFile ? .contain : .combine)
             .accessibilityIdentifier("message")
-            .accessibilityAction(named: t("Message actions")) { if offers(message) { act(message) } }
+            .accessibilityAction(named: t("Message actions")) { if offers(message) { act(asSeen) } }
             .accessibilityAction(named: t("About {sender}", ["sender": message.who])) { showPerson(message.sender) }
             // Keep the quotation in the row's spoken text and give it its own activation target.
             .overlayPreferenceValue(ReplyQuotePlace.self) { place in
@@ -1977,7 +2065,7 @@ struct MessageView: View {
     private func held() {
         guard offers(message) else { return }
         Haptics.opens()
-        act(message)
+        act(asSeen)
     }
 
     /// Whether it is a picture or a video by itself, which stands without a ground. (Not an SVG
@@ -2091,7 +2179,7 @@ struct MessageView: View {
                 .modifier(InChatWords(emojiOnly: message.emojiOnly))
                 .environment(\.openURL, OpenURLAction { url in
                     if url.scheme == hiddenScheme, let number = Int(url.absoluteString.dropFirst(hiddenScheme.count + 1)) {
-                        shown.insert(number)
+                        opened = (formattedOf(message.body), shown.union([number]))
                         return .handled
                     }
                     // A link to a room or a message is followed in the app (MatrixLinks.swift).
@@ -2099,7 +2187,7 @@ struct MessageView: View {
                 })
                 // Under them, what the page of a link in them says of itself (LinkCard.swift),
                 // with room under it for the time, which is then under all.
-                .modifier(LinkCarded(session: session, of: message.body, bundled: message.linkPreview, own: message.isOwn,
+                .modifier(LinkCarded(session: session, of: message.body, bundled: message.linkPreview, inSight: inSight?.map(\.url), own: message.isOwn,
                                      under: threadOpen == nil ? 16 : 0))
             }
         }

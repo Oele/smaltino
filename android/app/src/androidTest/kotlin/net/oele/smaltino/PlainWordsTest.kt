@@ -102,11 +102,13 @@ class PlainWordsTest : AppTest() {
         }
         val messages = app.onNodeWithTag("messages")
         val hidden = t("New message")
+        // (With why it is hidden, where its writer says so.)
+        val coloured = "$hidden (colour)"
 
         // The pictures by what they are called: as they wait, and asked for.
         val waiting = hasTestTag("media-hidden")
         waitUntil("both pictures waiting") { app.onAllNodes(waiting).fetchSemanticsNodes().size == 2 }
-        named("as they wait", listOf("the top shelf", hidden), said(waiting).filter { it != t("Show the picture") })
+        named("as they wait", listOf("the top shelf", coloured), said(waiting).filter { it != t("Show the picture") })
         repeat(2) { shown ->
             waitUntil("${2 - shown} waiting") { app.onAllNodes(waiting).fetchSemanticsNodes().size == 2 - shown }
             app.onAllNodes(waiting)[0].performSemanticsAction(SemanticsActions.OnClick)
@@ -116,7 +118,7 @@ class PlainWordsTest : AppTest() {
             node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it.startsWith(before) && it.endsWith(after) }
         }
         waitUntil("both pictures shown") { app.onAllNodes(tile).fetchSemanticsNodes().size == 2 }
-        named("in the conversation", listOf(t("Picture: {name}", "name" to "the top shelf"), t("Picture: {name}", "name" to hidden)), said(tile))
+        named("in the conversation", listOf(t("Picture: {name}", "name" to "the top shelf"), t("Picture: {name}", "name" to coloured)), said(tile))
         shot("plain-words-pictures")
 
         // By itself, and moved on to.
@@ -128,10 +130,10 @@ class PlainWordsTest : AppTest() {
         named("by itself", listOf(t("{name}, full size", "name" to "the top shelf")), said(large))
         app.onNodeWithContentDescription(t("Next picture or video")).performClick()
         waitUntil("the next one") { said(large).let { it.size == 1 && "shelf" !in it.single() } }
-        named("the next one", listOf(t("{name}, full size", "name" to hidden)), said(large))
-        val move = hasContentDescription(hidden) or hasContentDescription("look: the pot is red")
+        named("the next one", listOf(t("{name}, full size", "name" to coloured)), said(large))
+        val move = hasContentDescription(coloured) or hasContentDescription("look: the pot is red")
         waitUntil("the move said") { said(move).isNotEmpty() }
-        named("as the move is said", listOf(hidden), said(move))
+        named("as the move is said", listOf(coloured), said(move))
         app.onNodeWithContentDescription(t("Back to {room}", "room" to "Ending $run")).performClick()
         waitUntil("the viewer closed") { app.onAllNodes(large).fetchSemanticsNodes().isEmpty() }
 
@@ -151,7 +153,7 @@ class PlainWordsTest : AppTest() {
         answering("kiln --cone 6", "run kiln --cone 6, then wait")
         answering("it ends well", hidden)
         answering("top shelf", "the top shelf")
-        answering("look:", hidden)
+        answering("look:", coloured)
         shot("plain-words-answering")
 
         // The marks that choose them, as they are read out.
@@ -162,7 +164,7 @@ class PlainWordsTest : AppTest() {
         waitFor("the bar", hasTestTag("choosing-bar"))
         named(
             "the marks",
-            listOf("run kiln --cone 6, then wait", hidden, "the top shelf", hidden, hidden).map { t("Choose: {words}", "words" to it) },
+            listOf("run kiln --cone 6, then wait", hidden, "the top shelf", coloured, hidden).map { t("Choose: {words}", "words" to it) },
             said(hasTestTag("choose")),
         )
         back()

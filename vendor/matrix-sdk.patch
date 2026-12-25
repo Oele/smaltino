@@ -1,7 +1,7 @@
 diff -ruN a/src/account.rs b/src/account.rs
 --- a/src/account.rs
 +++ b/src/account.rs
-@@ -13,6 +13,12 @@
+@@ -13,6 +13,15 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -11,10 +11,13 @@ diff -ruN a/src/account.rs b/src/account.rs
 +// `fetch_account_data_unless_synced_absent` asks the server for an event only where
 +// neither sync nor the server already showed that there is none. See vendor/README.md and
 +// vendor/matrix-sdk.patch in the smaltino repository.
++//
++// Changed for smaltino on 2026-12-25: a room marked as direct is one at once, before a sync
++// says so (`mark_as_dm`). Same places.
  
  use futures_core::Stream;
  use futures_util::{StreamExt, stream};
-@@ -1049,6 +1055,89 @@
+@@ -1049,6 +1058,89 @@
          Ok(self.fetch_account_data(C::TYPE.into()).await?.map(Raw::cast_unchecked))
      }
  
@@ -104,7 +107,7 @@ diff -ruN a/src/account.rs b/src/account.rs
      /// Set the given account data event.
      ///
      /// # Examples
-@@ -1086,6 +1175,7 @@
+@@ -1086,6 +1178,7 @@
  
          let request = set_global_account_data::v3::Request::new(own_user.to_owned(), &content)?;
  
@@ -112,7 +115,7 @@ diff -ruN a/src/account.rs b/src/account.rs
          Ok(self.client.send(request).await?)
      }
  
-@@ -1097,6 +1187,7 @@
+@@ -1097,6 +1190,7 @@
      ) -> Result<set_global_account_data::v3::Response> {
          let own_user = self.client.user_id().ok_or(Error::AuthenticationRequired)?;
  
@@ -120,7 +123,17 @@ diff -ruN a/src/account.rs b/src/account.rs
          let request =
              set_global_account_data::v3::Request::new_raw(own_user.to_owned(), event_type, content);
  
-@@ -1660,6 +1751,13 @@
+@@ -1151,7 +1245,8 @@
+         // TODO: We should probably save the fact that we need to send this out
+         // because otherwise we might end up in a state where we have a DM that
+         // isn't marked as one.
+-        self.set_account_data(content).await?;
++        self.set_account_data(content.clone()).await?;
++        self.client.took_direct_rooms(&content).await;
+ 
+         Ok(())
+     }
+@@ -1660,6 +1755,13 @@
          .map(|get_raw| get_raw.content))
  }
  
@@ -400,7 +413,7 @@ diff -ruN a/src/client/builder/mod.rs b/src/client/builder/mod.rs
 diff -ruN a/src/client/mod.rs b/src/client/mod.rs
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
-@@ -14,6 +14,31 @@
+@@ -14,6 +14,34 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -429,10 +442,13 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
 +//
 +// Changed for smaltino on 2026-12-24: joining a room with a request configuration of its
 +// own (`join_room_by_id_with_config`, `join_room_by_id_or_alias_with_config`). Same places.
++//
++// Changed for smaltino on 2026-12-25: a room marked as direct here is one at once, before a
++// sync says so (`took_direct_rooms`). Same places.
  
  #[cfg(feature = "unstable-msc4536")]
  use std::sync::OnceLock as StdOnceLock;
-@@ -87,7 +112,8 @@
+@@ -87,13 +115,15 @@
              uiaa,
              user_directory::search_users,
          },
@@ -442,7 +458,15 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          path_builder::PathBuilder,
      },
      assign,
-@@ -150,6 +176,7 @@
+     events::{
+         AnyToDeviceEvent, ToDeviceEventType, beacon_info::OriginalSyncBeaconInfoEvent,
+-        direct::DirectUserIdentifier, room::encryption::PossiblyRedactedRoomEncryptionEventContent,
++        direct::{DirectEventContent, DirectUserIdentifier},
++        room::encryption::PossiblyRedactedRoomEncryptionEventContent,
+     },
+     presence::PresenceState,
+     push::Ruleset,
+@@ -150,6 +180,7 @@
      },
  };
  
@@ -450,7 +474,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  mod builder;
  pub(crate) mod caches;
  pub(crate) mod futures;
-@@ -200,6 +227,17 @@
+@@ -200,6 +231,17 @@
      TokensRefreshed,
  }
  
@@ -468,7 +492,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  /// Information about the server vendor obtained from the federation API.
  #[derive(Debug, Clone, PartialEq, Eq)]
  #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-@@ -269,6 +307,21 @@
+@@ -269,6 +311,21 @@
      #[cfg(feature = "e2e-encryption")]
      pub(crate) backup_modify_lock: Mutex<()>,
  
@@ -490,7 +514,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Lock ensuring that we're going to attempt to upload backups for a single
      /// requester.
      #[cfg(feature = "e2e-encryption")]
-@@ -344,6 +397,13 @@
+@@ -344,6 +401,13 @@
      /// The sliding sync version.
      sliding_sync_version: StdRwLock<SlidingSyncVersion>,
  
@@ -504,7 +528,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Default presence state to send with generated sync requests.
      ///
      /// This is process-local. Consumers that create clients in multiple
-@@ -462,6 +522,8 @@
+@@ -462,6 +526,8 @@
          broadcast::Sender<Option<DuplicateOneTimeKeyErrorMessage>>,
  
      pub(crate) media_fetcher: RwLock<Arc<dyn MediaFetcher>>,
@@ -513,7 +537,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  
      /// When `Some`, `m.call` auto-sync is enabled and the held
      /// [`AutomaticCallStatus`] owns the event handler registration. Dropping
-@@ -519,6 +581,8 @@
+@@ -519,6 +585,8 @@
              homeserver: StdRwLock::new(homeserver),
              auth_ctx,
              sliding_sync_version: StdRwLock::new(sliding_sync_version),
@@ -522,7 +546,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
              sync_presence,
              http_client,
              base_client,
-@@ -554,6 +618,8 @@
+@@ -554,6 +622,8 @@
              #[cfg(feature = "e2e-encryption")]
              duplicate_key_upload_error_sender: broadcast::channel(1).0,
              media_fetcher: RwLock::new(media_fetcher),
@@ -531,7 +555,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
              #[cfg(feature = "unstable-msc4426")]
              automatic_call_status: StdMutex::new(None),
          };
-@@ -833,6 +899,21 @@
+@@ -833,6 +903,21 @@
          *lock = version;
      }
  
@@ -553,7 +577,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Get the default presence state used by generated sync requests.
      pub(crate) fn sync_presence(&self) -> PresenceState {
          self.inner.sync_presence.read().unwrap().clone()
-@@ -941,6 +1022,18 @@
+@@ -941,6 +1026,18 @@
          self.auth_ctx().access_token()
      }
  
@@ -572,7 +596,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Set the presence state for the current user.
      ///
      /// The presence state is stored as the default used by future generated
-@@ -2114,13 +2207,23 @@
+@@ -2114,13 +2211,23 @@
      /// * `room_id` - The `RoomId` of the room to be joined.
      #[instrument(skip(self))]
      pub async fn join_room_by_id(&self, room_id: &RoomId) -> Result<Room> {
@@ -597,7 +621,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          self.finish_join_room(&response.room_id, pre_join_info).await
      }
  
-@@ -2140,6 +2243,17 @@
+@@ -2140,6 +2247,17 @@
          alias: &RoomOrAliasId,
          server_names: &[OwnedServerName],
      ) -> Result<Room> {
@@ -615,7 +639,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          let room_id = match <&RoomId>::try_from(alias) {
              Ok(room_id) => room_id,
              Err(room_alias) => &self.resolve_room_alias(room_alias).await?.room_id,
-@@ -2148,7 +2262,7 @@
+@@ -2148,7 +2266,7 @@
          let request = assign!(join_room_by_id_or_alias::v3::Request::new(alias.to_owned()), {
              via: server_names.to_owned(),
          });
@@ -624,7 +648,23 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          self.finish_join_room(&response.room_id, pre_join_info).await
      }
  
-@@ -2448,7 +2562,18 @@
+@@ -2283,6 +2401,15 @@
+         Ok(joined_room)
+     }
+ 
++    /// Take over which rooms are direct, as the homeserver just took it from us
++    /// (`m.direct`): they are so at once, and not only when a sync says it. Where
++    /// that fails, sync says it a moment later.
++    pub(crate) async fn took_direct_rooms(&self, content: &DirectEventContent) {
++        if let Err(error) = self.base_client().receive_direct_rooms(content).await {
++            warn!("Failed to take over which rooms are direct: {error}");
++        }
++    }
++
+     /// Create a DM room.
+     ///
+     /// Convenience shorthand for [`create_room`][Self::create_room] with the
+@@ -2448,7 +2575,18 @@
          HttpError: From<FromHttpResponseError<Request::EndpointError>>,
      {
          let homeserver = self.homeserver().to_string();
@@ -644,7 +684,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          let skip_auth = config.map(|c| c.skip_auth).unwrap_or(self.request_config().skip_auth);
  
          let path_builder_input =
-@@ -2475,6 +2600,19 @@
+@@ -2475,6 +2613,19 @@
              self.auth_ctx().set_access_token_expired(access_token);
          }
  
@@ -664,7 +704,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          result
      }
  
-@@ -4549,6 +4687,24 @@
+@@ -4549,6 +4700,24 @@
          // Disable send queues so no new sends hit the stores.
          self.send_queue().set_enabled(false).await;
  
@@ -3988,6 +4028,27 @@ diff -ruN a/src/media.rs b/src/media.rs
                      .add_media_content(request, content.clone(), IgnoreMediaRetentionPolicy::No)
                      .await?;
              }
+diff -ruN a/src/room/mod.rs b/src/room/mod.rs
+--- a/src/room/mod.rs
++++ b/src/room/mod.rs
+@@ -11,6 +11,9 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino: a room marked as direct, or not any more, is so at once, before a sync
++// says so. See vendor/README.md and vendor/matrix-sdk.patch.
+ 
+ //! High-level room API
+ 
+@@ -1940,6 +1943,7 @@
+         let request = set_global_account_data::v3::Request::new(user_id.to_owned(), &content)?;
+ 
+         self.client.send(request).await?;
++        self.client.took_direct_rooms(&content).await;
+         Ok(())
+     }
+ 
 diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
 --- a/src/send_queue/mod.rs
 +++ b/src/send_queue/mod.rs

@@ -229,8 +229,18 @@ pub enum EventBody {
     },
 }
 
-/// What one line says of a message with a spoiler in it. (The apps have it in their languages.)
+/// What one line says of a message with a spoiler in it: that it is there, with the writer's
+/// reason after it where they gave one ("New message (the ending)"). (The apps have it in their
+/// languages.)
 const HIDDEN: &str = "New message";
+
+/// What one line says of a message, from its formatting, where a part of it is hidden.
+fn hidden_line(html: &str) -> Option<String> {
+    one_line::hides_something(html).then(|| match one_line::why_hidden(html) {
+        Some(why) => format!("{HIDDEN} ({why})"),
+        None => HIDDEN.to_owned(),
+    })
+}
 
 impl EventBody {
     /// One line of plain text for room list previews, quotes and notifications: the words the
@@ -245,12 +255,14 @@ impl EventBody {
     /// as [`Self::preview`] says: for where that is seen.
     pub(crate) fn words_unlike_text(&self) -> Option<String> {
         let (text, html) = self.formatted()?;
-        let words = if one_line::hides_something(html) {
-            HIDDEN.to_owned()
-        } else {
-            one_line::words(html, ' ')
-        };
+        let words = hidden_line(html).unwrap_or_else(|| one_line::words(html, ' '));
         (!words.is_empty() && words != text).then_some(words)
+    }
+
+    /// The links in it and what hides each, where it hides a part of itself.
+    pub(crate) fn links_beside_hidden(&self) -> Option<Vec<crate::MessageLink>> {
+        let (_, html) = self.formatted()?;
+        one_line::hides_something(html).then(|| crate::previews::links_of(html))
     }
 
     /// The same as [`Self::preview`] where there is room for all of it, with each paragraph on a
@@ -276,8 +288,8 @@ impl EventBody {
         // A line of plain text cannot hide a part of itself. What a spoiler hides is in the
         // plain text too, of an edit or a file's caption as well.
         let html = self.formatted().map(|(_, html)| html);
-        if html.is_some_and(one_line::hides_something) {
-            return HIDDEN.into();
+        if let Some(line) = html.and_then(hidden_line) {
+            return line;
         }
         let words = |text: &String| {
             html.map(|html| one_line::words(html, between))
@@ -512,6 +524,12 @@ pub enum TimelineItem {
         /// wherever an app shows or names it without its formatting: over the box when it is
         /// answered, the name of a picture. (`text` is for copying and correcting.)
         words: Option<String>,
+        /// Its links, where it hides a part of itself (a spoiler): each with what hides it.
+        /// Only what is in sight, or was opened, is named or asked about (in the message's menu,
+        /// by the card under it, also one its sender sent along): an app takes them from here
+        /// then, not from its `text`, which says what is hidden too. `None` for a message that
+        /// hides nothing.
+        links: Option<Vec<crate::MessageLink>>,
     },
     DateDivider {
         id: String,
@@ -727,7 +745,8 @@ const NOT_TEXT: [&str; 17] = [
 /// as big as the text. (Whether the sender marked it as an emoji with `data-mx-emoticon`
 /// cannot be told: the SDK's timeline has cleaned that away before the core sees the
 /// message. Pictures in the text are hardly ever anything else.) One from elsewhere than
-/// the server is left as the words it stands for.
+/// the server is left as the words it stands for. Before something hidden (a spoiler) stands why
+/// its writer hid it, where they say so ([`reasons_shown`]).
 fn safe_html(formatted: Option<&FormattedBody>) -> Option<String> {
     let formatted = formatted.filter(|f| f.format == MessageFormat::Html)?;
     let config = SanitizerConfig::strict()
@@ -749,8 +768,9 @@ fn safe_html(formatted: Option<&FormattedBody>) -> Option<String> {
     let html = Html::parse(&formatted.body);
     cells_aligned(&html);
     links_checked(&html);
+    reasons_cleaned(&html);
     html.sanitize_with(&config);
-    let safe = emoticons_shown(&html.to_string());
+    let safe = reasons_shown(&emoticons_shown(&html.to_string()));
     (!safe.trim().is_empty()).then_some(safe)
 }
 
@@ -830,6 +850,77 @@ fn links_checked(html: &Html) {
             _ => {}
         }
     }
+}
+
+/// How much of the reason a writer gives for hiding something is shown, in characters: it is a
+/// word or a few ("the ending"), and nothing keeps them from putting a book there.
+const REASON: usize = 80;
+
+/// Where the writer of a message says why they hid a part of it (the value of a spoiler's
+/// `data-mx-spoiler`): that on one line, short, and with nothing in it that turns the words
+/// after it around. It is somebody else's text, in an attribute that no app of theirs has
+/// looked at.
+fn reasons_cleaned(html: &Html) {
+    let mut nodes: Vec<NodeRef> = html.children().collect();
+    while let Some(node) = nodes.pop() {
+        nodes.extend(node.children());
+        let Some(element) = node.as_element() else {
+            continue;
+        };
+        let mut attributes = element.attrs.borrow_mut();
+        let Some(mut attribute) = attributes
+            .iter()
+            .find(|attribute| attribute.name.local.as_ref() == "data-mx-spoiler")
+            .cloned()
+        else {
+            continue;
+        };
+        attributes.remove(&attribute);
+        let mut words = String::new();
+        // (No more is read than is shown.)
+        for word in attribute
+            .value
+            .split(|c: char| c.is_whitespace() || c.is_control())
+            .filter(|word| !word.is_empty())
+            .take(REASON)
+        {
+            if !words.is_empty() {
+                words.push(' ');
+            }
+            words.extend(word.chars().take(REASON + 1));
+        }
+        if words.chars().count() > REASON {
+            words = words.chars().take(REASON).collect::<String>();
+            words.truncate(words.trim_end().len());
+            words.push('…');
+        }
+        attribute.value = crate::bidi::cleaned(words).trim().into();
+        attributes.insert(attribute);
+    }
+}
+
+/// Safe HTML with the reason before each part that its writer hid, where they gave one, as the
+/// specification asks: `(reason) ` as words, outside what is covered.
+fn reasons_shown(html: &str) -> String {
+    const HIDES: &str = " data-mx-spoiler=\"";
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find("<span") {
+        out.push_str(&rest[..at]);
+        let end = rest[at..].find('>').map_or(rest.len(), |end| at + end + 1);
+        let tag = &rest[at..end];
+        // (Written as it stands in the attribute, where what could be markup is an entity.)
+        if let Some((_, value)) = tag.split_once(HIDES)
+            && let Some((why, _)) = value.split_once('"')
+            && !why.is_empty()
+        {
+            let _ = write!(out, "({}) ", why.replace("&quot;", "\""));
+        }
+        out.push_str(tag);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The furthest from zero a numbered list may start (see [`links_checked`]).
@@ -1284,6 +1375,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 // (Of the body, before it is moved in.)
                 emoji_only: crate::emoji_only::emoji_only(&body),
                 words: body.words_unlike_text(),
+                links: body.links_beside_hidden(),
                 link_preview: crate::bundled::of(event, &body, &known.sending),
                 body,
                 edited,
@@ -4456,6 +4548,7 @@ mod tests {
             effect: None,
             emoji_only: false,
             words: None,
+            links: None,
             shield: None,
             shared_by: None,
             link_preview: crate::BundledPreview::Absent,
@@ -5280,6 +5373,41 @@ mod tests {
         ] {
             assert_eq!(safe(dirty), clean, "from {dirty}");
         }
+    }
+
+    /// Why something is hidden (a spoiler's reason) stands before it, as the specification
+    /// asks: as words, short, on one line, whatever its writer put there.
+    #[test]
+    fn why_something_is_hidden_stands_before_it() {
+        assert_eq!(
+            safe("it was <span data-mx-spoiler=\"who\">the cat</span>"),
+            "it was (who) <span data-mx-spoiler=\"who\">the cat</span>"
+        );
+        for none in ["", " \n\t ", "&#x202e;"] {
+            assert_eq!(
+                safe(&format!("<span data-mx-spoiler=\"{none}\">the cat</span>")),
+                "<span data-mx-spoiler=\"\">the cat</span>",
+                "{none:?}"
+            );
+        }
+        // What looks like formatting is words, and what is written about one stays that.
+        assert_eq!(
+            safe("<span data-mx-spoiler=\"<b>A</b>&#10;&amp;  &quot;B&quot;\">c</span>"),
+            "(&lt;b&gt;A&lt;/b&gt; &amp; \"B\") <span data-mx-spoiler=\"&lt;b&gt;A&lt;/b&gt; &amp; &quot;B&quot;\">c</span>"
+        );
+        let about = "write <code>&lt;span data-mx-spoiler=\"x\"&gt;</code>";
+        assert_eq!(safe(about), about);
+        // Cut where it goes on and on, and nothing it opens turns the words after it.
+        let long = safe(&format!(
+            "<span data-mx-spoiler=\"{}\">c</span>",
+            "é".repeat(5000)
+        ));
+        assert!(
+            long.starts_with(&format!("({}…) <span", "é".repeat(80))),
+            "{long}"
+        );
+        assert!(long.len() < 600, "{long}");
+        assert!(safe("<span data-mx-spoiler=\"\u{202e}who\">c</span>").starts_with("(who) <span"));
     }
 
     #[test]

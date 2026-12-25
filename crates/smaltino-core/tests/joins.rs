@@ -259,6 +259,30 @@ async fn an_invitation_accepted_without_an_answer_is_still_a_direct_chat() {
     .await;
 }
 
+/// A conversation of two that was just made is one before any sync says so: an app shows it
+/// with what such a conversation has, not with a room's settings, and asked for once more it is
+/// the same one. (Until sync had brought back what the SDK wrote down of it, it was a room of
+/// two, and asking again made another.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_of_two_is_one_before_sync_says_so() {
+    let Some(mut it) = joining("made").await else {
+        return;
+    };
+    let peer = register(&it.lab, &format!("jpeer{}", common::run()), PASSWORD).await;
+    let sync = json!({ "action": "hold", "path": "/sync", "token": token(&it.app) });
+    it.proxy.add(&sync).await;
+    let room = it.app.start_direct_chat(peer.as_str()).await.unwrap();
+    let made = wait_for(
+        &mut it.list,
+        "the conversation of two, without a sync",
+        |rooms| find(rooms, &room).filter(|r| r.is_direct).cloned(),
+    )
+    .await;
+    assert_eq!(made.direct_with.as_deref(), Some(peer.as_str()));
+    let again = it.app.start_direct_chat(peer.as_str()).await.unwrap();
+    assert_eq!(again, room, "a second conversation with the same person");
+}
+
 /// What the homeserver itself says of a join is told at once, and it is not asked again: a room
 /// one may not join, and one that it could not join through any server; also after a proxy gave
 /// up on the request before.

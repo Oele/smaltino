@@ -143,6 +143,7 @@ final class Account {
             try? FileManager.default.removeItem(at: Self.movedFiles)
             LaidReady.forget()
             Drafts.forget()
+            GivenBack.shared.forget()
             UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier ?? "")
             Language.forget()
             NotificationShows.forget()
@@ -961,6 +962,7 @@ final class Account {
         // What is kept by room, not by account: only once no account is left.
         if accounts.isEmpty {
             Drafts.forget()
+            GivenBack.shared.forget()
             LaidReady.forget()
             Session.clearFetched()
         }

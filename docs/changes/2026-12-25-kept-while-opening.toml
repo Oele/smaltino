@@ -1,0 +1,4 @@
+platforms = ["web", "ios"]
+en = "What you write, attach or send while a conversation is still opening is no longer lost."
+nl = "Wat je schrijft, bijvoegt of verstuurt terwijl een gesprek nog opent, gaat niet meer verloren."
+es = "Lo que escribes, adjuntas o envías mientras una conversación aún se abre ya no se pierde."

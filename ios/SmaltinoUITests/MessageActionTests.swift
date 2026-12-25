@@ -116,7 +116,7 @@ final class MessageActionTests: RoomTest {
 
         // Over the box, as each is answered.
         for (some, words) in [("kiln --cone 6", "run kiln --cone 6, then wait"), ("it ends well", "New message"),
-                              ("shelf", "the top shelf"), ("look:", "New message")] {
+                              ("shelf", "the top shelf"), ("look:", "New message (colour)")] {
             press(message(some), until: element("action-reply"), "what can be done with \(some)")
             element("action-reply").tap()
             let card = element("drafting")
@@ -132,7 +132,7 @@ final class MessageActionTests: RoomTest {
         element("action-select").tap()
         XCTAssertTrue(element("choosing-bar").waitForExistence(timeout: 15), "the bar of what is chosen")
         let marks = app.buttons.matching(identifier: "choose").allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }.map(\.label)
-        XCTAssertEqual(marks, ["run kiln --cone 6, then wait", "New message", "the top shelf", "New message", "New message"].map { "Choose: \($0)" })
+        XCTAssertEqual(marks, ["run kiln --cone 6, then wait", "New message", "the top shelf", "New message (colour)", "New message"].map { "Choose: \($0)" })
         app.buttons["choosing-cancel"].tap()
         XCTAssertTrue(element("composer").waitForExistence(timeout: 15), "the box again")
 
@@ -158,7 +158,7 @@ final class MessageActionTests: RoomTest {
         XCTAssertEqual(whole.label, "the top shelf, full size")
         next.tap()
         try await eventually("the second") { !next.isEnabled }
-        XCTAssertEqual(whole.label, "New message, full size")
+        XCTAssertEqual(whole.label, "New message (colour), full size")
         shot("plain-words-picture")
     }
 
@@ -1381,7 +1381,7 @@ final class MessageActionTests: RoomTest {
         }
         let first = ["the red", "survives"], second = ["Oskar", "see the", "proof", "example.org"], helper = ["ask ", "cone_six"]
         XCTAssertEqual(try told(first + second + helper), [], "hidden words told to VoiceOver")
-        XCTAssertTrue(ending.label.contains("The ending: hidden text. And the thief is hidden text, or so they say."), "what is read out: \(ending.label)")
+        XCTAssertTrue(ending.label.contains("The ending: hidden text. And the thief is (who) hidden text, or so they say."), "what is read out: \(ending.label)")
         XCTAssertTrue(message("Helper").label.contains("Helper: hidden text"), "of the other: \(message("Helper").label)")
 
         // What can be done with them: each thing that is hidden can be shown. (iOS has a
@@ -1403,7 +1403,7 @@ final class MessageActionTests: RoomTest {
             try await Task.sleep(for: .seconds(2))
         }
         shot("hidden-one-opened")
-        XCTAssertTrue(ending.label.contains("The ending: the red pot survives. And the thief is hidden text, or so they say."),
+        XCTAssertTrue(ending.label.contains("The ending: the red pot survives. And the thief is (who) hidden text, or so they say."),
                       "what is read out then: \(ending.label)")
         XCTAssertEqual(try told(second + helper), [], "the others still covered")
         XCTAssertEqual(ending.frame.height, before.height, accuracy: 1, "as high as it was covered")

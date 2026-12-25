@@ -1222,6 +1222,8 @@ private fun ConversationAt(
     // The message whose actions are on offer, what the composer is writing, and what went
     // wrong with the last thing asked of a message.
     var acting by remember(client, roomId, thread) { mutableStateOf<TimelineItem.Event?>(null) }
+    // Its links that were in sight as they were asked for (linksInSight).
+    var actingLinks by remember { mutableStateOf<List<String>?>(null) }
     var draft by remember(client, roomId, thread) { mutableStateOf<Draft>(Draft.New) }
     // Whether the box holds something not sent yet (words, files or stickers laid ready, a
     // recording), as the box tells it: in an older part of the room it stays for that, rather
@@ -1409,7 +1411,10 @@ private fun ConversationAt(
                 },
                 onProblem = { refuse(it) },
                 onPerson = onPerson,
-                onActions = { acting = it },
+                onActions = { item, inSight ->
+                    actingLinks = inSight
+                    acting = item
+                },
                 onThread = onThread,
                 // A message that was not sent: tried again now, or given up.
                 onUnsent = { item, again -> ask { if (again) it.retry(item.id) else it.deleteMessage(item.id) } },
@@ -1553,6 +1558,7 @@ private fun ConversationAt(
             onPin = { now -> item.eventId?.let { event -> pinning?.write(event, now) } },
             roomId = roomId,
             posting = mayAdd,
+            inSight = actingLinks,
         )
     }
 }
@@ -1695,7 +1701,8 @@ private fun Messages(
     onFile: (EventBody.Media, TimelineItem.Event) -> Unit,
     onProblem: (String) -> Unit,
     onPerson: (String) -> Unit,
-    onActions: (TimelineItem.Event) -> Unit,
+    /** Called with the message whose actions are asked for, and its links that are in sight ([linksInSight]). */
+    onActions: (TimelineItem.Event, List<String>?) -> Unit,
     onThread: ((String) -> Unit)?,
     onUnsent: (TimelineItem.Event, Boolean) -> Unit,
     onReact: (TimelineItem.Event, String) -> Unit,
@@ -2211,7 +2218,7 @@ private fun Messages(
                             onFile = onFile,
                             onProblem = onProblem,
                             onPerson = onPerson,
-                            onActions = { onActions(item) },
+                            onActions = { inSight -> onActions(item, inSight) },
                             onThread = onThread,
                             onUnsent = { again -> onUnsent(item, again) },
                             onReact = { key -> onReact(item, key) },
@@ -2585,7 +2592,8 @@ private fun EventRow(
     onProblem: (String) -> Unit,
     /** Called with the Matrix ID of someone whose name was touched. */
     onPerson: (String) -> Unit,
-    onActions: () -> Unit,
+    /** Called with its links that are in sight ([linksInSight]). */
+    onActions: (List<String>?) -> Unit,
     /** Called with the event ID of a message to open the thread under it. None in a thread. */
     onThread: ((String) -> Unit)?,
     /** For a message that was not sent: called with true to try again, false to give it up. */
@@ -2649,8 +2657,12 @@ private fun EventRow(
     val mine = item.isOwn
     val introduced = !continues && !mine
     val ground = MaterialTheme.colorScheme.background
+    // What its writer hid and the reader opened, and the links that leaves in sight.
+    val opened = rememberOpened(item.body)
+    val inSight = remember(item.links, opened.value) { linksInSight(item.links, opened.value) }
+    val act = { onActions(inSight) }
     // What a long press does, as it is now: the listener for it is set up once.
-    val actNow by rememberUpdatedState(onActions)
+    val actNow by rememberUpdatedState(act)
     val feel = LocalHapticFeedback.current
     // Whether the sender's menu is open, after a long press on their name or picture
     // (PersonMenu.kt): what can be done about them, where a touch shows who they are.
@@ -2814,7 +2826,7 @@ private fun EventRow(
                                     interactionSource = pressed,
                                     indication = null,
                                     onLongClickLabel = t("Message actions"),
-                                    onLongClick = onActions,
+                                    onLongClick = act,
                                     // (Felt from the long press above, which sees every one.)
                                     hapticFeedbackEnabled = false,
                                     onClick = {},
@@ -2867,7 +2879,7 @@ private fun EventRow(
                         )
                     }
                     if (text.isNotEmpty()) {
-                        val words = formatted(item.body, onPerson)
+                        val words = formatted(item.body, opened, onPerson)
                         val laid = remember { arrayOfNulls<TextLayoutResult>(1) }
                         Stamped(ending == Ending.WORDS, stamp, lastLine = { laid[0] }, across = remember(words) { endsInBlock(words) }) {
                             Column {
@@ -2883,7 +2895,7 @@ private fun EventRow(
                                 // Also on one's own still on its way, or not sent: what went along
                                 // is theirs to see at once (the core reads it from what is sent).
                                 if (item.body !is EventBody.Media) {
-                                    LinkCard(client, text, formattedOf(item.body), item.linkPreview, own = item.isOwn)
+                                    LinkCard(client, text, formattedOf(item.body), item.linkPreview, own = item.isOwn, inSight = inSight)
                                 }
                             }
                         }

@@ -60,6 +60,15 @@ function composer(page: Page) {
   return page.getByRole("textbox", { name: "Message" });
 }
 
+/**
+ * Waits until the conversation on the screen is open. Its box is there before that, and what is
+ * sent from it waits: a test that goes on to anything else needs this.
+ */
+async function conversationOpen(page: Page, box = "Message") {
+  const composing = page.locator(".composer", { has: page.getByRole("textbox", { name: box }) });
+  await expect(composing.locator('button[aria-haspopup="dialog"]').first()).toBeEnabled();
+}
+
 test("a secret is hidden until its eye shows it: the password, and the recovery key over three lines", async ({ browser }) => {
   test.setTimeout(150_000);
   const alice = await register(`eyealice${run()}`);
@@ -122,8 +131,8 @@ test("typing kept to oneself: the other sees nothing, and the choice outlasts a 
   await signIn(a, ann);
   await signIn(b, ben);
   for (const page of [a, b]) await page.getByRole("navigation", { name: "Rooms" }).locator("button.room-row").filter({ hasText: "Quiet keys" }).click();
-  await expect(composer(a)).toBeEnabled();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(a);
+  await conversationOpen(b);
 
   // On at first, as everywhere: Ben sees Ann typing.
   await composer(a).pressSequentially("hel");
