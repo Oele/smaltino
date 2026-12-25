@@ -378,6 +378,54 @@ async fn a_call_of_two_outlasts_the_others_silence() {
     hangs_up(&ann, &mut bob, Duration::from_millis(400)).await;
 }
 
+/// Ann's device falls silent for twelve seconds, as while a homeserver restarts: shorter than her
+/// homeserver holds the leave it has for her. Nothing comes of it: she stays in the call, and no
+/// key is replaced, so that both hear each other all along. (Held for eight seconds, as it was,
+/// it ended her membership.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shorter_silence_changes_nothing_in_a_call() {
+    let Some(lab) = lab_url() else { return };
+    if !common::advertises(&lab, "org.matrix.msc4140").await {
+        eprintln!("skipped: this homeserver holds no leave for anyone");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let mut ann = Caller::new(&lab, &store, &format!("shortann{run}")).await;
+    let mut bob = Caller::new(&lab, &store, &format!("shortbob{run}")).await;
+    talking(&mut ann, &mut bob).await;
+    // (Their keys, exchanged as they joined, are at rest.)
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (his, hers) = (bob.own_keys().len(), ann.own_keys().len());
+    let told = bob.heard.borrow().len();
+
+    let silence = ann.falls_silent().await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    ann.proxy.remove(silence).await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    for update in &bob.heard.borrow()[told..] {
+        if let CallUpdate::Members {
+            members,
+            away,
+            left,
+        } = update
+        {
+            assert!(
+                members.len() == 2 && away.is_empty() && left.is_none(),
+                "bob was told of it: {update:?}"
+            );
+        }
+    }
+    assert!(!bob.ended() && !ann.ended(), "the call goes on");
+    assert_eq!(
+        (bob.own_keys().len(), ann.own_keys().len()),
+        (his, hers),
+        "a key was replaced"
+    );
+    hangs_up(&ann, &mut bob, Duration::from_millis(400)).await;
+}
+
 /// Ann's device falls silent for good, as one that crashed: once the SFU has lost her as well,
 /// Bob's call ends, and not before.
 #[tokio::test(flavor = "multi_thread")]
