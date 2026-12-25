@@ -176,6 +176,7 @@ final class TrustTests: AppTest {
             shot("identity-replaced-\(which.lowercased())")
         }
         app.terminate()
+        app.launchArguments = ["--mute"]
         app.launch()
         XCTAssertTrue(words.waitForExistence(timeout: 60), "the question after a new start")
         XCTAssertTrue(words.label.contains("Was that you, on “test peer”?"), words.label)
