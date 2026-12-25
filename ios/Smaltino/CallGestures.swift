@@ -15,6 +15,7 @@ struct CallReactionsButton: View {
             .popover(isPresented: $choosing) {
                 CallReactions(up: up) { choosing = false }
                     .presentationCompactAdaptation(.popover)
+                    .presentationBackground(Theme.surfaceContainer)
             }
     }
 }
