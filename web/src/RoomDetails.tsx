@@ -92,6 +92,7 @@ export function RoomInfoPanel({
   callActions,
   onLeave,
   onJump,
+  onForward,
   onPerson,
   onThread,
   onOpenRoom,
@@ -114,7 +115,9 @@ export function RoomInfoPanel({
   /** Called to look at someone of the room closely, where what can be done about them is. */
   onPerson: (userId: string) => void;
   /** Called to go to the message a file came with, in the conversation. */
-  onJump: (eventId: string, forward?: GalleryItem) => void;
+  onJump: (eventId: string) => void;
+  /** Asks where a picture or video of the room's files is to be forwarded to. */
+  onForward: (file: GalleryItem) => void;
   /** Called to open a thread of the room, by the message it hangs under. */
   onThread?: (eventId: string) => void;
   /** Opens another room: the one an upgrade made. */
@@ -484,7 +487,7 @@ export function RoomInfoPanel({
         <LoadingRows className="outset" count={Math.min(Math.max(room.member_count, 1), PEOPLE_WAITING)} words={t("Loading people…")} />
       )}
       {page === "people" && details && <PeoplePage client={client} details={details} onPerson={onPerson} />}
-      {page === "files" && <FilesPage client={client} room={room} onJump={onJump} />}
+      {page === "files" && <FilesPage client={client} room={room} onJump={onJump} onForward={onForward} />}
       {page === "polls" && <PollsPage client={client} room={room} onJump={onJump} />}
       {page === "threads" && onThread && <ThreadsPage client={client} roomId={room.id} onThread={onThread} />}
       {/* How the room is run: the name, topic and picture are changed on its info, as on Android. */}
@@ -845,7 +848,7 @@ const KIND = { image: t("Picture"), video: t("Video"), audio: t("Sound"), file: 
  * them: a page of history at a time, and further back when asked. By the month they were sent
  * in; all of them in a list, or the pictures and videos alone in a grid.
  */
-function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary; onJump: (eventId: string, forward?: GalleryItem) => void }) {
+function FilesPage({ client, room, onJump, onForward }: { client: Client; room: RoomSummary; onJump: (eventId: string) => void; onForward: (file: GalleryItem) => void }) {
   const [grid, setGrid] = useState(false);
   const panel = useId();
   const allTab = useId();
@@ -1017,7 +1020,15 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
         )}
       </div>
       {viewing && (
-        <Gallery client={client} roomId={room.id} items={gallery} current={viewing} onChange={setViewing} backTo={name} onMessage={onJump} />
+        <Gallery
+          client={client}
+          roomId={room.id}
+          items={gallery}
+          current={viewing}
+          onChange={setViewing}
+          backTo={name}
+          onMessage={(eventId, forward) => (forward ? onForward(forward) : onJump(eventId))}
+        />
       )}
     </>
   );

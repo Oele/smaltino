@@ -234,8 +234,7 @@ final class MessageWork {
         return now.isOwn && now.actionable && now.editable && now.body == message.body
     }
 
-    /// Changes it, behind what is still being sent in the room; false where it may not be
-    /// changed any more by then, and nothing goes.
+    /// Changes it; false where it may not be changed any more by then, and nothing goes.
     func editPoll(_ message: Message, _ question: String, _ answers: [String], several: Bool, hidden: Bool) async throws -> Bool {
         guard mayEditPoll(message), let timeline = conversation?.timeline else { return false }
         try await timeline.editPoll(id: message.id, question: question, answers: answers, several: several, hidden: hidden)

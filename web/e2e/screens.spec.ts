@@ -302,6 +302,20 @@ function largeTextFaults({ onPurpose, waiting }: { onPurpose: string; waiting: s
     }
   }
 
+  // Pictures of people and rooms are round, however little room the words beside them leave.
+  for (const picture of document.body.querySelectorAll<HTMLElement>(".avatar")) {
+    if (!looked(picture) || !shown(picture)) continue;
+    if (Math.abs(picture.offsetWidth - picture.offsetHeight) > 1) faults.push(`${named(picture)} ${picture.offsetWidth} by ${picture.offsetHeight}, not round`);
+  }
+
+  // Words on more than one line stand clear of each other.
+  for (const words of document.body.querySelectorAll<HTMLElement>("h1, h2, h3, h4, p, label, button")) {
+    if (!looked(words) || !shown(words) || !words.textContent?.trim()) continue;
+    const { fontSize, lineHeight } = getComputedStyle(words);
+    const line = parseFloat(lineHeight), letters = parseFloat(fontSize);
+    if (line < letters * 1.1 && words.clientHeight > line * 1.8 && words.children.length === 0) faults.push(`${named(words)} "${said(words)}": lines of ${line} px for letters of ${letters}`);
+  }
+
   // A row's words beside what stands at its end, not under it.
   for (const row of document.body.querySelectorAll(".list-row")) {
     const at = row.querySelector(":scope > :is(.list-row-chevron, .list-row-control, .list-row-switch, .list-row-meta)");

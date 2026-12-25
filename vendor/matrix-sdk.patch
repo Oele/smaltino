@@ -1785,18 +1785,56 @@ diff -ruN a/src/event_cache/caches/aggregator.rs b/src/event_cache/caches/aggreg
 diff -ruN a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/caches/event_focused/mod.rs
 --- a/src/event_cache/caches/event_focused/mod.rs
 +++ b/src/event_cache/caches/event_focused/mod.rs
-@@ -11,6 +11,10 @@
+@@ -11,6 +11,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-11-26: `EventFocusThreadMode::Automatic` says whether to hide
-+// in-thread events, as the timeline asks, instead of always hiding them. See
-+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
++// in-thread events, as the timeline asks, instead of always hiding them.
++// Changed for smaltino on 2026-12-26: `refresh`, which asks the server for the events once more
++// before a part of a room is opened again, and the server is asked without the lock on the state
++// of all caches. See vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
  
  //! Event-focused timeline cache.
  //!
-@@ -78,7 +82,12 @@
+@@ -29,7 +35,7 @@
+ //! case where we'd want to persist these caches on disk (e.g., for permalinks
+ //! to work across sessions).
+ 
+-use std::sync::Arc;
++use std::{sync::Arc, time::Duration};
+ 
+ use eyeball_im::VectorDiff;
+ use matrix_sdk_base::{
+@@ -37,10 +43,12 @@
+     event_cache::{Event, Gap},
+     linked_chunk::OwnedLinkedChunkId,
+ };
+-use matrix_sdk_common::{linked_chunk::ChunkIdentifier, serde_helpers::extract_thread_root};
+-use ruma::{OwnedEventId, OwnedRoomId, RoomId, UInt, api::Direction};
++use matrix_sdk_common::{
++    linked_chunk::ChunkIdentifier, serde_helpers::extract_thread_root, timeout::timeout,
++};
++use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt, api::Direction};
+ use tokio::sync::broadcast::{Receiver, Sender};
+-use tracing::{instrument, trace};
++use tracing::{instrument, trace, warn};
+ 
+ #[cfg(feature = "e2e-encryption")]
+ use super::super::redecryptor::{MaybeResolvedEvent, TryResolveEvents};
+@@ -57,7 +65,9 @@
+ use crate::{
+     Room,
+     event_cache::caches::room::LinkedChunkUpdateSender,
+-    paginators::{PaginationResult, Paginator, StartFromResult, thread::PaginableThread},
++    paginators::{
++        PaginationResult, PaginationTokens, Paginator, StartFromResult, thread::PaginableThread,
++    },
+     room::{IncludeRelations, MessagesOptions, RelationsOptions, WeakRoom},
+ };
+ 
+@@ -78,7 +88,12 @@
      ///
      /// If the event is part of a thread, the linked chunk will be filtered to
      /// on-thread events.
@@ -1810,7 +1848,107 @@ diff -ruN a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/caches
  }
  
  /// The mode of pagination for an event-focused linked chunk.
-@@ -210,7 +219,7 @@
+@@ -95,6 +110,29 @@
+     },
+ }
+ 
++/// (smaltino) How long the server is waited for in [`EventFocusedCache::refresh`].
++const REFRESH_WAIT: Duration = Duration::from_secs(5);
++
++/// (smaltino) The answer to `/context`: the events around the focused one, and
++/// the pagination tokens at both ends.
++type Around = (StartFromResult, PaginationTokens);
++
++/// (smaltino) Ask the server for the events around `focused_event_id`.
++async fn ask_around(
++    room: &WeakRoom,
++    focused_event_id: &EventId,
++    num_context_events: u16,
++) -> Result<Around> {
++    let room = room.get().ok_or(EventCacheError::ClientDropped)?;
++
++    trace!(num_context_events, "fetching event with context via /context");
++
++    let paginator = Paginator::new(room);
++    let result = paginator.start_from(focused_event_id, UInt::from(num_context_events)).await?;
++
++    Ok((result, paginator.tokens()))
++}
++
+ pub struct EventFocusedCacheState {
+     /// The room owning this event-focused cache.
+     room: WeakRoom,
+@@ -126,7 +164,7 @@
+ impl EventFocusedCacheState {
+     /// Initialize the cache from a focused event.
+     ///
+-    /// This uses `/context` to fetch the event with surrounding context.
++    /// This takes the event with its surrounding context, from `/context`.
+     ///
+     /// This detects if the event is part of a thread and sets up the
+     /// appropriate pagination mode.
+@@ -136,15 +174,16 @@
+     /// - Backward token (start): Gap at the front of the linked chunk.
+     /// - Forward token (end): Gap at the back of the linked chunk.
+     #[instrument(skip(self), fields(room_id = %self.room.room_id(), event_id = %self.focused_event_id))]
+-    async fn start_from(
++    fn start_from(
+         &mut self,
+         num_context_events: u16,
+         thread_mode: EventFocusThreadMode,
+-    ) -> Result<StartFromResult> {
++        around: Around,
++    ) -> StartFromResult {
+         self.initial_num_context_events = num_context_events;
+         self.thread_mode = thread_mode;
+ 
+-        let result = self.reload_impl().await?;
++        let result = self.take_in(around);
+ 
+         // Empty the updates_as_vector_diffs(), since it's impossible for an
+         // observer to have subscribed to this cache yet, since this code is
+@@ -155,7 +194,7 @@
+         // diffs and as a set of initial events.
+         let _ = self.chunk.updates_as_vector_diffs();
+ 
+-        Ok(result)
++        result
+     }
+ 
+     /// Reload the event-focused cache: only the last events will be reloaded,
+@@ -168,25 +207,18 @@
+         &mut self,
+         _preprocessing: ReloadPreprocessing,
+     ) -> Result<Vec<VectorDiff<Event>>> {
+-        let _ = self.reload_impl().await?;
++        let around =
++            Box::pin(ask_around(&self.room, &self.focused_event_id, self.initial_num_context_events))
++                .await?;
++        let _ = self.take_in(around);
+ 
+         Ok(self.chunk.updates_as_vector_diffs())
+     }
+ 
+-    /// Replace existing events, then load and store fresh events from
+-    /// `/context`.
+-    async fn reload_impl(&mut self) -> Result<StartFromResult> {
+-        let room = self.room.get().ok_or(EventCacheError::ClientDropped)?;
+-        let num_context_events = self.initial_num_context_events;
++    /// Replace existing events with fresh ones from `/context`.
++    fn take_in(&mut self, (result, tokens): Around) -> StartFromResult {
+         let thread_mode = self.thread_mode;
+ 
+-        trace!(num_context_events, "fetching event with context via /context");
+-
+-        let paginator = Paginator::new(room);
+-
+-        let result =
+-            paginator.start_from(&self.focused_event_id, UInt::from(num_context_events)).await?;
+-
+         // Detect if the focused event is part of a thread.
+         let thread_root = match thread_mode {
+             EventFocusThreadMode::ForceThread => {
+@@ -210,7 +242,7 @@
                  thread_root
              }
  
@@ -1819,7 +1957,17 @@ diff -ruN a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/caches
                  trace!(
                      "automatic thread mode enabled, checking if focused event is part of a thread"
                  );
-@@ -266,8 +275,10 @@
+@@ -222,9 +254,6 @@
+             }
+         };
+ 
+-        // Get pagination tokens from the paginator.
+-        let tokens = paginator.tokens();
+-
+         if let Some(root_id) = thread_root {
+             trace!(thread_root = %root_id, "focused event is part of a thread, setting up thread pagination");
+ 
+@@ -266,8 +295,10 @@
              let backward_token = tokens.previous.into_token();
              let forward_token = tokens.next.into_token();
  
@@ -1832,7 +1980,16 @@ diff -ruN a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/caches
  
              self.pagination_mode = EventFocusedPaginationMode::Room { hide_thread_events };
  
-@@ -594,7 +605,7 @@
+@@ -287,7 +318,7 @@
+ 
+         self.propagate_changes();
+ 
+-        Ok(result)
++        result
+     }
+ 
+     /// Add initial events to the chunk, with gaps for pagination tokens.
+@@ -594,7 +625,7 @@
                          },
                          chunk: EventLinkedChunk::new(),
                          initial_num_context_events: 0, // dummy value
@@ -1841,6 +1998,70 @@ diff -ruN a/src/event_cache/caches/event_focused/mod.rs b/src/event_cache/caches
                          update_sender: Sender::new(32),
                          linked_chunk_update_sender,
                      })
+@@ -647,7 +678,62 @@
+         num_context_events: u16,
+         thread_mode: EventFocusThreadMode,
+     ) -> Result<StartFromResult> {
+-        self.inner.write().await?.start_from(num_context_events, thread_mode).await
++        // (smaltino) The server is asked before the state is locked for writing: that
++        // lock is one for all the caches of all the rooms.
++        let (room, focused_event_id) = {
++            let state = self.inner.read().await?;
++            (state.room.clone(), state.focused_event_id.clone())
++        };
++        // (On the heap: it would make every future that opens a timeline a large one.)
++        let around = Box::pin(ask_around(&room, &focused_event_id, num_context_events)).await?;
++
++        Ok(self.inner.write().await?.start_from(num_context_events, thread_mode, around))
++    }
++
++    /// (smaltino) Ask the server for the events once more, where nobody looks at
++    /// them: this cache hears nothing of what happens in the room, so that a
++    /// message corrected or deleted since would be shown as it was. Where the
++    /// server does not answer, the events stay what they were.
++    pub(super) async fn refresh(&self) -> Result<()> {
++        let (room, focused_event_id, num_context_events, thread_mode) = {
++            let state = self.inner.read().await?;
++
++            if state.update_sender.receiver_count() > 0 {
++                return Ok(());
++            }
++
++            (
++                state.room.clone(),
++                state.focused_event_id.clone(),
++                state.initial_num_context_events,
++                state.thread_mode,
++            )
++        };
++
++        let around = match timeout(
++            Box::pin(ask_around(&room, &focused_event_id, num_context_events)),
++            REFRESH_WAIT,
++        )
++        .await
++        {
++            Ok(Ok(around)) => around,
++            Ok(Err(error)) => {
++                warn!(%error, "The events around a message could not be asked for again");
++                return Ok(());
++            }
++            Err(_) => {
++                warn!("The server did not say in time what is around a message now");
++                return Ok(());
++            }
++        };
++
++        let mut state = self.inner.write().await?;
++
++        if state.update_sender.receiver_count() == 0 {
++            state.start_from(num_context_events, thread_mode, around);
++        }
++
++        Ok(())
+     }
+ 
+     /// Paginate backwards in this event-focused timeline, be it room or thread
 diff -ruN a/src/event_cache/caches/event_linked_chunk.rs b/src/event_cache/caches/event_linked_chunk.rs
 --- a/src/event_cache/caches/event_linked_chunk.rs
 +++ b/src/event_cache/caches/event_linked_chunk.rs
@@ -1937,7 +2158,7 @@ diff -ruN a/src/event_cache/caches/event_linked_chunk.rs b/src/event_cache/cache
 diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
 --- a/src/event_cache/caches/mod.rs
 +++ b/src/event_cache/caches/mod.rs
-@@ -11,11 +11,22 @@
+@@ -11,11 +11,23 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -1947,7 +2168,8 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
 +// limited timeline that went on from what the room's cache holds is not limited for its threads
 +// either, so that an open thread is not let go of. And on 2026-12-18: a thread is told whether
 +// it had every answer of the room since its own last one, so that it puts no gap before an
-+// answer that goes on from it. See vendor/README.md and vendor/matrix-sdk.patch in the
++// answer that goes on from it. And on 2026-12-26: an event-focused cache that was made before is
++// asked for anew as it is opened again. See vendor/README.md and vendor/matrix-sdk.patch in the
 +// smaltino repository.
  
  use std::{
@@ -1961,7 +2183,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  };
  
  use aggregator::EphemeralEvents;
-@@ -78,6 +89,11 @@
+@@ -78,6 +90,11 @@
  
      /// Internals data, used to lazily create caches.
      internals: CachesInternals,
@@ -1973,7 +2195,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  }
  
  #[derive(Debug)]
-@@ -182,6 +198,7 @@
+@@ -182,6 +199,7 @@
                  linked_chunk_update_sender,
                  room_version_rules,
              },
@@ -1981,7 +2203,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
          })
      }
  
-@@ -192,6 +209,29 @@
+@@ -192,6 +210,29 @@
          &self.room
      }
  
@@ -2011,7 +2233,20 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
      /// Get or create a [`ThreadEventCache`].
      ///
      /// Note: it is impossible to know if `thread_id` represents a valid thread
-@@ -290,7 +330,17 @@
+@@ -280,7 +321,11 @@
+                 |event_focused_caches| event_focused_caches.get(&key),
+             ) {
+                 // Event-focused cache exists.
+-                Ok(locked_cache) => locked_cache,
++                Ok(locked_cache) => {
++                    // (smaltino) As it was when it was opened before: asked for anew.
++                    Box::pin(locked_cache.refresh()).await?;
++                    locked_cache
++                }
+                 // Event-focused cache does not exist, let's create it.
+                 Err(mut event_focused_caches) => {
+                     let cache = event_focused::EventFocusedCache::new(
+@@ -290,7 +335,17 @@
                          self.internals.linked_chunk_update_sender.clone(),
                      )
                      .await?;
@@ -2030,7 +2265,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
                      event_focused_caches.insert(key.clone(), cache);
  
-@@ -305,7 +355,7 @@
+@@ -305,7 +360,7 @@
  
      /// Update all the event caches with a [`JoinedRoomUpdate`].
      pub(super) async fn handle_joined_room_update(&self, updates: JoinedRoomUpdate) -> Result<()> {
@@ -2039,7 +2274,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
          // This method will compute a `JoinedRoomUpdate` for each cache. The
          // game is to avoid cloning useless data or to clone as few data as
-@@ -339,15 +389,16 @@
+@@ -339,15 +394,16 @@
          } = EphemeralEvents::from_sync(room.own_user_id(), original_ephemeral);
  
          // Room.
@@ -2065,7 +2300,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
              // Broadcast the read receipts, regardless of their user ids. These
              // will be later handled by other components, like the timeline.
-@@ -355,10 +406,14 @@
+@@ -355,10 +411,14 @@
                  room.update_sender()
                      .send(RoomEventCacheUpdate::AddReadReceiptEvent { event }, None);
              }
@@ -2081,7 +2316,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
              let timeline_and_read_receipts_for_threads = {
                  // To aggregate the timelines for threads, we need to lookup in
                  // the room cache and the thread caches. We acquire a read lock
-@@ -380,7 +435,15 @@
+@@ -380,7 +440,15 @@
                  .await?
              };
  
@@ -2098,7 +2333,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
                  // Update the thread summary if and only if there are new
                  // events.
                  let has_new_timeline_events = timeline.events.is_empty().not();
-@@ -392,7 +455,15 @@
+@@ -392,7 +460,15 @@
                  }
  
                  let thread = self.thread(thread_id).await?;
@@ -2115,7 +2350,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
                  if has_new_timeline_events {
                      let new_thread_summary = thread.update_thread_summary().await?;
-@@ -441,7 +512,7 @@
+@@ -441,7 +517,7 @@
  
      /// Update all the event caches with a [`LeftRoomUpdate`].
      pub(super) async fn handle_left_room_update(&self, updates: LeftRoomUpdate) -> Result<()> {
@@ -2124,7 +2359,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
  
          // This method will compute a `JoinedRoomUpdate` for each cache. The
          // game is to avoid cloning useless data or to clone as few data as
-@@ -460,12 +531,13 @@
+@@ -460,12 +536,13 @@
          } = updates;
  
          // Room.
@@ -2140,7 +2375,7 @@ diff -ruN a/src/event_cache/caches/mod.rs b/src/event_cache/caches/mod.rs
              let timeline_and_read_receipts_for_threads = {
                  // To aggregate the timelines for threads, we need to lookup in
                  // the room cache and the thread caches. We acquire a read lock
-@@ -487,9 +559,21 @@
+@@ -487,9 +564,21 @@
                  .await?
              };
  

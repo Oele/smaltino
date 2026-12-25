@@ -11193,3 +11193,78 @@ async fn a_woken_device_asks_again_for_a_ring_it_could_not_get() {
         "looked at the room all the same: {looks:#?}"
     );
 }
+
+/// Without an answer from the server about who voted, a poll is not changed, and nothing waits
+/// to change it later, when somebody can have voted: the failure is told as one of the
+/// connection, for the apps to say so in their own words. With the connection back the same
+/// change goes through, at one question to the server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poll_is_not_changed_while_the_server_cannot_say_who_voted() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let name = format!("pollcut{}", common::run());
+    register(&lab, &name, "poll-secret-1").await;
+    let (asker, _asker_sub, _asker_rooms) =
+        syncing(&store_in(&dir), proxy.url(), &name, "poll-secret-1").await;
+    let room = asker
+        .create_room(Some("Clays"), &[], false, None)
+        .await
+        .unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = asker.open_timeline(&room, on_items).await.unwrap();
+    let clays = ["Stoneware", "Porcelain"].map(str::to_owned);
+    timeline
+        .send_poll("Which clay?", &clays, false, false)
+        .await
+        .unwrap();
+    let asks = |items: &[TimelineItem]| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(_),
+                body: EventBody::Poll { question, .. },
+                editable: true,
+                ..
+            } => Some((id.clone(), question.clone())),
+            _ => None,
+        })
+    };
+    let (id, _) = wait_for(&mut items, "the poll on the server", |items| asks(items)).await;
+
+    let about_it = json!({ "method": "GET", "path": "/relations/" });
+    let mut cut = about_it.clone();
+    cut["action"] = json!("fail");
+    let cutting = proxy.add(&cut).await;
+    let failed = timeline
+        .edit_poll(&id, "Which glaze?", &clays, false, false)
+        .await
+        .expect_err("a poll changed without knowing who voted");
+    assert_eq!(failed.failure(), Failure::NoConnection, "{failed:?}");
+    proxy.remove(cutting).await;
+    let since = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
+    timeline.send_text("said after it").await.unwrap();
+    wait_for(&mut items, "what was said after it", |items| {
+        is_sent(items, "said after it")
+    })
+    .await;
+    assert_eq!(asks(&items.borrow()).unwrap().1, "Which clay?");
+    let sent = proxy
+        .log_settled(&json!({ "method": "PUT", "path": "/send/", "since": since }))
+        .await;
+    assert_eq!(sent.len(), 1, "the change went out later: {sent:#?}");
+
+    let since = proxy.log(&json!({})).await.last().map_or(0, |p| p.id);
+    timeline
+        .edit_poll(&id, "Which glaze?", &clays, false, false)
+        .await
+        .unwrap();
+    wait_for(&mut items, "the change", |items| {
+        (asks(items)?.1 == "Which glaze?").then_some(())
+    })
+    .await;
+    let questions = proxy
+        .log_settled(&with(&about_it, json!({ "since": since })))
+        .await;
+    assert_eq!(questions.len(), 1, "{questions:#?}");
+}

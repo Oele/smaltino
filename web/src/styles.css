@@ -108,7 +108,8 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 
 /* Sign-in */
 .login { width: min(100%, 22rem); display: grid; gap: var(--space-l); }
-.login h1 { font-size: 2rem; letter-spacing: -0.02em; color: var(--accent); }
+/* (With a line of its own height, for a title that takes two: it had that of the text around it.) */
+.login h1 { font-size: 2rem; line-height: 2.5rem; letter-spacing: -0.02em; color: var(--accent); }
 /* The step after signing in (ConfirmDevice.tsx): the account's name breaks rather than run off a narrow device. */
 .confirm-device { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .confirm-device .login { width: min(100%, 28rem); grid-template-columns: minmax(0, 1fr); gap: var(--space-m); }
@@ -116,7 +117,7 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 .confirm-device .stack { min-width: 0; grid-template-columns: minmax(0, 1fr); }
 /* An account that is locked (account.tsx): what happened, in place of everything else. */
 .account-locked .login { justify-items: center; text-align: center; }
-.account-locked h1 { font-size: 1.5rem; letter-spacing: 0; color: var(--md-sys-color-on-surface); }
+.account-locked h1 { font-size: 1.5rem; line-height: 2rem; letter-spacing: 0; color: var(--md-sys-color-on-surface); }
 .account-locked .empty-state-icon { margin-bottom: 0; }
 .locked-reason { color: var(--md-sys-color-on-surface-variant); }
 
@@ -136,8 +137,9 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 
 /* The list's rooms are list rows (RoomRow.tsx, ListRow.tsx), its sections' names section
    headers (SectionHeader.tsx): see "List rows" and "Section headers" below. */
+/* (A picture stays round: words beside it that want its room do not get it.) */
 .avatar {
-  width: 2.4rem; height: 2.4rem; border-radius: 50%; display: grid; place-items: center;
+  flex: none; width: 2.4rem; height: 2.4rem; border-radius: 50%; display: grid; place-items: center;
   background: var(--hue-bg, var(--accent)); color: var(--hue-fg, var(--accent-fg)); font-weight: 700;
   line-height: 1;
 }

@@ -886,6 +886,29 @@ proposed the same fix upstream, with a test, as
 to be created again after a failed start", opened 2026-10-01); it was closed unmerged for
 inactivity on 2026-11-14. No issue about it.
 
+## matrix-sdk 0.21.0 + a part of a room that is opened again is as the room is now
+
+Ours, added on 2026-12-26, in `src/event_cache/caches/event_focused/mod.rs` and
+`src/event_cache/caches/mod.rs` of `matrix-sdk/` (each says so at its top):
+`RoomEventCaches::event_focused` asks the server for the events around the message once more
+where it holds them from before and nobody looks at them (`EventFocusedCache::refresh`). It
+waits five seconds at most; without an answer they stay what they were. And `/context` is asked
+before the lock on the state of the caches is taken for writing, not while it is held. About
+eighty lines, in `matrix-sdk.patch`.
+
+Why it is needed: an event-focused cache is kept for as long as the app runs, and "isn't
+listening to live update" (`handle_joined_room_update`). A timeline that is open hears of
+corrections and deletions by itself, but one opened again at a message took the kept events: a
+message corrected in between had its old words, was forwarded with them, and one that was deleted
+in between was there again. The lock is one for all the caches of all the rooms: a slow answer
+held up every room. `a_part_of_a_room_opened_again_is_as_it_is_now` in
+`crates/smaltino-core/tests/lab.rs` fails without the change.
+
+What it leaves: two timelines at the same message at once share the events of the first.
+
+When it can go: when a release tells event-focused caches of what happens in the room, or lets go
+of one that nobody looks at. Not upstream: 0.21.0 does neither.
+
 ## matrix-sdk 0.21.0 + a request refused because the account is locked or suspended is told
 
 Ours, added on 2026-11-28, in `src/client/mod.rs` and `src/lib.rs` of `matrix-sdk/` (each says

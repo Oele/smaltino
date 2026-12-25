@@ -488,6 +488,8 @@ final class ConversationTests: FurnitureTest {
         let beginning = showing("This is the beginning of the conversation.")
         /// What was on screen at each look, for a message where she did not stop as asked.
         var went: [String] = []
+        /// Whether the last look found no message at all, in sight or not.
+        var emptied = false
         /// The messages wholly on screen, under the bar and over the box, from the top down:
         /// their numbers and where they stand. (From one look at all of the screen: every
         /// message loaded is among what XCTest sees, a hundred and more, and they change as
@@ -519,6 +521,7 @@ final class ConversationTests: FurnitureTest {
                 went.append("no look: \(error)")
             }
             shown.sort { $0.frame.minY < $1.frame.minY }
+            emptied = loaded.isEmpty
             went.append((shown.isEmpty ? "none" : "\(shown[0].n)-\(shown[shown.count - 1].n)")
                         + " of \(loaded.min() ?? 0)-\(loaded.max() ?? 0)")
             return shown
@@ -535,6 +538,17 @@ final class ConversationTests: FurnitureTest {
                 let before = shown.last?.n
                 goBack(by: step, times: 1)
                 shown = onScreen()
+                // (Seen once in a dozen runs, on 25 December 2026: nothing in the conversation from
+                // one move to the next, nor after thirty more. Here is what there was then.)
+                if emptied { shown = onScreen() }
+                if emptied {
+                    shot("emptied-\(name)")
+                    let tree = XCTAttachment(string: app.debugDescription)
+                    tree.name = "emptied-\(name)-tree"
+                    tree.lifetime = .keepAlways
+                    add(tree)
+                    return XCTFail("\(name): the conversation is empty: \(went)")
+                }
                 if let before, let now = shown.last?.n {
                     XCTAssertLessThanOrEqual(before - now, 12, "\(name): moved by her hand alone, a few lines a move: \(went)")
                 }

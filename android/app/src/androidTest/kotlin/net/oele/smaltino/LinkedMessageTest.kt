@@ -12,12 +12,13 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -403,7 +404,8 @@ class LinkedMessageTest : AppTest() {
     /** Whether the ground just left of the message that says `words` is the theme's tertiary container, light or dark. */
     private fun onTheMark(words: String): Boolean {
         val dp = instrumentation.targetContext.resources.displayMetrics.density
-        val root = app.onRoot()
+        // (The first: the name of a button can stand over it for a moment, a root of its own.)
+        val root = app.onAllNodes(isRoot()).onFirst()
         val origin = root.fetchSemanticsNode().boundsInWindow
         val at = app.onNode(hasText(words), useUnmergedTree = true).fetchSemanticsNode().boundsInWindow
         val image = root.captureToImage().asAndroidBitmap()

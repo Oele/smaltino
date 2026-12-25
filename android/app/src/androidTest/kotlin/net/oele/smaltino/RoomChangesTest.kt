@@ -107,7 +107,7 @@ class RoomChangesTest : MadeRoomTest() {
         // Banned, among other changes: that stays in sight.
         room.state("m.room.member", JSONObject().put("membership", "ban").put("reason", "clay on the ceiling"), jon)
         for (words in listOf("Shelves", "Tools", "Aprons")) topic(words)
-        waitFor("who was banned, and why", hasText("${t("You banned {who}", "who" to "jon$run")}: clay on the ceiling"))
+        waitFor("who was banned, and why", hasText("${t("You removed and banned {who}", "who" to "jon$run")}: clay on the ceiling"))
         waitFor("the changes after it in a line of their own", closed and many(3))
         app.onNode(open and many(4)).performClick()
         waitFor("closed again", closed and many(4))
@@ -167,10 +167,11 @@ class RoomChangesTest : MadeRoomTest() {
         waitFor("what is said next", hasText("the end is followed"))
 
         // Further up: the line stays, and so does what is over it.
-        for (turn in 1..8) {
-            if (shown(closed and many(12))) break
-            app.onNode(hasTestTag("messages")).performTouchInput { swipeDown() }
+        // (Away from the end first, a little at a time: a tall screen has that line in sight there.)
+        for (turn in 1..12) {
+            app.onNode(hasTestTag("messages")).performTouchInput { swipeDown(centerY, centerY + height / 5, 800) }
             app.waitForIdle()
+            if (shown(closed and many(12))) break
         }
         val long = lines and many(12)
         waitFor("the long run in one line", closed and many(12))
@@ -181,5 +182,26 @@ class RoomChangesTest : MadeRoomTest() {
         app.onNode(long).performClick()
         waitFor("closed again", closed and many(12))
         assertEquals("as it closed", before, standsAt("the line", long), 2f)
+    }
+
+    /** More than the screen holds, opened at the end: the line they stand under is at the top, not out of sight. */
+    @Test
+    fun aLongRunOpenedAtTheEndKeepsItsLineInSight() {
+        val name = "ola$run"
+        register(name, "ola-secret-1")
+        val room = MadeRoom("Shelves $run", tokenOf(name, "ola-secret-1"))
+        room.say("Before the changes")
+        repeat(45) { room.state("m.room.topic", JSONObject().put("topic", "Shelf $it")) }
+        signIn(name, "ola-secret-1")
+        openRoom("Shelves $run")
+        waitFor("all in one line", closed and many(45))
+        app.onNode(closed and many(45)).performClick()
+        waitFor("open, with its line in sight", open and many(45))
+        val line = standsAt("the line", open and many(45))
+        val list = standsAt("the messages", hasTestTag("messages"))
+        assertTrue("at the top of the messages ($list): $line", line >= list && line < list + 200)
+        app.onNode(open and many(45)).performClick()
+        waitFor("closed again", closed and many(45))
+        assertTrue("the message over it in sight", shown(hasText("Before the changes")))
     }
 }

@@ -78,10 +78,10 @@ fn named_js_error(e: smaltino_core::Error) -> JsValue {
 }
 
 /// As `js_error`, for one of the account's own actions (its password, deleting it, signing its
-/// devices out, its email addresses, its recovery) and for joining a room, with a server not
-/// reached and a refusal told apart (`smaltino_core::Failure`) by the error's `name`, for the
-/// page to say them in plain words of its own (as `ClientError::NoConnection` and `Refused` in
-/// the app's bindings): `NoConnection`, its message what the core said, for the console, never
+/// devices out, its email addresses, its recovery), for joining a room and for changing a poll,
+/// with a server not reached and a refusal told apart (`smaltino_core::Failure`) by the error's
+/// `name`, for the page to say them in plain words of its own (as `ClientError::NoConnection`
+/// and `Refused` in the app's bindings): `NoConnection`, its message what the core said, for the console, never
 /// for the page, as it names the request's address; `Refused`, its message what the server said
 /// in its own words, empty where it said nothing.
 // By value, to be handed to `map_err` as it is.
@@ -3024,7 +3024,9 @@ impl Timeline {
             .map_err(js_error)
     }
 
-    /// Changes the user's own poll before anyone votes or the poll ends.
+    /// Changes the user's own poll before anyone votes or the poll ends. The server is asked
+    /// whether anybody has: one that is not reached, or refuses, is told apart
+    /// (`account_js_error`), and nothing is changed.
     #[wasm_bindgen(js_name = editPoll)]
     pub async fn edit_poll(
         &self,
@@ -3033,11 +3035,11 @@ impl Timeline {
         answers: Vec<String>,
         several: bool,
         hidden: bool,
-    ) -> Result<(), JsError> {
+    ) -> Result<(), JsValue> {
         self.handle()?
             .edit_poll(&id, &question, &answers, several, hidden)
             .await
-            .map_err(js_error)
+            .map_err(account_js_error)
     }
 
     /// Sends a place: where the user is (`where_i_am`), or a pin placed on the map; in

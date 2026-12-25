@@ -55,6 +55,9 @@ class PacksTest : AppTest() {
         Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(colour) }.compress(Bitmap.CompressFormat.PNG, 100, it)
     }.toByteArray()
 
+    /** Whether a picture from outside is drawn. (It stands inside what is chosen, which has one name for all of it.) */
+    private fun pictured() = app.onAllNodes(hasTestTag("outside-picture"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
     private fun packOf(name: String, picture: String, url: String) = JSONObject()
         .put("pack", JSONObject().put("display_name", name))
         .put("images", JSONObject().put(picture, JSONObject().put("url", url)))
@@ -259,7 +262,7 @@ class PacksTest : AppTest() {
             fun one(called: String) = hasTestTag("server-emoji") and hasContentDescription(":$called:")
             waitFor("its emoji", one("bowl"))
             waitFor("their group", hasText("Clay"))
-            waitFor("a picture", hasTestTag("outside-picture"))
+            waitUntil("a picture") { pictured() }
             app.onNode(one("bowl")).performClick()
             app.onNode(one("gone")).performClick()
             waitFor("both chosen", hasTestTag("outside-chosen") and hasText(t("{n} chosen", "n" to 2)))
@@ -307,7 +310,7 @@ class PacksTest : AppTest() {
             waitFor("its title", hasTestTag("signal-title") and hasText("Clay cups"))
             waitFor("its author", hasTestTag("signal-author") and hasText("Ada Potter", substring = true))
             waitFor("a sticker", hasTestTag("signal-sticker") and hasContentDescription("\uD83D\uDC31"))
-            waitFor("its picture", hasTestTag("outside-picture"))
+            waitUntil("its picture") { pictured() }
             shotInEach("signal-stickers")
             app.onNodeWithTag("outside-list").performScrollToNode(hasTestTag("outside-mine"))
             waitFor("for myself, as it opens", hasTestTag("outside-mine") and isSelected())

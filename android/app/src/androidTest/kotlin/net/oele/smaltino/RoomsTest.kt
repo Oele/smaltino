@@ -438,6 +438,8 @@ class RoomsTest : AppTest() {
         waitFor("the room's info behind the people", hasText(t("Room info")))
         app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the line that says the ban is lifted", hasText(t("You unbanned {who}", "who" to "fay$run")))
+        // (Among the changes put in one line, which are put away again on the way back.)
+        revealRoomChange(line)
         app.onNode(line).performClick()
         waitFor("that she can be banned again", hasText(t("Ban from room")))
         // Reported, with why: they are not told.

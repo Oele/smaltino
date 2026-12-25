@@ -182,6 +182,36 @@ final class PacksTests: RoomTest {
         shot("space-packs")
     }
 
+    /// The same picture in the room's pack and in its space's: in both of them, but a search
+    /// finds it once.
+    func testAPictureInTwoPacksIsFoundOnce() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let mine = try await lab.register("dua\(run)", "packs-secret-1", signedIn: true)
+        let kit = try await lab.register("kot\(run)", "kit-secret-1", signedIn: true)
+        let room = "Rack \(run)"
+        let rack = try await kit.createRoom(named: room, invite: [mine.userId])
+        let kiln = try await kit.createSpace(named: "Kiln", invite: [mine.userId], children: [rack])
+        try await kit.setState("m.space.parent", key: kiln, ["via": [kit.server], "canonical": true], in: rack)
+        let url = try await kit.uploadMedia(pngOf(.systemOrange, width: 32, height: 32), mime: "image/png")
+        for (name, place) in [("Glazes", kiln), ("Racks", rack)] {
+            try await kit.setState("m.room.image_pack", key: "pots", ["pack": ["display_name": name], "images": ["celadon": ["url": url]]], in: place)
+        }
+        for id in [kiln, rack] { try await mine.join(id) }
+        try await kit.send("the rack is full", to: rack)
+
+        signIn(lab, "dua\(run)", "packs-secret-1")
+        touch(app.buttons["room \(room)"], until: message("the rack is full"), "the room")
+        touch(element("emoji-button"), until: element("tab-Emoji"), "the picker")
+        element("tab-Emoji").tap()
+        let own = app.descendants(matching: .any).matching(identifier: "own-emoji")
+        try await eventually("in both packs") { own.count == 2 }
+        write("celadon", in: "emoji-search")
+        try await eventually("found once") { own.count == 1 }
+        XCTAssertEqual(own.firstMatch.label, ":celadon:")
+        shot("emoji-found-once")
+    }
+
     /// The emoji of a Mastodon server: whom it asks is said first, some are chosen, and they go
     /// into a new pack of the room.
     func testEmojiOfAMastodonServerGoIntoAPackOfTheRoom() async throws {
@@ -216,7 +246,12 @@ final class PacksTests: RoomTest {
         reach(element("outside-room"), "for whom")
         element("outside-room").tap()
         reach(element("outside-name"), "the name of the pack")
-        writeAtOnce("Clay things", in: "outside-name")
+        // (It is called as its server is, until it is given another name.)
+        let called = element("outside-name")
+        XCTAssertEqual(called.value as? String, name)
+        called.tap()
+        called.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: name.count + 2) + "Clay things")
+        XCTAssertEqual(called.value as? String, "Clay things")
         reach(element("outside-owner"), "whose they are")
         shot("server-emoji-for-whom")
         element("outside-add").tap()

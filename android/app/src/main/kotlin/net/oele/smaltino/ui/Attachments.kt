@@ -3,6 +3,7 @@ package net.oele.smaltino.ui
 import android.media.ExifInterface
 import java.io.ByteArrayInputStream
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import android.content.ContentResolver
 import android.content.ClipData
 import android.content.Intent
@@ -58,6 +59,7 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -719,6 +721,8 @@ internal fun MediaViewer(
     onShow: (String) -> Unit,
     onForward: (TimelineItem.Event, List<RoomSummary>) -> Unit,
     onProblem: (String) -> Unit,
+    /** What the page under it says for a moment, said over this too: that a file could not be kept or shared. */
+    told: MutableState<Told?>,
     onClose: () -> Unit,
 ) {
     var selected by remember(client, opened) { mutableStateOf(opened) }
@@ -742,11 +746,14 @@ internal fun MediaViewer(
     // One window for all of them, so that moving on is not closing one and opening another,
     // and TalkBack stays on the button that moved; each file gets its own zoom, rotation,
     // details, download and player.
-    ViewerWindow(onClose) { arriving, close ->
+    ViewerWindow(onClose, told) { arriving, close ->
         key(viewed.id, media.source) {
-            val actions = @Composable {
-                ViewerActions(client, roomId, viewed, here, inspect, { selected == viewed.id }, onShow, onForward, onProblem, onClose) {
-                    rememberRooms(client)
+            // (Not for one that has not gone out yet: there is no message to do it to.)
+            val actions: (@Composable (List<ViewerWay>) -> Unit)? = if (viewed.eventId == null) null else {
+                { behind ->
+                    ViewerActions(client, roomId, viewed, here, inspect, { selected == viewed.id }, onShow, onForward, onProblem, onClose, behind) {
+                        rememberRooms(client)
+                    }
                 }
             }
             if (media.media == MediaKind.VIDEO) {
@@ -782,6 +789,7 @@ internal fun MediaViewer(
 @Composable
 private fun ViewerWindow(
     onClose: () -> Unit,
+    told: MutableState<Told?>? = null,
     content: @Composable BoxScope.(here: Animatable<Float, AnimationVector1D>, close: () -> Unit) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -799,7 +807,10 @@ private fun ViewerWindow(
     Dialog(onDismissRequest = close, properties = WholeScreen) {
         // (Black under the system's bars too, so their icons are light.)
         CompositionLocalProvider(LocalContentColor provides Color.White) { BarsOfWindow() }
-        Box(Modifier.fillMaxSize()) { content(here, close) }
+        Box(Modifier.fillMaxSize()) {
+            content(here, close)
+            if (told != null) Toast(told, Modifier.align(Alignment.BottomCenter).clearOfBars(WindowInsetsSides.Bottom))
+        }
     }
 }
 
@@ -820,6 +831,8 @@ private fun sameFile(body: EventBody, seen: EventBody.Media): Boolean =
  * What is on screen can be an older list (the room's files), so the message itself is looked
  * at ([here], opened by [inspect] where it was not), as a way is offered and again as it is
  * taken: one that was deleted or changed meanwhile has none.
+ *
+ * Under them, what the bar itself has no room for ([behind]).
  */
 @Composable
 internal fun ViewerActions(
@@ -833,6 +846,7 @@ internal fun ViewerActions(
     onForward: (TimelineItem.Event, List<RoomSummary>) -> Unit,
     onProblem: (String) -> Unit,
     onClose: () -> Unit,
+    behind: List<ViewerWay> = emptyList(),
     destinationPage: @Composable () -> Rooms,
 ) {
     val event = viewed.eventId ?: return
@@ -905,6 +919,16 @@ internal fun ViewerActions(
                             opening = true
                             open(viewed.media)
                         }
+                    },
+                )
+            }
+            for (way in behind) {
+                DropdownMenuItem(
+                    text = { Text(way.words) },
+                    leadingIcon = { Icon(way.drawing.image, null) },
+                    onClick = {
+                        menu = false
+                        way.onClick()
                     },
                 )
             }
@@ -1033,7 +1057,7 @@ private fun PictureViewer(
     onShare: (() -> Unit)? = null,
     details: ((ImageBitmap?) -> List<Pair<String, String>>)? = null,
     pages: Pages? = null,
-    actions: (@Composable () -> Unit)? = null,
+    actions: (@Composable (List<ViewerWay>) -> Unit)? = null,
 ) {
     val latestPages by rememberUpdatedState(pages)
     // Slow to come or not to be had, the whole picture can be tried again from here (as on
@@ -1263,7 +1287,7 @@ private fun VideoViewer(
     here: Animatable<Float, AnimationVector1D>,
     onShare: () -> Unit,
     onSave: () -> Unit,
-    actions: @Composable () -> Unit,
+    actions: (@Composable (List<ViewerWay>) -> Unit)?,
     onBack: () -> Unit,
 ) {
     val video = viewed.media
@@ -1343,7 +1367,9 @@ private fun VideoViewer(
  * on the left, back, named after where it leads ([backTo], the conversation), as Android's
  * own back is; on the right, what can be done with it, where it can: turn it a quarter left
  * or right ([onTurn], given -1 or 1: a picture), share it, look at its details, keep it, and
- * what else there is behind the menu at its end ([actions]).
+ * what else there is behind the menu at its end ([actions]). Where all of them would leave the
+ * way back too little room ([BACK_ROOM]: a narrow screen, a window beside another), that menu
+ * takes some of them: turning first, then the details, keeping and sharing it.
  */
 @Composable
 private fun ViewerBar(
@@ -1353,21 +1379,39 @@ private fun ViewerBar(
     onShare: (() -> Unit)?,
     onDetails: (() -> Unit)?,
     onSave: (() -> Unit)?,
-    actions: (@Composable () -> Unit)? = null,
+    actions: (@Composable (List<ViewerWay>) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val turning = onTurn?.let { turn ->
+        listOf(
+            ViewerWay(Drawing.TurnLeft, t("Turn left")) { turn(-1) },
+            ViewerWay(Drawing.TurnRight, t("Turn right")) { turn(1) },
+        )
+    }.orEmpty()
+    val sharing = listOfNotNull(onShare?.let { ViewerWay(Drawing.Share, t("Share"), it) })
+    val details = listOfNotNull(onDetails?.let { ViewerWay(Drawing.Info, t("Details"), it) })
+    val saving = listOfNotNull(onSave?.let { ViewerWay(Drawing.Download, t("Download"), it) })
     CompositionLocalProvider(LocalContentColor provides Color.White) {
-        Row(
-            modifier
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.5f))
-                // (A touch on the bar is not one on the picture under it: one beside the way
-                // back is the way back's.)
-                .keepsTouches()
-                .clearOfBars(WindowInsetsSides.Top)
-                .padding(horizontal = Space.xs, vertical = Space.xs),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+      BoxWithConstraints(
+        modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = 0.5f))
+            // (A touch on the bar is not one on the picture under it: one beside the way
+            // back is the way back's.)
+            .keepsTouches()
+            .clearOfBars(WindowInsetsSides.Top)
+            .padding(horizontal = Space.xs, vertical = Space.xs),
+      ) {
+        val inBar = (turning + sharing + details + saving).toMutableList()
+        val behind = mutableListOf<ViewerWay>()
+        if (actions != null) {
+            for (some in listOf(turning, details, saving, sharing)) {
+                if (maxWidth - BAR_BUTTON * (inBar.size + 1) >= BACK_ROOM) break
+                inBar -= some
+                behind += some
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val back = if (backTo != null) t("Back to {room}", "room" to backTo) else t("Back")
             Box(Modifier.weight(1f)) {
                 Row(
@@ -1394,17 +1438,23 @@ private fun ViewerBar(
                     }
                 }
             }
-            onTurn?.let { turn ->
-                DrawnButton(Drawing.TurnLeft, t("Turn left"), onClick = { turn(-1) })
-                DrawnButton(Drawing.TurnRight, t("Turn right"), onClick = { turn(1) })
-            }
-            onShare?.let { DrawnButton(Drawing.Share, t("Share"), onClick = it) }
-            onDetails?.let { DrawnButton(Drawing.Info, t("Details"), onClick = it) }
-            onSave?.let { DrawnButton(Drawing.Download, t("Download"), onClick = it) }
-            actions?.invoke()
+            for (way in inBar) DrawnButton(way.drawing, way.words, onClick = way.onClick)
+            actions?.invoke(behind)
         }
+      }
     }
 }
+
+/** One of the things to do in the viewer's bar: a button there, or a line in the menu at its end. */
+internal class ViewerWay(val drawing: Drawing, val words: String, val onClick: () -> Unit)
+
+/** What a button takes of the viewer's bar, and what its way back needs at the least: its arrow and some letters of the room's name. */
+private val BAR_BUTTON = 48.dp
+private val BACK_ROOM = 96.dp
+
+/** [MediaDetails] of a file in the list of a room's files, which was not looked at by itself. */
+@Composable
+internal fun FileDetails(viewed: Viewed, onDismiss: () -> Unit) = MediaDetails(detailsOf(LocalContext.current, viewed, null), onDismiss)
 
 /**
  * The details of a picture or a video, coming up from below as what can be done with a

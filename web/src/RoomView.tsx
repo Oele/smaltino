@@ -66,12 +66,12 @@ import { Toast, Toasts, useToasts } from "./Toast";
 import { Unfold } from "./Unfold";
 import { Banner } from "./Banner";
 import { EmptyState } from "./EmptyState";
-import { ErrorText, ErrorView } from "./ErrorText";
+import { ErrorText, ErrorView, errorWords } from "./ErrorText";
 import { LoadingInline, LoadingView, useShownAfter } from "./Loading";
 import { WhoReacted } from "./WhoReacted";
 import { arrive, grow } from "./motion";
 import { TextInput } from "./TextInput";
-import { afterSends, inOrder } from "./sendOrder";
+import { afterSends, besideOrder, inOrder } from "./sendOrder";
 import { ChooseRooms, destinations, type Sending, SentSummary } from "./SendTo";
 import { useKeyboardKept, useNarrow } from "./pickerSize";
 import { windowAtMost } from "./textSize";
@@ -86,12 +86,8 @@ function editablePoll(item: EventItem, client: Client): item is PollItem {
     !!item.event_id && item.actionable && item.editable && !item.body.ended;
 }
 
-/**
- * A message to go to. `takeFile` gives the file that is to be forwarded once the message is
- * found, once: the room's files know it only by its event, and the conversation or the thread
- * that finds that has the message itself.
- */
-type SoughtMessage = { eventId: string; takeFile?: () => GalleryItem | undefined };
+/** A message to go to; a new object every time it is asked for. */
+type SoughtMessage = { eventId: string };
 
 /** Something laid ready to send: a file, or a sticker from a pack; `url` shows a picture. */
 type Picked = LaidReady;
@@ -418,15 +414,9 @@ export function RoomView({
   }, [client, room.id, sought]);
   // The one that was asked for and turned out to be out of reach.
   const [missing, setMissing] = useState<string>();
-  const goToMessage = useCallback((eventId: string, forward?: GalleryItem) => {
+  const goToMessage = useCallback((eventId: string) => {
     setMissing(undefined);
-    let file = forward;
-    const takeFile = forward && (() => {
-      const taken = file;
-      file = undefined;
-      return taken;
-    });
-    setSought({ eventId, takeFile });
+    setSought({ eventId });
     if (isNarrow()) setSide((side) => side === "search" || side === "search-result" ? "search-result" : undefined);
   }, []);
   // What was done here ("Invited …"), said for a moment: at the foot of the conversation,
@@ -438,6 +428,10 @@ export function RoomView({
     if (side && isNarrow()) overSide.say(text);
     else sayInConversation.current?.(text);
   };
+  // Pictures and videos of the room's files on their way to other conversations (FileForward).
+  const [fileForwards, setFileForwards] = useState<{ key: number; file: GalleryItem }[]>([]);
+  const forwardFile = (file: GalleryItem) =>
+    setFileForwards((was) => [...was, { key: Math.max(0, ...was.map((one) => one.key)) + 1, file }]);
   sayNow.current = say;
   const joined = room.membership === "joined";
   const name = room.name || t("Unnamed room");
@@ -752,6 +746,7 @@ export function RoomView({
             onThread={(root) => setSide({ thread: root })}
             onOpenRoom={onOpenRoom}
             onJump={goToMessage}
+            onForward={forwardFile}
             // What is pinned takes the info's place, as the pin over the conversation shows it.
             pinned={pins?.messages.length}
             onPinned={() => setSide("pinned")}
@@ -825,6 +820,17 @@ export function RoomView({
       </JoinedRoom.Provider>
       </Pinning.Provider>
       </OpenRoomMessage.Provider>
+      {fileForwards.map(({ key, file }) => (
+        <FileForward
+          key={key}
+          client={client}
+          roomId={room.id}
+          file={file}
+          onSaid={say}
+          onOpenRoom={onOpenRoom}
+          onDone={() => setFileForwards((was) => was.filter((one) => one.key !== key))}
+        />
+      ))}
       {asking === "invite" && (
         <Dialog title={t("Invite to {name}", { name })} onClose={() => setAsking(undefined)}>
           <InviteForm
@@ -1150,65 +1156,8 @@ function Conversation({
   useEffect(() => {
     if (sayHere) sayHere.current = toasts.say;
   }, [sayHere, toasts.say]);
-  // Messages forwarded to several conversations at once: where, and how it went in each so
-  // far, while that is shown (SendTo.tsx).
-  const [sending, setSending] = useState<Sending & { ids: string[] }>();
-  useEffect(() => setSending(undefined), [roomId, thread]);
-  const heard = (to: RoomSummary[], one: SentTo) =>
-    setSending((was) => (was?.rooms === to ? { ...was, outcomes: new Map(was.outcomes).set(one.room_id, one) } : was));
-  const forwardNow = useRef<(ids: string[], to: RoomSummary[]) => void>(() => undefined);
-  forwardNow.current = (ids, to) => {
-    if (!timeline || ids.length === 0 || to.length === 0) return;
-    const run = { rooms: to, outcomes: new Map<string, SentTo>(), ids };
-    // To several: how it goes in each is shown as it comes. To one: where it went, once it has.
-    const several = to.length > 1;
-    if (several) setSending(run);
-    afterSends(
-      to.map((r) => r.id),
-      () => timeline.forwardToRooms(ids, to.map((r) => r.id), (one) => heard(to, one)),
-    ).then(
-      (all) => {
-        // (Heard already as each came; once more, whole, for any that was not.)
-        if (several) return all.forEach((one) => heard(to, one));
-        const [one] = all;
-        if (!one) return;
-        const room = to[0]?.name || t("the room");
-        if (one.sent) toasts.say(ids.length === 1 ? t("Forwarded to {room}.", { room }) : t("{n} forwarded to {room}.", { n: ids.length, room }));
-        else setSending({ ...run, outcomes: new Map([[one.room_id, one]]) });
-      },
-      (e) => {
-        const problem = e instanceof Error ? e.message : String(e);
-        if (!several) return toasts.say(problem);
-        // To several: said in each that was not heard of yet.
-        setSending((was) => {
-          if (was?.rooms !== to) return was;
-          const failed = to.filter((r) => !was.outcomes.has(r.id)).map((r): [string, SentTo] => [r.id, { room_id: r.id, sent: false, why: "other", detail: problem, waiting: [] }]);
-          return { ...was, outcomes: new Map([...failed, ...was.outcomes]) };
-        });
-      },
-    );
-  };
-  const [forwardTo] = useState(() => (ids: string[], to: RoomSummary[]) => forwardNow.current(ids, to));
-  // "Try again" for one of them: what waits there is sent once more; where nothing does, it is
-  // forwarded anew.
-  const forwardAgain = (room: RoomSummary) => {
-    const run = sending;
-    const outcome = run?.outcomes.get(room.id);
-    if (!run || !timeline) return;
-    setSending((was) => {
-      if (was?.rooms !== run.rooms) return was;
-      const outcomes = new Map(was.outcomes);
-      outcomes.delete(room.id);
-      return { ...was, outcomes };
-    });
-    const tried: Promise<SentTo | undefined> = outcome && outcome.waiting.length > 0
-      ? client.sendAgain(room.id, outcome.waiting)
-      : timeline.forwardToRooms(run.ids, [room.id], () => undefined).then(([one]) => one);
-    tried.then(
-      (one) => one && heard(run.rooms, one),
-      (e) => heard(run.rooms, { room_id: room.id, sent: false, why: "other", detail: e instanceof Error ? e.message : String(e), waiting: outcome?.waiting ?? [] }),
-    );
-  };
+  const { forwardTo, forwardAgain, sending, setSending } = useForwarding(client, timeline, toasts.say);
+  useEffect(() => setSending(undefined), [roomId, thread, setSending]);
   // Where the reader left the room the last time, by event ID, and the going there that
   // the button above the messages asks for: it goes before what was asked for from outside.
   const [leftAt, setLeftAt] = useState<string>();
@@ -1391,13 +1340,10 @@ function Conversation({
   // not something else than what was seen.
   const [forwarding, setForwarding] = useState<GalleryItem>();
   useEffect(() => {
-    const cancel = () => {
-      sought?.takeFile?.();
-      setForwarding(undefined);
-    };
+    const cancel = () => setForwarding(undefined);
     window.addEventListener(LEAVING_ACCOUNT, cancel);
     return () => window.removeEventListener(LEAVING_ACCOUNT, cancel);
-  }, [sought]);
+  }, []);
   const elsewhere = forwarding && !suspended && here?.membership === "joined" ? destinations(rooms, roomId) : [];
   const toForward = forwarding && timeline && elsewhere.length > 0
     ? items.find((item): item is EventItem => item.kind === "event" && item.actionable && sameFile(item, forwarding))
@@ -1411,19 +1357,26 @@ function Conversation({
   const writing = boxed && !suspended && posting.may_post;
   // A poll has a form of its own, which leaves what is in the box as it is.
   const mayEditPoll = useContext(JoinedRoom) && writable && !suspended && posting.may_post && !chosen && !!timeline;
-  const [editingPoll, setEditingPoll] = useState<{ timeline: Timeline; item: PollItem }>();
+  const [editingPoll, setEditingPoll] = useState<{ timeline: Timeline; item: PollItem; saving?: boolean }>();
   const closePoll = useCallback(() => setEditingPoll(undefined), []);
   function edit(item: EventItem) {
     if (item.body.type !== "poll") setDraft({ kind: "edit", item });
     else if (mayEditPoll && timeline && editablePoll(item, client)) setEditingPoll({ timeline, item });
   }
-  // A vote, a deletion, another change or its end can come in while the form is open: it closes.
-  const stillEditable = editingPoll && mayEditPoll && editingPoll.timeline === timeline &&
+  // A vote, a deletion, another change or its end can come in while the form is open: it closes,
+  // and says why. Not while its own change is on its way: the poll can read as that already, or
+  // have been voted in, and the core says how it went. (Another conversation in its place: the
+  // form goes with the one it was opened in.)
+  const pollHere = !!editingPoll && editingPoll.timeline === timeline;
+  const stillEditable = pollHere && mayEditPoll &&
     items.some((item) => item.kind === "event" && item.event_id === editingPoll.item.event_id && editablePoll(item, client) &&
       JSON.stringify(item.body) === JSON.stringify(editingPoll.item.body));
+  const pollOpen = stillEditable || (pollHere && !!editingPoll.saving);
   useLayoutEffect(() => {
-    if (editingPoll && !stillEditable) closePoll();
-  }, [editingPoll, stillEditable, closePoll]);
+    if (!editingPoll || pollOpen) return;
+    closePoll();
+    if (pollHere) toasts.say(t("This poll can no longer be changed. Nothing was saved."));
+  }, [editingPoll, pollOpen, pollHere, closePoll, toasts.say]);
   const namer = useRef<(person: Member, among: Member[]) => void>(undefined);
   const ways = useMemo(
     () => ({ show: onPerson, mention: writing ? (person: Member, among: Member[]) => namer.current?.(person, among) : undefined, openRoom: onOpenRoom }),
@@ -1485,12 +1438,10 @@ function Conversation({
             onJumpTo={(eventId) => setJump({ eventId, place: true })}
             toDates={!thread}
             unmark={unmark}
-            onSought={(found, eventId) => {
+            onSought={(found) => {
               // Not among what is at hand: the room is opened at it. Not there either:
               // it cannot be shown.
               if (!found && wanted && !at && !thread) return setAt(wanted.eventId);
-              const file = found && sought?.eventId === eventId ? sought.takeFile?.() : undefined;
-              if (file) setForwarding(file);
               onSought(found);
             }}
             onForward={setForwarding}
@@ -1565,8 +1516,14 @@ function Conversation({
           onClose={() => setSending(undefined)}
         />
       )}
-      {editingPoll && stillEditable && (
-        <PollDialog roomId={roomId} timeline={editingPoll.timeline} edit={editingPoll.item} onDone={closePoll} />
+      {editingPoll && pollOpen && (
+        <PollDialog
+          roomId={roomId}
+          timeline={editingPoll.timeline}
+          edit={editingPoll.item}
+          onSaving={(saving) => setEditingPoll((now) => now && { ...now, saving })}
+          onDone={closePoll}
+        />
       )}
       {/* A room that was replaced takes nothing more: the way to the new room instead. */}
       <Unfold>
@@ -2081,12 +2038,171 @@ function HistoryStatus({ report, opening, visible, onRetry, row, scroller }: {
   );
 }
 
-/** Whether the message `item` still holds the very file that was looked at, with its words. */
+/**
+ * Whether the message `item` still holds the very file that was looked at. (Not whether it has
+ * the same words: a list of the room's files can be from before they were corrected.)
+ */
 function sameFile(item: EventItem, file: GalleryItem): boolean {
   const { body } = item;
   return item.event_id === file.eventId && item.sender === file.from.id && body.type === "media" &&
     body.source === file.body.source && body.media === file.body.media && body.filename === file.body.filename &&
-    body.mime === file.body.mime && body.text === file.body.text && body.html === file.body.html;
+    body.mime === file.body.mime;
+}
+
+/**
+ * Forwarding messages of `timeline` to other conversations. To one, `say` tells where it went,
+ * and `onGone` is called then; to several, or where it did not go, how it went in each stands
+ * in `sending`, to be shown for as long as that is wanted (SendTo.tsx). What `forwardTo` gives
+ * back is settled once `timeline` is done with it.
+ */
+function useForwarding(client: Client, timeline: Timeline | undefined, say: (words: string) => void) {
+  // Messages forwarded to several conversations at once: where, and how it went in each so
+  // far, while that is shown (SendTo.tsx).
+  const [sending, setSending] = useState<Sending & { ids: string[] }>();
+  const heard = (to: RoomSummary[], one: SentTo) =>
+    setSending((was) => (was?.rooms === to ? { ...was, outcomes: new Map(was.outcomes).set(one.room_id, one) } : was));
+  const forwardNow = useRef<(ids: string[], to: RoomSummary[], onGone?: () => void) => Promise<void>>(async () => undefined);
+  forwardNow.current = (ids, to, onGone) => {
+    if (!timeline || ids.length === 0 || to.length === 0) return Promise.resolve();
+    const run = { rooms: to, outcomes: new Map<string, SentTo>(), ids };
+    // To several: how it goes in each is shown as it comes. To one: where it went, once it has.
+    const several = to.length > 1;
+    if (several) setSending(run);
+    return afterSends(
+      to.map((r) => r.id),
+      () => timeline.forwardToRooms(ids, to.map((r) => r.id), (one) => heard(to, one)),
+    ).then(
+      (all) => {
+        // (Heard already as each came; once more, whole, for any that was not.)
+        if (several) return all.forEach((one) => heard(to, one));
+        const [one] = all;
+        if (!one) return;
+        const room = to[0]?.name || t("the room");
+        if (one.sent) {
+          say(ids.length === 1 ? t("Forwarded to {room}.", { room }) : t("{n} forwarded to {room}.", { n: ids.length, room }));
+          onGone?.();
+        } else setSending({ ...run, outcomes: new Map([[one.room_id, one]]) });
+      },
+      (e) => {
+        const problem = e instanceof Error ? e.message : String(e);
+        if (!several) {
+          say(problem);
+          return onGone?.();
+        }
+        // To several: said in each that was not heard of yet.
+        setSending((was) => {
+          if (was?.rooms !== to) return was;
+          const failed = to.filter((r) => !was.outcomes.has(r.id)).map((r): [string, SentTo] => [r.id, { room_id: r.id, sent: false, why: "other", detail: problem, waiting: [] }]);
+          return { ...was, outcomes: new Map([...failed, ...was.outcomes]) };
+        });
+      },
+    );
+  };
+  const [forwardTo] = useState(() => (ids: string[], to: RoomSummary[], onGone?: () => void) => forwardNow.current(ids, to, onGone));
+  // "Try again" for one of them: what waits there is sent once more; where nothing does, it is
+  // forwarded anew.
+  const forwardAgain = (room: RoomSummary) => {
+    const run = sending;
+    const outcome = run?.outcomes.get(room.id);
+    if (!run || !timeline) return;
+    setSending((was) => {
+      if (was?.rooms !== run.rooms) return was;
+      const outcomes = new Map(was.outcomes);
+      outcomes.delete(room.id);
+      return { ...was, outcomes };
+    });
+    const tried: Promise<SentTo | undefined> = outcome && outcome.waiting.length > 0
+      ? client.sendAgain(room.id, outcome.waiting)
+      : timeline.forwardToRooms(run.ids, [room.id], () => undefined).then(([one]) => one);
+    tried.then(
+      (one) => one && heard(run.rooms, one),
+      (e) => heard(run.rooms, { room_id: room.id, sent: false, why: "other", detail: e instanceof Error ? e.message : String(e), waiting: outcome?.waiting ?? [] }),
+    );
+  };
+  return { forwardTo, forwardAgain, sending, setSending };
+}
+
+/**
+ * A picture or video of the room's files, forwarded from where it was looked at: where to is
+ * asked over the files, which stay as they were, the conversation too. A file of the room is
+ * known by its message's event alone, so that is opened out of sight meanwhile, and stays open
+ * until it has gone or was given up. Deleted meanwhile, or the room left, nothing goes.
+ */
+function FileForward({ client, roomId, file, onSaid, onOpenRoom, onDone }: {
+  client: Client;
+  roomId: string;
+  file: GalleryItem;
+  onSaid: (words: string) => void;
+  onOpenRoom: (roomId: string) => void;
+  onDone: () => void;
+}) {
+  const rooms = useContext(KnownRooms);
+  const suspended = useSuspended();
+  const [items, setItems] = useState<TimelineItem[]>([]);
+  const [timeline, setTimeline] = useState<Timeline>();
+  const [failed, setFailed] = useState(false);
+  // Where it is to go, once that was chosen; and whether it went on its way.
+  const [to, setTo] = useState<RoomSummary[]>();
+  const [going, setGoing] = useState(false);
+  const { forwardTo, forwardAgain, sending, setSending } = useForwarding(client, timeline, onSaid);
+  const run = useRef<Promise<void>>(undefined);
+  const ended = useRef({ onSaid, onDone });
+  ended.current = { onSaid, onDone };
+  useEffect(() => {
+    let closed = false;
+    let opened: Timeline | undefined;
+    client.openTimeline(roomId, (next) => !closed && setItems(next), undefined, file.eventId).then(
+      (open) => {
+        if (closed) return open.close();
+        setTimeline((opened = open));
+      },
+      () => !closed && setFailed(true),
+    );
+    return () => {
+      closed = true;
+      // (The room left for another meanwhile: closed once what was chosen has gone.)
+      void (run.current ?? Promise.resolve()).then(() => opened?.close());
+    };
+  }, [client, roomId, file.eventId]);
+  const here = rooms.find((r) => r.id === roomId);
+  const may = !suspended && here?.membership === "joined";
+  const elsewhere = may ? destinations(rooms, roomId) : [];
+  const item = timeline && items.find((one): one is EventItem => one.kind === "event" && one.actionable && sameFile(one, file));
+  const lost = !going && (failed || (timeline && !item) || elsewhere.length === 0);
+  useEffect(() => {
+    if (!lost) return;
+    ended.current.onSaid(t("That message cannot be shown."));
+    ended.current.onDone();
+  }, [lost]);
+  useEffect(() => {
+    if (going || lost || !to || !item) return;
+    setGoing(true);
+    run.current = forwardTo([item.id], to, () => ended.current.onDone());
+  }, [going, lost, to, item, forwardTo]);
+  // (Another account comes on screen: nothing of this one's stays over it.)
+  useEffect(() => {
+    const cancel = () => ended.current.onDone();
+    window.addEventListener(LEAVING_ACCOUNT, cancel);
+    return () => window.removeEventListener(LEAVING_ACCOUNT, cancel);
+  }, []);
+  if (sending) {
+    return (
+      <SentSummary
+        client={client}
+        sending={sending}
+        onAgain={forwardAgain}
+        onOpen={(id) => {
+          onDone();
+          onOpenRoom(id);
+        }}
+        onClose={() => {
+          setSending(undefined);
+          onDone();
+        }}
+      />
+    );
+  }
+  return to || lost ? null : <ChooseRooms client={client} rooms={elsewhere} onChosen={setTo} onClose={onDone} />;
 }
 
 function Messages({
@@ -2119,7 +2235,7 @@ function Messages({
   onPerson: (userId: string) => void;
   /** A message to go to; a place (a day, the line above what is new) is not marked. */
   sought?: { eventId: string; place?: boolean };
-  onSought: (found: boolean, eventId: string) => void;
+  onSought: (found: boolean) => void;
   /** Called with a picture or video that was looked at and is to be forwarded. */
   onForward: (file: GalleryItem) => void;
   /** Whether this is a part of the room around an older message, not its latest. */
@@ -2645,7 +2761,7 @@ function Messages({
       if (change) setOpened((was) => new Set(was).add(seeking.eventId));
       setShown(seeking.place ? undefined : seeking.eventId);
       setSeeking(undefined);
-      onSought(true, seeking.eventId);
+      onSought(true);
     } else if (atStart || seeking.loads >= seekLoads) {
       // Not at once: the start of a room that this device holds in full is announced a
       // moment before the messages that lead up to it are there; and what the last load
@@ -2653,7 +2769,7 @@ function Messages({
       const timer = setTimeout(
         () => {
           setSeeking(undefined);
-          onSought(false, seeking.eventId);
+          onSought(false);
         },
         atStart || loading.current ? SEEK_GRACE : SEEK_SETTLE,
       );
@@ -6088,7 +6204,8 @@ function touching(): boolean {
  * chosen and whether who chose what is kept until it has ended.
  */
 function PollDialog(props: { roomId: string; timeline: Timeline; onDone: () => void } & (
-  | { edit: PollItem }
+  /** `onSaving`: told as its change is on its way (true), and once that failed (false). */
+  | { edit: PollItem; onSaving: (saving: boolean) => void }
   | { edit?: undefined; replyTo?: string; onSent: () => void }
 )) {
   const { roomId, timeline, edit, onDone } = props;
@@ -6108,8 +6225,8 @@ function PollDialog(props: { roomId: string; timeline: Timeline; onDone: () => v
   const changed = !edit || question.trim() !== edit.body.question || several !== edit.body.max_selections > 1 ||
     hidden === edit.body.shows_votes || filled.map((answer) => answer.trim()).join("\n") !== edit.body.answers.map((answer) => answer.text).join("\n");
   const ready = question.trim() !== "" && filled.length >= 2 && changed;
-  // A change can wait behind a file that is being sent. Once the conversation has taken this
-  // form away (someone voted) or the account is left, it does not go after all.
+  // Whether this form still stands as the answer to its change comes: the conversation may have
+  // taken it away, or the account may be left.
   const current = useRef(false);
   useLayoutEffect(() => {
     if (!edit) return;
@@ -6133,16 +6250,19 @@ function PollDialog(props: { roomId: string; timeline: Timeline; onDone: () => v
           if (!ready || busy) return;
           setBusy(true);
           setProblem(undefined);
-          inOrder(roomId, async () => {
-            if (!props.edit) await timeline.sendPoll(question, filled, several, hidden, props.replyTo);
-            else if (current.current) await timeline.editPoll(props.edit.id, question, filled, several, hidden);
-          }).then(() => {
+          // A new poll goes in its place among what is sent; a change to one does not wait for that.
+          if (props.edit) props.onSaving(true);
+          (props.edit
+            ? besideOrder(() => timeline.editPoll(props.edit.id, question, filled, several, hidden))
+            : inOrder(roomId, () => timeline.sendPoll(question, filled, several, hidden, props.replyTo))
+          ).then(() => {
             if (!props.edit) props.onSent();
             else if (!current.current) return;
             onDone();
           }, (e) => {
-            setProblem(e instanceof Error ? e.message : String(e));
+            setProblem(errorWords(e));
             setBusy(false);
+            if (props.edit && current.current) props.onSaving(false);
           });
         }}
       >

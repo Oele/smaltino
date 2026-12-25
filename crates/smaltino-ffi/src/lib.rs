@@ -274,8 +274,8 @@ impl From<smaltino_core::Error> for ClientError {
 }
 
 /// What one of the account's own actions (its password, deleting it, signing its devices out,
-/// its email addresses, its recovery) or joining a room failed with, as `ClientError::from` makes
-/// it, with a server not reached and a refusal told apart (`smaltino_core::Failure`): the app
+/// its email addresses, its recovery), joining a room or changing a poll failed with, as
+/// `ClientError::from` makes it, with a server not reached and a refusal told apart (`smaltino_core::Failure`): the app
 /// says those in plain words of its own. What the core said of them goes to the log.
 // By value, to be handed to `map_err` as it is.
 #[allow(clippy::needless_pass_by_value)]
@@ -3573,7 +3573,9 @@ impl Timeline {
         .await
     }
 
-    /// Changes the user's own poll before anyone votes or the poll ends.
+    /// Changes the user's own poll before anyone votes or the poll ends. The server is asked
+    /// whether anybody has: one that is not reached, or refuses, is told apart
+    /// (`account_error`), and nothing is changed.
     pub async fn edit_poll(
         self: Arc<Self>,
         id: String,
@@ -3583,10 +3585,10 @@ impl Timeline {
         hidden: bool,
     ) -> Result<(), ClientError> {
         in_runtime(async move {
-            Ok(self
-                .handle
+            self.handle
                 .edit_poll(&id, &question, &answers, several, hidden)
-                .await?)
+                .await
+                .map_err(account_error)
         })
         .await
     }

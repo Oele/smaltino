@@ -283,8 +283,8 @@ export function knownIssue(issue: string): boolean {
 }
 
 /** Puts an event into a room as it is, the way another client would: not encrypted. */
-export async function sendRaw(token: string, roomId: string, content: Record<string, unknown>): Promise<string> {
-  const path = `/rooms/${encodeURIComponent(roomId)}/send/m.room.message/raw-${runId()}`;
+export async function sendRaw(token: string, roomId: string, content: Record<string, unknown>, type = "m.room.message"): Promise<string> {
+  const path = `/rooms/${encodeURIComponent(roomId)}/send/${type}/raw-${runId()}`;
   return ((await call("PUT", path, content, token)) as { event_id: string }).event_id;
 }
 

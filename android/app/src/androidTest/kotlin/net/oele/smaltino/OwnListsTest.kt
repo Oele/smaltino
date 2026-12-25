@@ -250,6 +250,8 @@ class OwnListsTest : AppTest() {
                 assertEquals("the lists to tick", 3, names.fetchSemanticsNodes().size)
                 themedShots("own-lists-room-$scale")
                 back()
+                // (Taller than half the screen, and drawn up, it goes down to halfway first.)
+                if (!gone(hasTestTag("room-lists"))) back()
                 waitUntil("the sheet gone") { gone(hasTestTag("room-lists")) }
                 // (What a screen reader has for the long press.)
                 app.onNodeWithTag("own-list $long").performScrollTo().performSemanticsAction(SemanticsActions.OnLongClick)

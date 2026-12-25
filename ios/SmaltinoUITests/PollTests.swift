@@ -106,6 +106,7 @@ final class PollTests: FurnitureTest {
             "m.relates_to": ["rel_type": "m.reference", "event_id": original],
             "org.matrix.msc3381.poll.response": ["answers": [sunday]],
         ], to: roomId)
+        XCTAssertTrue(showing("This poll can no longer be changed. Nothing was saved.").waitForExistence(timeout: 30), "why the form closed")
         XCTAssertTrue(save.waitForNonExistence(timeout: 30), "a hidden vote withdraws the edit")
         XCTAssertEqual(element("composer").value as? String, draft)
         checkNoEdit(heading)

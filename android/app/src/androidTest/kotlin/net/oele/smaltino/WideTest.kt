@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.NotificationManager
 import android.app.UiAutomation
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.compose.ui.geometry.Offset
@@ -19,6 +21,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
@@ -26,9 +29,11 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import kotlin.math.abs
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.Attachment
 import net.oele.smaltino.core.TimelineItem
 import org.json.JSONArray
 import org.json.JSONObject
@@ -458,6 +463,51 @@ class WideTest : AppTest() {
         waitFor("the full list again", hasTestTag("list-pane"))
         waitFor("the recovery banner over the list again", recovery and inList)
         waitUntil("the recovery banner gone from beside the list") { !shownNow(recovery and inDetail) }
+    }
+
+    /**
+     * On a screen of 320dp the viewer's bar has no room for every button beside the way back:
+     * turning a picture is in the menu at the bar's end then, and works from there.
+     */
+    @Test
+    fun theViewersBarKeepsItsWayBackOnANarrowScreen() {
+        val me = register("nar$run", "nar-secret-1")
+        register("voz$run", "voz-secret-1")
+        val voz = peer("voz$run", "voz-secret-1")
+        signIn("nar$run", "nar-secret-1")
+        waitFor("the rooms", hasTestTag("me"))
+        val nar = account.everyone().single()
+        val room = runBlocking { voz.createRoom("Narrow shelf", listOf(me), false, null).also { nar.join(it) } }
+        val timeline = runBlocking {
+            voz.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
+        }
+        val tile = ByteArrayOutputStream().also {
+            Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(30, 80, 190)) }.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }.toByteArray()
+        runBlocking { timeline.sendFile(Attachment("tile.png", "image/png", tile, 64u, 48u, null, null, null, null)) }
+
+        screen("840x1680")
+        waitFor("the room in the list", hasText("Narrow shelf"))
+        app.onNodeWithText("Narrow shelf").performClick()
+        val picture = hasContentDescription(t("Picture: {name}", "name" to "tile.png"))
+        waitFor("the picture", picture)
+        app.onNode(picture).performSemanticsAction(SemanticsActions.OnClick)
+        val alone = hasContentDescription(t("{name}, full size", "name" to "tile.png"))
+        waitFor("the picture by itself", alone)
+        fun shape() = app.onNode(alone).fetchSemanticsNode().boundsInWindow
+        waitUntil("the picture wider than high") { shape().let { it.width > it.height * 1.2f } }
+        val dp = instrumentation.targetContext.resources.displayMetrics.density
+        val wayBack = app.onNode(hasContentDescription(t("Back to {room}", "room" to "Narrow shelf"))).fetchSemanticsNode().boundsInWindow
+        assertTrue("the way back is $wayBack at $dp", wayBack.width >= 90 * dp)
+        for (words in listOf("Share", "Details", "Download")) waitFor(words, hasContentDescription(t(words)) and hasClickAction())
+        assertTrue("turning is in the bar too", !shownNow(hasContentDescription(t("Turn right"))))
+        shot("viewer-narrow-bar")
+        app.onNodeWithTag("viewer-more").performClick()
+        waitFor("turning in the menu", hasText(t("Turn right")) and hasAnyAncestor(hasTestTag("viewer-menu")))
+        shot("viewer-narrow-menu")
+        app.onNode(hasText(t("Turn right")) and hasAnyAncestor(hasTestTag("viewer-menu"))).performClick()
+        waitUntil("the picture on its side") { shape().let { it.height > it.width * 1.2f } }
+        timeline.close()
     }
 
     /**

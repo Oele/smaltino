@@ -531,11 +531,12 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(Radius.s))
                 .then(if (cut) Modifier else Modifier.clickable { custom?.onPick?.invoke(image) })
+                // (Before what clears: a tag after it would be cleared as well.)
+                .testTag("own-emoji")
                 .clearAndSetSemantics {
                     contentDescription = ":${image.name}:"
                     role = Role.Button
-                }
-                .testTag("own-emoji"),
+                },
             contentAlignment = Alignment.Center,
         ) {
             custom?.client?.let { PackPicture(it, image, Modifier.size(28.dp)) }

@@ -71,6 +71,12 @@ class PickerRoom {
     var top by mutableFloatStateOf(0f)
     var foot by mutableFloatStateOf(0f)
 
+    /**
+     * How high the conversation may be, from under what stands over it to the window's foot, as it
+     * is being measured. (Not observed: the list of messages, measured after it, looks at it.)
+     */
+    var given = 0
+
     /** Where the list of messages ends: the box stands under it, and the picker under that. */
     var listFoot by mutableFloatStateOf(0f)
 
