@@ -47,6 +47,7 @@ use std::{
 use futures_util::{StreamExt, pin_mut};
 use matrix_sdk::{
     Client, Room,
+    config::RequestConfig,
     event_cache::RedecryptorReport,
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
@@ -217,6 +218,10 @@ pub(crate) struct Declined {
 /// seconds, it rang on for four and a half after Element X had given up (the Element X
 /// peer, 3 December 2026).
 const LOOK_EVERY: Duration = Duration::from_secs(2);
+
+/// How long the ring that another says it goes on from is looked up for: see
+/// [`Heard::of_one_caller`].
+const FIRST_RING_LOOKED_UP_FOR: Duration = Duration::from_secs(3);
 
 /// How long [`App::rings_looked_at`] waits at most for the sync to answer after a resume.
 const ANSWER_AFTER_RESUME_MS: u64 = 5_000;
@@ -750,6 +755,33 @@ impl Heard {
 }
 
 impl Heard {
+    /// What was heard, but going on from an earlier ring (`goes_on_from`) only where whoever rings
+    /// now sent that one too: the "Missed call" said of it is taken back by this, and in a
+    /// room of more than two anybody can write that their ring goes on from another's. One
+    /// that cannot be looked up, here or at the homeserver, is not gone on from.
+    pub(crate) async fn of_one_caller(mut self, room: Option<&Room>) -> Self {
+        let Some(from) = self.goes_on_from.take() else {
+            return self;
+        };
+        let Some(room) = room else {
+            return self;
+        };
+        // (Shortly: a ring waits for it.)
+        let shortly = RequestConfig::short_retry().timeout(FIRST_RING_LOOKED_UP_FOR);
+        let looked_up = matrix_sdk::timeout::timeout(
+            Box::pin(room.load_or_fetch_event(&from, Some(shortly))),
+            FIRST_RING_LOOKED_UP_FOR,
+        );
+        if let Ok(Ok(first)) = looked_up.await
+            && first.sender().as_ref() == Some(&self.caller)
+        {
+            self.goes_on_from = Some(from);
+        } else {
+            tracing::debug!(event_id = %self.event_id, %from, "a ring that says it goes on from one that is not known as its caller's");
+        }
+        self
+    }
+
     /// The [`Ring`] of what was heard, in the room `room_id` as it is named and pictured
     /// here, from `caller` as they are known there.
     pub(crate) fn ring(
@@ -1205,6 +1237,7 @@ fn put_on(
 
 /// [`ring`], once it is known not to have been over before.
 async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
+    let heard = heard.of_one_caller(Some(&room)).await;
     let (event_id, caller_id, sent) = (heard.event_id.clone(), heard.caller.clone(), heard.sent);
     let (membership, form) = (heard.membership.clone(), heard.form.clone());
     let caller = Person::in_room(&room, &heard.caller).await;

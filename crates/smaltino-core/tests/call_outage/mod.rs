@@ -635,6 +635,50 @@ async fn a_ring_goes_on_after_the_callers_silence() {
     .await;
 }
 
+/// In a room of three Ann's ring to Bob was missed. Cas rings him, and says that it goes on
+/// from hers: it is a ring of its own, and hers stays missed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ring_goes_on_from_no_one_elses() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let mut ann = Caller::new(&lab, &store, &format!("hersann{run}")).await;
+    let mut bob = Caller::new(&lab, &store, &format!("hersbob{run}")).await;
+    let mut cas = Caller::new(&lab, &store, &format!("herscas{run}")).await;
+    let (room, first) = ringing(&mut ann, &mut bob).await;
+    ann.app.invite(&room, cas.id()).await.unwrap();
+    in_room(&mut cas, &room, 3).await;
+    ann.call().leave();
+    let missed = wait_for(&mut bob.missed, "a missed call", |all| all.first().cloned()).await;
+    assert_eq!(missed.event_id, first.event_id);
+
+    let room_id = <&RoomId>::try_from(&*room).unwrap();
+    let id = <&EventId>::try_from(&*first.event_id).unwrap();
+    let anns = ann.app.client().get_room(room_id).unwrap();
+    let first_event = anns.event(id, None).await.unwrap();
+    let mut content: Value = first_event.raw().get_field("content").unwrap().unwrap();
+    let kind: String = first_event.raw().get_field("type").unwrap().unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    content["sender_ts"] = json!(u64::try_from(now.unwrap().as_millis()).unwrap());
+    content["net.oele.smaltino.goes_on_from"] = json!(first.event_id);
+    if let Some(content) = content.as_object_mut() {
+        content.remove("m.relates_to");
+    }
+    for (from, whose) in [(&cas, None), (&ann, Some(&*first.event_id))] {
+        let hers = from.app.client().get_room(room_id).unwrap();
+        let sent = hers.send_raw(&kind, content.clone()).await.unwrap();
+        let event_id = sent.response.event_id.to_string();
+        let ring = wait_for(&mut bob.rings, "bob rung", |all| {
+            let mut rings = all.iter().flatten().rev();
+            rings.find(|ring| ring.event_id == event_id).cloned()
+        })
+        .await;
+        assert_eq!(ring.caller.user_id, from.id());
+        assert_eq!(ring.goes_on_from.as_deref(), whose);
+    }
+}
+
 /// Bob declines while Ann's device is silent: back, she does not ring him again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_ring_declined_during_the_callers_silence_is_over() {

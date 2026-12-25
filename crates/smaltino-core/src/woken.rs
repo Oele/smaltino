@@ -569,7 +569,7 @@ async fn find(
         };
         return Ok(Woken::Call {
             noisy: item.is_noisy.unwrap_or(false),
-            ring: heard.ring(
+            ring: heard.of_one_caller(room.as_ref()).await.ring(
                 room_id,
                 crate::bidi::cleaned(item.room_computed_display_name),
                 item.room_avatar_url,
@@ -646,7 +646,7 @@ async fn call_passed_over(
         return Ok(Woken::Nothing);
     }
     let caller = Person::in_room(&room, &heard.caller).await;
-    let ring = heard.ring(
+    let ring = heard.of_one_caller(Some(&room)).await.ring(
         room_id,
         room.cached_display_name()
             .map_or_default(|name| crate::bidi::cleaned(name.to_string())),
