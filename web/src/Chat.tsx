@@ -1060,7 +1060,7 @@ function Conversations({
         </nav>
         {infoOf && (
           <SpaceInfo
-            key={infoOf.id}
+            key={`info ${infoOf.id}`}
             client={client}
             space={infoOf}
             spaces={spaces}
@@ -1075,7 +1075,7 @@ function Conversations({
         )}
         {leavingSpace && (
           <LeaveSpace
-            key={leavingSpace.id}
+            key={`leave ${leavingSpace.id}`}
             client={client}
             space={leavingSpace}
             onLeft={(departure) => {

@@ -155,8 +155,10 @@ impl ConversationScope {
         if room.state() == RoomState::Invited && !accepted_lately(room) {
             return self.filter == RoomListFilter::All;
         }
+        // A space is no conversation: only there where it is asked for by its ID, as its own
+        // page does (the rooms of a space are asked for without the spaces inside it).
         if room.is_space() {
-            return false;
+            return self.filter == RoomListFilter::All && self.room_ids.is_some();
         }
         match self.filter {
             RoomListFilter::All => true,

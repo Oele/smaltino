@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use smaltino_core::{
-    App, Error, Joining, LeavingRoom, Membership, Role, RoomListHandle, RoomSummary, StoreConfig,
-    WayBack,
+    App, Error, Joining, LeavingRoom, Membership, Role, RoomListFilter, RoomListHandle,
+    RoomSummary, StoreConfig, WayBack,
 };
 use tokio::sync::watch;
 
@@ -483,6 +483,25 @@ async fn a_space_home_lists_only_immediate_children() {
     assert_eq!(all.len(), 2);
     assert!(all.iter().any(|r| r.id == direct && !r.joined));
     assert!(all.iter().any(|r| r.id == nested && r.joined));
+    // Its page follows a space by its ID, as the list has it; the conversations hold none.
+    let follow = |ids: Option<Vec<String>>| {
+        let (tell, told) = watch::channel(Vec::new());
+        let on_update = Box::new(move |list: smaltino_core::RoomList| {
+            tell.send_replace(list.rooms);
+        });
+        let handle = app.subscribe_filtered_rooms(RoomListFilter::All, ids, "", on_update);
+        (handle, told)
+    };
+    let (_followed, mut asked) = follow(Some(vec![root.clone(), nested.clone(), direct.clone()]));
+    let (_every, mut conversations) = follow(None);
+    for (list, spaces) in [(&mut asked, 1), (&mut conversations, 0)] {
+        let rooms = wait_for(list, "the rooms followed", |list| {
+            find(list, &nested).map(|_| list.clone())
+        })
+        .await;
+        assert_eq!(rooms.iter().filter(|room| room.is_space).count(), spaces);
+        assert_eq!(rooms.len(), 1 + spaces);
+    }
     // A room is no space, and has no such page.
     assert!(app.space_home(&nested, None).await.is_err());
     while_locked(app, async || {

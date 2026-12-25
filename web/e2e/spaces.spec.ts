@@ -59,7 +59,7 @@ test("a space's page holds its rooms and the spaces inside it, to open, join or 
   const dialog = info(page);
   await expect(dialog.getByText("Our pottery workshop")).toBeVisible();
   await expect(dialog.getByRole("button", { name: address })).toBeVisible();
-  await expect(dialog.getByText("2 people")).toBeVisible();
+  await expect(dialog.locator(".room-info-head").getByText("2 people")).toBeVisible();
   const rooms = dialog.getByRole("list", { name: "Rooms", exact: true });
   const inside = dialog.getByRole("list", { name: "Spaces in this space" });
   // Its own rooms, not those of the space inside it, which has a page of its own.
