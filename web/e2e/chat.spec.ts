@@ -10489,7 +10489,9 @@ test("the box only grows taller as lines are added, its plus and emoji inside it
   await expect(n.getByRole("button", { name: "Record a voice message" })).toBeVisible();
 
   // An answer: its card at the top of the box, across it, 8 in from its edge, over the plus,
-  // the words and the emoji, which stay where they were.
+  // the words and the emoji, which stay where they were. (Once it was sent: a message still on
+  // its way has no menu of its own yet.)
+  await expect(messages(n).getByRole("listitem").filter({ hasText: "the kiln is at 800 degrees" }).getByRole("img", { name: "Sent" })).toBeVisible();
   await messages(n).locator(".text", { hasText: "the kiln is at 800 degrees" }).click({ button: "right" });
   await n.getByRole("menuitem", { name: "Reply", exact: true }).click();
   const card = n.getByRole("group", { name: /^Replying to/ });
