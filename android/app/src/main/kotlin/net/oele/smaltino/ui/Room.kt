@@ -1649,6 +1649,7 @@ private fun ConversationAt(
             onShow = LocalGoToMessage.current,
             onForward = { item, to -> forwardTo(listOf(item.id), to) },
             onProblem = ::refuse,
+            told = told,
         ) { viewing = null }
     }
     // What is pinned, asked again as a message's menu opens; the menu follows a change while

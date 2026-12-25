@@ -23,6 +23,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.oele.smaltino.core.EventBody
@@ -84,7 +86,7 @@ fun PinnedBar(pins: Pins, step: Int, onOpen: (String) -> Unit, onViewAll: () -> 
             }
         },
         control = {
-            TextButton(onClick = onViewAll, modifier = Modifier.testTag("pinned-view-all")) { Text(t("View all"), color = colours.action) }
+            TextButton(onClick = onViewAll, modifier = Modifier.semantics { contentDescription = "${t("View all")}: ${t("Pinned messages")}" }.testTag("pinned-view-all")) { Text(t("View all"), color = colours.action) }
         },
     )
 }

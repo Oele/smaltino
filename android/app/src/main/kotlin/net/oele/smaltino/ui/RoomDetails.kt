@@ -1,6 +1,8 @@
 package net.oele.smaltino.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.DropdownMenuItem
 import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.t
 import android.content.ActivityNotFoundException
@@ -283,6 +285,21 @@ fun RoomDetailsScreen(
     // What was done here ("Link copied.", "Reported."), said for a moment at the foot of the
     // page, over what is there (Toast.kt).
     val told = remember { mutableStateOf<Told?>(null) }
+    // A file of the room is known by its message's event ID alone. What the viewer's menu does
+    // is done to the message, so the conversation is opened at it once that menu is asked for,
+    // and stays open until what is forwarded from it has gone, or was given up. (Here and not
+    // in the list of files: it goes on where one went back from there, and is said here.)
+    val forwards = remember(client, room.id) { FileForwards() }
+    val around = mutableMapOf<String, OpenTimeline>()
+    for (event in (forwards.going + listOfNotNull(forwards.inspecting, forwards.sending?.first)).distinct()) {
+        around[event] = key(event) { openTimeline(client, room.id, null, event) }
+    }
+    forwards.sending?.second?.let { run ->
+        SentSummary(client, run, onOpen = { id ->
+            forwards.sending = null
+            onOpenRoom(id)
+        }, onDismiss = { forwards.sending = null })
+    }
     // Words copied as they are (the room's address, its ID), and that they were.
     fun copy(words: String, said: String) {
         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(said, words))
@@ -370,7 +387,7 @@ fun RoomDetailsScreen(
         label = "room info page",
       ) { shown ->
         if (shown == "files") {
-            RoomFiles(client, room, Modifier.padding(inner).consumeWindowInsets(inner), onJump, onOpenRoom, told)
+            RoomFiles(client, room, Modifier.padding(inner).consumeWindowInsets(inner), onJump, told, forwards, around, scope)
             return@AnimatedContent
         }
         if (shown == "settings" || shown == "roles") {
@@ -1844,8 +1861,12 @@ private fun RoomFiles(
     room: RoomSummary,
     modifier: Modifier,
     onJump: (String) -> Unit,
-    onOpenRoom: (String) -> Unit,
     told: MutableState<Told?>,
+    forwards: FileForwards,
+    /** The conversation as opened at the messages that [forwards] names. */
+    around: Map<String, OpenTimeline>,
+    /** Where a forward goes on, as long as the room's info is there. */
+    forwarding: CoroutineScope,
 ) {
     var files by remember(client, room.id) { mutableStateOf<List<RoomFile>?>(null) }
     var more by remember(client, room.id) { mutableStateOf<String?>(null) }
@@ -1879,8 +1900,10 @@ private fun RoomFiles(
     // The choice of when pictures show, offered by the latest picture or video listed that
     // waits, until it is made (MediaOffer.kt), as in the conversation.
     val offerBy = if (mediaOffered()) files?.firstOrNull { it.lookedAt && waits(it) }?.eventId else null
-    val save = rememberSaver(client) { problem = it }
-    val share = rememberSharer(client) { problem = it }
+    // (Said at the foot: the head of the list, where [problem] stands, can be out of sight.)
+    val failed = { words: String -> told.value = Told(words, failed = true) }
+    val save = rememberSaver(client) { failed(it) }
+    val share = rememberSharer(client) { failed(it) }
     val shown = files
     var mediaOnly by rememberSaveable(room.id) { mutableStateOf(false) }
     // Each month once, over all that was found, also where a message reached the server late;
@@ -1917,6 +1940,7 @@ private fun RoomFiles(
                 Modifier.padding(horizontal = Space.l),
                 label = t("Files"),
                 tag = { if (it) "files-media" else "files-all" },
+                wrapLabels = true,
             )
         }
         problem?.let {
@@ -1958,7 +1982,7 @@ private fun RoomFiles(
             for (file in sent) {
                 item(key = file.eventId) {
                     if (mediaOnly) {
-                        FileTile(client, file, moving(settled), hidden = waits(file)) { open(file) }
+                        FileTile(client, file, moving(settled), hidden = waits(file), onJump = { onJump(file.eventId) }) { open(file) }
                     } else {
                         Column(moving(settled)) {
                             FileRow(client, file, Modifier, hidden = waits(file), onOpen = { open(file) }, onJump = { onJump(file.eventId) })
@@ -1983,54 +2007,51 @@ private fun RoomFiles(
     }
     // Back from one by itself leads to the files, which are the room's.
     val backTo = room.name.ifEmpty { t("Unnamed room") }
-    // A file is known by its message's event ID alone. What the viewer's menu does is done to
-    // the message, so the conversation is opened at it once that menu is asked for, and stays
-    // open until what is forwarded from it has gone, or was given up.
-    var inspecting by remember(client, room.id) { mutableStateOf<String?>(null) }
-    val forwarding = remember(client, room.id) { mutableStateListOf<String>() }
-    var sending by remember(client, room.id) { mutableStateOf<Pair<String, SendingTo>?>(null) }
-    val around = mutableMapOf<String, OpenTimeline>()
-    for (event in (forwarding + listOfNotNull(inspecting, sending?.first)).distinct()) {
-        around[event] = key(event) { openTimeline(client, room.id, null, event) }
-    }
+    DisposableEffect(forwards) { onDispose { forwards.inspecting = null } }
     viewing?.let { opened ->
         // Files are listed newest first. A left swipe still goes towards newer messages.
         val entries = remember(shown, rules, room.isPublic, me, opened, asked.toMap()) {
             shown.orEmpty().asReversed().mapNotNull { file ->
                 val media = file.body as? EventBody.Media ?: return@mapNotNull null
                 if (!file.lookedAt || file.eventId != opened && waits(file)) return@mapNotNull null
-                Viewed(file.eventId, file.eventId, media, fileTitle(media, file.words), file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
+                viewed(file, media)
             }
         }
         MediaViewer(
-            client, room.id, entries, opened, backTo, share, save, inspecting?.let { around[it] },
-            inspect = { inspecting = it },
+            client, room.id, entries, opened, backTo, share, save, forwards.inspecting?.let { around[it] },
+            inspect = { forwards.inspecting = it },
             onShow = onJump,
             onForward = { item, to ->
                 val event = item.eventId
                 val timeline = event?.let { around[it]?.timeline }
                 if (event != null && timeline != null) {
-                    forwarding.add(event)
+                    forwards.going.add(event)
                     forwardMessages(
-                        client, timeline, listOf(item.id), to, scope, told,
-                        onSummary = { sending = event to it },
-                        onFinished = { forwarding.remove(event) },
+                        client, timeline, listOf(item.id), to, forwarding, told,
+                        onSummary = { forwards.sending = event to it },
+                        onFinished = { forwards.going.remove(event) },
                     )
                 }
             },
-            onProblem = { problem = it },
+            onProblem = failed,
+            told = told,
         ) {
             viewing = null
-            inspecting = null
+            forwards.inspecting = null
         }
     }
-    sending?.second?.let { run ->
-        SentSummary(client, run, onOpen = { id ->
-            sending = null
-            onOpenRoom(id)
-        }, onDismiss = { sending = null })
-    }
 }
+
+/** What is done to messages from the room's files: the one the viewer's menu is about, those on their way to other rooms, and how one went to several. */
+private class FileForwards {
+    var inspecting by mutableStateOf<String?>(null)
+    val going = mutableStateListOf<String>()
+    var sending by mutableStateOf<Pair<String, SendingTo>?>(null)
+}
+
+/** [file] as the viewer has it, and its details. */
+private fun viewed(file: RoomFile, media: EventBody.Media) =
+    Viewed(file.eventId, file.eventId, media, fileTitle(media, file.words), file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
 
 /** How many lines of a long topic the room's info shows until "Show more" is touched. */
 private const val TOPIC_LINES = 3
@@ -2192,10 +2213,12 @@ private fun FilePreview(client: Client, body: EventBody.Media, hidden: Boolean, 
     }
 }
 
-/** A picture or video of the room as a square among the others; from the viewer the way goes on to its message. */
+/** A picture or video of the room as a square among the others; held, its details and the way to its message ([onJump]), as on iOS. */
 @Composable
-private fun FileTile(client: Client, file: RoomFile, modifier: Modifier, hidden: Boolean, onOpen: () -> Unit) {
+private fun FileTile(client: Client, file: RoomFile, modifier: Modifier, hidden: Boolean, onJump: () -> Unit, onOpen: () -> Unit) {
     val body = file.body as? EventBody.Media ?: return
+    var menu by remember { mutableStateOf(false) }
+    var detailing by remember { mutableStateOf(false) }
     val video = body.media == MediaKind.VIDEO
     val name = when {
         hidden && video -> t("Show video: {label}", "label" to body.filename)
@@ -2210,12 +2233,37 @@ private fun FileTile(client: Client, file: RoomFile, modifier: Modifier, hidden:
             .padding(Space.xxs)
             .aspectRatio(1f)
             .clip(RoundedCornerShape(Radius.xs))
-            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = if (video) t("Play") else t("Look at it by itself"), onClick = onOpen)
+            .combinedClickable(
+                role = androidx.compose.ui.semantics.Role.Button,
+                onClickLabel = if (video) t("Play") else t("Look at it by itself"),
+                onLongClickLabel = t("More"),
+                onLongClick = { menu = true },
+                onClick = onOpen,
+            )
             .semantics { contentDescription = "$name · $sender · $day" }
             .testTag("file-tile"),
     ) {
         FilePreview(client, body, hidden, square = true)
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.testTag("file-menu")) {
+            DropdownMenuItem(
+                text = { Text(t("Details")) },
+                leadingIcon = { Icon(Drawing.Info.image, null) },
+                onClick = {
+                    menu = false
+                    detailing = true
+                },
+            )
+            DropdownMenuItem(
+                text = { Text(t("Show in conversation")) },
+                leadingIcon = { Icon(Drawing.Chat.image, null) },
+                onClick = {
+                    menu = false
+                    onJump()
+                },
+            )
+        }
     }
+    if (detailing) FileDetails(viewed(file, body), onDismiss = { detailing = false })
 }
 
 /** One file of the room: a small picture of it or a drawing, its name, and what else is known. */

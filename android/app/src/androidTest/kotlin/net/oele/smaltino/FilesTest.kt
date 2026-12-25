@@ -2257,6 +2257,14 @@ class FilesTest : AppTest() {
             abs(newest.width - newest.height) < 2f && newest.top == middle.top && newest.left < middle.left,
         )
         shot("room-files-grid")
+        // Held, a square offers its details and the way to its message.
+        app.onNode(movie).performTouchInput { longClick() }
+        waitFor("what can be done with the video", hasTestTag("file-menu"))
+        waitFor("the way to its message", hasText(t("Show in conversation")) and hasAnyAncestor(hasTestTag("file-menu")))
+        app.onNode(hasText(t("Details")) and hasAnyAncestor(hasTestTag("file-menu"))).performClick()
+        waitFor("the video's details", hasTestTag("detail") and hasText("middle.mp4"))
+        back()
+        waitUntil("the details gone") { app.onAllNodes(hasTestTag("detail")).fetchSemanticsNodes().isEmpty() }
         app.onNode(movie).performClick()
         waitFor("the video by itself", hasContentDescription(t("{name}, playing", "name" to "middle.mp4")))
         app.onNode(hasContentDescription(t("Previous picture or video"))).performClick()
