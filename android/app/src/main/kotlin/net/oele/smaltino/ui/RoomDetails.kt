@@ -1239,7 +1239,11 @@ private fun PersonCalls(client: Client, userId: String, open: () -> Boolean, onD
                 val destination = try {
                     withTimeoutOrNull(30_000) {
                         list.list.mapNotNull { update ->
-                            update?.rooms?.find { it.id == id && it.membership == Membership.JOINED && it.isEncrypted }
+                            // The new room may reach sync before its m.direct entry.
+                            // The core requires that entry when joining from a profile.
+                            update?.rooms?.find {
+                                it.id == id && it.membership == Membership.JOINED && it.isEncrypted && it.directWith == userId
+                            }
                         }.first()
                     }
                 } finally {

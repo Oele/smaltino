@@ -567,7 +567,7 @@ fun RoomScreen(
             // (Nothing while the call has the whole screen, over this one.)
             BandOf(here?.takeIf { !callScreen }) { going -> CallBar(client, going, room.inCall) }
             if (here != null && !callScreen) CallStage(here, room.inCall)
-            BandOf(inCall?.takeIf { it.roomId != room.id }) { going ->
+            BandOf(inCall?.takeIf { !callScreen && it.roomId != room.id }) { going ->
                 CallBar(client, going, emptyList(), elsewhere = true, onOpen = { onOpenRoom(going.roomId) })
             }
             // Beside a list that is compact or hidden, what it would say over itself.

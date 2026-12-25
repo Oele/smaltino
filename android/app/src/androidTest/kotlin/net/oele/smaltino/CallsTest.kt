@@ -147,12 +147,18 @@ class CallsTest : AppTest() {
             app.onNodeWithText("bob$run").performClick()
             waitFor("Bob's profile", hasTestTag("person-id") and hasText(bobId))
             app.onNodeWithTag("person-voice-call").performScrollTo().performClick()
-            waitUntil("a voice call connected") { Calls.state.value?.connected == true }
+            waitUntil("a voice call connected") {
+                val state = Calls.state.value
+                assertTrue("voice call ended before connecting: ${state?.problem}", state?.over != true)
+                state?.connected == true
+            }
             val voice = Calls.state.value!!
             assertTrue("the group was not called", voice.roomId != group)
             assertTrue("a voice call keeps the camera off", !voice.camera && voice.pictures.isEmpty())
             waitFor("the whole call screen", hasTestTag("call-screen"))
             assertTrue("the profile closed", app.onAllNodes(hasTestTag("person-id")).fetchSemanticsNodes().isEmpty())
+            assertEquals("no second call bar behind the full screen", 1, app.onAllNodes(hasTestTag("in-call-bar")).fetchSemanticsNodes().size)
+            shot("profile-voice")
             runBlocking { bob.joinRoom(voice.roomId) }
             app.onNodeWithTag("call-leave").performClick()
             waitUntil("the voice call over") { Calls.state.value == null }
@@ -169,9 +175,13 @@ class CallsTest : AppTest() {
             waitFor("a video call to Bob", hasTestTag("person-video-call"))
             app.onNodeWithTag("person-video-call").performScrollTo().performClick()
             waitUntil("camera on in the same direct room") {
-                Calls.state.value?.let { it.roomId == voice.roomId && it.connected && it.camera } == true
+                val state = Calls.state.value
+                assertTrue("video call ended before publishing: ${state?.problem}", state?.over != true)
+                state?.let { it.roomId == voice.roomId && it.connected && it.camera } == true
             }
             waitFor("our picture", hasTestTag("call-picture"))
+            assertEquals("one hang-up button for the video call", 1, app.onAllNodes(hasTestTag("call-leave")).fetchSemanticsNodes().size)
+            shot("profile-video")
             app.onNodeWithTag("call-leave").performClick()
             waitUntil("the video call over") { Calls.state.value == null }
         } finally {
