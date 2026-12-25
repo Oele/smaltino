@@ -205,6 +205,11 @@ private val conversationFilters = listOf(
 private fun ConversationFilters(rooms: Rooms) {
     val selected = rooms.selectedFilters
     val latest = selected.lastOrNull()
+    // (No invitations are shown while parental control holds, and so none are to be looked for.)
+    val locked = LocalParentalLock.current
+    LaunchedEffect(locked) {
+        if (locked && RoomListFilter.INVITATIONS in rooms.selectedFilters) rooms.clearFilters()
+    }
     val reveal = remember { BringIntoViewRequester() }
     var width by remember { mutableIntStateOf(0) }
     var latestWidth by remember(latest) { mutableIntStateOf(0) }
@@ -227,6 +232,7 @@ private fun ConversationFilters(rooms: Rooms) {
     ) {
         ChipSet(Modifier.weight(1f).onSizeChanged { width = it.width }, scroll = true, inset = Space.m) {
             for ((choice, label) in conversationFilters) {
+                if (choice == RoomListFilter.INVITATIONS && locked) continue
                 Chip(
                     t(label), onClick = { rooms.toggleFilter(choice) },
                     modifier = if (choice == latest) {

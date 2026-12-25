@@ -719,11 +719,13 @@ struct RoomListView<Notices: View>: View {
 
     /// Keep Clear in reach even when larger text leaves only one chip in view.
     private var conversationFilter: some View {
-        HStack(spacing: 0) {
+        let locked = ParentalControl.shared.locked
+        return HStack(spacing: 0) {
             ScrollViewReader { row in
                 SidewaysRow {
                     HStack(spacing: Space.s) {
-                        ForEach(RoomListFilter.choices, id: \.self) { filter in
+                        // (No invitations are shown while parental control holds.)
+                        ForEach(RoomListFilter.choices.filter { $0 != .invitations || !locked }, id: \.self) { filter in
                             Chip(t(filter.name), chosen: state.filters.contains(filter)) {
                                 revealAfterClear = state.filters.isEmpty ? filter : nil
                                 state.toggle(filter)
@@ -765,6 +767,9 @@ struct RoomListView<Notices: View>: View {
         .listRowSeparator(.hidden)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(t("Conversation filters"))
+        .onChange(of: locked, initial: true) {
+            if locked && state.filters.contains(.invitations) { state.filters = [] }
+        }
     }
 
     private func fold(_ title: String) {
