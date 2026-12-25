@@ -2,6 +2,7 @@ package net.oele.smaltino.ui
 
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -11,7 +12,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import net.oele.smaltino.AppLock
@@ -74,6 +79,10 @@ fun Dialog(onDismissRequest: () -> Unit, properties: DialogProperties = DialogPr
  * it went all the way up, and the back key then only let it down to halfway. Such a sheet
  * goes on to halfway as it opens ([halfwayAsItOpens]), so that one back sends it away, as
  * it does every sheet here.
+ *
+ * Material chooses the colour of the status bar's icons (and the navigation bar's) for the
+ * sheet's window once, as it opens. They follow the colours of an open sheet too
+ * ([BarsOfSheet]).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -89,8 +98,28 @@ fun ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
         sheetState = sheetState,
-        content = content,
-    )
+    ) {
+        BarsOfSheet()
+        content()
+    }
+}
+
+/**
+ * The icons of the bars over the sheet this is in, dark on a light sheet and light on a dark
+ * one, as Material sets them when the sheet opens; here again whenever the sheet's colours
+ * change while it is up (the device going dark at sunset, say), which left white icons on a
+ * light screen until the sheet was closed.
+ */
+@Composable
+private fun BarsOfSheet() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    val light = LocalContentColor.current.luminance() <= 0.5f
+    LaunchedEffect(window, light) {
+        WindowCompat.getInsetsController(window, window.decorView).run {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+    }
 }
 
 /**
