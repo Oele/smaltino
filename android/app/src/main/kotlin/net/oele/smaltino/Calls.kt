@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
+import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
 import io.livekit.android.LiveKitOverrides
 import io.livekit.android.room.track.LocalVideoTrack
@@ -572,7 +573,7 @@ internal class CallSession(
             room.events.collect { event -> on(connection, event) }
         }
         try {
-            room.connect(sfu.url, sfu.token)
+            room.connect(sfu.url, sfu.token, CONNECTION)
         } catch (e: Exception) {
             connections.remove(connection)
             room.disconnect()
@@ -1072,6 +1073,10 @@ internal class CallSession(
 
         /** How long our screen may stand still before a frame of it is asked for ([drawStill]). */
         private const val STILL_MS = 1000L
+
+        // One connection for what is sent and one for what is received, as before LiveKit 2.32,
+        // which puts both on one by default: not every SFU a homeserver names answers that alike.
+        private val CONNECTION = ConnectOptions(singlePeerConnection = false)
 
         /**
          * A screen as the web sends one (LiveKit's 1080p at 15 frames a second, 2.5 Mbit/s),
