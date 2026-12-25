@@ -182,6 +182,7 @@ final class SystemCallTests: RoomTest {
             self.element("ring").exists || shown.label.contains("\(rung.caller) is calling")
         }
         XCTAssertTrue(words(since: start).contains("ring \(rung.caller)"), "asked first: \(words(since: start))")
+        try await saying("(its notification, with its ringtone)", since: start, "heard, where a ringtone is chosen")
         app.terminate()
 
         start = started(for: event, of: rung, "quiet")
@@ -211,18 +212,13 @@ final class SystemCallTests: RoomTest {
         try await saying("ringing silently", since: start, "on the call screen without a sound")
         app.terminate()
 
+        // (As it was given to iOS: with the app in front, which rings itself, it goes again
+        // before a test can read it there.)
         start = started(for: event, of: rung, "refuse")
         allowNotifications()
-        app.terminate()
-        start = started(for: event, of: rung, "refuse", when: "away")
-        XCUIDevice.shared.press(.home)
-        try await Task.sleep(for: .seconds(4))
-        app.activate()
         try await saying("ring \(rung.caller)", since: start, "asked first")
-        let shown = element("notifications-told")
-        try await eventually("its notification, silent") {
-            shown.label.components(separatedBy: " ¶ ").contains { $0.contains("\(rung.caller) is calling") && $0.contains("| silent |") }
-        }
+        try await saying("(its notification, silent)", since: start, "the notification without a sound")
+        app.terminate()
         try await fay.leaveCall(in: roomId)
     }
 

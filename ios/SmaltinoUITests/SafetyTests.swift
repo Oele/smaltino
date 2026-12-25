@@ -172,7 +172,7 @@ final class SafetyTests: AppTest {
         try await eventually("the exact text, including line breaks") { question.value as? String == text }
         XCTAssertFalse(app.buttons["poll-ask"].isEnabled)
         shot("report-pasted")
-        element("poll-cancel").tap()
+        app.navigationBars["Poll"].buttons["Cancel"].tap()
         XCTAssertTrue(question.waitForNonExistence(timeout: 10))
 
         // Shared only through the device's own sheet, where the user picks with whom.

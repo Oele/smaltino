@@ -210,6 +210,7 @@ enum CallNotifications {
             do {
                 try await UNUserNotificationCenter.current().add(UNNotificationRequest(
                     identifier: CallNotification.shown(handed.eventId), content: content, trigger: nil))
+                CallScreenLog.note("(its notification, \(content.sound == nil ? "silent" : "with its ringtone"))", handed.id)
             } catch {
                 NSLog("smaltino: a ring was not shown: \(error)")
             }

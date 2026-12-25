@@ -80,6 +80,8 @@ final class RoomListExtrasTests: RoomListTest {
 
         // Another opened and declined there: back to the list, without it.
         tap(app.buttons["invitation \(spare)"], until: element("invitation-view"), "the second invitation, opened")
+        // (Its answers move down as the server says how many are in it.)
+        XCTAssertTrue(element("invitation-members").waitForExistence(timeout: 30), "how many are in it")
         element("invitation-decline").tap()
         XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 30), "the list again, once declined")
         XCTAssertTrue(app.buttons["accept \(spare)"].waitForNonExistence(timeout: 30), "the declined invitation, gone")
