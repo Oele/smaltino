@@ -510,6 +510,40 @@ The crate's own unit tests build again with this change since 2026-12-18: the
 from the SDK's `matrix-sdk-crypto-0.21.0` tag with all of `matrix-sdk-crypto.patch` applied
 (`cargo test -p matrix-sdk-crypto --lib`), its 484 unit tests passed then, one ignored.
 
+## matrix-sdk-crypto and matrix-sdk 0.21.0 + a done that arrives before our user confirms the scan of our QR code
+
+Ours, added on 2026-12-25, in matrix-sdk-crypto's `src/verification/qrcode.rs` and
+`src/verification/requests.rs`, and matrix-sdk's `src/encryption/verification/qrcode.rs` and
+`src/encryption/verification/requests.rs` (each says so at its top). Not looked for upstream
+yet, and not reported.
+
+Why it is needed: in a verification by QR code, the device that scanned the code has checked
+everything by then, and the specification (step 11 of "Verification by scanning QR codes",
+"both devices send an `m.key.verification.done` message") lets it send its done right behind
+the `m.key.verification.start` that says it scanned. The device that showed the code first
+asks its user whether the other one says it worked. A done that came before the answer was
+dropped by the QR verification, while the request it is in was marked as done; after "yes"
+the QR verification waited for a done for good, and the keys of the other side were never
+signed. The change keeps such a done, leaves the request as it is, and counts the done once
+the user has confirmed: `QrVerification::confirm` in matrix-sdk sends our done first, then
+concludes (`QrVerification::conclude_with_early_done` in the crypto crate), and our secret
+requests wait behind our done, as after comparing emoji (`Confirming`). It is never counted
+before the user's "yes". `a_done_before_the_yes_counts_after_it` in
+`crates/smaltino-core/tests/codes.rs` sends that early done, between devices and in a
+person's room, and fails without the change.
+
+Two smaller things in the same files. `VerificationRequest::cancel_with_code`, private in the
+crypto crate, is public there and in matrix-sdk: a code that somebody scanned with the wrong
+keys in it ends the request with `m.key_mismatch`, not with `m.user`, so that the other
+side's user can be told what that may mean too. And `QrVerification` no longer prints the
+code's data and its states' secret: the SDK logs the whole object at the debug level, and
+whoever has the secret can claim to have scanned the code
+(`the_secret_in_a_code_is_in_no_log`).
+
+When it can go: when a release of matrix-sdk-crypto keeps a done that comes before
+`confirm_scanning` (the test passes without the change), has a way to end a request with a
+code, and leaves the secret out of `Debug`.
+
 ## matrix-sdk-crypto 0.21.0 + a backed up key whose forwarding chain is null
 
 Ours, added on 2026-12-18: one line in `src/types/mod.rs` (`deserialize_curve_key_vec`), and

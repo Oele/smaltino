@@ -96,10 +96,11 @@ struct DeviceCheckView: View {
         }
     }
 
-    /// While the emoji are compared, whose own answers are whether they match.
+    /// While the emoji are compared, whose own answers are whether they match; and while the
+    /// user is asked whether the other device says that the code worked.
     private var canCallOff: Bool {
         switch session.verification {
-        case .comparing, .confirmed: true
+        case .theyScanned, .comparing, .confirmed: true
         default: false
         }
     }

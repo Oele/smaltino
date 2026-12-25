@@ -57,6 +57,7 @@ pub enum Error {
     NotAskedForCheckCode,
     NotAskedForApproval,
     NotASignInCode,
+    AVerificationCode,
     PollShape,
     UnknownInviter,
     /// An invitation that was answered, or taken back, in the meantime.
@@ -218,6 +219,9 @@ impl std::fmt::Display for Error {
             Self::NotAskedForCheckCode => t("no check code is asked for now"),
             Self::NotAskedForApproval => t("nothing waits for an approval now"),
             Self::NotASignInCode => t("that is not a code for signing in"),
+            Self::AVerificationCode => {
+                t("that is a code to verify a device or a person with, not to sign in with")
+            }
             Self::PollShape => t("a poll needs a question and two to twenty answers"),
             Self::UnknownInviter => t("who sent this invitation is not known yet"),
             Self::InvitationClosed => t("this invitation is no longer open"),

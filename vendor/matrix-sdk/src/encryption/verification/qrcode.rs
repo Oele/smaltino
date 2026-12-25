@@ -12,14 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Changed for smaltino on 2026-12-25: `confirm` counts a done of the other side's
+// that arrived before it, and our secret requests wait behind the done it sends. See
+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
+
 use futures_core::Stream;
 use matrix_sdk_base::crypto::{
     CancelInfo, DeviceData, QrVerification as BaseQrVerification, QrVerificationState,
     matrix_sdk_qrcode::{EncodingError, qrcode::QrCode},
 };
+use matrix_sdk_common::executor::spawn;
 use ruma::{RoomId, UserId};
 
-use crate::{Client, Result};
+use crate::{
+    Client,
+    encryption::secrets_behind_done::Confirming,
+    error::{Error, Result},
+};
 
 /// An object controlling QR code style key verification flows.
 #[derive(Debug, Clone)]
@@ -97,8 +106,34 @@ impl QrVerification {
 
     /// Confirm that the other side has scanned our QR code.
     pub async fn confirm(&self) -> Result<()> {
-        if let Some(request) = self.inner.confirm_scanning() {
+        let Some(done) = self.inner.confirm_scanning() else { return Ok(()) };
+
+        // Our done first. The other side's may have come before it, and then
+        // concludes the verification behind ours; that makes our secret requests
+        // due, which wait too: the other side may drop one that comes before our
+        // done. In a task of its own, so that a caller who stops waiting does not
+        // leave it halfway.
+        let confirming = Confirming::new(&self.client);
+        let client = self.client.clone();
+        let qr = self.inner.clone();
+        let concluded = spawn(async move {
+            let concluded = async {
+                client.send_verification_request(done).await?;
+                Ok::<_, Error>(qr.conclude_with_early_done().await?)
+            }
+            .await;
+            confirming.end().await;
+            concluded
+        });
+        let (cancellation, signature) =
+            concluded.await.map_err(|e| Error::UnknownError(e.to_string().into()))??;
+
+        if let Some(request) = cancellation {
             self.client.send_verification_request(request).await?;
+        }
+
+        if let Some(request) = signature {
+            self.client.send(request).await?;
         }
 
         Ok(())

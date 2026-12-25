@@ -29,6 +29,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -404,6 +405,20 @@ abstract class AppTest {
     }
 
     /** Goes to one of the tabs of the account's screen: profile, settings, security or devices. */
+    /**
+     * To the emoji of a verification that both sides have agreed to: on a device with a camera
+     * (the emulator has one) they are a step away from the code that the other one shows.
+     */
+    protected fun toTheEmoji() {
+        waitUntil("the choice, or the emoji") {
+            listOf("verify-emoji", "emoji").any { app.onAllNodesWithTag(it).fetchSemanticsNodes().isNotEmpty() }
+        }
+        if (app.onAllNodesWithTag("verify-emoji").fetchSemanticsNodes().isNotEmpty()) {
+            app.onNodeWithTag("verify-emoji").performScrollTo().performClick()
+        }
+        waitFor("the emoji", hasTestTag("emoji"))
+    }
+
     protected fun accountTab(name: String) {
         waitFor("the tab $name of the account", hasTestTag("tab-$name"))
         app.onNodeWithTag("tab-$name").performClick()

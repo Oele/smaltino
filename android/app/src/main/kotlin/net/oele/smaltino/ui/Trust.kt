@@ -4,6 +4,7 @@ import net.oele.smaltino.t
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import net.oele.smaltino.Client
@@ -20,8 +21,8 @@ data class Party(val userId: String, val name: String)
 
 /**
  * What the core says about the safety of the account, kept up to date: whether this device
- * is vouched for, whether there is a recovery key, and the comparison of emoji that may be
- * under way.
+ * is vouched for, whether there is a recovery key, and the verification that may be under
+ * way, by a code or by comparing emoji.
  */
 class Trust(client: Client) {
     private val latestSecurity = MutableStateFlow<Security?>(null)
@@ -69,7 +70,11 @@ class Trust(client: Client) {
 /** Keeps a [Trust] for as long as the caller is on screen. */
 @Composable
 fun rememberTrust(client: Client): Trust {
-    val trust = remember(client) { Trust(client) }
+    val context = LocalContext.current
+    val trust = remember(client) {
+        client.setScansCodes(QrScanning.possible(context))
+        Trust(client)
+    }
     DisposableEffect(trust) { onDispose { trust.close() } }
     return trust
 }

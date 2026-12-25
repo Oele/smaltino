@@ -2381,7 +2381,7 @@ impl Client {
         Subscription::new(self.app.subscribe_devices(callback(on_update)))
     }
 
-    /// Offers to compare emoji with one of the account's other devices.
+    /// Offers to verify one of the account's other devices, by a code or the emoji.
     #[wasm_bindgen(js_name = requestVerificationOf)]
     pub async fn request_verification_of(&self, device_id: String) -> Result<(), JsError> {
         self.app
@@ -2410,14 +2410,21 @@ impl Client {
         Subscription::new(self.app.subscribe_verification(callback(on_change)))
     }
 
-    /// Asks the account's other devices to compare emoji with this one.
+    /// Whether this device can scan a code that another one shows: not until the page says
+    /// so, and it never does (it has no camera screen), but for a test.
+    #[wasm_bindgen(js_name = setScansCodes)]
+    pub fn set_scans_codes(&self, can: bool) {
+        self.app.set_scans_codes(can);
+    }
+
+    /// Asks the account's other devices to verify this one.
     #[wasm_bindgen(js_name = requestVerification)]
     pub async fn request_verification(&self) -> Result<(), JsError> {
         self.app.request_verification().await.map_err(js_error)
     }
 
-    /// Asks another person to verify with this account by comparing emoji; the request
-    /// travels in the direct chat with them, started if there is none.
+    /// Asks another person to verify with this account; the request travels in the direct
+    /// chat with them, started if there is none.
     #[wasm_bindgen(js_name = requestVerificationOfPerson)]
     pub async fn request_verification_of_person(&self, user_id: String) -> Result<(), JsError> {
         self.app
@@ -2426,10 +2433,38 @@ impl Client {
             .map_err(js_error)
     }
 
-    /// Accepts another device's request to compare emoji.
+    /// Accepts another device's request to verify.
     #[wasm_bindgen(js_name = acceptVerification)]
     pub async fn accept_verification(&self) -> Result<(), JsError> {
         self.app.accept_verification().await.map_err(js_error)
+    }
+
+    /// With the choice between a code and the emoji on screen: the emoji, on both devices.
+    #[wasm_bindgen(js_name = compareEmojiInstead)]
+    pub async fn compare_emoji_instead(&self) -> Result<(), JsError> {
+        self.app.compare_emoji_instead().await.map_err(js_error)
+    }
+
+    /// A QR code scanned to verify with, as the bytes in it. `false`: it has nothing to do
+    /// with this, go on scanning. `true`: dealt with, and the stage says how.
+    #[wasm_bindgen(js_name = scanVerificationCode)]
+    pub async fn scan_verification_code(&self, code: Vec<u8>) -> Result<bool, JsError> {
+        self.app
+            .scan_verification_code(&code)
+            .await
+            .map_err(js_error)
+    }
+
+    /// The other device says it worked, now that it has scanned the code shown here.
+    #[wasm_bindgen(js_name = confirmCodeScanned)]
+    pub async fn confirm_code_scanned(&self) -> Result<(), JsError> {
+        self.app.confirm_code_scanned().await.map_err(js_error)
+    }
+
+    /// The other device does not say so: another one may have scanned the code.
+    #[wasm_bindgen(js_name = denyCodeScanned)]
+    pub async fn deny_code_scanned(&self) -> Result<(), JsError> {
+        self.app.deny_code_scanned().await.map_err(js_error)
     }
 
     /// The user says both devices show the same.

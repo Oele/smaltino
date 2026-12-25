@@ -17,8 +17,8 @@ futures-util = "0.3"
 # matrix-sdk-ui, the room list asks for those that come beside a room's timeline, with the
 # sticky events extension of sliding sync. unstable-msc4388: signing in with a QR code of
 # MSC4388 as well as MSC4108's, both ways round, as other apps and servers speak it:
-# `qrlogin.rs`.)
-matrix-sdk = { workspace = true, features = ["e2e-encryption", "experimental-element-recent-emojis", "unstable-msc4354", "unstable-msc4388"] }
+# `qrlogin.rs`. qrcode: verifying by a code, `verification.rs`.)
+matrix-sdk = { workspace = true, features = ["e2e-encryption", "experimental-element-recent-emojis", "qrcode", "unstable-msc4354", "unstable-msc4388"] }
 matrix-sdk-ui = { workspace = true, features = ["unstable-msc4354"] }
 # For what matrix-sdk does not pass on of it: the reasons of a change to a room's info,
 # when the core changes it under the store's lock (`rooms.rs`, `mark_members_missing`;

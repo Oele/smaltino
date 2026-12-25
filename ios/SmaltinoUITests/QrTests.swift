@@ -1,5 +1,3 @@
-import CoreImage
-import CoreImage.CIFilterBuiltins
 import UIKit
 import XCTest
 
@@ -73,47 +71,16 @@ final class QrTests: AppTest {
         return found.value as? String ?? ""
     }
 
-    /// Puts a picture of a QR code of `code` where the app looks for one to scan. Drawn by
-    /// Apple's maker, which writes a code in pieces of several kinds: all of them are to be
-    /// read back.
-    private func handIn(_ code: Data) throws {
-        let maker = CIFilter.qrCodeGenerator()
-        maker.message = code
-        maker.correctionLevel = "M"
-        let cells = try XCTUnwrap(maker.outputImage)
-        let large = cells.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
-        let ground = CIImage(color: .white).cropped(to: large.extent.insetBy(dx: -32, dy: -32))
-        let whole = large.composited(over: ground)
-        let image = try XCTUnwrap(CIContext().createCGImage(whole, from: whole.extent))
-        try XCTUnwrap(UIImage(cgImage: image).pngData()).write(to: picture)
-    }
+    /// Puts a picture of a QR code of `code` where the app looks for one to scan.
+    private func handIn(_ code: Data) throws { try QrPicture.write(code, to: picture) }
 
-    /// The bytes of the QR code the app shows, read off the screen as a scanner would. It
-    /// is to be bytes in one piece, which is what Android's reader takes.
+    /// The bytes of the QR code the app shows: a sign-in code's.
     private func codeOnScreen() throws -> Data {
         let code = element("qr-code")
         if !code.waitForExistence(timeout: 90) { shot("qr-without-code") }
         XCTAssertTrue(code.exists, "the code, shown")
         XCTAssertEqual(code.label, "QR code to sign in with")
-        let image = try XCTUnwrap(code.screenshot().image.cgImage)
-        // (CoreImage's own detector: Vision's finds nothing in a simulator.)
-        let detector = try XCTUnwrap(CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]))
-        let found = detector.features(in: CIImage(cgImage: image)).compactMap { ($0 as? CIQRCodeFeature)?.symbolDescriptor }
-        let descriptor = try XCTUnwrap(found.first, "a QR code on the screen")
-        let data = [UInt8](descriptor.errorCorrectedPayload)
-        // Half a byte says what kind of data follows (4: bytes), then how many (a byte, or
-        // two from version 10 on), then the bytes, then half a byte of nothing.
-        XCTAssertEqual(data[0] >> 4, 4, "the code begins with bytes")
-        let wide = descriptor.symbolVersion >= 10
-        var halves = data.flatMap { [$0 >> 4, $0 & 15] }.dropFirst()
-        func take(_ count: Int) -> Int {
-            let value = halves.prefix(count).reduce(0) { $0 << 4 | Int($1) }
-            halves = halves.dropFirst(count)
-            return value
-        }
-        let count = take(wide ? 4 : 2)
-        let bytes = Data((0..<count).map { _ in UInt8(take(2)) })
-        XCTAssertEqual(take(1), 0, "and ends after them: one piece")
+        let bytes = try QrPicture.read(code)
         XCTAssertTrue(isMsc4388(bytes), "a sign-in code, of MSC4388")
         return bytes
     }

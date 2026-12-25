@@ -16,7 +16,7 @@ import { type TextSize, chooseTextSize, chosenTextSize } from "./textSize";
 import { EmojiPicker } from "./EmojiPicker";
 import { statusLine, useStatus } from "./presence";
 import { versionLabel } from "./update";
-import { LinkDeviceDialog } from "./QrSignIn";
+import { LinkDeviceDialog, QrCode } from "./QrSignIn";
 import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { Icon, type IconName } from "./Icon";
@@ -2141,7 +2141,37 @@ function ResetIdentity({ client, notTheirs, onDone }: { client: Client; notTheir
   );
 }
 
-/** The steps of comparing emoji with another device of the same account, or with `person`. */
+/**
+ * In development builds only: a verification code "scanned" by this browser can be handed in,
+ * as a camera would read it, while there is one to scan. As `LinkDevice` does.
+ */
+function useScanned(client: Client, wanted: boolean) {
+  useEffect(() => {
+    if (!import.meta.env.DEV || !wanted) return;
+    const hook = window as unknown as { smaltinoScanQr?: (code: number[]) => void };
+    const before = hook.smaltinoScanQr;
+    hook.smaltinoScanQr = (code) => void client.scanVerificationCode(Uint8Array.from(code));
+    return () => {
+      hook.smaltinoScanQr = before;
+    };
+  }, [client, wanted]);
+}
+
+/** What to do with the code on screen, and with the other side's where there is one to scan. */
+function codeWords(shows: boolean, scans: boolean, person?: PersonParty): string {
+  if (person) {
+    const who = { name: person.name };
+    if (shows && scans) return t("Have {name} scan this code, or scan the one on their device.", who);
+    return shows ? t("Have {name} scan this code with their device.", who) : t("Scan the code on {name}'s device.", who);
+  }
+  if (shows && scans) return t("Scan this code with your other device, or scan the one it shows.");
+  return shows ? t("Scan this code with your other device.") : t("Scan the code your other device shows.");
+}
+
+/**
+ * The steps of verifying another device of the same account, or `person`: by a code that one
+ * shows and the other scans, or by comparing emoji.
+ */
 export function Comparison({
   client,
   verification,
@@ -2165,8 +2195,69 @@ export function Comparison({
     </button>
   );
 
+  useScanned(client, verification.stage === "choosing" && verification.can_scan);
+
   let body;
   switch (verification.stage) {
+    case "choosing":
+      body = (
+        <>
+          <p role="status">{codeWords(verification.code !== null, verification.can_scan, person)}</p>
+          {verification.code && (
+            <div className="qr-step">
+              <QrCode code={verification.code} label={t("QR code to verify with")} />
+            </div>
+          )}
+          {person && <p className="muted small">{t("Not in the same place? Compare emoji over a call.")}</p>}
+          <span className="dialog-actions">
+            <Button kind="text" onClick={run(() => client.endVerification())}>
+              {t("Cancel")}
+            </Button>
+            <Button kind="outlined" onClick={run(() => client.compareEmojiInstead())}>
+              {t("Compare emoji instead")}
+            </Button>
+          </span>
+        </>
+      );
+      break;
+    case "we_scanned":
+      body = (
+        <>
+          <p role="status">
+            <strong>{t("It worked.")}</strong>{" "}
+            {person ? t("{name} can now confirm that on their device.", { name: person.name }) : t("Now confirm that on your other device.")}
+          </p>
+          {cancel}
+        </>
+      );
+      break;
+    case "they_scanned":
+      body = (
+        <>
+          <p role="status">
+            {person
+              ? t("The code was scanned. Does {name}'s device say that it worked?", { name: person.name })
+              : t("The code was scanned. Does your other device say that it worked?")}
+          </p>
+          <span className="dialog-actions">
+            <Button kind="text" onClick={run(() => client.denyCodeScanned())}>
+              {t("No")}
+            </Button>
+            <Button kind="filled" onClick={run(() => client.confirmCodeScanned())}>
+              {t("Yes")}
+            </Button>
+          </span>
+        </>
+      );
+      break;
+    case "finishing":
+      body = (
+        <>
+          <LoadingInline words={person ? t("Waiting for {name}'s device…", { name: person.name }) : t("Waiting for your other device…")} />
+          {cancel}
+        </>
+      );
+      break;
     case "requested":
       body = (
         <>
