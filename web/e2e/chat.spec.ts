@@ -19984,7 +19984,7 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   await expect(head.locator(".list-row-headline")).toHaveCSS("font-weight", "600");
   // (Read or not as the server has it by now: the room was opened.)
   expect((await lined(roomMenu.locator('[role^="menuitem"]'), menuEdge, 48, ["Report room", "Leave room"], "the room's menu")).join(" | ")).toMatch(
-    /^Add to favourites \| Mark as low priority \| Mark as (un)?read \| Default \(All messages\) \| All messages \| Mentions only \| Mute \| Report room \| Leave room$/,
+    /^Add to favourites \| Mark as low priority \| Lists… \| Mark as (un)?read \| Default \(All messages\) \| All messages \| Mentions only \| Mute \| Report room \| Leave room$/,
   );
   const header = roomMenu.locator(".section-header");
   await expect(header).toHaveText("Notifications");
