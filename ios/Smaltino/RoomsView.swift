@@ -43,6 +43,8 @@ struct RoomsView: View {
     @State private var accounting = false
     /// Whether it opened at the choice of when pictures show (MediaOffer.swift).
     @State private var accountAtPictures = false
+    /// Whether it opens at the devices: the account's new identity is not the user's (ReplacedView.swift).
+    @State private var accountAtDevices = false
     /// What is being started from the "+", while its form is open.
     @State private var starting: Starting?
     /// A room that a link from outside leads to and the user is not in, while joining it is
@@ -172,8 +174,13 @@ struct RoomsView: View {
         }
         // (Behind parental control's code, while that holds: Parental.swift.)
         .sheet(isPresented: $securing) { ParentalGate(session: session) { SecurityView(session: session) } }
-        .sheet(isPresented: $accounting, onDismiss: { accountAtPictures = false }) {
-            ParentalGate(session: session) { AccountView(session: session, atPictures: accountAtPictures) }
+        .sheet(isPresented: $accounting, onDismiss: {
+            accountAtPictures = false
+            accountAtDevices = false
+        }) {
+            ParentalGate(session: session) {
+                AccountView(session: session, atPictures: accountAtPictures, atDevices: accountAtDevices)
+            }
         }
         .sheet(item: $starting) { kind in
             NewChatView(session: session, kind: kind) { roomId in path.wrappedValue = [roomId] }
@@ -457,7 +464,14 @@ struct RoomsView: View {
                    symbol: "checkmark.shield", action: t("Respond"), placement: placement) { securing = true }
         }
         // What the safety of the account asks for: something to act on, in amber.
-        if let security = session.security, let (text, action, symbol) = advice(security) {
+        // (The account's identity replaced on another device: first whether that was the user.)
+        if let replaced = session.security?.replaced {
+            let banner = ReplacedBanner(replaced: replaced, placement: placement, yes: { securing = true }, no: {
+                accountAtDevices = true
+                accounting = true
+            })
+            if placement == .card { banner.bannerRow() } else { banner }
+        } else if let security = session.security, let (text, action, symbol) = advice(security) {
             notice(.warning, text, symbol: symbol, action: action, placement: placement) { securing = true }
         }
         // Asked once, and not of iOS before the user says so here.

@@ -90,7 +90,7 @@ struct AccountItself: View {
 }
 
 /// The account's password, changed after the one it has now; the new one given twice.
-private struct ChangePassword: View {
+struct ChangePassword: View {
     let session: Session
     let done: (Bool) -> Void
     @State private var old = ""

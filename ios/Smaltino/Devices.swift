@@ -32,6 +32,8 @@ final class DeviceList {
 /// As on Android (ui/Account.kt, `Devices`): each group under a header that counts it
 /// ("Verified (1)"), "Select all" a row over the rows of those not verified, and each device a
 /// row (`ListRow`) with its box, its trust as a mark under its name, and "Verify" at its end.
+/// Where the account's identity was replaced on another device, what to do if that was not the
+/// user stands over them (ReplacedView.swift), and that device before the others.
 struct DevicesView: View {
     let session: Session
 
@@ -49,7 +51,10 @@ struct DevicesView: View {
     var body: some View {
         let devices = list.devices
         let others = (devices ?? []).filter { !$0.isCurrent }
-        let unverified = others.filter { $0.trust != .verified }
+        let replaced = session.security?.replaced
+        let suspect = others.first { $0.id == replaced?.deviceId }
+        let rest = others.filter { $0.id != suspect?.id }
+        let unverified = rest.filter { $0.trust != .verified }
         // (One that went meanwhile, signed out elsewhere, is no longer among the chosen.)
         let picked = others.filter { chosen.contains($0.id) }.map(\.id)
         List {
@@ -57,11 +62,13 @@ struct DevicesView: View {
                 if let problem {
                     ErrorText(problem, id: "devices-problem")
                 }
-                // Letting a new device in by a QR code (QrSignIn.swift).
-                LinkDeviceRow(session: session)
+                // Letting a new device in by a QR code (QrSignIn.swift). (Not while the account's identity is in question.)
+                if replaced == nil { LinkDeviceRow(session: session) }
                 if let devices {
+                    if let replaced { NotMe(session: session, replaced: replaced, listed: suspect != nil) }
+                    group("suspect", t("Where it was probably done"), suspect.map { [$0] } ?? [], counted: false)
                     group("current", t("This device"), devices.filter(\.isCurrent), counted: false)
-                    group("verified", t("Verified"), others.filter { $0.trust == .verified })
+                    group("verified", t("Verified"), rest.filter { $0.trust == .verified })
                     // All of them at once: the way to be rid of every sign-in nothing vouches for.
                     group("unverified", t("Not verified"), unverified, all: unverified.allSatisfy { chosen.contains($0.id) })
                     if others.isEmpty { EmptyState(text: t("No other devices are signed in.")).stateRow() }

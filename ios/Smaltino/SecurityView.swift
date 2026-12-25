@@ -16,6 +16,8 @@ struct SecurityView: View {
     @State private var newKey: String?
     @State private var busy = false
     @State private var problem: String?
+    /// Whether the user says that the account's new identity is not theirs: on to the devices (ReplacedView.swift).
+    @State private var notMe = false
 
     var body: some View {
         NavigationStack {
@@ -33,6 +35,7 @@ struct SecurityView: View {
             .surfaces()
             .navigationTitle(t("Security"))
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(isPresented: $notMe) { DevicesView(session: session) }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("security-close")
@@ -56,6 +59,7 @@ struct SecurityView: View {
             ComparisonView(session: session, verified: state?.device == .verified, attempt: attempt)
         } else if let state, state.device != .unknown, state.recovery != .unknown {
             if state.device == .unverified || state.recovery == .incomplete {
+                if let replaced = state.replaced { ReplacedNote(replaced: replaced) { notMe = true } }
                 RecoverView(session: session, busy: busy, attempt: attempt)
             } else if state.recovery == .disabled {
                 Text(t("Your messages are end-to-end encrypted, and the keys to them are only on this device. A recovery key lets you get your message history back on a new device, and proves there that it is you."))
