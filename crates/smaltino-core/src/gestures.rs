@@ -227,7 +227,7 @@ impl Gestures {
                     self.place(hand, at, at);
                 }
             }
-            Heard::Emoji { sent, .. } if sent + FRESH_MS < now_ms => {}
+            Heard::Emoji { sent, .. } if sent.saturating_add(FRESH_MS) < now_ms => {}
             heard => self.place(heard, at, at),
         }
     }
@@ -727,6 +727,14 @@ mod tests {
         late.members(&people, at);
         late.hear(emoji("$old", "@p0:lab", "$m0", "👍"), at, 2 + FRESH_MS);
         assert_eq!(told(&mut late, at), None);
+
+        // When it was sent is another homeserver's word: any number at all.
+        let mut ahead = emoji("$ahead", "@p0:lab", "$m0", "👍");
+        if let Heard::Emoji { sent, .. } = &mut ahead {
+            *sent = u64::MAX;
+        }
+        late.hear(ahead, at, 1);
+        assert_eq!(told(&mut late, at).unwrap().1, ["@p0:lab:D 👍"]);
     }
 
     #[test]
