@@ -3247,7 +3247,8 @@ impl Timeline {
         id: String,
         reason: String,
     ) -> Result<(), ClientError> {
-        in_runtime(async move { Ok(self.handle.delete_with_reason(&id, Some(&reason)).await?) }).await
+        in_runtime(async move { Ok(self.handle.delete_with_reason(&id, Some(&reason)).await?) })
+            .await
     }
 
     /// Sends a picture, a video, sound or any other file.
