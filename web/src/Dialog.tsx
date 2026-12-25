@@ -101,9 +101,9 @@ export function ConfirmDialog({
   text,
   action,
   busyAction,
-  lockWhileBusy = false,
   danger = true,
   ready = true,
+  lockWhileBusy = false,
   onConfirm,
   onCancel,
   children,
@@ -113,17 +113,18 @@ export function ConfirmDialog({
   action: string;
   /** What the button says while it acts. */
   busyAction?: string;
-  /** What is sent and cannot be taken back is waited for before the question can be left. */
-  lockWhileBusy?: boolean;
   danger?: boolean;
   /** Whether the answer can be given yet (what it needs is filled in). */
   ready?: boolean;
+  /** Whether the question stays, and cannot be left, until what was asked for is answered. */
+  lockWhileBusy?: boolean;
   onConfirm: () => Promise<unknown>;
   onCancel: () => void;
   /** Anything to fill in first, under the text (a reason). */
   children?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
+  // (Known at once: a second click can come before the button that is off is drawn.)
   const confirming = useRef(false);
   const [problem, setProblem] = useState<string>();
   // The first field has the focus once the dialog is open. (A field's own autoFocus comes
@@ -135,7 +136,6 @@ export function ConfirmDialog({
     fields.current?.querySelector<HTMLElement>("input:not([type=checkbox]):not([type=radio]), textarea, select")?.focus();
   }, []);
   const confirm = () => {
-    // (A second press can come before the button is drawn as pressed.)
     if (confirming.current || !ready) return;
     confirming.current = true;
     setBusy(true);

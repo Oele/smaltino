@@ -6,7 +6,7 @@ import { Dialog } from "./Dialog";
 import { t } from "./i18n";
 import { Icon } from "./Icon";
 
-/** Said on the window as another account is chosen, before push is let go of and the page loads anew: what is open for this one closes. */
+/** A switch starts before push is disconnected and the page reloads. */
 export const LEAVING_ACCOUNT = "smaltino-leaving-account";
 
 /*
