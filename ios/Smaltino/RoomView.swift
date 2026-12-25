@@ -114,6 +114,8 @@ final class Conversation {
     /// When items last came above those that were shown (older messages loaded), until the
     /// place read is kept for them (`HoldsThePlaceRead`, ConversationFurniture.swift).
     @ObservationIgnored var grewAbove: Date?
+    /// When something else last came to stand at the end: the place read is kept no longer then.
+    @ObservationIgnored var grewBelow: Date?
     /// Why the conversation could not be opened, if it could not: said in its place, with the
     /// way to try again (`again`).
     private(set) var failed: String?
@@ -398,7 +400,10 @@ final class Conversation {
         if isEmpty != items.isEmpty { isEmpty = items.isEmpty }
         if count != items.count { count = items.count }
         let last = items.last?.id
-        if lastId != last { lastId = last }
+        if lastId != last {
+            lastId = last
+            grewBelow = Date()
+        }
         let message = items.last { $0.message != nil }?.id
         if newest != message { newest = message }
         guard lineMoved else { return }

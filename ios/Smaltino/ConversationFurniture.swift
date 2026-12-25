@@ -691,10 +691,20 @@ struct HoldsThePlaceRead: ViewModifier {
 private struct PlaceHeld: ViewModifier {
     let conversation: Conversation
     @State private var position = ScrollPosition()
-    /// How many times the place read was held (below): only the last one is gone to again.
-    @State private var held = 0
-    /// Whether a place is held: given to the position, and not let go of yet (`letGo`).
-    @State private var holding = false
+    @State private var place = Place()
+
+    /// The place held. (Not observed: nothing is drawn by it.)
+    private final class Place {
+        /// How far the end of the messages lies below the top of what is in sight, while the
+        /// place is held (`letGo`). What comes above changes nothing about that, however much
+        /// of it there is, and in how many passes its height is known.
+        var fromEnd: CGFloat?
+        var since = Date.distantPast
+        /// How many times a place was held or let go of: only the last one is gone to again.
+        var times = 0
+        /// How high the content is.
+        var high: CGFloat = 0
+    }
 
     /// What is measured of the scroll view: how high its content is, how far down it is
     /// scrolled (as `scrollTo(y:)` counts it), and how far its end lies below what is in sight.
@@ -711,10 +721,12 @@ private struct PlaceHeld: ViewModifier {
                 Measures(high: geometry.contentSize.height, down: geometry.contentOffset.y + geometry.contentInsets.top,
                          toEnd: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
             } action: { was, now in
+                place.high = now.high
                 // At the end, where a message sent or the button in the corner took the reader
                 // (RoomView's `toLatest`), a place held before is let go of at once: gone to
-                // again after that, it took her back up from what she had sent.
-                if holding, now.toEnd <= 1, was.toEnd > 1 {
+                // again after that, it took her back up from what she had sent. And once
+                // something came below, which moves nothing by itself.
+                if place.fromEnd != nil, (now.toEnd <= 1 && was.toEnd > 1) || (conversation.grewBelow ?? .distantPast) > place.since {
                     letGo()
                 }
                 // Only for what came above just now (older messages), and not at the end,
@@ -724,29 +736,45 @@ private struct PlaceHeld: ViewModifier {
                 // the pages before had come in above it: a conversation open at a new start
                 // then stood a page and more above its latest, and its latest went out of
                 // the accessibility tree, ConversationTests, 23 December 2026.)
-                guard let grew = conversation.grewAbove, Date().timeIntervalSince(grew) < 1 else { return }
-                let grown = now.high - was.high
-                guard grown > 0, was.toEnd > 1, now.toEnd > 1 else { return }
-                conversation.grewAbove = nil
-                let to = now.down + grown
-                position.scrollTo(y: to)
-                // Again after this pass, and twice more. In the pass in which the content grew,
-                // iOS went to it by the top's inset further, and 12 points to the side (the
-                // messages' inset), and only a later pass put that right. (Not once the reader
-                // has moved it, nor for a place held since.)
-                held += 1
-                holding = true
-                let this = held
-                for after in [0, 0.15, 0.5] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + after) {
-                        if held == this && !position.isPositionedByUser { position.scrollTo(y: to) }
-                    }
-                }
-                // And then let go of.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
-                    if held == this { letGo() }
+                if let grew = conversation.grewAbove, Date().timeIntervalSince(grew) < 1, now.high > was.high, was.toEnd > 1, now.toEnd > 1 {
+                    conversation.grewAbove = nil
+                    hold(was)
+                } else if now.high != was.high {
+                    // The height known better, a pass later: what was the first message may
+                    // stand without its day or its sender now that others stand above it, 14
+                    // points less. (ConversationTests, 25 December 2026.)
+                    goThere()
                 }
             }
+    }
+
+    /// Holds the place the reader is at in `was`, the measures before anything came above it;
+    /// or the one that is held already, where a page comes right behind another.
+    private func hold(_ was: Measures) {
+        if place.fromEnd == nil || position.isPositionedByUser { place.fromEnd = was.high - was.down }
+        place.since = Date()
+        place.times += 1
+        let this = place.times
+        position.scrollTo(y: place.high - (place.fromEnd ?? 0))
+        // Again after this pass, and twice more. In the pass in which the content grew,
+        // iOS went to it by the top's inset further, and 12 points to the side (the
+        // messages' inset), and only a later pass put that right. (Not once the reader
+        // has moved it, nor for a place held since.)
+        for after in [0, 0.15, 0.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + after) {
+                if place.times == this { goThere() }
+            }
+        }
+        // And then let go of.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+            if place.times == this { letGo() }
+        }
+    }
+
+    /// Goes to the place held, if there is one and the reader has not moved it since.
+    private func goThere() {
+        guard let fromEnd = place.fromEnd, !position.isPositionedByUser else { return }
+        position.scrollTo(y: place.high - fromEnd)
     }
 
     /// Lets go of the place held, so that iOS does not go to it again. It did, at each later
@@ -758,8 +786,8 @@ private struct PlaceHeld: ViewModifier {
     /// while the test types and comes back as it sends, 12-11). Without a place, it is as
     /// before any was held: iOS keeps to the end, and further up stands still.
     private func letGo() {
-        held += 1
-        holding = false
+        place.times += 1
+        place.fromEnd = nil
         position = ScrollPosition()
     }
 }
