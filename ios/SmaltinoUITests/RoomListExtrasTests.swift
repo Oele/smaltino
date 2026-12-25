@@ -42,8 +42,11 @@ final class RoomListExtrasTests: RoomListTest {
         // Opened from its row: its name, how many are in it, its topic, and who invited, by
         // name and by Matrix ID.
         tap(app.buttons["invitation \(kiln)"], until: element("invitation-view"), "the invitation, opened")
+        let declineAt = element("invitation-decline").frame.minY
         XCTAssertEqual(element("invitation-name").label, kiln)
         wait(element("invitation-members"), says: "2 people", "how many are in it", seconds: 30)
+        // (Its line was kept free: a finger on its way to an answer still finds it there.)
+        XCTAssertEqual(element("invitation-decline").frame.minY, declineAt, accuracy: 1, "the answers where they were")
         XCTAssertEqual(element("invitation-topic").label, topic)
         let by = element("invited-by")
         XCTAssertTrue(by.label.contains("Invited by"), "who invited, under its heading: \(by.label)")

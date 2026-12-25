@@ -286,7 +286,10 @@ class RoomListExtrasTest : AppTest() {
         // Opened: what the room is, and who invited.
         app.onNode(hasText("Kiln rota") and hasClickAction() and row).performClick()
         waitFor("the invitation opened", hasTestTag("invitation"))
+        val acceptAt = app.onNodeWithTag("accept").fetchSemanticsNode().boundsInRoot.top
         waitFor("how many are in it", hasTestTag("invitation-members") and hasText(t("{n} people", "n" to 2)))
+        // (Its line was kept free: a finger on its way to an answer still finds it there.)
+        assertEquals("the answers where they were", acceptAt, app.onNodeWithTag("accept").fetchSemanticsNode().boundsInRoot.top, 1f)
         waitFor("what it is about", hasTestTag("invitation-topic") and hasText("Who fires the kiln on which day"))
         waitFor("who invited", hasText(t("Invited by")))
         waitFor("who invited, by name and Matrix ID", hasTestTag("invited-by") and hasText("Vic Kiln") and hasText(vic))

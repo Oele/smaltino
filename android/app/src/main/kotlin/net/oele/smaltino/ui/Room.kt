@@ -809,12 +809,14 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
     // What the room's summary tells the one invited: its topic, and how many are in it, of
     // which the SDK holds nothing for a room the user is only invited to. Asked once; where it
     // cannot be had (an older server), what the list knows of the room.
+    var asked by remember(client, room.id) { mutableStateOf(false) }
     val seen by produceState<RoomPreview?>(null, client, room.id) {
         value = try {
             client.roomPreview(room.id)
         } catch (_: ClientException) {
             null
         }
+        asked = true
     }
     val topic = (seen?.topic ?: room.topic)?.takeIf { it.isNotBlank() }
     val members = seen?.members?.takeIf { it > 0uL } ?: room.memberCount.takeIf { it > 0uL }
@@ -855,13 +857,19 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = Space.s).semantics { heading() },
                 )
-                // (Of a conversation of two, no count: it is the two of them.)
-                if (!room.isDirect && members != null) {
+                // (Of a conversation of two, no count: it is the two of them. The line is kept
+                // while the summary is asked, so that the answers under it do not move from
+                // under a finger as it comes.)
+                if (!room.isDirect && (members != null || !asked)) {
                     Text(
-                        if (members == 1uL) t("1 person") else t("{n} people", "n" to members),
+                        when (members) {
+                            null -> ""
+                            1uL -> t("1 person")
+                            else -> t("{n} people", "n" to members)
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.testTag("invitation-members"),
+                        modifier = if (members == null) Modifier.clearAndSetSemantics {} else Modifier.testTag("invitation-members"),
                     )
                 }
                 topic?.let {

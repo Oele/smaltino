@@ -99,6 +99,8 @@ struct InvitationView: View {
     let back: () -> Void
     /// What the room's summary says, once the server has answered.
     @State private var seen: RoomPreview?
+    /// Whether the server has answered, or could not tell.
+    @State private var asked = false
     /// The answer on its way, if one is: "join", "decline" or "ignore".
     @State private var busy: String?
     @State private var problem: String?
@@ -126,10 +128,13 @@ struct InvitationView: View {
                     .multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("invitation-name")
-                if !room.isDirect, let members {
-                    Text(peopleCount(members))
+                // (Its line is kept while the summary is asked, so that the answers under it do
+                // not move from under a finger as it comes.)
+                if !room.isDirect, members != nil || !asked {
+                    Text(members.map(peopleCount) ?? " ")
                         .font(.bodyMedium)
                         .foregroundStyle(Theme.onSurfaceVariant)
+                        .accessibilityHidden(members == nil)
                         .accessibilityIdentifier("invitation-members")
                 }
                 if let topic {
@@ -162,9 +167,10 @@ struct InvitationView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: room.id) {
             // (Where the server cannot tell, what the list knows stands.)
-            if let found = try? await session.client.roomPreview(address: room.id), !Task.isCancelled {
-                seen = found
-            }
+            let found = try? await session.client.roomPreview(address: room.id)
+            guard !Task.isCancelled else { return }
+            if let found { seen = found }
+            asked = true
         }
         .alert(t("Decline and ignore {name}?", ["name": inviterName ?? ""]), isPresented: $ignoring) {
             Button(t("Decline and ignore"), role: .destructive) {

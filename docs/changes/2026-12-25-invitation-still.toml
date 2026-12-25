@@ -1,0 +1,4 @@
+platforms = ["android", "ios"]
+en = "In an opened invitation, \"Accept\" and \"Decline\" stay where they are while it is still being looked up how many people are in the room."
+nl = "In een geopende uitnodiging blijven \"Accepteren\" en \"Afslaan\" op hun plek terwijl nog wordt opgezocht hoeveel mensen er in de kamer zijn."
+es = "En una invitación abierta, \"Aceptar\" y \"Rechazar\" no se mueven mientras se consulta cuántas personas hay en la sala."
