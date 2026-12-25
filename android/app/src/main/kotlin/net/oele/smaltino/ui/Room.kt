@@ -614,6 +614,7 @@ fun RoomScreen(
                     } else {
                         null
                     },
+                    LocalInRoom provides joined,
                     LocalRoomSealed provides room.isEncrypted,
                     LocalRoomPublic provides room.isPublic,
                     LocalReadersList provides { readers = it },
@@ -969,6 +970,9 @@ private const val SEEK_LOADS_AT_HAND = 2
 /** How new a message must be to play its effect as it arrives: not one of a backlog. */
 private const val EFFECT_FRESH = 60_000L
 
+/** Whether the user is in the room being shown, its threads included; not one they left and still look at. */
+private val LocalInRoom = compositionLocalOf { false }
+
 /**
  * A conversation: a room as it goes on, or one thread of it. A message that is asked for
  * and is not among those at hand has the room opened at it instead, with what was said
@@ -1260,6 +1264,28 @@ private fun ConversationAt(
             }
         }
     }
+    // Reported to those who run the server; and, where that was chosen too, ignored from then
+    // on: two requests, the second only once the server took the first, and both to their end
+    // when the conversation is left meanwhile. A refusal of the second says that the first was done.
+    fun report(item: TimelineItem.Event, why: String?, ignore: Boolean) {
+        val open = timeline ?: return
+        scope.launch {
+            try {
+                val whole = carriedThrough {
+                    open.report(item.id, why)
+                    try {
+                        if (ignore) client.setIgnored(item.sender, true)
+                        true
+                    } catch (_: ClientException) {
+                        false
+                    }
+                }
+                if (whole) told.value = Told(t("Reported.")) else refuse(t("Reported, but this person could not be ignored."))
+            } catch (e: ClientException) {
+                refuse(e.message)
+            }
+        }
+    }
     // Messages forwarded to several conversations at once: where, and how it went in each so
     // far, while that is shown (SendTo.kt). To one, a toast says where it went, unless it did not.
     var sending by remember(client, roomId, thread) { mutableStateOf<SendingTo?>(null) }
@@ -1533,6 +1559,7 @@ private fun ConversationAt(
             onOpenRoom(id)
         }, onDismiss = { sending = null })
     }
+    val inRoom = LocalInRoom.current
     acting?.let { item ->
         MessageActions(
             client,
@@ -1549,7 +1576,8 @@ private fun ConversationAt(
             onChoose = if (forwardable(item) && elsewhere.isNotEmpty()) ({ chosen = setOf(item.id) }) else null,
             rooms = elsewhere,
             onForward = { to -> forwardTo(listOf(item.id), to) },
-            onReport = { why -> ask(t("Reported.")) { it.report(item.id, why) } },
+            // (The server takes a report only of a message it has, from someone in the room.)
+            onReport = if (inRoom && item.eventId != null) ({ why, ignore -> report(item, why, ignore) }) else null,
             onThread = item.eventId?.let { under -> onThread?.let { open -> { open(under) } } },
             // Whether it is pinned, for those who may change that; and the changing.
             pinned = pinsNow?.takeIf { it.mayChange }?.let { kept -> item.eventId?.let { event -> kept.messages.any { it.eventId == event } } },
