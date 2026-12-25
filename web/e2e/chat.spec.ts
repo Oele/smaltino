@@ -8085,7 +8085,7 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
 
   // A change to this kind of room's default on another device reaches both open lists.
   const other = await openPage(browser);
-  await signIn(other, ida);
+  await signInWithoutConfirming(other, ida);
   await other.getByTitle("Account", { exact: true }).click();
   await other.getByRole("tab", { name: "Settings" }).click();
   const two = other.getByRole("radiogroup", { name: "Conversations of two" });
