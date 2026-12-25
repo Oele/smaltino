@@ -39,6 +39,7 @@ class ShareActivity : Activity() {
                         Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             what.text?.let { onward.putExtra(Intent.EXTRA_TEXT, it) }
+            what.shortcut?.let { onward.putExtra(Intent.EXTRA_SHORTCUT_ID, it) }
             // The words and the files alone go on, and the leave to read them with the clip:
             // nothing else that the other app put in.
             for (uri in what.files) {

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the conversations in Android's share sheet take (ShareShortcuts.kt): anything, as the
+     app itself does there. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <share-target android:targetClass="net.oele.smaltino.ShareActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="net.oele.smaltino.SHARE" />
+    </share-target>
+</shortcuts>

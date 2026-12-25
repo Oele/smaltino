@@ -326,6 +326,15 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             intent.removeExtra(Calls.SCREEN)
             Calls.showScreen(true)
         }
+        // A conversation touched under the app's icon (ShareShortcuts.kt), in its account.
+        intent.getStringExtra(ShareShortcuts.TOUCHED)?.let { id ->
+            intent.removeExtra(ShareShortcuts.TOUCHED)
+            val signedIn = (application as SmaltinoApplication).account
+            val (owner, room) = signedIn.shortcuts.known(id) ?: return
+            signedIn.show(owner)
+            (application as SmaltinoApplication).notifier.wanted.value = room
+            return
+        }
         val room = intent.getStringExtra(Notifier.ROOM) ?: return
         // "Answer" on the notification of a ring: the conversation, and into its call.
         val account = intent.getStringExtra(Notifier.ACCOUNT)
@@ -383,6 +392,13 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
         accountAt = at
         if (parental.locked) askingCode = true else account = true
     }
+    // Left by whichever way (a share, a notification or a link takes one out of it too), and
+    // parental control holds again.
+    fun closeAccount() {
+        if (account && parental.enabled) parental = client.lockParental()
+        account = false
+        accountAt = null
+    }
     val openPictureSetting = remember(client) { { openAccount(PICTURES_SETTING) } }
     // The screen for starting a conversation or a room, and the details of the open room.
     // (What is being started, by its id, as chosen from the list's "+".)
@@ -435,22 +451,30 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
     // shown, whatever was on screen, under the dialog to choose them in (ui/SendTo.kt), which
     // opens the one it went to, if one.
     val shared by Sharing.waiting.collectAsStateWithLifecycle()
+    // (Asked about once all that is closed: the conversation that is open may be the one it is
+    // for, and what is laid ready is for a box of its own, `shares`.)
+    var cleared by remember(shared) { mutableStateOf(false) }
+    var shares by rememberSaveable(client) { mutableStateOf(0) }
     LaunchedEffect(shared) {
         if (shared == null) return@LaunchedEffect
-        account = false
+        closeAccount()
         searching = false
         found = null
         starting = null
         spaceInfo = null
         details = false
         open = null
+        cleared = true
     }
-    ShareToRooms(client, onOpen = ::go)
+    ShareToRooms(client, shared.takeIf { cleared && restricted !is AccountState.Locked }, signedIn.shortcuts) { room ->
+        if (Sharing.laid.value != null) shares++
+        go(room)
+    }
     val notifier = (LocalContext.current.applicationContext as SmaltinoApplication).notifier
     val wanted by notifier.wanted.collectAsStateWithLifecycle()
     LaunchedEffect(wanted) {
         val room = wanted ?: return@LaunchedEffect
-        account = false
+        closeAccount()
         searching = false
         found = null
         go(room)
@@ -503,7 +527,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
         searching && found == null -> Showing(Kind.SEARCH, room)
         // A room that a search led to lies further in than the search: the way back from
         // it leads there.
-        room != null -> Showing(Kind.ROOM, room, depth = if (searching) 3 else 1)
+        room != null -> Showing(Kind.ROOM, room, depth = if (searching) 3 else 1, shares = shares)
         id != null && id == awaited -> Showing(Kind.OPENING)
         else -> Showing(Kind.LIST)
     }
@@ -585,7 +609,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
     LaunchedEffect(outside) {
         val link = outside ?: return@LaunchedEffect
         OutsideLinks.waiting.value = null
-        account = false
+        closeAccount()
         searching = false
         starting = null
         spaceInfo = null
@@ -687,15 +711,14 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
             Kind.ACCOUNT -> AccountScreen(
                 client,
                 trust,
-                onBack = {
-                    account = false
-                    accountAt = null
-                    if (parental.enabled) parental = client.lockParental()
-                },
+                onBack = ::closeAccount,
                 onSignOut = signedIn::signOut,
                 parental = parental,
                 rooms = list?.rooms.orEmpty(),
-                onParental = { parental = it },
+                onParental = {
+                    parental = it
+                    signedIn.shortcuts.refresh()
+                },
                 at = accountAt,
             )
             Kind.STARTING -> NewChatScreen(
@@ -793,7 +816,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                 },
                 notices = foldedNotices,
             )
-            Kind.ROOM -> {
+            Kind.ROOM -> key(showing.shares) {
                 val room = showing.room!!
                 // One step back, as from the room without a message gone to: from a find, to
                 // the search and its other finds; from anywhere else, out of the room, to the
@@ -895,7 +918,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
     if (inCall != null && callScreen && inCall.account == client.userId()) {
         val back = {
             Calls.showScreen(false)
-            account = false
+            closeAccount()
             searching = false
             found = null
             go(inCall.roomId)
@@ -913,7 +936,7 @@ private data class Joining(val address: String, val eventId: String?)
 /** The screens of a signed-in app, and how far in each lies from the list of conversations. */
 private enum class Kind(val depth: Int) { LIST(0), OPENING(1), ROOM(1), SEARCH(2), DETAILS(4), SPACE(5), STARTING(5), ACCOUNT(6) }
 
-private data class Showing(val kind: Kind, val room: RoomSummary? = null, val depth: Int = kind.depth)
+private data class Showing(val kind: Kind, val room: RoomSummary? = null, val depth: Int = kind.depth, val shares: Int = 0)
 
 /** How long a room that was just made or found is waited for, in milliseconds. */
 private const val AWAITED_FOR = 15_000L

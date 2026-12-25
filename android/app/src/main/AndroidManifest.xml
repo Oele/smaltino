@@ -61,6 +61,8 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The conversations in Android's share sheet (ShareShortcuts.kt). -->
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/share_targets" />
             <!-- Back from a server's own sign-in page, in the browser: an address that only
                  this app opens. -->
             <intent-filter>

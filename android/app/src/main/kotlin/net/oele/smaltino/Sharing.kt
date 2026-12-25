@@ -11,9 +11,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 /**
  * What another app handed over to be sent on: words, files in the order they were given, or
  * both. (Each is one of its own, never equal to another: the same files shared again are asked
- * about again.)
+ * about again.) With [shortcut], the ID of the conversation chosen for it in Android's share sheet
+ * ([ShareShortcuts]), as the other app says.
  */
-class Shared(val text: String?, val files: List<Uri>)
+class Shared(val text: String?, val files: List<Uri>, val shortcut: String? = null)
 
 /** Whether this is something shared: one thing, or several files together. */
 internal val Intent.isShare: Boolean
@@ -54,11 +55,12 @@ internal fun Intent.readShare(context: Context): Shared? {
         }.orEmpty()
     }
     if (files.isEmpty() && text == null) return null
-    return Shared(text, (if (action == Intent.ACTION_SEND) files.take(1) else files).map { context.lent(it) })
+    val shortcut = getStringExtra(Intent.EXTRA_SHORTCUT_ID)?.takeIf { it.startsWith(ShareShortcuts.PREFIX) && it.length < 100 }
+    return Shared(text, (if (action == Intent.ACTION_SEND) files.take(1) else files).map { context.lent(it) }, shortcut)
 }
 
-/** What was shared, laid ready in the box of the one conversation chosen for it, by its room ID. */
-data class Laid(val roomId: String, val shared: Shared)
+/** What was shared, laid ready in the box of the one conversation chosen for it, by its account and room ID. */
+data class Laid(val account: String, val roomId: String, val shared: Shared)
 
 /**
  * What was shared to the app from another one ("Share" there, smaltino chosen), while it

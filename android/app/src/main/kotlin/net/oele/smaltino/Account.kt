@@ -235,7 +235,11 @@ class Account(context: Context, private val notifier: Notifier) {
             settings.edit().apply { if (room == null) remove(key) else putString(key, room) }.apply()
         }
 
+    /** The account's conversations in Android's share sheet. */
+    val shortcuts = ShareShortcuts(this.context, this, notifier)
+
     init {
+        shortcuts.start(scope)
         scope.launch { resume() }
     }
 

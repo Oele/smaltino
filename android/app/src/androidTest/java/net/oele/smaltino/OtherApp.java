@@ -135,6 +135,7 @@ public class OtherApp extends Activity {
                     .putExtra(Intent.EXTRA_STREAM, Uri.parse(stream)));
             return;
         }
+        String shortcut = asked.getStringExtra(Intent.EXTRA_SHORTCUT_ID);
         String[] files = asked.getStringArrayExtra(FILES);
         if (files != null && files.length > 0) {
             // Choose the package, letting Android find the activity through its intent filter.
@@ -146,12 +147,14 @@ public class OtherApp extends Activity {
             share.setClipData(clip);
             if (!asked.getBooleanExtra(CLIP_ONLY, false)) share.putParcelableArrayListExtra(Intent.EXTRA_STREAM, streams);
             if (words != null) share.putExtra(Intent.EXTRA_TEXT, words);
+            if (shortcut != null) share.putExtra(Intent.EXTRA_SHORTCUT_ID, shortcut);
             startActivity(share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
             return;
         }
         if (words == null && file == null) return;
         Intent share = new Intent(Intent.ACTION_SEND).setClassName(to, activity).setType("text/plain");
         if (words != null) share.putExtra(Intent.EXTRA_TEXT, words);
+        if (shortcut != null) share.putExtra(Intent.EXTRA_SHORTCUT_ID, shortcut);
         if (file != null) {
             // As an app shares one of its files: readable by whoever receives it, and no one else.
             share.putExtra(Intent.EXTRA_STREAM, Uri.parse("content://" + OtherFiles.AUTHORITY + "/" + file));

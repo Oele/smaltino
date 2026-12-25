@@ -12,13 +12,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -29,14 +32,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.RoomListListener
 import net.oele.smaltino.Laid
 import net.oele.smaltino.SentToListener
+import net.oele.smaltino.ShareShortcuts
 import net.oele.smaltino.Shared
 import net.oele.smaltino.Sharing
 import net.oele.smaltino.core.Membership
@@ -267,10 +274,10 @@ fun SentSummary(client: Client, sending: SendingTo, onOpen: (String) -> Unit, on
     )
 }
 
-/** The rooms of the list, as they are while this is on screen. */
+/** The rooms of the list, as they are while this is on screen; null until they are there. */
 @Composable
-fun listedRooms(client: Client): List<RoomSummary> {
-    var rooms by remember(client) { mutableStateOf(emptyList<RoomSummary>()) }
+fun listedRooms(client: Client): List<RoomSummary>? {
+    var rooms by remember(client) { mutableStateOf<List<RoomSummary>?>(null) }
     DisposableEffect(client) {
         val listed = client.subscribeRooms(
             object : RoomListListener {
@@ -359,17 +366,20 @@ private class ShareBatch(
     }
 }
 
+/** How long the conversation chosen in Android's share sheet is looked for in the list, in milliseconds, before the app asks. */
+private const val LISTED_WITHIN = 5_000L
+
 /**
  * What was shared from another app ([Sharing]), while it waits: the conversations to send it
  * to, chosen several at once ([ChooseRooms]); then it is sent to each, and how it went in
  * each is said in [SentSummary]. With one, nothing is sent: that conversation opens
  * ([onOpen]) with what was shared laid ready in its box ([Sharing.laid]), to be changed or
- * added to before "Send". Always there while signed in, so that what goes on is heard
- * whatever is on screen meanwhile.
+ * added to before "Send". The same for the one chosen in Android's share sheet already
+ * ([ShareShortcuts]): nothing is asked then. Always there while signed in, so that what goes on
+ * is heard whatever is on screen meanwhile.
  */
 @Composable
-fun ShareToRooms(client: Client, onOpen: (String) -> Unit) {
-    val shared by Sharing.waiting.collectAsStateWithLifecycle()
+fun ShareToRooms(client: Client, shared: Shared?, shortcuts: ShareShortcuts, onOpen: (String) -> Unit) {
     var sending by remember(client) { mutableStateOf<SendingTo?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -380,27 +390,41 @@ fun ShareToRooms(client: Client, onOpen: (String) -> Unit) {
             scope.launch { batch.summary.listener.onSent(batch.send(room.id)) }
         }
     }
-    shared?.let { what ->
-        key(what) {
-            ChooseRooms(
-                client,
-                destinations(listedRooms(client)),
-                SendingWay.SHARE,
-                files = what.files.size,
-                onChosen = { to ->
-                    if (!Sharing.waiting.compareAndSet(what, null)) return@ChooseRooms
-                    val one = to.singleOrNull()
-                    if (one != null) {
-                        // (Laid ready before it opens, for its box to find.)
-                        Sharing.laid.value = Laid(one.id, what)
-                        onOpen(one.id)
-                    } else {
-                        send(what, to)
-                    }
-                },
-                onDismiss = { Sharing.waiting.compareAndSet(what, null) },
-            )
+    if (shared != null) key(shared) {
+        val rooms = listedRooms(client)
+        val listed by rememberUpdatedState(rooms)
+        var asking by remember { mutableStateOf(shared.shortcut == null) }
+        fun open(room: String) {
+            if (!Sharing.waiting.compareAndSet(shared, null)) return
+            // (Laid ready before it opens, for its box to find.)
+            Sharing.laid.value = Laid(client.userId(), room, shared)
+            onOpen(room)
         }
+        if (!asking) {
+            LaunchedEffect(Unit) {
+                // (The app may only just have been started for it: its list is waited for.)
+                val wanted = shared.shortcut?.let { shortcuts.chosen(client, it) }
+                val room = if (wanted == null) null else withTimeoutOrNull(LISTED_WITHIN) {
+                    snapshotFlow { listed }.mapNotNull { all -> destinations(all.orEmpty()).firstOrNull { it.id == wanted } }.first()
+                }
+                if (room != null) open(room.id) else asking = true
+            }
+        }
+        if (asking) ChooseRooms(
+            client,
+            destinations(rooms.orEmpty()),
+            SendingWay.SHARE,
+            files = shared.files.size,
+            onChosen = { to ->
+                val one = to.singleOrNull()
+                if (one != null) {
+                    open(one.id)
+                } else if (Sharing.waiting.compareAndSet(shared, null)) {
+                    send(shared, to)
+                }
+            },
+            onDismiss = { Sharing.waiting.compareAndSet(shared, null) },
+        )
     }
     sending?.let { run ->
         SentSummary(

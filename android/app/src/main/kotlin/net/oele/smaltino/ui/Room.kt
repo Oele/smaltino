@@ -4048,7 +4048,7 @@ private fun Composer(
     // into its box, as written or as picked files: nothing is sent before "Send". Not in a
     // thread, which is not a conversation chosen for it.
     LaunchedEffect(box) {
-        val laid = Sharing.laid.value?.takeIf { thread == null && it.roomId == roomId } ?: return@LaunchedEffect
+        val laid = Sharing.laid.value?.takeIf { thread == null && it.roomId == roomId && it.account == client.userId() } ?: return@LaunchedEffect
         Sharing.laid.value = null
         val shared = laid.shared
         shared.text?.let { words -> box.edit { append(words) } }
@@ -4061,7 +4061,7 @@ private fun Composer(
                 problem = t("What was shared could not be read.")
             } catch (e: CancellationException) {
                 // Left while they were being read: the rest is for when it is opened again.
-                Sharing.laid.compareAndSet(null, Laid(roomId, Shared(null, shared.files.drop(at))))
+                Sharing.laid.compareAndSet(null, Laid(laid.account, roomId, Shared(null, shared.files.drop(at))))
                 throw e
             }
         }

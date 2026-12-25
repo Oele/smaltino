@@ -5,5 +5,6 @@
     <exclude domain="sharedpref" path="drafts.xml" />
     <exclude domain="sharedpref" path="laid-ready.xml" />
     <exclude domain="sharedpref" path="app-lock.xml" />
+    <exclude domain="sharedpref" path="share-shortcuts.xml" />
     <exclude domain="file" path="drafts" />
 </full-backup-content>
