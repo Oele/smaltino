@@ -737,6 +737,8 @@ private struct PlaceHeld: ViewModifier {
         var times = 0
         /// How high the content is.
         var high: CGFloat = 0
+        /// The measures last told of.
+        var told: Measures?
     }
 
     /// What is measured of the scroll view: how high its content is, how far down it is
@@ -753,7 +755,13 @@ private struct PlaceHeld: ViewModifier {
             .onScrollGeometryChange(for: Measures.self) { geometry in
                 Measures(high: geometry.contentSize.height, down: geometry.contentOffset.y + geometry.contentInsets.top,
                          toEnd: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
-            } action: { was, now in
+            } action: { before, now in
+                // (What was told last, not what was measured last: iOS tells of a change once
+                // in a frame, so where the height changed twice in one, the second was told as
+                // no change, and what was read stood 45 points off until the place was gone to
+                // again, 0.15 seconds later. ConversationTests, 25 December 2026.)
+                let was = place.told ?? before
+                place.told = now
                 place.high = now.high
                 // At the end, where a message sent or the button in the corner took the reader
                 // (RoomView's `toLatest`), a place held before is let go of at once: gone to
