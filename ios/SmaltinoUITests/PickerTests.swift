@@ -1007,8 +1007,9 @@ final class PickerTests: RoomTest {
         XCTAssertEqual(before.count, 1, "nothing goes before the answer")
         asked.buttons["Delete"].tap()
         XCTAssertTrue(app.staticTexts["This room has no emoji or stickers of its own."].waitForExistence(timeout: 30))
-        let after = try await held()
-        XCTAssertTrue(after.isEmpty, "gone for everyone")
+        // (The app read the room's state, which has it at once. Synapse's history, read here, comes
+        // after what others are writing at that moment.)
+        try await eventually("gone for everyone") { try await held().isEmpty }
     }
 
     /// A link to a room shows its packs. Adding them joins the room, which is said before it is done.
