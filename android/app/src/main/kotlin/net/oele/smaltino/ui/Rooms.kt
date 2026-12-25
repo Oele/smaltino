@@ -3,7 +3,11 @@ package net.oele.smaltino.ui
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CoroutineScope
@@ -26,12 +30,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.height
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import net.oele.smaltino.AppLock
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -53,8 +62,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -66,27 +73,29 @@ import net.oele.smaltino.core.LeftRoom
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
 import net.oele.smaltino.Client
@@ -117,9 +126,13 @@ import androidx.compose.material3.ripple
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 
 /** The room list as the core keeps it up to date, with what narrows it down and asks for more. */
-class Rooms(client: Client, filter: RoomListFilter? = null, roomIds: List<String>? = null) {
+class Rooms(client: Client, filters: List<RoomListFilter>? = null, roomIds: List<String>? = null) {
+    constructor(client: Client, filter: RoomListFilter, roomIds: List<String>? = null) : this(client, listOf(filter), roomIds)
+
     private val latest = MutableStateFlow<RoomList?>(null)
 
     /** `null` until the core has reported for the first time. */
@@ -127,11 +140,31 @@ class Rooms(client: Client, filter: RoomListFilter? = null, roomIds: List<String
     private val listener = object : RoomListListener {
         override fun onUpdate(list: RoomList) = onMain { latest.value = list }
     }
-    private val subscription = if (filter == null) client.subscribeRooms(listener)
-        else client.subscribeFilteredRooms(filter, roomIds, "", listener)
+    // The base list also carries Spaces. An empty set of conversation filters
+    // still uses the scoped subscription so the core applies the Space before paging.
+    private val subscription = if (filters == null) client.subscribeRooms(listener)
+        else client.subscribeFilteredRooms(filters, roomIds, "", listener)
 
     /** Kept with the account's room list while a conversation or search is open. */
-    var selectedFilter by mutableStateOf(RoomListFilter.ALL)
+    var selectedFilters by mutableStateOf(emptyList<RoomListFilter>())
+        private set
+
+    fun clearFilters() {
+        selectedFilters = emptyList()
+    }
+
+    fun toggleFilter(choice: RoomListFilter) {
+        val active = selectedFilters
+        selectedFilters = when {
+            choice in active -> active - choice
+            choice == RoomListFilter.INVITATIONS -> listOf(choice)
+            else -> active.filterNot {
+                it == RoomListFilter.INVITATIONS ||
+                    (choice == RoomListFilter.DIRECT && it == RoomListFilter.ROOMS) ||
+                    (choice == RoomListFilter.ROOMS && it == RoomListFilter.DIRECT)
+            } + choice
+        }
+    }
 
     /** The text the list is narrowed down to; empty for the whole list. */
     var sought by mutableStateOf("")
@@ -162,39 +195,61 @@ private val conversationSections: List<Pair<String, (RoomSummary) -> Boolean>> =
 private const val FOLDED = "rooms-folded"
 
 private val conversationFilters = listOf(
-    RoomListFilter.ALL to "All conversations",
     RoomListFilter.UNREAD to "Unread",
     RoomListFilter.DIRECT to "DMs",
-    RoomListFilter.FAVOURITES to "Favourites",
     RoomListFilter.ROOMS to "Rooms",
+    RoomListFilter.FAVOURITES to "Favourites",
     RoomListFilter.MENTIONS to "Mentions",
+    RoomListFilter.INVITATIONS to "Invitations",
 )
 
 @Composable
-private fun ConversationFilter(filter: RoomListFilter, choose: (RoomListFilter) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box(Modifier.zIndex(1f).padding(horizontal = Space.m)) {
-        TextButton(onClick = { open = true }, modifier = Modifier.testTag("conversation-filter")) {
-            Text(t(conversationFilters.first { it.first == filter }.second))
-            Icon(Drawing.Down.image, contentDescription = null, modifier = Modifier.size(18.dp))
+private fun ConversationFilters(rooms: Rooms) {
+    val selected = rooms.selectedFilters
+    val latest = selected.lastOrNull()
+    // (No invitations are shown while parental control holds, and so none are to be looked for.)
+    val locked = LocalParentalLock.current
+    LaunchedEffect(locked) {
+        if (locked && RoomListFilter.INVITATIONS in rooms.selectedFilters) rooms.clearFilters()
+    }
+    val reveal = remember { BringIntoViewRequester() }
+    var width by remember { mutableIntStateOf(0) }
+    var latestWidth by remember(latest) { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    // At large text sizes a long label may need to wrap beside Clear.
+    val fit = if (width > 0) Modifier.widthIn(max = with(density) { width.toDp() }) else Modifier
+    // Clear shrinks the strip once. The tick can keep widening the chip over
+    // several frames. Observe both sizes, so scrolling by hand stays put.
+    LaunchedEffect(selected, width, latestWidth, density) {
+        if (latest != null && width > 0 && latestWidth > 0) {
+            withFrameNanos {}
+            reveal.bringIntoView()
         }
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            modifier = Modifier.testTag("conversation-filter-options").semantics { paneTitle = t("Conversation filters") },
-        ) {
+    }
+    Row(
+        // A partly scrolled row can still extend into the strip in the accessibility tree.
+        // Keep the filters above the list while its rows move under them.
+        Modifier.fillMaxWidth().zIndex(1f).testTag("conversation-filter").semantics { contentDescription = t("Conversation filters") },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ChipSet(Modifier.weight(1f).onSizeChanged { width = it.width }, scroll = true, inset = Space.m) {
             for ((choice, label) in conversationFilters) {
-                val active = choice == filter
-                DropdownMenuItem(
-                    text = { Text(t(label)) },
-                    modifier = Modifier.semantics { role = Role.RadioButton; selected = active },
-                    trailingIcon = if (active) { { Icon(Drawing.Save.image, contentDescription = null) } } else null,
-                    onClick = {
-                        open = false
-                        choose(choice)
-                    },
+                if (choice == RoomListFilter.INVITATIONS && locked) continue
+                Chip(
+                    t(label), onClick = { rooms.toggleFilter(choice) },
+                    modifier = if (choice == latest) {
+                        fit.onSizeChanged { latestWidth = it.width }.bringIntoViewRequester(reveal)
+                    } else fit,
+                    chosen = choice in selected, ticked = true,
                 )
             }
+        }
+        // Keep Clear within reach even if a selected chip has scrolled out of sight.
+        if (selected.isNotEmpty()) {
+            Chip(
+                t("Clear"), onClick = rooms::clearFilters, kind = ChipKind.Suggestion,
+                modifier = Modifier.padding(start = Space.s, end = Space.m).testTag("conversation-filter-clear"),
+            )
         }
     }
 }
@@ -229,7 +284,8 @@ fun RoomsScreen(
 
     val context = LocalContext.current
     val settings = remember(context) { context.getSharedPreferences("smaltino", Context.MODE_PRIVATE) }
-    val filter = rooms.selectedFilter
+    val filters = rooms.selectedFilters
+    val told = remember(client) { mutableStateOf<Told?>(null) }
 
     // Beside the conversation on a wide window, as chosen over the list (Panes.kt): compact, a
     // rail of the rooms' pictures, as Material's navigation rail; else the list in full.
@@ -237,13 +293,19 @@ fun RoomsScreen(
     // (Nothing new is started while parental control holds, nor while the account is suspended.)
     val canStart = !LocalParentalLock.current && !LocalSuspended.current
     var choosing by rememberSaveable { mutableStateOf(false) }
-    if (choosing) {
-        NewSheet(onDismiss = { choosing = false }) {
+    if (choosing && canStart) {
+        NewSheet(onDismiss = { choosing = false }, onInvite = { copy ->
+            if (choosing && !AppLock.locked.value) {
+                choosing = false
+                told.value = inviteToSmaltino(context, copy)
+            }
+        }) {
             choosing = false
             onNew(it)
         }
     }
     Scaffold(
+        snackbarHost = { Toast(told) },
         topBar = {
             if (compact) {
                 // The rail's head, as Material's: the account, how the list shows, the search
@@ -310,8 +372,7 @@ fun RoomsScreen(
             // list is compact or hidden beside it (ListNotices), not over both.
             if (!listFoldedAway()) ListNotices(trust, onAccount)
             // The room a long press asked about, while what can be done about it is shown.
-            var tended by remember { mutableStateOf<RoomSummary?>(null) }
-            tended?.let { room -> RoomMenu(client, room, onDismiss = { tended = null }) }
+            var tended by remember(client) { mutableStateOf<RoomSummary?>(null) }
             var folded by remember {
                 mutableStateOf(settings.getStringSet(FOLDED, setOf(INVITES, "Low priority")).orEmpty().toSet())
             }
@@ -379,17 +440,37 @@ fun RoomsScreen(
                     }
                 }
             }
-            if (!compact) ConversationFilter(filter) { rooms.selectedFilter = it }
+            if (!compact) key(client) { ConversationFilters(rooms) }
             // Keep the preceding scope visible while the next Space's hierarchy is fetched.
             // Apply the resolved scope in the core so it searches beyond the first page.
             val within = remember(inSpace, space == null) {
                 inSpace?.takeIf { space != null }?.rooms?.map { it.id }
             }
-            val visible = rememberRooms(client, filter, within)
+            val visible = rememberRooms(client, filters, within)
             val shown = key(visible) { visible.list.collectAsStateWithLifecycle().value }
             val listed = shown?.rooms.orEmpty()
-            val moreOnBasePage = space == null && filter == RoomListFilter.ALL && list?.hasMore == true
-            val more = if (filter == RoomListFilter.ALL && space != null) {
+            tended?.let { room ->
+                // A filter or a new message can move this room off the page. Check by ID
+                // before closing its sheet. The old row cannot authorize a report.
+                val onPage = listed.firstOrNull { it.id == room.id }
+                val byId = if (onPage == null) key(client, room.id) {
+                    rememberRooms(client, RoomListFilter.ALL, listOf(room.id)).list.collectAsStateWithLifecycle().value
+                } else null
+                val current = onPage ?: byId?.rooms?.firstOrNull { it.id == room.id }
+                if (current == null && byId != null) {
+                    LaunchedEffect(room.id) { tended = null }
+                } else {
+                    RoomMenu(
+                        client,
+                        current ?: room,
+                        joined = current?.membership == Membership.JOINED,
+                        onDismiss = { tended = null },
+                        onReported = { told.value = Told(t("Reported.")) },
+                    )
+                }
+            }
+            val moreOnBasePage = space == null && filters.isEmpty() && list?.hasMore == true
+            val more = if (filters.isEmpty() && space != null) {
                 inSpace?.rooms.orEmpty().filter { !it.joined }
             } else emptyList()
             // Whether what the chosen space holds is not known: asked for, or not to be had.
@@ -411,7 +492,7 @@ fun RoomsScreen(
             }
             val leftButton: @Composable () -> Unit = {
                 // The rooms left, apart from the list, as Element keeps them.
-                if (left.isNotEmpty() && sought.isBlank() && space == null && filter == RoomListFilter.ALL) {
+                if (left.isNotEmpty() && sought.isBlank() && space == null && filters.isEmpty()) {
                     TextButton(onClick = { showingLeft = true }, modifier = Modifier.padding(horizontal = Space.m).testTag("rooms-left")) {
                         Text(t("Rooms you left ({n})", "n" to left.size))
                     }
@@ -437,7 +518,7 @@ fun RoomsScreen(
                     // the other, folded or not), what waits in each on it.
                     compact -> {
                         val settled = filled(true)
-                        val sections = if (filter == RoomListFilter.ALL) conversationSections
+                        val sections = if (filters.isEmpty()) conversationSections
                             else listOf(CONVERSATIONS to { _: RoomSummary -> true })
                         val railed = sections.flatMap { (_, holds) -> listed.filter(holds) }
                         LazyColumn(
@@ -475,11 +556,11 @@ fun RoomsScreen(
                     // they could not be had, what went wrong is said in their place, in the list.)
                     // A filter that leaves nothing: said, with the way back to the whole list (the
                     // space stays chosen), as Element X suggests deselecting.
-                    listed.isEmpty() && filter != RoomListFilter.ALL && !spaceUnknown -> EmptyState(
+                    listed.isEmpty() && filters.isNotEmpty() && !spaceUnknown -> EmptyState(
                         t("No conversations match this filter."),
                         size = EmptySize.Page,
                         icon = Drawing.Filter,
-                        action = t("Show all") to { rooms.selectedFilter = RoomListFilter.ALL },
+                        action = t("Show all") to rooms::clearFilters,
                     )
                     listed.isEmpty() && sought.isNotBlank() && !spaceUnknown -> EmptyState(t("No room with that name."))
                     listed.isEmpty() && more.isEmpty() && space != null && !spaceUnknown -> Column {
@@ -497,7 +578,7 @@ fun RoomsScreen(
                     // the headings as sections come, go and fold; not as the list first shows.
                     val settled = filled(true)
                     LazyColumn(Modifier.fillMaxSize().clipToBounds().testTag("conversation-list"), contentPadding = PaddingValues(bottom = UNDER_FAB)) {
-                        val sections = if (filter == RoomListFilter.ALL) conversationSections
+                        val sections = if (filters.isEmpty()) conversationSections
                             else listOf(CONVERSATIONS to { _: RoomSummary -> true })
                         for ((title, holds) in sections) {
                             val section = listed.filter(holds)
@@ -927,14 +1008,26 @@ private const val SPACE_WAIT = 10_000L
 private const val ROOMS_WAITING = 8
 
 /**
- * How much waits to be read: a number in a small round badge; red, and with an "@" before the
- * number, when someone named the user (as Element X marks it), so that it reads as more than a
- * count also without its colour. 20 high (a line of 16 and 2 over and under it), 8 at either
- * side, as on iOS and the web.
+ * A mention keeps its red "@" even when the user has chosen dots. The screen reader
+ * gets the full count in either case, even where the number shown stops at 99+.
  */
 @Composable
 internal fun UnreadBadge(unread: Long, mention: Boolean) {
-    val count = if (unread > 99) "99+" else unread.toString()
+    val description = if (mention) {
+        t("{unread} unread, with a mention of you", "unread" to unread)
+    } else {
+        t("{unread} unread", "unread" to unread)
+    }
+    val show = Appearance.showUnreadCounts
+    if (!show && !mention) {
+        UnreadDot(description, "unread-dot")
+        return
+    }
+    val count = when {
+        !show -> ""
+        unread > 99 -> "99+"
+        else -> unread.toString()
+    }
     Text(
         if (mention) "@$count" else count,
         // (Figures of one width: the badge keeps its size as the count changes.)
@@ -945,34 +1038,25 @@ internal fun UnreadBadge(unread: Long, mention: Boolean) {
             .clip(CircleShape)
             .background(if (mention) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             .padding(horizontal = Space.s, vertical = Space.xxs)
-            .semantics {
-                contentDescription = if (mention) {
-                    t("{unread} unread, with a mention of you", "unread" to unread)
-                } else {
-                    t("{unread} unread", "unread" to unread)
-                }
-            },
+            .semantics { contentDescription = description },
     )
 }
 
-/**
- * A room marked as unread with nothing new in it to count: a dot where the count would be,
- * in the badge's colour, without a number (iOS's dot, as Mail has it, and the web's).
- */
+/** Also used for a room marked as unread with nothing new in it to count. */
 @Composable
-private fun MarkedUnreadDot() {
+private fun UnreadDot(description: String, tag: String) {
     Box(
         Modifier
-            .size(MARKED_UNREAD_DOT)
+            .size(UNREAD_DOT)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.primary)
-            .semantics { contentDescription = t("Marked as unread") }
-            .testTag("marked-unread"),
+            .semantics { contentDescription = description }
+            .testTag(tag),
     )
 }
 
-/** How wide the dot of a room marked as unread is: as iOS's and the web's. */
-private val MARKED_UNREAD_DOT = 10.dp
+/** The dot's width, as on iOS and the web. */
+private val UNREAD_DOT = 10.dp
 
 /**
  * The room the floating "+" leaves under the list's last row: the button's 56 and the 16 of
@@ -1057,7 +1141,7 @@ internal fun RoomRow(
                             )
                         }
                         if (unread > 0) UnreadBadge(unread, mention = room.unreadMentions > 0u)
-                        if (dotted) MarkedUnreadDot()
+                        if (dotted) UnreadDot(t("Marked as unread"), "marked-unread")
                     }
                 }
             },
@@ -1146,7 +1230,7 @@ private fun RailRoom(
         )
         Avatar(client, room.id, picture, name, 40.dp)
         Box(Modifier.align(Alignment.TopEnd)) {
-            if (unread > 0) UnreadBadge(unread, mention = named) else if (dotted) MarkedUnreadDot()
+            if (unread > 0) UnreadBadge(unread, mention = named) else if (dotted) UnreadDot(t("Marked as unread"), "marked-unread")
         }
         if (calling) {
             Icon(
@@ -1172,7 +1256,8 @@ private val RAIL_TOUCH = 48.dp
  * the answers, as iOS's list and Element X's have them: "Decline" and "Accept" together at the
  * end, the main answer last, and "Decline and ignore" (where who sent it is known; asked once
  * more) at the start of their line where it fits there, else on a line of its own under them
- * ([AnswersWithAside], as the web has it). Each says which room to a screen reader. At the
+ * ([AnswersWithAside], as the web has it). Reporting the room is a separate choice below,
+ * with its own question. Each says which room to a screen reader. At the
  * accessibility sizes of text "Decline" and "Accept" go one under the other where they do not
  * fit side by side. Accepted, [onJoined]; declined, the row goes with the list. Suspended,
  * accepting is joining, which is refused: said under them, declining still works.
@@ -1199,7 +1284,10 @@ private fun InvitationEntry(
     val name = room.name.ifEmpty { t("Unnamed room") }
     val inviter = room.inviter?.let { it.displayName ?: localpart(it.userId) }
     val suspended = LocalSuspended.current
+    val reports = LocalInvitationReports.current
+    val answering = busy || reports.busy(room.id)
     fun answer(how: suspend () -> Unit, then: () -> Unit = {}) {
+        if (busy || reports.busy(room.id)) return
         busy = true
         problem = null
         scope.launch {
@@ -1232,7 +1320,7 @@ private fun InvitationEntry(
                 } else {
                     {
                         DangerTextButton(
-                            enabled = !busy,
+                            enabled = !answering,
                             onClick = { ignoring = true },
                             modifier = Modifier.testTag("row-decline-ignore").semantics { contentDescription = t("Decline and ignore: {name}", "name" to name) },
                         ) { Text(t("Decline and ignore")) }
@@ -1246,17 +1334,18 @@ private fun InvitationEntry(
                 ) {
                     // (Not danger: the room can invite again. The way out before the answer.)
                     TextButton(
-                        enabled = !busy,
+                        enabled = !answering,
                         onClick = { answer({ client.leaveRoom(room.id) }) },
                         modifier = Modifier.testTag("row-decline").semantics { contentDescription = t("Decline: {name}", "name" to name) },
                     ) { Text(t("Decline")) }
                     Button(
-                        enabled = !busy && !suspended,
+                        enabled = !answering && !suspended,
                         onClick = { answer({ client.joinRoom(room.id) }, onJoined) },
                         modifier = Modifier.testTag("row-accept").semantics { contentDescription = t("Accept: {name}", "name" to name) },
                     ) { Text(t("Accept")) }
                 }
             }
+            DeclineAndReport(client, room, enabled = !answering, row = true)
             if (suspended) {
                 ErrorText(suspendedWords(), Modifier.testTag("row-invitation-suspended"))
             } else {
@@ -1326,28 +1415,58 @@ private fun AnswersWithAside(
 
 /** Keeps a [Rooms] for as long as the caller is on screen. */
 @Composable
-fun rememberRooms(client: Client, filter: RoomListFilter? = null, roomIds: List<String>? = null): Rooms {
-    val rooms = remember(client, filter, roomIds) { Rooms(client, filter, roomIds) }
+fun rememberRooms(client: Client, filter: RoomListFilter, roomIds: List<String>? = null): Rooms =
+    rememberRooms(client, listOf(filter), roomIds)
+
+@Composable
+fun rememberRooms(client: Client, filters: List<RoomListFilter>? = null, roomIds: List<String>? = null): Rooms {
+    val rooms = remember(client, filters, roomIds) { Rooms(client, filters, roomIds) }
     DisposableEffect(rooms) { onDispose { rooms.close() } }
     return rooms
 }
 
+/** An explicit choice can equal the account default. Only an absent choice follows it. */
+internal data class RoomNotifications(val effective: Notifying, val inherited: Notifying?, val explicit: Notifying?)
+
+internal fun Tending.roomNotifications(): RoomNotifications? =
+    notifying?.let { RoomNotifications(it, defaultNotifying, roomNotifying) }
+
+private fun Notifying.label(): String = when (this) {
+    Notifying.ALL -> t("All messages")
+    Notifying.MENTIONS -> t("Mentions only")
+    Notifying.MUTE -> t("Mute")
+}
+
 /**
- * How much can be heard of a room, in the order it is offered: in its sheet in the list, and
- * in its info (RoomDetails.kt).
+ * The same choices in the room's sheet (each kept from the edge of the screen: [SheetChoice])
+ * and in its info. Until sync brings the rules none is marked.
  */
-fun hearingChoices(): List<Pair<Notifying, String>> =
-    listOf(Notifying.ALL to t("All messages"), Notifying.MENTIONS to t("Mentions only"), Notifying.MUTE to t("Mute"))
+@Composable
+internal fun RoomHearingChoices(now: RoomNotifications?, inSheet: Boolean = false, choose: (Notifying?) -> Unit) {
+    val standard = now?.inherited?.let { t("Default ({mode})", "mode" to it.label()) } ?: t("Default")
+    val choices = listOf<Pair<Notifying?, String>>(null to standard) + Notifying.entries.map { it to it.label() }
+    Column(Modifier.selectableGroup()) {
+        for ((how, says) in choices) {
+            val tag = Modifier.testTag("hear-${how?.name?.lowercase() ?: "default"}")
+            val chosen = now != null && now.explicit == how
+            if (inSheet) {
+                SheetChoice(says, chosen, tag, wrap = how == null) { choose(how) }
+            } else {
+                ListRow(says, tag, leading = Leading.Radio(chosen) { choose(how) }, wrap = how == null)
+            }
+        }
+    }
+}
 
 /**
  * What the user can do about a room from the list, after a long press on its row: keep it
- * among the favourites, mark it as unread or read, choose how much to hear of it, and leave
- * it, after saying so once more. How the room is kept now is asked
+ * among the favourites, mark it as unread or read, choose how much to hear of it, and report
+ * or leave it after confirming. How the room is kept now is asked
  * when this opens, and followed while it is open.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
+private fun RoomMenu(client: Client, room: RoomSummary, joined: Boolean, onDismiss: () -> Unit, onReported: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var problem by remember { mutableStateOf<String?>(null) }
@@ -1382,7 +1501,7 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
     // before changes nothing. (As on the web, where the menu went on showing "All messages"
     // after "Mentions only" had been chosen in the room's info.)
     val asked = remember { intArrayOf(0) }
-    DisposableEffect(client, room.id) {
+    DisposableEffect(client, room.id, room.groupNotifications, room.isEncrypted) {
         var subscription: Subscription? = null
         var gone = false
         scope.launch {
@@ -1414,23 +1533,38 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
      * Does it, and closes; a refusal is said here, and this stays (such as a choice of how much
      * to hear that the server took but that has not come back to this device in time).
      */
-    fun act(doing: suspend () -> Unit) {
+    fun act(then: () -> Unit = {}, doing: suspend () -> Unit) {
         scope.launch {
             try {
                 doing()
-                backOnMain { onDismiss() }
+                backOnMain {
+                    onDismiss()
+                    then()
+                }
             } catch (e: ClientException) {
                 backOnMain { problem = e.message }
             }
         }
     }
     val name = room.name.ifEmpty { t("Unnamed room") }
+    val locked = LocalParentalLock.current
+    val mayReport = !locked && joined
+    var reporting by remember(client, room.id, mayReport) { mutableStateOf(false) }
     // Whether leaving was chosen, and is now asked to be made sure of.
     var leaving by remember { mutableStateOf(false) }
+    // A second window over the sheet leaves an 8 dp "Close sheet" target
+    // behind the keyboard. Keep the menu's place, but show one window at a time.
+    val scroll = rememberScrollState()
+    if (mayReport && reporting) {
+        ReportRoomDialog(room, onDismiss = { reporting = false }) { reason ->
+            act(then = onReported) { client.reportRoom(room.id, reason) }
+        }
+        return
+    }
     // It comes up from below, as what can be done with a message does: a sheet, sent away
     // with a swipe down, a touch beside it or the back key.
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.semantics { paneTitle = name }.padding(bottom = Space.s).verticalScroll(rememberScrollState())) {
+        Column(Modifier.semantics { paneTitle = name }.padding(bottom = Space.s).verticalScroll(scroll)) {
             // Which room it is about, as in the list: its picture and name, in a row of one
             // line, a heading (its name in weight 600, as the web's head of it has it).
             ListRow(
@@ -1459,16 +1593,18 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
                 act { client.markRoomUnread(room.id, !unread) }
             }
             HorizontalDivider(Modifier.padding(top = Space.xs))
-            // How much is heard of it: one of three, the one that holds marked where the
-            // drawings of the rows around them are (none while the core does not know: before
-            // sync has brought the account's rules).
             SectionHeader(t("Notifications"))
-            for ((how, says) in hearingChoices()) {
-                SheetChoice(says, now?.notifying == how) { act { client.setNotifying(room.id, how) } }
+            RoomHearingChoices(now?.roomNotifications(), inSheet = true) { how ->
+                act {
+                    if (how == null) client.resetNotifying(room.id) else client.setNotifying(room.id, how)
+                }
             }
             // (Not while parental control holds.)
-            if (!LocalParentalLock.current) {
+            if (!locked) {
                 HorizontalDivider(Modifier.padding(vertical = Space.xs))
+                if (mayReport) {
+                    SheetAction(Drawing.Report, t("Report room"), danger = true, modifier = Modifier.testTag("report-room-list")) { reporting = true }
+                }
                 SheetAction(Drawing.Leave, t("Leave room"), danger = true) { leaving = true }
             }
         }
@@ -1497,16 +1633,50 @@ private fun RoomMenu(client: Client, room: RoomSummary, onDismiss: () -> Unit) {
     }
 }
 
+/** An invitation to the app itself. Neither the account nor the conversation enters the link. */
+private fun inviteToSmaltino(context: Context, copy: Boolean): Told? {
+    val link = "https://smaltino.org/"
+    val failed = Told(t("That did not work."), failed = true)
+    return try {
+        if (copy) {
+            val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return failed
+            clipboard.setPrimaryClip(ClipData.newPlainText(t("Link"), link))
+            Told(t("Link copied."))
+        } else {
+            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
+            context.startActivity(Intent.createChooser(send, null))
+            null
+        }
+    } catch (_: ActivityNotFoundException) {
+        failed
+    } catch (_: SecurityException) {
+        failed
+    }
+}
+
 /** What the "+" starts, in a sheet from below: each with its drawing. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NewSheet(onDismiss: () -> Unit, onChoose: (Starting) -> Unit) {
+private fun NewSheet(onDismiss: () -> Unit, onInvite: (Boolean) -> Unit, onChoose: (Starting) -> Unit) {
     val title = t("New chat, room or space")
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.semantics { paneTitle = title }.padding(bottom = Space.s).verticalScroll(rememberScrollState())) {
             for (kind in Starting.entries) {
                 SheetAction(kind.drawing, kind.title, modifier = Modifier.testTag("start-${kind.id}")) { onChoose(kind) }
             }
+            // (Kept from the screen's edge as the rows above it are; with a button of its own to
+            // copy the link, where nothing is to be shared with.)
+            val (row, cut) = keptFromEdge(Modifier.testTag("start-invite"))
+            ListRow(
+                t("Invite people to Smaltino"),
+                row,
+                leading = Leading.Icon(Drawing.Share),
+                trailing = Trailing.Control {
+                    DrawnButton(Drawing.Copy, t("Copy link"), onClick = { if (!cut) onInvite(true) }, modifier = Modifier.testTag("start-invite-copy"))
+                },
+                wrap = true,
+                onClick = if (cut) null else ({ onInvite(false) }),
+            )
         }
     }
 }

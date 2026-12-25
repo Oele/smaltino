@@ -3,4 +3,4 @@
 /**
  * A quick filter in the conversation list. A space can narrow each of these views.
  */
-export type RoomListFilter = "all" | "unread" | "direct" | "favourites" | "rooms" | "mentions";
+export type RoomListFilter = "all" | "unread" | "direct" | "favourites" | "rooms" | "mentions" | "invitations";

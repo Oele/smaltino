@@ -117,6 +117,12 @@ async function shows() {
   }
 }
 
+/** Read at display time, also after a slow push or a wait for a caller to hang up. */
+async function silent(kind) {
+  const kinds = await kept("notification-silent").catch(() => undefined);
+  return kinds?.split(" ").includes(kind) || undefined;
+}
+
 /** What marks a test notification from the settings (webPush.ts, `testWebPush`). */
 const TEST_MARK = "$smaltino-push-test-";
 
@@ -131,6 +137,7 @@ async function tested(told) {
   const say = await words();
   await self.registration.showNotification(say.test, {
     body: say.testCame,
+    silent: await silent("message"),
     tag: "smaltino-push-test",
     icon: new URL("apple-touch-icon.png", self.registration.scope).href,
     data: { event_id: told.event_id },
@@ -218,11 +225,13 @@ function rung(ring, say, showing) {
 let allReadAt = 0;
 
 /** Shows a notification about a room, unless everything was read elsewhere since `came`. */
-function show(came, room_id, event_id, { title, body }) {
+async function show(came, room_id, event_id, { title, body }, kind = "message") {
+  const quiet = await silent(kind === "call" ? "call" : "message");
   if (allReadAt > came) return;
   return self.registration.showNotification(title, {
     body,
     tag: room_id,
+    silent: quiet,
     icon: new URL("apple-touch-icon.png", self.registration.scope).href,
     data: { room_id, event_id },
   });
@@ -237,11 +246,14 @@ async function showMissed(came, room_id, body, say) {
   const tag = `missed ${room_id}`;
   const account = await kept("pushed-for").catch(() => undefined);
   const standing = (await self.registration.getNotifications({ tag }))[0]?.data;
+  const quiet = await silent("call");
+  if (allReadAt > came) return;
   const missed = 1 + (account && standing?.account === account ? Number(standing.missed) || 0 : 0);
   return self.registration.showNotification(missed > 1 ? filled(say.missedCalls, { n: missed }) : say.missed, {
     body,
     tag,
     icon: new URL("apple-touch-icon.png", self.registration.scope).href,
+    silent: quiet,
     data: { room_id, missed, account },
   });
 }
@@ -278,7 +290,7 @@ async function pushed(event) {
     case "call": {
       const words = rung(found.ring, say, showing);
       if (words.missed) return showMissed(came, told.room_id, words.body, say);
-      await show(came, told.room_id, told.event_id, words);
+      await show(came, told.room_id, told.event_id, words, "call");
       if (found.ring.rings) await watched(found.ring, came, say, showing);
       return;
     }
@@ -286,7 +298,7 @@ async function pushed(event) {
       // Nothing the user is to be told of.
       return;
     default:
-      return show(came, told.room_id, told.event_id, wording(told, say, showing));
+      return show(came, told.room_id, told.event_id, wording(told, say, showing), told.kind);
   }
 }
 
@@ -308,7 +320,7 @@ async function pageSaysIt(told, came, windows) {
     if (Date.now() >= until) break;
     await new Promise((later) => setTimeout(later, 200));
   }
-  return show(came, told.room_id, told.event_id, wording(told, await words(), await shows()));
+  return show(came, told.room_id, told.event_id, wording(told, await words(), await shows()), told.kind);
 }
 
 /**

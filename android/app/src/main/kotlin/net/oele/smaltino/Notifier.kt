@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
@@ -84,7 +85,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
     /** The room a touched notification asks for, until a screen has taken it up. */
     val wanted = MutableStateFlow<String?>(null)
 
-    /** Counts up whenever [enabled] may have changed, for screens that show it. */
+    /** Counts up whenever a notification setting may have changed. */
     val changes = MutableStateFlow(0)
 
     /**
@@ -110,6 +111,41 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
      * says itself. (A permission taken back stops the app, and the test with it.)
      */
     @Volatile var allowedForTests: Boolean? = null
+
+    /**
+     * Android owns the message sound once the channel above exists. Some phones have
+     * no separate screen for a channel, or even for this app's notifications.
+     */
+    internal fun openSettings(messages: Boolean = false): Boolean {
+        fun open(intent: Intent): Boolean = try {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: android.content.ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+        val name = context.packageName
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (messages && manager.getNotificationChannel(MESSAGES) != null) {
+                val channel = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, name)
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, MESSAGES)
+                if (open(channel)) return true
+            }
+            if (open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, name))) return true
+        }
+        return open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", name, null)))
+    }
+
+    /** The incoming ringtone is played by the app. A missed call uses the Messages channel. */
+    internal fun silentRingtone(): Boolean = settings.getBoolean(SILENT_RINGTONE, false)
+
+    internal fun silenceRingtone(silent: Boolean) {
+        settings.edit().putBoolean(SILENT_RINGTONE, silent).apply()
+        changes.value += 1
+        Ringing.ringtoneChanged()
+    }
 
     /** Whether Android lets the app show notifications at all. From Android 13 on it has to be asked. */
     fun allowed(): Boolean = allowedForTests ?: (
@@ -825,6 +861,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
         private const val INVITATIONS = "invitations"
         private const val WANTED = "notify"
         private const val SHOWS = "notification-shows"
+        private const val SILENT_RINGTONE = "silent-ringtone"
         private const val TEST_ID = 0x7e57
 
         /**

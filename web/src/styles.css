@@ -181,7 +181,7 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 .room.search-alone .side { flex: 1; width: auto; max-width: 44rem; border-left: 0; }
 /* (A room's top bar: under "Top bars", below.) */
 .back { display: none; font-size: 1.6rem; line-height: 1; }
-.invitation { margin: auto; display: grid; gap: var(--space-l); justify-items: center; padding: var(--space-l); text-align: center; }
+.invitation { margin: auto; overflow: auto; max-width: 100%; display: grid; gap: var(--space-l); justify-items: center; padding: var(--space-l); text-align: center; }
 
 /* Timeline, laid out like Element's: everyone on the left, full width. A run of messages from
    one person starts with their picture and name; each message is a line with a 64px margin
@@ -1179,17 +1179,39 @@ dialog:has(> .dialog-body > .staying) { scroll-padding-bottom: 6rem; }
 .spaces { flex: 1; min-width: 0; padding: var(--space-s) var(--space-m); }
 /* The rooms a server lists, as list rows (ListRow.tsx): a part of the dialog that scrolls. */
 .public-rooms { max-height: 45vh; overflow-y: auto; }
-/* The dots on a row of the list, and the menu behind them: an IconButton of 28 on the row's
-   ground, over its time and badges. */
+/* The dots on a row of the list. Keep the button in the tab order while out of sight. */
 .rooms li { position: relative; }
-button.icon-button.room-more { position: absolute; top: 50%; right: var(--space-s); transform: translateY(-50%); display: none; width: 1.75rem; height: 1.75rem; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg); color: var(--fg); }
-.rooms li:hover .room-more, button.icon-button.room-more:focus-visible, button.icon-button.room-more[aria-expanded="true"] { display: inline-flex; }
+button.icon-button.room-more { position: absolute; top: 50%; right: var(--space-s); transform: translateY(-50%); width: 1.75rem; height: 1.75rem; border: 1px solid var(--line); border-radius: var(--radius-s); background: var(--bg); color: var(--fg); }
+@media (hover: hover) {
+  .rooms li:not(:hover) > .room-more:not(:focus-visible, [aria-expanded="true"]) { opacity: 0; pointer-events: none; }
+  /* Leave 8px between the marks and the 28px button, including while its menu has the
+     focus. Where words wrap, keep that space so hovering never adds a line. */
+  .rooms .room-row:has(+ .room-more) { --more-reserve: 1.75rem; }
+  .rooms li:hover > .room-row:has(+ .room-more),
+  .rooms .room-row:has(+ .room-more:is(:focus-visible, [aria-expanded="true"])),
+  :root[data-large-text] .rooms .room-row:has(+ .room-more) {
+    --more-reserve: 0px;
+    padding-inline-end: calc(var(--space-xxl) + var(--space-s));
+  }
+  /* Use the same 40% limit with the dots hidden as with them shown. On a narrow list
+     a muted call and a mention can take two lines, but never change height on hover. */
+  .rooms .room-row:has(+ .room-more) > .list-row-meta { max-width: calc((100% - var(--more-reserve)) * 0.4); }
+  .rooms .room-row:has(+ .room-more) .room-marks { max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
+  :root[data-large-text] .sidebar nav .section-header.folds > button:has(> .badge) { padding-inline-end: calc(var(--space-xxl) + var(--space-m)); }
+}
 /* Where nothing hovers, the dots are always there, at the list's edge: the rows' time and
    badges end before them, and a folded section's badge with them. */
 @media (hover: none) {
   button.icon-button.room-more { display: inline-flex; border: 0; background: none; color: var(--muted); right: 0.125rem; top: 70%; }
   .rooms .list-row { padding-inline-end: var(--space-xxl); }
   .sidebar nav .section-header.folds > button { padding-inline-end: calc(var(--space-xxl) + var(--space-xs)); }
+}
+/* The dots are centred 1rem from the edge. Their touch area reaches 24px further
+   in (see Touch below). Tapping the end of a badge must still open its room. */
+@media (hover: none) and (pointer: coarse) {
+  .sidebar nav { --room-end: max(calc(var(--space-xxl) + var(--space-xs)), calc(1rem + 24px)); }
+  .rooms .room-row:has(+ .room-more) { padding-inline-end: calc(var(--room-end) - var(--row-inset)); }
+  .sidebar nav .section-header.folds > button { padding-inline-end: var(--room-end); }
 }
 /* Under a menu over the page, which a click beside it closes (the menu itself: "Menus", below). */
 .menu-backdrop { position: fixed; inset: 0; z-index: 30; }
@@ -1239,9 +1261,6 @@ button.icon-button.back { display: none; }
 /* A button beside a field stands level with it. */
 .picker .row { align-items: center; }
 
-/* The filter button shows the current choice immediately above the conversations. */
-.conversation-filters { padding: var(--space-s); }
-.conversation-filters .with-icon { max-width: 100%; padding-inline: var(--space-s); gap: var(--space-xs); }
 /* The four of the appearance in the settings share its width. */
 .appearance-choice .segmented { width: 100%; max-width: 20rem; }
 /* A theme's sample in the settings: its ground, edged so that one like the page's own still
@@ -1718,6 +1737,15 @@ input::placeholder, textarea::placeholder { color: var(--md-sys-color-on-surface
    it, so that nothing of the chip cuts off the larger area that takes a finger's touch.) */
 .chip-set { display: flex; flex-wrap: wrap; gap: var(--space-s); min-width: 0; }
 .chip-set.scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+/* The list's filters stay on one line, with Clear beside them (under them where larger text
+   leaves no room). Keep the focus ring and the 48px touch area inside the scroller, and let a
+   mouse reach the later choices too. */
+.conversation-filters { flex: none; display: flex; flex-wrap: wrap; align-items: center; }
+.conversation-filters > .chip-set { flex: 1 1 9rem; padding: var(--space-s) var(--space-m); scroll-padding-inline: var(--space-m); }
+.conversation-filters > .chip { margin-inline: auto var(--space-m); }
+@media (pointer: fine) {
+  .conversation-filters > .chip-set { scrollbar-width: thin; }
+}
 .chip-set > li { display: flex; min-width: 0; }
 .chip {
   display: inline-flex; flex: none; align-items: center; gap: var(--space-s); max-width: 100%; height: 2rem; padding: 0 var(--space-l);
@@ -1929,9 +1957,9 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 /* A room's: a call going on in it and how much waits to be read, side by side under the time
    (stacked, a row with both grew past its 72px). */
 .room-marks { display: flex; align-items: center; gap: var(--space-xs); }
-/* A room marked as unread with nothing new in it: a dot where its badge would be, in the
-   badge's colour, without a number (iOS's dot, as Mail has it; 10 px, as iOS's). */
-.room-marks .badge.dot { min-width: 0; width: 0.625rem; height: 0.625rem; padding: 0; }
+/* Unread counts turned off, or a room marked as unread with nothing new in it.
+   A dot in the badge's colour, 10 px as on iOS. */
+.room-marks .badge.dot, .section-header .badge.dot { min-width: 0; width: 0.625rem; height: 0.625rem; padding: 0; }
 .list-row-control, .list-row-chevron { flex: none; display: flex; align-items: center; }
 /* A setting's switch (Material's), drawn at the end of its row, which is the switch: a track of
    52 by 32 with a handle that grows when on. */
@@ -1986,15 +2014,14 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .list-row-under.thumbnail { --row-picture: 3.5rem; }
 /* The rooms left: each one's answers side by side at the end, the main one last. */
 .left-rooms .list-row-under { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); }
-/* An invitation's answers under its row in the list, as on iOS: declining with who sent it
-   ignored at the start, in line with the words; declining and accepting at the end, the main
-   one last. */
-/* (Lines laid from the bottom up: where the three do not fit, declining with ignoring keeps the
-   first, which stands under the answers.) */
-.invitation-answers > .actions { display: flex; flex-wrap: wrap-reverse; }
+/* Keep the primary answers together. Where the four do not fit, report and ignore
+   wrap under them, aligned with the row's words. */
+.invitation > .actions { justify-content: center; }
+.invitation .dialog-actions, .invitation-answers .dialog-actions { flex-wrap: wrap; }
+.invitation-answers > .actions { display: flex; flex-wrap: wrap-reverse; column-gap: var(--space-m); }
 .invitation-answers .answers { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); margin-inline-start: auto; }
 /* (Its words, not its padding, in line with the row's, as the way to a file's message is.) */
-.invitation-answers .ignore { margin-inline-start: calc(-1 * var(--space-m)); }
+.invitation-answers > .actions > .danger { margin-inline-start: calc(-1 * var(--space-m)); }
 /* A list or a header in something with padding of its own (a dialog, a panel, a card) reaches
    out over that padding by 16px on either side: its pictures and words then line up with the
    title and the fields there, and its highlight lies around them as in a list (Android's
@@ -2930,9 +2957,7 @@ body { letter-spacing: var(--interface-spacing, normal); }
 /* (An invitation's words wrap within the window, and the inviter's address too, which has
    nowhere else to break: it stood the whole past the window's edges. Its answers, one under the
    other where they do not fit beside each other, in its middle as its words are.) */
-:root[data-large-text] .invitation { max-width: 100%; }
 :root[data-large-text] .invitation > p { max-width: 100%; overflow-wrap: anywhere; }
-:root[data-large-text] .invitation > .actions { justify-content: center; }
 /* (A menu no wider than the window, less its margins: its least width, 12 of the text's size,
    reached past its edge.) */
 :root[data-large-text] .menu { min-width: min(12rem, calc(100vw - 2 * var(--space-s))); }

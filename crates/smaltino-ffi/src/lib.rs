@@ -898,9 +898,9 @@ impl RoomListSubscription {
         }
     }
 
-    pub fn set_filter(&self, filter: RoomListFilter, room_ids: Option<Vec<String>>) {
+    pub fn set_filter(&self, filters: Vec<RoomListFilter>, room_ids: Option<Vec<String>>) {
         if let Some(list) = &*self.0.lock().unwrap_or_else(PoisonError::into_inner) {
-            list.set_filter(filter, room_ids);
+            list.set_filter(filters, room_ids);
         }
     }
 
@@ -1022,6 +1022,10 @@ impl Client {
 
     pub fn user_id(&self) -> String {
         self.app.user_id().to_owned()
+    }
+
+    pub fn diagnostic_log(&self) -> String {
+        self.app.diagnostic_log()
     }
 
     pub fn device_id(&self) -> String {
@@ -1422,14 +1426,14 @@ impl Client {
     #[allow(clippy::needless_pass_by_value)]
     pub fn subscribe_filtered_rooms(
         &self,
-        filter: RoomListFilter,
+        filters: Vec<RoomListFilter>,
         room_ids: Option<Vec<String>>,
         query: String,
         listener: Arc<dyn RoomListListener>,
     ) -> Arc<RoomListSubscription> {
         let _runtime = RUNTIME.enter();
         let handle = self.app.subscribe_filtered_rooms(
-            filter,
+            filters,
             room_ids,
             &query,
             Box::new(move |list| listener.on_update(list)),
@@ -2345,6 +2349,14 @@ impl Client {
         in_runtime(async move { Ok(self.app.set_notifying(&room_id, how).await?) }).await
     }
 
+    /// Removes the room's own choice and returns the inherited notification mode.
+    pub async fn reset_notifying(
+        self: Arc<Self>,
+        room_id: String,
+    ) -> Result<Notifying, ClientError> {
+        in_runtime(async move { Ok(self.app.reset_notifying(&room_id).await?) }).await
+    }
+
     /// Hears of a muted room again, as the user's general settings have it (or every
     /// message); returns how much is heard of it now. See `App::unmute_room`.
     pub async fn unmute_room(self: Arc<Self>, room_id: String) -> Result<Notifying, ClientError> {
@@ -2465,6 +2477,15 @@ impl Client {
         reason: String,
     ) -> Result<(), ClientError> {
         in_runtime(async move { Ok(self.app.report_room(&room_id, &reason).await?) }).await
+    }
+
+    /// Reports an invited room. False means the report succeeded but the decline was not confirmed.
+    pub async fn report_and_decline(
+        self: Arc<Self>,
+        room_id: String,
+        reason: String,
+    ) -> Result<bool, ClientError> {
+        in_runtime(async move { Ok(self.app.report_and_decline(&room_id, &reason).await?) }).await
     }
 
     /// Declines an invitation and ignores who sent it.

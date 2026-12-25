@@ -5198,25 +5198,25 @@ async fn finding_rooms_and_asking_for_more() {
     // favourite status can overlap the quick filter.
     lars.mark_room_unread(&created[0], true).await.unwrap();
     lars.set_favourite(&created[0], true).await.unwrap();
-    rooms.set_filter(RoomListFilter::Unread, Some(vec![created[0].clone()]));
+    rooms.set_filter(vec![RoomListFilter::Unread], Some(vec![created[0].clone()]));
     wait_for(&mut list, "the older unread room", |list| {
         (names(list) == ["Kiln one"] && list.rooms[0].marked_unread && !list.has_more).then_some(())
     })
     .await;
-    rooms.set_filter(RoomListFilter::Favourites, None);
+    rooms.set_filter(vec![RoomListFilter::Favourites], None);
     rooms.find("kiln");
     wait_for(&mut list, "the matching favourite", |list| {
         (names(list) == ["Kiln one"] && list.rooms[0].is_favourite && !list.has_more).then_some(())
     })
     .await;
-    rooms.set_filter(RoomListFilter::All, Some(vec![]));
+    rooms.set_filter(vec![], Some(vec![]));
     wait_for(&mut list, "an empty space", |list| {
         (list.rooms.is_empty() && !list.has_more).then_some(())
     })
     .await;
     let (notify, mut scoped) = channel::<RoomList>();
     let _scope = lars.subscribe_filtered_rooms(
-        RoomListFilter::Rooms,
+        vec![RoomListFilter::Rooms],
         Some(vec![created[1].clone(), created[2].clone()]),
         "kiln",
         notify,
@@ -5224,6 +5224,47 @@ async fn finding_rooms_and_asking_for_more() {
     wait_for(&mut scoped, "initially scoped room-name search", |list| {
         assert!(list.rooms.iter().all(|room| room.id == created[1]));
         (names(list) == ["Kiln two"] && !list.has_more).then_some(())
+    })
+    .await;
+
+    combined_room_filters(&lars, &created).await;
+}
+
+async fn combined_room_filters(lars: &App, created: &[String]) {
+    // Leave one favourite read and another unread room outside Favourites.
+    // The intersection is older than the first page of the unfiltered list.
+    lars.set_favourite(&created[1], true).await.unwrap();
+    lars.mark_room_unread(&created[2], true).await.unwrap();
+    let (notify, mut list) = channel::<RoomList>();
+    let rooms = lars.subscribe_rooms_by(2, notify);
+    rooms.show_more();
+    rooms.show_more();
+    wait_for(&mut list, "both distractors", |list| {
+        (find(&list.rooms, &created[1]).is_some_and(|r| r.is_favourite)
+            && find(&list.rooms, &created[2]).is_some_and(|r| r.marked_unread))
+        .then_some(())
+    })
+    .await;
+    rooms.set_filter(
+        vec![
+            RoomListFilter::Unread,
+            RoomListFilter::Favourites,
+            RoomListFilter::Rooms,
+        ],
+        None,
+    );
+    wait_for(&mut list, "only the unread favourite", |list| {
+        (names(list) == ["Kiln one"] && !list.has_more).then_some(())
+    })
+    .await;
+    rooms.set_filter(vec![RoomListFilter::Unread, RoomListFilter::Mentions], None);
+    wait_for(&mut list, "manual unread is not a mention", |list| {
+        (list.rooms.is_empty() && !list.has_more).then_some(())
+    })
+    .await;
+    rooms.set_filter(vec![], None);
+    wait_for(&mut list, "clearing returns to the first page", |list| {
+        (list.rooms.len() == 2 && list.has_more).then_some(())
     })
     .await;
 }
@@ -6298,17 +6339,35 @@ async fn a_room_is_kept_as_its_user_likes() {
     .await;
     drop(shelf);
 
+    until_kept(
+        &tess,
+        &room,
+        "the account default, with no choice yet",
+        |kept| {
+            kept.notifying == Some(Notifying::All)
+                && kept.default_notifying == Some(Notifying::All)
+                && kept.room_notifying.is_none()
+        },
+    )
+    .await;
     // Muted, the list says so (it marks the room); heard of again, it no longer does.
     for how in [Notifying::Mute, Notifying::Mentions, Notifying::All] {
         tess.set_notifying(&room, how).await.unwrap();
         until_kept(&tess, &room, "the choice of how much to hear", |kept| {
             kept.notifying == Some(how)
+                && kept.room_notifying == Some(how)
+                && kept.default_notifying == Some(Notifying::All)
         })
         .await;
         wait_for(&mut rooms, "the list to say whether it is muted", |list| {
             (find(list, &room)?.is_muted == (how == Notifying::Mute)).then_some(())
         })
         .await;
+    }
+    // Even a choice equal to the default can be removed. Reset is also safe to repeat.
+    for _ in 0..2 {
+        assert_eq!(tess.reset_notifying(&room).await.unwrap(), Notifying::All);
+        assert_eq!(tess.tending(&room).await.unwrap().room_notifying, None);
     }
     // Muted, and unmuted as Element X's head button does: back to what the account gives a
     // room of its kind (every message, here), with no rule of the room's own left; heard of
@@ -6339,6 +6398,15 @@ async fn a_room_is_kept_as_its_user_likes() {
         kept.notifying == Some(Notifying::All)
     })
     .await;
+    // A reset made while a mute is still being set waits for it, too.
+    let (muted, reset) = tokio::join!(
+        biased;
+        tess.set_notifying(&room, Notifying::Mute),
+        tess.reset_notifying(&room)
+    );
+    muted.unwrap();
+    assert_eq!(reset.unwrap(), Notifying::All);
+    assert_eq!(tess.tending(&room).await.unwrap().room_notifying, None);
     // Put aside as of low priority: no longer a favourite; and a favourite again, no
     // longer of low priority.
     tess.set_low_priority(&room, true).await.unwrap();
@@ -6518,6 +6586,32 @@ async fn an_invitation_tells_what_the_room_is() {
     assert_eq!(seen.members, 2);
     assert_eq!(seen.access, smaltino_core::Access::Invited);
     assert!(!seen.joined);
+
+    let own = guest
+        .create_room(Some("My kiln"), &[], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut guest_rooms, "joined and invited rooms", |rooms| {
+        (find(rooms, &own).is_some() && find(rooms, &room).is_some()).then_some(())
+    })
+    .await;
+    let (notify, mut filtered) = channel::<RoomList>();
+    let selected =
+        guest.subscribe_filtered_rooms(vec![RoomListFilter::Invitations], None, "", notify);
+    wait_for(&mut filtered, "only pending invitations", |list| {
+        assert!(
+            list.rooms
+                .iter()
+                .all(|r| r.membership == Membership::Invited)
+        );
+        (list.rooms.len() == 1 && list.rooms[0].id == room).then_some(())
+    })
+    .await;
+    selected.set_filter(vec![], None);
+    wait_for(&mut filtered, "clear also restores joined rooms", |list| {
+        (list.rooms.len() == 2 && list.rooms.iter().any(|r| r.id == own)).then_some(())
+    })
+    .await;
 }
 
 /// A public room made with an address, as the clients propose one from its name: anyone may
@@ -6611,6 +6705,65 @@ async fn a_public_room_is_made_with_an_address_and_found_by_it() {
     let notes = format!("#{notes}:{}", wout_id.server_name());
     settled(kept, Joining::Invited, Some(notes.clone())).await;
     assert!(xana.join(&notes).await.is_err());
+}
+
+/// An explicit room choice survives changes of the account default on another
+/// device. After reset the same room follows those changes again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_follows_the_account_again_after_reset() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("hester{}", common::run());
+    register(&lab, &name, "hester-secret-1").await;
+    let (app, _sub, mut rooms) = syncing(&store, &lab, &name, "hester-secret-1").await;
+    let room = app
+        .create_room(Some("Stoneware"), &[], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "the new room", |list| {
+        find(list, &room).map(|_| ())
+    })
+    .await;
+    let (other, _other_sub, mut elsewhere) = syncing(&store, &lab, &name, "hester-secret-1").await;
+    wait_for(&mut elsewhere, "the room on both devices", |list| {
+        find(list, &room).map(|_| ())
+    })
+    .await;
+    let check = async |device: &App, default: Notifying, choice: Option<Notifying>| {
+        until_kept(
+            device,
+            &room,
+            "the default and the room's own choice",
+            |m| {
+                m.default_notifying == Some(default)
+                    && m.room_notifying == choice
+                    && m.notifying == Some(choice.unwrap_or(default))
+            },
+        )
+        .await;
+    };
+    check(&app, Notifying::All, None).await;
+    app.set_notifying(&room, Notifying::All).await.unwrap();
+    check(&other, Notifying::All, Some(Notifying::All)).await;
+    other
+        .set_default_hearing(true, Notifying::Mentions)
+        .await
+        .unwrap();
+    check(&app, Notifying::Mentions, Some(Notifying::All)).await;
+    assert_eq!(
+        app.reset_notifying(&room).await.unwrap(),
+        Notifying::Mentions
+    );
+    check(&other, Notifying::Mentions, None).await;
+    other
+        .set_default_hearing(true, Notifying::All)
+        .await
+        .unwrap();
+    check(&app, Notifying::All, None).await;
 }
 
 /// What is heard of across the account: every message or only mentions, apart for
@@ -6745,6 +6898,118 @@ async fn a_password_changed_and_an_account_deleted() {
             .await
             .is_err()
     );
+}
+
+/// No leave after a refused report, no second report on a partial failure, and
+/// no leave if the invitation became a joined room while the report was pending.
+#[tokio::test(flavor = "multi_thread")]
+async fn reporting_an_invited_room_only_declines_that_invitation() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (a, b) = (format!("ann{run}"), format!("bo{run}"));
+    let id = register(&lab, &a, "ann-secret-1").await;
+    let sender = register(&lab, &b, "bo-secret-1").await;
+    let (ann, _sub, mut rooms) = syncing(&store, proxy.url(), &a, "ann-secret-1").await;
+    let (bo, _other, _list) = syncing(&store, &lab, &b, "bo-secret-1").await;
+    let posts =
+        serde_json::json!({"method":"POST", "path":"/rooms/[^/]+/(report|leave)$", "bodies":true});
+    let invite = async |name: &str, rooms: &mut watch::Receiver<Vec<RoomSummary>>| {
+        let room = bo
+            .create_room(Some(name), &[id.to_string()], false, None)
+            .await
+            .unwrap();
+        wait_for(rooms, "the invitation", |list| {
+            find(list, &room)
+                .filter(|r| r.membership == Membership::Invited)
+                .map(|_| ())
+        })
+        .await;
+        room
+    };
+
+    // Refusing a report keeps the invitation. Refusing the decline after accepting
+    // the report leaves only the ordinary decline to do.
+    let room = invite("Unwanted", &mut rooms).await;
+    let reject = proxy
+        .add(&serde_json::json!({
+            "action":"answer", "method":"POST", "path":"/report$", "status":403,
+            "json":{"errcode":"M_FORBIDDEN","error":"not accepted"}
+        }))
+        .await;
+    assert!(ann.report_and_decline(&room, "refused").await.is_err());
+    proxy.remove(reject).await;
+    let requests = proxy.log(&posts).await;
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].path.ends_with("/report"));
+    let refuse_leave = proxy
+        .add(&serde_json::json!({
+            "action":"answer", "method":"POST", "path":"/leave$", "status":403,
+            "json":{"errcode":"M_FORBIDDEN","error":"leave refused"}
+        }))
+        .await;
+    assert!(!ann.report_and_decline(&room, "  unwanted  ").await.unwrap());
+    proxy.remove(refuse_leave).await;
+    let requests = proxy.log(&posts).await;
+    assert_eq!(requests.len(), 3);
+    assert!(requests[1].path.ends_with("/report"));
+    let body: serde_json::Value =
+        serde_json::from_str(requests[1].body.as_deref().unwrap()).unwrap();
+    assert_eq!(body["reason"], "unwanted");
+    assert!(requests[2].path.ends_with("/leave"));
+    assert_eq!(
+        find(&rooms.borrow(), &room).unwrap().membership,
+        Membership::Invited
+    );
+    ann.leave_room(&room).await.unwrap();
+    wait_for(&mut rooms, "the declined invitation gone", |list| {
+        find(list, &room).is_none().then_some(())
+    })
+    .await;
+
+    // Accept while the answer to the report is still on its way.
+    let room = invite("Accepted meanwhile", &mut rooms).await;
+    let hold = proxy
+        .add(&serde_json::json!({"action":"hold","method":"POST","path":"/report$"}))
+        .await;
+    let before = proxy.log(&posts).await.len();
+    let (declined, ()) = tokio::join!(ann.report_and_decline(&room, "late"), async {
+        proxy
+            .wait_for("report accepted", &posts, |entries| {
+                entries
+                    .iter()
+                    .any(|e| e.rule == Some(hold) && e.state == "held")
+                    .then_some(())
+            })
+            .await;
+        ann.join_room(&room).await.unwrap();
+        proxy.remove(hold).await;
+    });
+    assert!(!declined.unwrap());
+    assert!(matches!(
+        ann.report_and_decline(&room, "stale").await,
+        Err(Error::InvitationClosed)
+    ));
+    assert_eq!(proxy.log(&posts).await.len(), before + 1);
+    assert!(!ann.standing(&room, sender.as_str()).await.unwrap().ignored);
+
+    // A report with no reason also works, and leaves just this invitation.
+    let room = invite("Another room", &mut rooms).await;
+    let before = proxy.log(&posts).await.len();
+    assert!(ann.report_and_decline(&room, "").await.unwrap());
+    let sent = proxy.log(&posts).await;
+    assert_eq!(sent.len(), before + 2);
+    assert!(sent[before].path.ends_with("/report"));
+    assert!(sent[before + 1].path.ends_with("/leave"));
+    wait_for(&mut rooms, "the declined invitation gone", |list| {
+        find(list, &room).is_none().then_some(())
+    })
+    .await;
 }
 
 /// Someone and a whole room are reported to those who run the server; an invitation is

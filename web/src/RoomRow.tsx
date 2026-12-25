@@ -6,6 +6,25 @@ import { Avatar } from "./Avatar";
 import { Icon } from "./Icon";
 import { ListRow } from "./ListRow";
 import { PictureRulesContext } from "./pictures";
+import { useUnreadCounts } from "./unreadCounts";
+
+/** A room or folded section. The whole count is always read aloud. A mention
+ * keeps its @ even without a number, so colour alone never has to say it.
+ * `drawn`: what it stands on says it already (the rail). */
+export function UnreadBadge({ unread, named = false, section = false, drawn = false }: { unread: number; named?: boolean; section?: boolean; drawn?: boolean }) {
+  const counts = useUnreadCounts();
+  return (
+    <span
+      className={named ? "badge mention" : counts ? "badge" : "badge dot"}
+      role={drawn ? undefined : "img"}
+      aria-hidden={drawn || undefined}
+      aria-label={drawn ? undefined : named ? t("{unread} unread, with a mention of you", { unread }) : t("{unread} unread", { unread })}
+    >
+      {named && "@"}
+      {counts && (!section && unread > 99 ? "99+" : unread)}
+    </span>
+  );
+}
 
 /**
  * A room, in the list and wherever else conversations are listed (the search's): a row of two
@@ -54,15 +73,7 @@ export function RoomRow({ client, room, current, onSelect }: { client: Client; r
             <Icon name="call" />
           </span>
         )}
-        {unread > 0 && (
-          <span
-            className={named ? "badge mention" : "badge"}
-            aria-label={named ? t("{unread} unread, with a mention of you", { unread }) : t("{unread} unread", { unread })}
-          >
-            {named && "@"}
-            {unread > 99 ? "99+" : unread}
-          </span>
-        )}
+        {unread > 0 && <UnreadBadge unread={unread} named={named} />}
         {dotted && <span className="badge dot" role="img" aria-label={t("Marked as unread")} />}
       </span>
     ) : undefined;
@@ -115,12 +126,7 @@ export function RailRoom({ client, room, current, onSelect }: { client: Client; 
   return (
     <button type="button" className={current ? "rail-room current" : "rail-room"} aria-current={current ? "page" : undefined} aria-label={said} title={name} onClick={onSelect}>
       <Avatar client={client} id={room.id} url={invited && !pictureRules.invite_pictures ? null : room.avatar_url} name={name} />
-      {unread > 0 && (
-        <span className={named ? "badge mention" : "badge"} aria-hidden="true">
-          {named && "@"}
-          {unread > 99 ? "99+" : unread}
-        </span>
-      )}
+      {unread > 0 && <UnreadBadge unread={unread} named={named} drawn />}
       {dotted && <span className="badge dot" aria-hidden="true" />}
       {calling && (
         <span className="in-call" aria-hidden="true">

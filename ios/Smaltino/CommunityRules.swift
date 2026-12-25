@@ -2,6 +2,8 @@ import SwiftUI
 
 /// The project's addresses, as the web's projectSite.ts and Android's CommunityRules.kt have them.
 enum ProjectSite {
+    /// The public address to share with someone who wants to get the app.
+    static let home = URL(string: "https://smaltino.org/")!
     /// The community rules in full.
     static let rules = URL(string: "https://smaltino.org/terms/")!
     /// Help with the app.

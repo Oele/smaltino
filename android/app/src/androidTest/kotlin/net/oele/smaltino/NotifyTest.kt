@@ -1,12 +1,15 @@
 package net.oele.smaltino
 
 import android.Manifest
+import android.app.Activity
+import android.app.Instrumentation
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import org.xmlpull.v1.XmlPullParser
@@ -31,6 +34,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.Lifecycle
+import androidx.test.espresso.intent.Intents
+import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -728,6 +733,23 @@ class NotifyTest : AppTest() {
         assertEquals("missed calls", one, missed())
     }
 
+    /** With the ringtone silenced a push still shows the ring, and nothing is heard. */
+    @Test
+    fun aPushStillShowsAnIncomingCallWithTheRingtoneSilenced() {
+        val notifier = (context.applicationContext as SmaltinoApplication).notifier
+        val before = notifier.silentRingtone()
+        try {
+            instrumentation.runOnMainSync { notifier.silenceRingtone(true) }
+            wokenByARing { rung ->
+                assertFalse("a push played the silenced ringtone", Ringing.heard)
+                rung.giveUp()
+                waitUntil("the notification gone with the ring") { !rung.shown() }
+            }
+        } finally {
+            instrumentation.runOnMainSync { notifier.silenceRingtone(before) }
+        }
+    }
+
     /**
      * A ring heard out of sight, through a push that woke the syncing for it, goes as soon as
      * the one who called gives up, however late, and "Missed call" takes its place. The
@@ -1158,6 +1180,89 @@ class NotifyTest : AppTest() {
     /** The notification Android shows for `room`, by the ID the app gives it. */
     private fun of(room: String): Notification? = manager.activeNotifications.firstOrNull { it.id == room.hashCode() }?.notification
 
+    @Test
+    fun messageSoundOpensItsChannelAndTheCallRingtoneIsKeptOnThisDevice() {
+        val ole = register("ole$run", "ole-secret-1")
+        register("pam$run", "pam-secret-1")
+        val pam = peer("pam$run", "pam-secret-1")
+        val token = JSONObject(pam.session()).getString("access_token")
+        val wheel = runBlocking { pam.createRoom("Wheel", listOf(ole), false, null) }
+        joinedBefore("ole$run", "ole-secret-1", wheel)
+        signIn("ole$run", "ole-secret-1")
+        fun settings() {
+            waitFor("the Wheel in the list", hasText("Wheel"))
+            app.onNodeWithContentDescription(t("Account")).performClick()
+            accountTab("settings")
+            waitFor("the sounds", hasTestTag("call-ringtone"))
+        }
+        settings()
+        val notifier = (context.applicationContext as SmaltinoApplication).notifier
+        val prefs = context.getSharedPreferences("smaltino", 0)
+        val wanted = notifier.wanted()
+        val before = notifier.silentRingtone()
+        try {
+            assertFalse("the device's ringtone by default", before)
+            app.onNodeWithTag("call-ringtone-default").performScrollTo().assertIsSelected()
+            shotInEach("sounds-default")
+            // Intercept the request. Never change the emulator's channel settings.
+            Intents.init()
+            try {
+                val destination = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS
+                } else {
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                }
+                val actions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    listOf(destination, Settings.ACTION_APP_NOTIFICATION_SETTINGS, Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                } else {
+                    listOf(destination)
+                }
+                for (action in actions) {
+                    Intents.intending(hasAction(action)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null))
+                }
+                app.onNodeWithTag("message-sound").performScrollTo().performClick()
+                app.waitForIdle()
+                val opened = Intents.getIntents().single { it.action.orEmpty() in actions }
+                assertEquals(destination, opened.action)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    assertEquals(context.packageName, opened.getStringExtra(Settings.EXTRA_APP_PACKAGE))
+                    assertEquals("messages", opened.getStringExtra(Settings.EXTRA_CHANNEL_ID))
+                    assertTrue("the Messages channel exists", manager.getNotificationChannel("messages") != null)
+                } else {
+                    assertEquals("package:${context.packageName}", opened.dataString)
+                }
+            } finally {
+                Intents.release()
+            }
+            app.onNodeWithTag("call-ringtone-silent").performScrollTo().performClick()
+            app.onNodeWithTag("call-ringtone-silent").assertIsSelected()
+            assertTrue("kept on device", prefs.getBoolean("silent-ringtone", false))
+            assertEquals(wanted, notifier.wanted())
+            startAgain()
+            settings()
+            app.onNodeWithTag("call-ringtone-silent").performScrollTo().assertIsSelected()
+            shot("sounds-silent")
+
+            val word = JSONObject()
+                .put("m.mentions", JSONObject().put("user_ids", JSONArray().put(ole)))
+                .put("notification_type", "ring")
+                .put("m.call.intent", "audio")
+                .put("sender_ts", System.currentTimeMillis())
+                .put("lifetime", 60_000)
+            send("PUT", "/_matrix/client/v3/rooms/${URLEncoder.encode(wheel, "UTF-8")}/send/org.matrix.msc4075.rtc.notification/ring$run", word, token)
+            waitFor("an incoming call in front", hasTestTag("ring-told") and hasText(t("{name} is calling, in {room}", "name" to "pam$run", "room" to "Wheel")))
+            app.runOnIdle { assertFalse("played while silent", Ringing.heard) }
+            app.onNodeWithTag("ring-answer").assertExists()
+            app.onNodeWithTag("ring-decline").performClick()
+            waitUntil("declined") { app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().isEmpty() }
+            app.onNodeWithTag("call-ringtone-default").performScrollTo().performClick()
+            app.onNodeWithTag("call-ringtone-default").assertIsSelected()
+            assertFalse("restored", notifier.silentRingtone())
+        } finally {
+            instrumentation.runOnMainSync { notifier.silenceRingtone(before) }
+        }
+    }
+
     /**
      * What a notification shows is chosen on the device, in the settings, as in Signal and
      * WhatsApp. With names only: who and where, and "New message" in the words' place, also
@@ -1197,6 +1302,7 @@ class NotifyTest : AppTest() {
             waitUntil("announced with names only") { holds("Wheel", "pam$run", t("New message")) }
             assertFalse("the words, with names only: ${allSaid()}", "the wheel is free" in allSaid())
             val withNames = of(wheel)!!
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) assertEquals("messages", withNames.channelId)
             assertEquals("still answered from there", 2, NotificationCompat.getActionCount(withNames))
 
             // Nothing: one more message in the Wheel takes the place of its notification.
@@ -1231,6 +1337,10 @@ class NotifyTest : AppTest() {
             assertFalse("who calls, with nothing: ${allSaid()}", "pam$run" in allSaid())
             waitUntil("the missed call said") { missed().isNotEmpty() }
             assertEquals(listOf(t("Missed call") to null), missed())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val call = manager.activeNotifications.single { it.notification.category == NotificationCompat.CATEGORY_MISSED_CALL }
+                assertEquals("missed calls use the message sound", "messages", call.notification.channelId)
+            }
             for (hidden in listOf("pam$run", "Wheel")) assertFalse("$hidden, with nothing: ${allSaid()}", hidden in allSaid())
         } finally {
             // As it comes again, for the tests that follow.

@@ -438,11 +438,17 @@ struct RoomsView: View {
                 Button { starting = kind } label: { Label(kind.title, systemImage: kind.symbol) }
                     .accessibilityIdentifier("start-\(kind.rawValue)")
             }
+            ShareLink(item: ProjectSite.home, preview: SharePreview(Text(verbatim: "Smaltino"))) {
+                Label(t("Invite people to Smaltino"), systemImage: "square.and.arrow.up")
+            }
+            .accessibilityIdentifier("start-invite")
         } label: {
             Image(systemName: "plus")
                 .touchFrame(touch)
                 .accessibilityLabel(t("New chat, room or space"))
         }
+        // (From the top down as on Android and the web, also where it opens upwards.)
+        .menuOrder(.fixed)
         .accessibilityIdentifier("start")
     }
 
@@ -553,7 +559,7 @@ private struct UnreadOnIcon: ViewModifier {
 /// One room in a list of rooms (the room list, the search's conversations): its picture, its
 /// name, in weight 600 while something waits in it, and what was said last under it; at its
 /// end the time, and under it, side by side, a bell struck through where the user muted it,
-/// a call going on, and what is unread, counted in a badge (red, and "@" before the count,
+/// a call going on, and what is unread, a dot or a count (red, and "@" before any count,
 /// where the user was named: it reads apart from a plain count, as Element X has it). A row
 /// of two lines (`ListRow`), also while nothing is said in it yet. A touch does `open`. As on
 /// Android (ui/Rooms.kt, `RoomRow`) and the web (RoomRow.tsx). `chosen`: the one that is open
@@ -602,16 +608,8 @@ struct RoomRow: View {
                     .accessibilityIdentifier("muted")
             }
             InCallMark(room: room)
-            if unread > 0 {
-                let count = unread > 99 ? "99+" : "\(unread)"
-                let named = room.unreadMentions > 0
-                Badge(text: named ? "@\(count)" : count, named: named)
-                    .accessibilityLabel(named ? t("{unread} unread, with a mention of you", ["unread": unread])
-                                              : t("{unread} unread", ["unread": unread]))
-            } else if room.markedUnread {
-                // (Marked as unread with nothing new in it: iOS's dot, as Mail has it.)
-                Circle().fill(Theme.primary).frame(width: 10, height: 10)
-                    .accessibilityLabel(t("{unread} unread", ["unread": 1]))
+            if waiting {
+                UnreadBadge(count: unread, named: room.unreadMentions > 0)
             }
         }
     }
@@ -622,6 +620,26 @@ struct RoomRow: View {
         let sender = latest.isOwn ? t("You") : latest.sender
         let prefix = latest.isFailed ? t("Not sent") : sender
         return "\(prefix): \(oneLine(latest.text))"
+    }
+}
+
+/// Unread in a conversation or a folded section. A room marked by hand with
+/// nothing new keeps its dot. A mention keeps the @ even without a number.
+struct UnreadBadge: View {
+    let count: UInt64
+    var named = false
+
+    var body: some View {
+        let show = Look.shared.unreadCounts
+        if count == 0 || (!show && !named) {
+            Circle().fill(Theme.primary).frame(width: 10, height: 10)
+                .accessibilityLabel(t("{unread} unread", ["unread": max(count, 1)]))
+        } else {
+            let number = show ? (count > 99 ? "99+" : "\(count)") : ""
+            Badge(text: named ? "@\(number)" : number, named: named)
+                .accessibilityLabel(named ? t("{unread} unread, with a mention of you", ["unread": count])
+                                          : t("{unread} unread", ["unread": count]))
+        }
     }
 }
 
@@ -681,6 +699,10 @@ struct InvitationRow: View {
                 }
             VStack(alignment: .leading, spacing: Space.s) {
                 answers
+                DeclineAndReport(session: session, room: room, inList: true)
+                    .id([room.id, room.inviter?.userId ?? ""])
+                    .font(.bodySmall)
+                    .disabled(busy)
                 // Suspended: accepting is joining, which is refused; declining still works. (In
                 // place of the refusal itself, which says the same.)
                 if session.account == .suspended {
@@ -732,7 +754,7 @@ struct InvitationRow: View {
                 .accessibilityLabel(t("Accept: {name}", ["name": named]))
                 .accessibilityIdentifier("accept \(room.name)")
         }
-        .disabled(busy)
+        .disabled(busy || session.watch(room.id).decliningWithReport)
     }
 
     /// The room's name, as the row shows it: what each answer is about, to VoiceOver.

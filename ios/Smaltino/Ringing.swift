@@ -117,14 +117,7 @@ final class Ringing {
         // (Nor one on iOS's own call screen, which rings for it: SystemCalls.swift.)
         let now = heardOn.filter { !held.contains($0.eventId) && !SystemCalls.shared.has($0.eventId) }
         rings = now
-        // One sound, however many are calling.
-        let ringing = now.contains { $0.rings }
-        if ringing && tone == nil {
-            tone = RingTone()
-        } else if !ringing {
-            tone?.stop()
-            tone = nil
-        }
+        updateTone()
         if let wanted = answering {
             if Date() > wanted.until {
                 answering = nil
@@ -132,6 +125,18 @@ final class Ringing {
                 answering = nil
                 answer(ring)
             }
+        }
+    }
+
+    /// One sound, however many are calling. A change to the ringtone can silence
+    /// it while the call is still waiting to be answered.
+    func updateTone() {
+        let ringing = !NotificationSound.call.silent && rings.contains { $0.rings }
+        if ringing && tone == nil {
+            tone = RingTone()
+        } else if !ringing {
+            tone?.stop()
+            tone = nil
         }
     }
 

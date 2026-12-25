@@ -1,6 +1,58 @@
 import PhotosUI
 import SwiftUI
 
+/// The room chosen in the list or on its info page. Its membership is followed even
+/// when a filter brought it into view from outside the first page of the list.
+struct RoomReport {
+    let watch: RoomWatch
+    let name: String
+}
+
+struct ReportingRoom: ViewModifier {
+    let session: Session
+    @Binding var report: RoomReport?
+    @Binding var problem: String?
+    let reported: () -> Void
+    @Environment(Account.self) private var account
+    @State private var why = ""
+
+    private func allowed(_ target: RoomReport) -> Bool {
+        guard case let .signedIn(current) = account.stage, current === session,
+              !AppLock.shared.locked, !ParentalControl.shared.locked else { return false }
+        if case .locked = session.account { return false }
+        return target.watch.room?.membership == .joined
+    }
+
+    func body(content: Content) -> some View {
+        let asking = Binding(get: { report != nil }, set: { if !$0 { report = nil } })
+        content.alert(t("Report this room?"), isPresented: asking, presenting: report) { target in
+            TextField(t("Reason (optional)"), text: $why)
+            Button(t("Report"), role: .destructive) {
+                let reason = String(why.trimmed.prefix(300))
+                why = ""
+                problem = nil
+                Task {
+                    guard allowed(target) else { return }
+                    do {
+                        try await session.client.reportRoom(roomId: target.watch.id, reason: reason)
+                        reported()
+                    } catch {
+                        problem = said(error)
+                    }
+                }
+            }
+            Button(t("Cancel"), role: .cancel) { why = "" }
+        } message: { target in
+            Text(target.name + "\n\n" + t("It is reported to those who run your server. Nobody in it is told."))
+        }
+        .onChange(of: report.map(allowed)) { before, now in
+            // A room outside the first page may still be coming when the question opens.
+            if before == true && now == false { report = nil }
+            if now != true { why = "" }
+        }
+    }
+}
+
 /// A room's details, kept up to date for as long as this is.
 @Observable @MainActor
 final class RoomInfo {
@@ -53,9 +105,29 @@ struct ChoiceRow: View {
     }
 }
 
-/// How much is heard of a room, in the order it is offered (in its info, and in its menu in
-/// the list: RoomList.swift), with the name the tests know each by.
-let hearingChoices: [(how: Notifying, name: String)] = [(.all, "all"), (.mentions, "mentions"), (.mute, "mute")]
+/// A room can follow the account or have its own rule, even one that agrees with the account.
+/// Offer the same choices in the info and in the room's menu in the list.
+func hearingChoices(_ tending: Tending?) -> [(how: Notifying?, name: String, words: String)] {
+    let standard = tending?.defaultNotifying.map { t("Default ({mode})", ["mode": $0.words]) } ?? t("Default")
+    return [(nil, "default", standard), (.all, "all", Notifying.all.words),
+            (.mentions, "mentions", Notifying.mentions.words), (.mute, "mute", Notifying.mute.words)]
+}
+
+extension Tending {
+    /// Nothing is ticked until sync has brought the rules. Then nil means the account's default.
+    func hasChosen(_ how: Notifying?) -> Bool { notifying != nil && roomNotifying == how }
+}
+
+extension Client {
+    func chooseHearing(roomId: String, how: Notifying?) async throws -> Tending {
+        if let how {
+            try await setNotifying(roomId: roomId, how: how)
+        } else {
+            _ = try await resetNotifying(roomId: roomId)
+        }
+        return try await tending(roomId: roomId)
+    }
+}
 
 extension Notifying {
     /// How much is heard, in the words of its choice.
@@ -156,16 +228,14 @@ struct RoomInfoView: View {
     @State private var inviting = false
     @State private var editing = false
     @State private var leaving = false
-    @State private var reporting = false
+    @State private var report: RoomReport?
     @State private var exporting = false
-    /// Why the room is reported.
-    @State private var why = ""
     /// A picture chosen from the library to be the room's.
     @State private var chosen: PhotosPickerItem?
     /// How the user keeps the room: how much they hear of it, once the core has said.
     @State private var tending: Tending?
-    /// How often sync brought the account's rules for what is heard while the info was open,
-    /// with no choice of its own on its way: how the room is kept is asked again each time.
+    /// Ask again when sync brings the account's rules, or after a failed choice that could
+    /// have hidden such a change.
     @State private var rules = 0
     /// Which question about that was asked last: only its answer is taken, and a choice made
     /// since makes every answer still on its way an old one.
@@ -269,13 +339,12 @@ struct RoomInfoView: View {
                     .raised()
             }
             pages.raised()
-            // How much is heard of the room: one of three, each a row with its choice where the
+            // How much is heard of the room, each a row with its choice where the
             // drawings are, marked once the core has said how it stands. As on Android, under a
             // header of the app's own, its words in line with the choices'.
             Section {
-                ForEach(hearingChoices, id: \.name) { how, name in
-                    ListRow(how.words, leading: .radio(tending?.notifying == how), density: .oneLine, highlight: .card) { hear(how) }
-                        .accessibilityIdentifier("hear-\(name)")
+                ForEach(hearingChoices(tending), id: \.name) { how, name, words in
+                    ChoiceRow(label: words, chosen: tending?.hasChosen(how) == true, id: "hear-\(name)") { hear(how) }
                 }
             } header: {
                 SectionHeader(t("Notifications"), inCards: true)
@@ -303,8 +372,7 @@ struct RoomInfoView: View {
             Section {
                 // To those who run the server; nobody in the room is told.
                 row(t("Report room"), "exclamationmark.bubble", danger: true) {
-                    why = ""
-                    reporting = true
+                    report = RoomReport(watch: session.watch(roomId), name: name)
                 }
                 .accessibilityIdentifier("report-room")
                 row(t("Leave room"), "rectangle.portrait.and.arrow.right", danger: true) { leaving = true }
@@ -476,7 +544,9 @@ struct RoomInfoView: View {
         // And again whenever sync brings the account's rules: a choice made on another device,
         // or one the core learnt of only after it had answered. As on the web.
         .task { await followHearing(client) { if choosing == 0 { rules += 1 } } }
-        .task(id: rules, priority: .medium) { if rules > 0 { await askAgain() } }
+        .task(id: HearingAsked(roomId, rules, room), priority: .medium) {
+            if rules > 0 || tending != nil { await askAgain() }
+        }
         .onChange(of: chosen) { takePicture() }
         // (What the list says once the server has it: the choice made here is that now.)
         .onChange(of: room?.isFavourite) { favouriteNow = nil }
@@ -510,16 +580,7 @@ struct RoomInfoView: View {
         .navigationDestination(item: $page) { page in
             InfoPageView(session: session, page: page, from: from, push: nil) { self.page = nil }
         }
-        .alert(t("Report this room?"), isPresented: $reporting) {
-            TextField(t("Reason (optional)"), text: $why)
-            Button(t("Report"), role: .destructive) {
-                let reason = String(why.trimmed.prefix(300))
-                attempt(t("Reported.")) { try await client.reportRoom(roomId: roomId, reason: reason) }
-            }
-            Button(t("Cancel"), role: .cancel) {}
-        } message: {
-            Text(t("It is reported to those who run your server. Nobody in it is told."))
-        }
+        .modifier(ReportingRoom(session: session, report: $report, problem: $problem) { tell(t("Reported.")) })
         .alert(t("Leave {name}?", ["name": name]), isPresented: $leaving) {
             Button(t("Leave"), role: .destructive) { leave() }
             Button(t("Cancel"), role: .cancel) {}
@@ -631,7 +692,7 @@ struct RoomInfoView: View {
             if tending == nil { tending = now }
             if tending == nil { try? await Task.sleep(for: .milliseconds(1500)) }
         }
-        if let tending { session.listState.heard[roomId] = tending.notifying }
+        if let tending { session.listState.heard[roomId] = tending }
     }
 
     /// How the room is kept, asked again as sync brought the account's rules; the room's menu
@@ -642,40 +703,41 @@ struct RoomInfoView: View {
         guard let now = try? await client.tending(roomId: roomId), !Task.isCancelled,
               question == asked, choosing == 0 else { return }
         if tending != now { tending = now }
-        if session.listState.heard[roomId] != now.notifying { session.listState.heard[roomId] = now.notifying }
+        if session.listState.heard[roomId] != now { session.listState.heard[roomId] = now }
     }
 
-    /// Says how much to hear of the room, and shows how it stands after that: here, and in
-    /// the room's menu in the list.
-    private func hear(_ how: Notifying) {
-        guard tending?.notifying != how else { return }
+    /// Show what the server kept here and in the room's menu. A failed change has no
+    /// answer of its own. Ask again through the room's task, keeping the error visible.
+    private func changeHearing(_ change: @escaping () async throws -> Tending) {
         asked += 1
         choosing += 1
         attempt(nil, priority: .medium) {
             defer { choosing -= 1 }
-            try await client.setNotifying(roomId: roomId, how: how)
-            let now = try await client.tending(roomId: roomId)
-            tending = now
-            session.listState.heard[roomId] = now.notifying
+            do {
+                let now = try await change()
+                tending = now
+                session.listState.heard[roomId] = now
+            } catch {
+                if choosing == 1 { rules += 1 }
+                throw error
+            }
         }
+    }
+
+    private func hear(_ how: Notifying?) {
+        guard tending?.hasChosen(how) != true else { return }
+        changeHearing { try await client.chooseHearing(roomId: roomId, how: how) }
     }
 
     /// Hears of the muted room again, as the user's general settings have it (or every message):
     /// shown once the server's answer has come, here and in the room's menu in the list.
     private func unmute() {
         guard tending?.notifying == .mute, !unmuting else { return }
-        asked += 1
-        choosing += 1
         unmuting = true
-        attempt(nil, priority: .medium) {
-            defer {
-                choosing -= 1
-                unmuting = false
-            }
+        changeHearing {
+            defer { unmuting = false }
             _ = try await client.unmuteRoom(roomId: roomId)
-            let now = try await client.tending(roomId: roomId)
-            tending = now
-            session.listState.heard[roomId] = now.notifying
+            return try await client.tending(roomId: roomId)
         }
     }
 

@@ -3,6 +3,7 @@ import { type Appearance, chooseAppearance, chosenAppearance, darkOnly, showThem
 import { ACCENTS, type Sample, THEMES } from "./themes";
 import { chooseEffects, effectsOn } from "./effects";
 import { chooseDeveloperMode, useDeveloperMode } from "./developer";
+import { chooseUnreadCounts, useUnreadCounts } from "./unreadCounts";
 import { accounts, setAdding, switchTo } from "./core";
 import { chooseLanguage, chosenLanguage, type Language, LANGUAGES, t, tx, locale } from "./i18n";
 import { LEAVING_ACCOUNT, suspendedWords, useSuspended } from "./account";
@@ -26,6 +27,7 @@ import { NotMe, ReplacedBanner, ReplacedNote, useAccountPage } from "./Replaced"
 import { CONTACT_ADDRESS, HELP_PAGE, RULES_PAGE } from "./projectSite";
 import { IgnoredPeopleRow } from "./IgnoredPeople";
 import { LicencesRow, PRIVACY_PAGE } from "./Licences";
+import { ProblemReportRow } from "./ProblemReport";
 import { canOpenMatrixLinks, openMatrixLinksHere } from "./outsideLink";
 import { SectionHeader } from "./SectionHeader";
 import { chooseSendSmaller, readFile, sendSmaller } from "./media";
@@ -42,6 +44,7 @@ import {
   turnOffNotifications,
   turnOnNotifications,
 } from "./notify";
+import { chooseSilent, type SoundKind, useSilent } from "./notificationSounds";
 import {
   browserPushes,
   checkWebPush,
@@ -889,6 +892,7 @@ export function SecurityDialog({
             <Fact label={t("Account")} value={client.userId} />
             <Fact label={t("This device")} value={client.deviceId} />
             <Fact label={t("Version")} value={versionLabel} />
+            <ProblemReportRow client={client} />
             {/* Where to turn, as both app stores ask an app to say in it; the same on Android and iOS. */}
             <LinkRow icon="mail" label={t("Contact")} value={CONTACT_ADDRESS} href={`mailto:${CONTACT_ADDRESS}`} />
             <LinkRow icon="help" label={t("Help")} value={<>smaltino.org/<wbr />help</>} href={HELP_PAGE} />
@@ -920,6 +924,7 @@ export function SecurityDialog({
       {quiet && tab === "settings" && (
         <section className="group rows" role="tabpanel" aria-label={t("Settings")}>
           <NotificationSwitch />
+          <NotificationSounds />
           <PushStatus client={client} />
           <HearingSettings client={client} />
           <PrivacySwitches client={client} />
@@ -937,6 +942,7 @@ export function SecurityDialog({
           <div className="setting-part">
             <AppearanceChoice client={client} />
             <TextSizeChoice />
+            <UnreadCountsSwitch />
             <EffectsSwitch />
             <FontChoice use="interface" title={t("Typeface of the interface")} />
             <FontChoice use="chat" title={t("Typeface of conversations")} />
@@ -1472,6 +1478,19 @@ function TextSizeChoice() {
   );
 }
 
+function UnreadCountsSwitch() {
+  const on = useUnreadCounts();
+  return (
+    <SettingSwitch
+      className="unread-counts"
+      title={t("Show unread counts")}
+      means={t("Turn off to show dots in the conversation list.")}
+      on={on}
+      onChange={chooseUnreadCounts}
+    />
+  );
+}
+
 /** The keyboard shortcuts, listed (as Ctrl+/ lists them anywhere). */
 function KeysButton() {
   const [showing, setShowing] = useState(false);
@@ -1604,6 +1623,45 @@ function EffectsSwitch() {
         setOn(now);
       }}
     />
+  );
+}
+
+/** The page can ring for calls even if desktop notifications are unavailable. */
+function NotificationSounds() {
+  const title = useId();
+  return (
+    <div className="setting-part" role="group" aria-labelledby={title}>
+      <SectionHeader id={title} className="outset" title={t("Sounds")} tone="primary" />
+      {notifyState() !== "unsupported" && <SoundChoice kind="message" label={t("Message sound")} />}
+      <SoundChoice kind="call" label={t("Call ringtone")} />
+      <p className="muted small">{t("These choices apply to all accounts in this browser. Your browser may still play notification sounds.")}</p>
+    </div>
+  );
+}
+
+function SoundChoice({ kind, label }: { kind: SoundKind; label: string }) {
+  const quiet = useSilent(kind);
+  // Only the most recent click can finish this control's save or report its failure.
+  const [save, setSave] = useState<{ requested: boolean } | "failed">();
+  const pending = typeof save === "object";
+  return (
+    <div className="setting-choice" aria-busy={pending}>
+      <SectionHeader className="outset" level={4} title={label} />
+      <Segmented
+        label={label}
+        value={pending ? save.requested : quiet}
+        options={[[false, t("Default")], [true, t("Silent")]]}
+        onChange={(now) => {
+          const choice = { requested: now };
+          setSave(choice);
+          void chooseSilent(kind, now).then(
+            () => setSave((current) => current === choice ? undefined : current),
+            () => setSave((current) => current === choice ? "failed" : current),
+          );
+        }}
+      />
+      {save === "failed" && <ErrorText assertive text={t("That did not work.")} />}
+    </div>
   );
 }
 

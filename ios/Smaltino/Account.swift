@@ -148,6 +148,7 @@ final class Account {
             Language.forget()
             NotificationShows.forget()
             CallScreenLog.forget()
+            NotificationSound.forget()
         }
         // And an update is played before anything is looked for: see `stores`, which moves them.
         if ProcessInfo.processInfo.arguments.contains("--files-moved") { _ = Self.stores }

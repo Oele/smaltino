@@ -1,5 +1,88 @@
 import SwiftUI
 
+/// An explicit alternative to declining or ignoring. Reporting names the room, never the
+/// person. Keep the optional reason only while asking about this invitation.
+struct DeclineAndReport: View {
+    let session: Session
+    let room: RoomSummary
+    let inList: Bool
+    @Environment(Account.self) private var account
+    @State private var asking = false
+    @State private var reason = ""
+    @State private var problem: String?
+
+    private var name: String { room.name.isEmpty ? t("Unnamed room") : room.name }
+
+    private func allowed(_ watch: RoomWatch) -> Bool {
+        guard case let .signedIn(current) = account.stage, current === session,
+              !AppLock.shared.locked, !ParentalControl.shared.locked,
+              let invitation = watch.room, invitation.membership == .invited,
+              invitation.inviter?.userId == room.inviter?.userId else { return false }
+        if case .locked = session.account { return false }
+        return true
+    }
+
+    var body: some View {
+        let watch = session.watch(room.id)
+        let ready = allowed(watch) && watch.invitationReport == nil
+        if watch.invitationReport == .unconfirmed {
+            ErrorText(t("The room was reported. The invitation may still be open."), id: "invitation-report-unconfirmed")
+        } else {
+            Button(role: .destructive) {
+                problem = nil
+                reason = ""
+                asking = true
+            } label: {
+                DangerWords(t("Decline and report")).frame(minHeight: Touch.least)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(inList ? t("Decline and report: {name}", ["name": name]) : t("Decline and report"))
+            .accessibilityIdentifier(inList ? "decline-report \(room.name)" : "invitation-decline-report")
+            .disabled(!ready)
+            .alert(t("Decline and report {name}?", ["name": name]), isPresented: $asking) {
+                TextField(t("Reason (optional)"), text: $reason)
+                Button(t("Decline and report"), role: .destructive) {
+                    submit(watch)
+                }
+                Button(t("Cancel"), role: .cancel) { reason = "" }
+            } message: {
+                Text(t("It is reported to those who run your server. Nobody in it is told."))
+            }
+            .onChange(of: ready) { _, now in
+                if !now { asking = false; reason = ""; problem = nil }
+            }
+            if let problem { ErrorText(problem, id: "invitation-report-problem") }
+        }
+    }
+
+    private func submit(_ watch: RoomWatch) {
+        let why = String(reason.trimmed.prefix(300))
+        reason = ""
+        guard allowed(watch), watch.invitationReport == nil else { return }
+        // A later invitation to the same room must not inherit the outcome of this one.
+        let request = RoomWatch.InvitationReport.sending(UUID())
+        watch.invitationReport = request
+        Task {
+            guard watch.invitationReport == request else { return }
+            guard allowed(watch) else {
+                watch.invitationReport = nil
+                return
+            }
+            do {
+                let declined = try await session.client.reportAndDecline(roomId: room.id, reason: why)
+                // AskedOrRoom returns to the list when this invitation goes away.
+                if watch.invitationReport == request {
+                    watch.invitationReport = declined ? .sent : .unconfirmed
+                }
+            } catch {
+                guard watch.invitationReport == request else { return }
+                watch.invitationReport = nil
+                if allowed(watch) { problem = said(error) }
+            }
+        }
+    }
+}
+
 /// An invitation opened from its row in the list (or from a notification, or a link): what the
 /// room is, so that the user can decide, and who invited them, as Element X shows one. The
 /// room's picture, its name, how many are in it (not for a conversation of two) and what it is
@@ -145,8 +228,10 @@ struct InvitationView: View {
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("invitation-decline-ignore")
             }
+            DeclineAndReport(session: session, room: room, inList: false)
+                .id([room.id, room.inviter?.userId ?? ""])
         }
-        .disabled(busy != nil)
+        .disabled(busy != nil || session.watch(room.id).decliningWithReport)
     }
 
     private func answer(join: Bool) {

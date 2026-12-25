@@ -8,7 +8,22 @@ final class ListState {
     /// The space chosen above the list, if one is: the list then holds its rooms only, and
     /// a room made from the "+" goes into it unless that is changed.
     var space: String?
-    var filter: RoomListFilter = .all
+    fileprivate var filters: [RoomListFilter] = []
+
+    /// The core intersects the choices before paging. Invitations stand alone, and
+    /// selecting one kind of joined conversation replaces the other.
+    fileprivate func toggle(_ choice: RoomListFilter) {
+        if filters.contains(choice) {
+            filters.removeAll { $0 == choice }
+        } else if choice == .invitations || filters.contains(.invitations) {
+            filters = [choice]
+        } else {
+            if choice == .direct || choice == .rooms {
+                filters.removeAll { $0 == .direct || $0 == .rooms }
+            }
+            filters.append(choice)
+        }
+    }
 
     fileprivate private(set) var scope: RoomScope?
     fileprivate private(set) var result: RoomList?
@@ -18,7 +33,7 @@ final class ListState {
         guard self.scope != scope else { return }
         stopFiltering()
         self.scope = scope
-        subscription = client.subscribeFilteredRooms(filter: scope.filter, roomIds: scope.roomIds, query: "",
+        subscription = client.subscribeFilteredRooms(filters: scope.filters, roomIds: scope.roomIds, query: "",
                                                        listener: RoomListHeard { [weak self] list in
             onMain {
                 guard self?.scope == scope else { return }
@@ -59,7 +74,7 @@ final class ListState {
     /// brings the account's rules (so that the menu shows a choice made on another device the
     /// next time it opens: iOS does not change a menu that is open); the room's info says it
     /// here too, so that a choice in either shows in the other.
-    var heard: [String: Notifying] = [:]
+    var heard: [String: Tending] = [:]
 }
 
 /// The conversation that is on screen, if one is: where the app comes back to when it is
@@ -109,7 +124,7 @@ private let conversationSections: [Shelf] = [
 ]
 
 private struct RoomScope: Equatable {
-    let filter: RoomListFilter
+    let filters: [RoomListFilter]
     let roomIds: [String]?
 }
 
@@ -122,10 +137,11 @@ private extension RoomListFilter {
         case .favourites: "Favourites"
         case .rooms: "Rooms"
         case .mentions: "Mentions"
+        case .invitations: "Invitations"
         }
     }
 
-    static let choices: [Self] = [.all, .unread, .direct, .favourites, .rooms, .mentions]
+    static let choices: [Self] = [.unread, .direct, .rooms, .favourites, .mentions, .invitations]
 }
 
 /// The rooms of a space, as the server last said.
@@ -149,11 +165,19 @@ private struct SpaceAsked: Equatable {
     let made: Int
 }
 
-/// When how much is heard of a room is asked again for its row: for another room, and each
-/// time sync brings the account's rules.
-private struct HearingAsked: Equatable {
+/// The inherited mode can change with membership or encryption as well as account rules.
+struct HearingAsked: Equatable {
     let room: String
     let rules: Int
+    let group: Bool?
+    let encrypted: Bool?
+
+    init(_ id: String, _ rules: Int, _ summary: RoomSummary?) {
+        room = id
+        self.rules = rules
+        group = summary?.groupNotifications
+        encrypted = summary?.isEncrypted
+    }
 }
 
 /// The list as it is when no name narrows it down: the spaces to choose from, and how
@@ -188,9 +212,13 @@ struct RoomListView<Notices: View>: View {
     @ViewBuilder let notices: () -> Notices
 
     @State private var folded = Arranged.folded
+    /// The first choice needs the width left over once Clear has appeared.
+    @State private var revealAfterClear: RoomListFilter?
     /// The room that leaving was chosen for, and whether that is being asked once more.
     @State private var asked: RoomSummary?
     @State private var leaving = false
+    @State private var report: RoomReport?
+    @State private var reported: UUID?
     /// What went wrong doing something about a room, said above the list.
     @State private var problem: String?
     /// The rooms the user has left, asked again as the list changes; and whether they are shown.
@@ -238,12 +266,12 @@ struct RoomListView<Notices: View>: View {
     /// The base subscription also feeds notifications, the Space picker and open rooms.
     /// A separate subscription applies the selected scope before paginating the room list.
     private var scope: RoomScope {
-        RoomScope(filter: state.filter, roomIds: state.space == nil ? nil : inSpace?.ids)
+        RoomScope(filters: state.filters, roomIds: state.space == nil ? nil : inSpace?.ids)
     }
 
     private var scopedResult: RoomList? { state.scope == scope ? state.result : nil }
     private var loaded: Bool { scopedResult != nil }
-    private var growsBaseList: Bool { state.filter == .all && state.space == nil && session.hasMore }
+    private var growsBaseList: Bool { state.filters.isEmpty && state.space == nil && session.hasMore }
     private var hasMore: Bool { (scopedResult?.hasMore ?? false) || growsBaseList }
 
     private func showMore() {
@@ -252,7 +280,7 @@ struct RoomListView<Notices: View>: View {
     }
 
     private var more: [PublicRoom] {
-        narrowed || state.filter != .all ? [] : (within ?? []).filter { !$0.joined }
+        narrowed || !state.filters.isEmpty ? [] : (within ?? []).filter { !$0.joined }
     }
 
     /// Whether the chosen space is no longer one the user is in.
@@ -261,11 +289,11 @@ struct RoomListView<Notices: View>: View {
         return !joinedSpaces.contains { $0.id == space }
     }
 
-    private var canFold: Bool { state.filter == .all && !narrowed }
+    private var canFold: Bool { state.filters.isEmpty && !narrowed }
 
     var body: some View {
         let shown = scopedResult?.rooms ?? []
-        let shelves = (state.filter == .all ? conversationSections : [])
+        let shelves = (state.filters.isEmpty ? conversationSections : [])
             .map { (shelf: $0, rooms: shown.filter($0.holds)) }
             .filter { !$0.rooms.isEmpty }
         Group {
@@ -274,13 +302,20 @@ struct RoomListView<Notices: View>: View {
                 Color.clear.accessibilityHidden(true)
             case .compact:
                 // (Its sections one after another, none folded away; or what a filter left.)
-                RoomRail(session: session, sections: state.filter == .all ? shelves.map(\.rooms) : [shown], chosen: chosen,
+                RoomRail(session: session, sections: state.filters.isEmpty ? shelves.map(\.rooms) : [shown], chosen: chosen,
                          more: hasMore ? showMore : nil, moreAt: [shown.count, growsBaseList ? session.rooms.count : 0]) {
                     path.append($0.id)
                 }
             case .full:
                 list(shown: shown, shelves: shelves)
             }
+        }
+        .modifier(ReportingRoom(session: session, report: $report, problem: $problem) { reported = UUID() })
+        .toast(reported == nil ? nil : t("Reported."), id: "said")
+        .task(id: reported) {
+            guard reported != nil else { return }
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { reported = nil }
         }
         .alert(t("Leave {name}?", ["name": named(asked)]), isPresented: $leaving, presenting: asked) { room in
             Button(t("Leave"), role: .destructive) {
@@ -379,9 +414,9 @@ struct RoomListView<Notices: View>: View {
                 // itself is a page, below). Where a filter left nothing, as a page there too, with
                 // the way out of it, as Element X has it: "Show all" (the space chosen stays).
                 if let hint = hint(nothing: shown.isEmpty), hint != t("No conversations yet.") {
-                    if state.filter != .all {
+                    if !state.filters.isEmpty {
                         EmptyState(text: hint, size: .page, symbol: "line.3.horizontal.decrease.circle",
-                                   action: (t("Show all"), { state.filter = .all }), id: "rooms-filtered-none")
+                                   action: (t("Show all"), { state.filters = [] }), id: "rooms-filtered-none")
                             // (Its button drawn as one, in the accent: a row's own would be the
                             // row's words, the whole row touched.)
                             .buttonStyle(.borderless)
@@ -390,7 +425,7 @@ struct RoomListView<Notices: View>: View {
                         EmptyState(text: hint).stateRow()
                     }
                 }
-                if state.filter != .all {
+                if !state.filters.isEmpty {
                     ForEach(shown) { room in row(room) }
                 }
                 ForEach(shelves, id: \.shelf.title) { shelf, rooms in
@@ -425,7 +460,7 @@ struct RoomListView<Notices: View>: View {
                         .task(id: [shown.count, growsBaseList ? session.rooms.count : 0]) { showMore() }
                 }
                 // The rooms left, apart from the list.
-                if !left.isEmpty && !narrowed && state.space == nil && state.filter == .all {
+                if !left.isEmpty && !narrowed && state.space == nil && state.filters.isEmpty {
                     Button(t("Rooms you left ({n})", ["n": left.count])) { showingLeft = true }
                         .buttonStyle(.borderless)
                         .font(.labelLarge)
@@ -443,8 +478,8 @@ struct RoomListView<Notices: View>: View {
         .surfaces()
         // A room that something new was said in moves up to its place; rooms come, go and
         // fold away as rows do (`listMotion`).
-        .listMotion(state.filter == .all ? rows(shelves) : shown.map(\.id))
-        // A new account can still open the conversation filter behind the empty state.
+        .listMotion(state.filters.isEmpty ? rows(shelves) : shown.map(\.id))
+        // A new account can still choose filters behind the empty state.
         .overlay {
             if hint(nothing: shown.isEmpty) == t("No conversations yet.") {
                 EmptyState(text: t("No conversations yet."), size: .page,
@@ -473,7 +508,7 @@ struct RoomListView<Notices: View>: View {
     /// What to say in place of a list that holds nothing.
     private func hint(nothing: Bool) -> String? {
         guard nothing, more.isEmpty, !asking, !spaceFailed, !hasMore, loaded else { return nil }
-        if state.filter != .all { return t("No conversations match this filter.") }
+        if !state.filters.isEmpty { return t("No conversations match this filter.") }
         if narrowed { return t("No room with that name.") }
         return state.space != nil ? t("You are in none of this space's rooms yet.") : t("No conversations yet.")
     }
@@ -499,7 +534,7 @@ struct RoomListView<Notices: View>: View {
                 .contextMenu { tending(room) }
                 // (How much is heard of it, for its menu to tick: asked before the menu opens,
                 // and again as the account's rules come.)
-                .task(id: HearingAsked(room: room.id, rules: rules), priority: .medium) {
+                .task(id: HearingAsked(room.id, rules, room), priority: .medium) {
                     await askHearing(room.id)
                 }
         }
@@ -510,7 +545,7 @@ struct RoomListView<Notices: View>: View {
     /// end, in line with the rows' badges. As on Android and the web. (To VoiceOver its
     /// name, and folded, how many and what waits as its value.)
     private func heading(_ title: String, closed: Bool, holds: Int, unread: UInt64) -> some View {
-        let badge = closed && unread > 0 ? AnyView(Badge(text: unread > 99 ? "99+" : "\(unread)")) : nil
+        let badge = closed && unread > 0 ? AnyView(UnreadBadge(count: unread)) : nil
         let said = unread > 0 ? "\(holds), \(t("{unread} unread", ["unread": unread]))" : "\(holds)"
         return SectionHeader(expanded: !closed, fold: { fold(title) }, named: t(title), badge: badge) {
             Text(closed ? "\(t(title)) (\(holds))" : t(title))
@@ -520,10 +555,8 @@ struct RoomListView<Notices: View>: View {
     }
 
     /// What the user can do about a room from the list: keep it among the favourites, put
-    /// it aside, mark it as unread or read, choose how much to hear of it, and leave it,
-    /// after saying so once more. As Android's long press on a room has it, in iOS's own
-    /// context menu (the design inventory's 6.4), over the row lifted as its head, leaving in
-    /// its red.
+    /// it aside, mark it as unread or read, and choose how much to hear of it. Reporting
+    /// and leaving both ask first and appear in red in iOS's own context menu (6.4).
     @ViewBuilder private func tending(_ room: RoomSummary) -> some View {
         let unread = room.markedUnread || room.unreadMessages > 0 || room.unreadNotifications > 0
         Button {
@@ -547,21 +580,31 @@ struct RoomListView<Notices: View>: View {
             Label(unread ? t("Mark as read") : t("Mark as unread"), systemImage: unread ? "envelope.open" : "envelope.badge")
         }
         .accessibilityIdentifier("room-unread")
-        // How much is heard of it: the three of its info, in a menu of their own, the one that
+        // How much is heard of it: the choices of its info, in a menu of their own, the one that
         // holds ticked as every choice in iOS's menus here is (and none until that is known).
         let heard = state.heard[room.id]
         Menu {
-            ForEach(hearingChoices, id: \.name) { how, name in
+            ForEach(hearingChoices(heard), id: \.name) { how, name, words in
                 Button { hear(room, how) } label: {
-                    if heard == how { Label(how.words, systemImage: "checkmark") } else { Text(how.words) }
+                    if heard?.hasChosen(how) == true { Label(words, systemImage: "checkmark") } else { Text(words) }
                 }
                 .accessibilityIdentifier("room-hear-\(name)")
             }
         } label: {
-            Label(t("Notifications"), systemImage: heard == .mute ? "bell.slash" : "bell")
+            Label(t("Notifications"), systemImage: heard?.notifying == .mute ? "bell.slash" : "bell")
         }
         .accessibilityIdentifier("room-notifications")
         Divider()
+        if room.membership == .joined {
+            Button(role: .destructive) {
+                reported = nil
+                report = RoomReport(watch: session.watch(room.id), name: named(room))
+            } label: {
+                Label { Text(t("Report room")) } icon: { dangerDrawing("exclamationmark.bubble") }
+            }
+            .accessibilityIdentifier("room-report")
+            .unlessParental()
+        }
         Button(role: .destructive) {
             asked = room
             leaving = true
@@ -578,18 +621,17 @@ struct RoomListView<Notices: View>: View {
     /// older one's task is cancelled), and the same answer as before changes nothing.
     private func askHearing(_ roomId: String) async {
         guard let now = try? await session.client.tending(roomId: roomId), !Task.isCancelled,
-              state.heard[roomId] != now.notifying else { return }
-        state.heard[roomId] = now.notifying
+              state.heard[roomId] != now else { return }
+        state.heard[roomId] = now
     }
 
     /// Says how much to hear of a room; its menu here and its info then show what holds.
-    private func hear(_ room: RoomSummary, _ how: Notifying) {
-        guard state.heard[room.id] != how else { return }
+    private func hear(_ room: RoomSummary, _ how: Notifying?) {
+        guard state.heard[room.id]?.hasChosen(how) != true else { return }
         let listState = state
         // Both the change and the row's readback can wait on SDK work at normal priority.
         tend(priority: .medium) { client in
-            try await client.setNotifying(roomId: room.id, how: how)
-            listState.heard[room.id] = (try? await client.tending(roomId: room.id))?.notifying ?? how
+            listState.heard[room.id] = try await client.chooseHearing(roomId: room.id, how: how)
         }
     }
 
@@ -675,32 +717,59 @@ struct RoomListView<Notices: View>: View {
         .accessibilityLabel(t("Spaces"))
     }
 
+    /// Keep Clear in reach even when larger text leaves only one chip in view.
     private var conversationFilter: some View {
-        @Bindable var list = state
-        return Menu {
-            Picker(t("Conversation filters"), selection: $list.filter) {
-                ForEach(RoomListFilter.choices, id: \.self) { filter in
-                    Text(t(filter.name)).tag(filter)
+        let locked = ParentalControl.shared.locked
+        return HStack(spacing: 0) {
+            ScrollViewReader { row in
+                SidewaysRow {
+                    HStack(spacing: Space.s) {
+                        // (No invitations are shown while parental control holds.)
+                        ForEach(RoomListFilter.choices.filter { $0 != .invitations || !locked }, id: \.self) { filter in
+                            Chip(t(filter.name), chosen: state.filters.contains(filter)) {
+                                revealAfterClear = state.filters.isEmpty ? filter : nil
+                                state.toggle(filter)
+                            }
+                            .accessibilityIdentifier("conversation-filter-\(filter.name)")
+                            .id(filter)
+                        }
+                    }
+                    .padding(.horizontal, Space.l)
+                }
+                .accessibilityIdentifier("conversation-filters")
+                // At the first tap scrollTo still sees the full row. Wait for the
+                // smaller viewport, then leave any further scrolling to the reader.
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    guard width > 0, let first = revealAfterClear else { return }
+                    revealAfterClear = nil
+                    if state.filters.last == first { row.scrollTo(first) }
+                }
+                .onChange(of: state.filters) { old, now in
+                    if !old.isEmpty, let added = now.last, !old.contains(added) { row.scrollTo(added) }
                 }
             }
-            .pickerStyle(.inline)
-        } label: {
-            HStack(spacing: Space.s) {
-                Text(t(state.filter.name)).font(.titleSmall)
-                Image(systemName: "chevron.down").font(.labelMedium)
-                    .accessibilityHidden(true)
+            if !state.filters.isEmpty {
+                Button { state.filters = [] } label: {
+                    Text(t("Clear")).font(.labelLarge)
+                        .fixedSize()
+                        .frame(minWidth: Touch.least, minHeight: Touch.least)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .padding(.trailing, Space.l)
+                .accessibilityIdentifier("conversation-filter-clear")
             }
-            .frame(maxWidth: .infinity, minHeight: Touch.least, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .menuOrder(.fixed)
-        .buttonStyle(.borderless)
-        .tint(Theme.onSurface)
-        .accessibilityLabel(t("Conversation filters"))
-        .accessibilityValue(t(state.filter.name))
-        .accessibilityIdentifier("conversation-filter")
-        .listRowInsets(EdgeInsets(top: 0, leading: Space.l, bottom: 0, trailing: Space.l))
+        // The list animates changes to its rooms. Give Clear all its space at once.
+        .animation(nil, value: state.filters.isEmpty)
+        .frame(minHeight: Touch.least)
+        .listRowInsets(EdgeInsets())
         .listRowSeparator(.hidden)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(t("Conversation filters"))
+        .onChange(of: locked, initial: true) {
+            if locked && state.filters.contains(.invitations) { state.filters = [] }
+        }
     }
 
     private func fold(_ title: String) {

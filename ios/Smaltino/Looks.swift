@@ -71,6 +71,8 @@ final class Look: @unchecked Sendable {
 
     private(set) var brightness: Brightness
     private(set) var textSize: TextSize
+    /// What the conversation list draws on this device. VoiceOver always gets the count.
+    private(set) var unreadCounts: Bool
     /// Whether photos are made smaller before they are sent: they are unless switched off.
     private(set) var smaller: Bool
     /// The theme, by the name the account keeps it by: "smaltino", "nord", ...
@@ -82,6 +84,7 @@ final class Look: @unchecked Sendable {
 
     private static let brightnessKey = "brightness"
     private static let textSizeKey = "text-size"
+    private static let unreadCountsKey = "show-unread-counts"
     private static let smallerKey = "send-smaller"
     private static let themeKey = "theme"
     private static let accentKey = "accent"
@@ -90,6 +93,7 @@ final class Look: @unchecked Sendable {
         let kept = UserDefaults.standard
         brightness = kept.string(forKey: Self.brightnessKey).flatMap(Brightness.init) ?? .system
         textSize = kept.string(forKey: Self.textSizeKey).flatMap(TextSize.init) ?? .normal
+        unreadCounts = kept.object(forKey: Self.unreadCountsKey) as? Bool ?? true
         smaller = kept.object(forKey: Self.smallerKey) as? Bool ?? true
         let theme = kept.string(forKey: Self.themeKey) ?? "smaltino"
         let accent = kept.string(forKey: Self.accentKey) ?? "gold"
@@ -139,6 +143,11 @@ final class Look: @unchecked Sendable {
         self.textSize = textSize
         UserDefaults.standard.set(textSize.rawValue, forKey: Self.textSizeKey)
         show()
+    }
+
+    func showUnreadCounts(_ on: Bool) {
+        unreadCounts = on
+        UserDefaults.standard.set(on, forKey: Self.unreadCountsKey)
     }
 
     func sendSmaller(_ smaller: Bool) {

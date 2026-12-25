@@ -1,4 +1,4 @@
-import { type ButtonHTMLAttributes, type CSSProperties, type KeyboardEvent, type ReactNode, type SelectHTMLAttributes, useId } from "react";
+import { type ComponentPropsWithRef, type CSSProperties, type KeyboardEvent, type ReactNode, type SelectHTMLAttributes, useId } from "react";
 import { Icon } from "./Icon";
 
 /*
@@ -148,7 +148,7 @@ export function Segmented<T extends string | number | boolean>({
 /** What kind of chip it is (see `Chip`). */
 export type ChipKind = "choice" | "filter" | "input" | "suggestion";
 
-type ChipButton = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type" | "children" | "role">;
+type ChipButton = Omit<ComponentPropsWithRef<"button">, "type" | "children" | "role">;
 
 /**
  * Material's chips, one look: 32 high, `--radius-s`, outlined in the outline-variant, its words

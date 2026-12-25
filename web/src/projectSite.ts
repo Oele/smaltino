@@ -11,3 +11,27 @@ export const RULES_PAGE = "https://smaltino.org/terms/";
 export const HELP_PAGE = "https://smaltino.org/help/";
 /** Where to write to the project. */
 export const CONTACT_ADDRESS = "hello@smaltino.org";
+
+/** The public app invitation contains no information about the sender or their conversations. */
+export const APP_LINK = "https://smaltino.org/";
+
+/** Open the native sheet during the click. Cancellation leaves the clipboard alone. */
+export async function shareApp(signal: AbortSignal): Promise<"copied" | "failed" | undefined> {
+  if (signal.aborted) return;
+  const data = { url: APP_LINK };
+  try {
+    if (typeof navigator.share === "function" && (!navigator.canShare || navigator.canShare(data))) {
+      await navigator.share(data);
+      return;
+    }
+  } catch (e) {
+    if (e && typeof e === "object" && "name" in e && e.name === "AbortError") return;
+  }
+  if (signal.aborted) return;
+  try {
+    await navigator.clipboard.writeText(APP_LINK);
+    return "copied";
+  } catch {
+    return "failed";
+  }
+}

@@ -130,7 +130,17 @@ final class NotificationService: UNNotificationServiceExtension {
         }
         if let shown { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [shown]) }
         guard let hand, let content else { return }
-        hand(content)
+        hand(Self.withSoundChoice(content))
+    }
+
+    /// Check once more on delivery, also when the extension expired or could not
+    /// identify the event. Never restore a sound taken away by another rule.
+    private static func withSoundChoice(_ content: UNNotificationContent) -> UNNotificationContent {
+        guard content.sound != nil, NotificationSound.silent(for: content.userInfo),
+              let quiet = content.mutableCopy() as? UNMutableNotificationContent else { return content }
+        quiet.sound = nil
+        quiet.userInfo.removeValue(forKey: CallNotification.turns)
+        return quiet
     }
 
     /// Hands `ring`, worded as `said`, to the app for iOS's own call screen (CallHandOver.swift,
@@ -210,7 +220,7 @@ final class NotificationService: UNNotificationServiceExtension {
         let center = UNUserNotificationCenter.current()
         let shown = CallNotification.shown(identifier)
         do {
-            try await center.add(UNNotificationRequest(identifier: shown, content: said, trigger: nil))
+            try await center.add(UNNotificationRequest(identifier: shown, content: Self.withSoundChoice(said), trigger: nil))
         } catch {
             NSLog("smaltino: a ring was not shown by itself: \(error)")
             return said
@@ -451,7 +461,7 @@ final class NotificationService: UNNotificationServiceExtension {
         if several { said.subtitle = userId }
         // With a sound only where the user's settings give this message one, whatever
         // the server made of them when it sent the push.
-        said.sound = noisy ? (came.sound ?? .default) : nil
+        said.sound = noisy && !NotificationSound.message.silent ? (came.sound ?? .default) : nil
         // A room's notifications are kept together, and taken away together when the
         // room is opened (`Push.seen`).
         said.threadIdentifier = announcement.roomId
@@ -460,6 +470,7 @@ final class NotificationService: UNNotificationServiceExtension {
         // A message can be answered, or marked as read, from its notification (the app
         // does that: ios/Smaltino/NotificationActions.swift); an invitation cannot, nor one
         // that says nothing of who wrote, where an answer would go to someone unseen.
+        said.userInfo[MessageNotification.alert] = true
         if !announcement.isInvitation {
             said.categoryIdentifier = shows == .nothing ? "" : MessageNotification.category
             said.userInfo[MessageNotification.written] = NSNumber(value: announcement.timestamp)
@@ -513,13 +524,17 @@ final class NotificationService: UNNotificationServiceExtension {
         said.userInfo["account"] = userId
         said.userInfo[CallNotification.ring] = ring.eventId
         guard let standing else {
-            said.sound = noisy ? (came.sound ?? .default) : nil
+            said.sound = noisy && !NotificationSound.call.silent ? (came.sound ?? .default) : nil
             return said
         }
         // The ringtone itself, up to 27 s and no longer than the ring has left (RingSound.swift);
         // iOS's own only where it cannot be.
-        said.sound = RingSound.ready(within: left) ?? .defaultRingtone
-        said.userInfo[CallNotification.turns] = RingSound.turns(within: left)
+        if NotificationSound.call.silent {
+            said.sound = nil
+        } else {
+            said.sound = RingSound.ready(within: left) ?? .defaultRingtone
+            said.userInfo[CallNotification.turns] = RingSound.turns(within: left)
+        }
         said.threadIdentifier = CallNotification.thread(of: ring.roomId)
         // With "Answer" and "Decline" (the app does those: NotificationActions.swift).
         said.categoryIdentifier = CallNotification.category

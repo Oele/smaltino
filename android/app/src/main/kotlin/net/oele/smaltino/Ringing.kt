@@ -198,6 +198,9 @@ object Ringing {
 
     private fun client(account: String) = listening.keys.firstOrNull { it.userId() == account }
 
+    /** Apply the preference even if a call arrived with settings open. */
+    internal fun ringtoneChanged() = follow()
+
     /** Has the sound and the notifications follow what is on. */
     private fun follow() {
         val app = app ?: return
@@ -211,7 +214,7 @@ object Ringing {
         // Out of sight a ring is heard only where a notification can show it, with its answers:
         // with notifications off there would be nothing to stop the sound with.
         val announce = !inFront && app.notifier.enabled()
-        if (ringing.isEmpty() || !inFront && !announce) {
+        if (ringing.isEmpty() || !inFront && !announce || app.notifier.silentRingtone()) {
             sounding?.stop()
             sounding = null
         } else if (sounding == null) {

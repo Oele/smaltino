@@ -11,6 +11,7 @@ import { keepNotificationShows } from "./core/kept";
 import { localpart, oneLine } from "./format";
 import { mediaUrl } from "./media";
 import { showingWorker } from "./webPush";
+import { silent as muted } from "./notificationSounds";
 
 /** Remembers, in this browser, that the user turned notifications on. */
 const KEY = "smaltino.notify";
@@ -139,6 +140,7 @@ async function show(
   onOpen: () => void,
 ): Promise<Notification | undefined> {
   const worker = await showingWorker();
+  if (muted(data.missed ? "call" : "message")) options.silent = true;
   if (worker) {
     await worker.showNotification(title, { ...options, data });
     return undefined;

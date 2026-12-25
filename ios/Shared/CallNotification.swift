@@ -81,7 +81,7 @@ enum CallNotification {
         content.subtitle = several ? account ?? "" : ""
         content.threadIdentifier = ring.roomId
         content.categoryIdentifier = ""
-        content.sound = rings.count == 1 ? .default : nil
+        content.sound = rings.count == 1 && !NotificationSound.call.silent ? .default : nil
         content.userInfo["room_id"] = ring.roomId
         content.userInfo[Self.ring] = ring.eventId
         content.userInfo[missed] = true

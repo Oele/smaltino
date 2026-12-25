@@ -1,5 +1,11 @@
 package net.oele.smaltino
 
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -7,6 +13,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.test.espresso.intent.Intents
+import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.net.URLEncoder
 import org.json.JSONObject
@@ -114,6 +122,73 @@ class SafetyTest : AppTest() {
         app.onNodeWithTag("tab-profile").performClick()
         app.onNodeWithTag("about-rules").performScrollTo()
         waitFor("the rules under About", hasTestTag("about-rules") and hasText(t("Community rules")) and hasText("smaltino.org/terms"))
+    }
+
+    /** The preview and the clipboard contain only the version and the core's bounded list of sync transitions. */
+    @Test
+    fun reportingAProblemCopiesOnlyThePreview() {
+        val name = "log$run"
+        register(name, "log-secret-1")
+        signIn(name, "log-secret-1")
+        waitFor("the rooms", hasTestTag("me"))
+        app.onNodeWithTag("me").performClick()
+        accountTab("profile")
+        app.onNodeWithTag("about-report").performScrollTo()
+        waitFor("the way to report", hasTestTag("about-report") and hasText(t("Report a problem")))
+        shot("diagnostic-entry")
+
+        val clipboard = instrumentation.targetContext.getSystemService(ClipboardManager::class.java)!!
+        fun copied(): String? {
+            var value: String? = null
+            instrumentation.runOnMainSync { value = clipboard.primaryClip?.getItemAt(0)?.text?.toString() }
+            return value
+        }
+        instrumentation.runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("test", "before")) }
+        fun open(): String {
+            app.onNodeWithTag("about-report").performClick()
+            waitFor("what is included", hasText(t("Only the app version and recent sync status changes are included. Nothing is sent automatically.")))
+            waitFor("explicit copy", hasTestTag("diagnostic-copy") and hasText(t("Copy log")))
+            waitFor("close", hasTestTag("diagnostic-close") and hasText(t("Close")))
+            val log = app.onNodeWithTag("diagnostic-preview").fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+            val lines = log.lines()
+            assertEquals("Smaltino Android ${BuildConfig.VERSION_NAME}", lines.first())
+            assertEquals("Sync log", lines[1])
+            val entries = lines.drop(2)
+            assertTrue(entries.size in 1..32)
+            val allowed = Regex("[0-9]+s (idle|running|offline|stopped|error|signed-out|sign-in-again)")
+            assertTrue(entries.all { it.matches(allowed) })
+            val times = entries.map { it.substringBefore("s ").toLong() }
+            assertEquals(0L, times.first())
+            assertTrue(times.zipWithNext().all { (a, b) -> a <= b })
+            assertEquals("before", copied())
+            return log
+        }
+        open()
+        back()
+        waitUntil("the preview closed without copying") { none("diagnostic-preview") }
+        assertEquals("before", copied())
+        val preview = open()
+        shotInEach("diagnostic-preview")
+        app.onNodeWithTag("diagnostic-copy").performClick()
+        waitFor("copy feedback", hasTestTag("diagnostic-copy") and hasText(t("Copied")))
+        assertEquals(preview, copied())
+        shot("diagnostic-copied")
+        // Shared: what is shown and nothing else, through the device's own sheet, where the user picks with whom.
+        Intents.init()
+        try {
+            Intents.intending(hasAction(Intent.ACTION_CHOOSER)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null))
+            app.onNode(hasTestTag("diagnostic-share") and hasText(t("Share"))).performClick()
+            app.waitForIdle()
+            val send = Intents.getIntents().single().let { @Suppress("DEPRECATION") it.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!! }
+            assertEquals(Intent.ACTION_SEND, send.action)
+            assertEquals(preview, send.getStringExtra(Intent.EXTRA_TEXT))
+            assertEquals("only the text", setOf(Intent.EXTRA_TEXT), send.extras!!.keySet())
+        } finally {
+            Intents.release()
+        }
+        app.onNodeWithTag("diagnostic-close").performClick()
+        waitUntil("the preview closed") { none("diagnostic-preview") }
+        waitFor("back in About", hasTestTag("about-report"))
     }
 
     /** Under About in the account's profile: a mail to the project, its help, the rules, the version. */

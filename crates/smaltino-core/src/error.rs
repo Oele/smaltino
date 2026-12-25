@@ -59,6 +59,8 @@ pub enum Error {
     NotASignInCode,
     PollShape,
     UnknownInviter,
+    /// An invitation that was answered, or taken back, in the meantime.
+    InvitationClosed,
     CodeForm,
     WrongCode,
     TooManyTries(u64),
@@ -82,6 +84,8 @@ pub enum Error {
     NothingToSend,
     UnknownCommand(String),
     Notifications(#[from] matrix_sdk::NotificationSettingsError),
+    /// This device has yet to hear the account's rules for what is heard (`tending.rs`).
+    NotificationsUnknown,
     ChoiceNotBack,
     NotARoomAddress(String),
     /// The server said nothing in time of a room looked at before it is joined.
@@ -215,6 +219,7 @@ impl std::fmt::Display for Error {
             Self::NotASignInCode => t("that is not a code for signing in"),
             Self::PollShape => t("a poll needs a question and two to twenty answers"),
             Self::UnknownInviter => t("who sent this invitation is not known yet"),
+            Self::InvitationClosed => t("this invitation is no longer open"),
             Self::CodeForm => t("the code is five digits"),
             Self::WrongCode => t("that is not the code"),
             Self::TooManyTries(seconds) => t_with(
@@ -255,6 +260,9 @@ impl std::fmt::Display for Error {
                 "the notification settings could not be changed: {problem}",
                 &[("problem", e)],
             ),
+            Self::NotificationsUnknown => {
+                t("this device has not received the notification settings yet")
+            }
             Self::ChoiceNotBack => t(
                 "the server took the choice, but this device has not heard it back yet: it shows here once it has",
             ),

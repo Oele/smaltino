@@ -104,6 +104,101 @@ final class SafetyTests: AppTest {
         shot("about")
     }
 
+    /// The preview is all that goes on the clipboard, and only on request.
+    func testReportingAProblemCopiesOnlyThePreview() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "max\(run)"
+        let mine = try await lab.register(me, "max-secret-1", signedIn: true)
+        let room = "Clay \(run)"
+        _ = try await mine.createRoom(named: room, invite: [])
+        signIn(lab, me, "max-secret-1")
+        openAccount()
+        let report = element("about-report")
+        let preview = element("report-preview")
+        let close = app.buttons["report-close"]
+        let copy = app.buttons["report-copy"]
+        reach(report, "reporting a problem, under About")
+        XCTAssertEqual(report.label, "Report a problem")
+        let version = element("about-version").label
+        let before = UIPasteboard.general.changeCount
+        tap(report, until: preview, "the preview")
+        XCTAssertEqual(element("report-explanation").label,
+                       "Only the app version and recent sync status changes are included. Nothing is sent automatically.")
+        XCTAssertEqual(close.label, "Close")
+        close.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(UIPasteboard.general.changeCount, before, "closing leaves the clipboard untouched")
+
+        tap(report, until: preview, "a fresh preview")
+        let text = preview.label
+        let lines = text.components(separatedBy: "\n")
+        guard (3...34).contains(lines.count) else { return XCTFail("expected one to 32 sync entries") }
+        XCTAssertNotNil(lines[0].range(of: #"^Smaltino iOS (dev|[0-9]+ \([0-9a-f]+\))$"#, options: .regularExpression), lines[0])
+        XCTAssertTrue(version.contains(String(lines[0].dropFirst("Smaltino iOS ".count))), version)
+        XCTAssertEqual(lines[1], "Sync log")
+        XCTAssertTrue(lines[2].hasPrefix("0s "))
+        var last = 0
+        for line in lines.dropFirst(2) {
+            XCTAssertNotNil(line.range(of: #"^[0-9]+s (idle|running|offline|stopped|error|signed-out|sign-in-again)$"#,
+                                       options: .regularExpression))
+            let seconds = try XCTUnwrap(Int(line.prefix { $0.isNumber }))
+            XCTAssertGreaterThanOrEqual(seconds, last)
+            last = seconds
+        }
+        XCTAssertEqual(copy.label, "Copy log")
+        shot("report-preview")
+        copy.tap()
+        try await eventually("copy feedback") { copy.label == "Copied" }
+        XCTAssertEqual(preview.label, text)
+        shot("report-copied")
+        close.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
+        closeAccount()
+
+        // A multiline, local field with no answers. Never submit the poll.
+        tap(app.buttons["room \(room)"], until: element("attach"), "the conversation")
+        openAttachPanel(until: element("attach-poll"), "the poll option")
+        let question = element("poll-question")
+        tap(element("attach-poll"), until: question, "an unsent question")
+        question.tap()
+        let paste = app.menuItems["Paste"]
+        for _ in 0..<3 where !paste.exists {
+            question.press(forDuration: 1.2)
+            _ = paste.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(paste.exists)
+        paste.tap()
+        try await eventually("the exact text, including line breaks") { question.value as? String == text }
+        XCTAssertFalse(app.buttons["poll-ask"].isEnabled)
+        shot("report-pasted")
+        app.navigationBars["Poll"].buttons["Cancel"].tap()
+        XCTAssertTrue(question.waitForNonExistence(timeout: 10))
+
+        // Shared only through the device's own sheet, where the user picks with whom.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        openAccount()
+        reach(report, "reporting a problem once more")
+        tap(report, until: preview, "the preview once more")
+        app.buttons["report-share"].tap()
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 30), "the device's own sheet to share with")
+        shot("report-share")
+
+        // In dark the accent is light: the words on it are not.
+        app.terminate()
+        app.launchArguments = ["--mute", "-brightness", "dark"]
+        app.launch()
+        openAccount()
+        reach(report, "reporting a problem, in dark")
+        tap(report, until: preview, "the preview in dark")
+        settle()
+        shot("report-preview-dark")
+        let scene = AuditScene(app, XCUIScreen.main.screenshot())
+        for button in [copy, app.buttons["report-share"]] {
+            XCTAssertGreaterThanOrEqual(scene.buttonLabelContrast(in: button.frame) ?? 0, 4.5, "\(button.label), readable in dark")
+        }
+    }
+
     /// The server's room directory leaves out rooms whose name, topic or address marks them as
     /// for adults, until they are asked for in the settings (kept with the account). Only where
     /// the server lists the rooms made here (not the lab's Synapse).

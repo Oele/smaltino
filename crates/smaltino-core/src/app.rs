@@ -31,6 +31,9 @@ use crate::{
     verification::Verifier,
 };
 
+mod sync_log;
+use sync_log::SyncLog;
+
 /// Where the local store (keys, room state, event cache) of a device lives.
 #[derive(Clone, Debug)]
 pub struct StoreConfig {
@@ -115,6 +118,7 @@ pub struct App {
     session: Session,
     _key_backup: Subscription,
     _resend: Subscription,
+    sync_log: Arc<SyncLog>,
     restored_memberships: Option<Subscription>,
     _resend_after_failures: Subscription,
     /// The people the user ignores, for the timelines.
@@ -254,11 +258,18 @@ fn back_up_keys_after_sending(client: &Client) -> Subscription {
 /// that room and leaves it to the application to start it again. Nothing did, so a message
 /// written while offline stayed unsent after the connection was back, and so did every
 /// later message in that room. Syncing again is the sign that the server can be reached.
-fn resume_sending_when_syncing(client: &Client, sync: &SyncService) -> Subscription {
+fn resume_sending_when_syncing(
+    client: &Client,
+    sync: &SyncService,
+    log: Arc<SyncLog>,
+) -> Subscription {
+    // Observe transitions once per session, even with multiple UI subscribers.
     let mut states = sync.state();
+    log.note(&states.get(), Instant::now());
     let queue = client.send_queue();
     Subscription::spawn(async move {
         while let Some(state) = states.next().await {
+            log.note(&state, Instant::now());
             if matches!(state, State::Running) {
                 queue.set_enabled(true).await;
             }
@@ -640,7 +651,8 @@ impl App {
         );
         let pausing = Pausing::new();
         let key_backup = back_up_keys_after_sending(&client);
-        let resend = resume_sending_when_syncing(&client, &sync);
+        let sync_log = Arc::new(SyncLog::default());
+        let resend = resume_sending_when_syncing(&client, &sync, sync_log.clone());
         let resend_after_failures =
             resume_sending_after_failures(&client, &pausing, ended.subscribe());
         #[cfg(not(target_family = "wasm"))]
@@ -668,6 +680,7 @@ impl App {
             session,
             _key_backup: key_backup,
             _resend: resend,
+            sync_log,
             restored_memberships: None,
             _resend_after_failures: resend_after_failures,
             ignored,
@@ -799,6 +812,11 @@ impl App {
         }
         #[cfg(target_family = "wasm")]
         self.sync.stop().await;
+    }
+
+    /// Recent sync status changes in this session for the user to review and copy.
+    pub fn diagnostic_log(&self) -> String {
+        self.sync_log.text()
     }
 
     /// Reports the sync state now and on every change. `SignedOut` and `SignInAgain` are the

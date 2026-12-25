@@ -193,8 +193,10 @@ final class RoomInfoTests: RoomTest {
         XCTAssertTrue(element("picture-alone").waitForNonExistence(timeout: 15), "the info again")
 
         // How much is heard of it: all at first; then only what names the user; then nothing.
-        app.swipeUp()
-        chosen(element("hear-all"), "all messages heard, to begin with")
+        reach(element("hear-mute"), "the room's notification choices")
+        chosen(element("hear-default"), "following the account to begin with")
+        XCTAssertEqual(element("hear-default").label, "Default (All messages)")
+        XCTAssertFalse(element("hear-all").isSelected)
         element("hear-mentions").tap()
         chosen(element("hear-mentions"), "mentions only, chosen")
         try await eventually("a rule for the room, at the server") {
@@ -216,6 +218,7 @@ final class RoomInfoTests: RoomTest {
         XCTAssertFalse(isOn(toggle("favourite-room")), "off, as the server has it")
 
         // The whole room reported to those who run the server, with why.
+        reach(element("report-room"), "the way to report the room")
         element("report-room").tap()
         answer("nothing but noise")
         app.alerts.buttons["Report"].tap()

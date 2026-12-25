@@ -80,6 +80,8 @@ final class RoomListExtrasTests: RoomListTest {
 
         // Another opened and declined there: back to the list, without it.
         tap(app.buttons["invitation \(spare)"], until: element("invitation-view"), "the second invitation, opened")
+        // (Its answers move down as the server says how many are in it.)
+        XCTAssertTrue(element("invitation-members").waitForExistence(timeout: 30), "how many are in it")
         element("invitation-decline").tap()
         XCTAssertTrue(app.buttons["start"].waitForExistence(timeout: 30), "the list again, once declined")
         XCTAssertTrue(app.buttons["accept \(spare)"].waitForNonExistence(timeout: 30), "the declined invitation, gone")
@@ -108,7 +110,7 @@ final class RoomListExtrasTests: RoomListTest {
         let shelfRow = app.buttons["room \(shelf)"]
         XCTAssertTrue(shelfRow.waitForExistence(timeout: 30), "the accepted room in the list")
         wait(shelfRow, says: "Muted", not: true, "not muted yet")
-        hear(shelf, "mute", says: "Mute", ticked: "all")
+        hear(shelf, "mute", says: "Mute", ticked: "default")
         wait(shelfRow, says: "Muted", "the muted room, marked")
 
         // Named in a message: the count reads apart from a plain one.
@@ -119,7 +121,8 @@ final class RoomListExtrasTests: RoomListTest {
         wait(kilnRow, says: "1 unread, with a mention of you", "the count of a mention", seconds: 60)
         shot("extras-muted-and-mention")
 
-        // A filter that leaves nothing: said so, with the way back to all of them.
+        // Show all clears the combination in one go.
+        chooseRoomFilter("Rooms")
         chooseRoomFilter("Favourites")
         let none = element("rooms-filtered-none")
         XCTAssertTrue(none.waitForExistence(timeout: 30), "nothing among the favourites: said so")
@@ -129,10 +132,8 @@ final class RoomListExtrasTests: RoomListTest {
         XCTAssertEqual(showAll.label, "Show all")
         shot("extras-filter-empty")
         showAll.tap()
-        let filter = app.buttons["conversation-filter"]
-        let all = NSPredicate(format: "value == %@", "All conversations")
-        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: all, evaluatedWith: filter)], timeout: 10), .completed,
-                       "all conversations again")
+        XCTAssertTrue(app.buttons["conversation-filter-clear"].waitForNonExistence(timeout: 10))
+        XCTAssertFalse(roomFilter("Rooms").isSelected || roomFilter("Favourites").isSelected)
         XCTAssertTrue(kilnRow.waitForExistence(timeout: 30) && shelfRow.exists, "the rooms again")
     }
 }

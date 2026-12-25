@@ -613,6 +613,72 @@ final class PushTests: AppTest {
         XCTAssertFalse(switchedOn(), "the switch, after the start")
     }
 
+    /// Each choice survives a restart. A silent ringtone still shows who calls,
+    /// and the first missed call, which ordinarily has a sound, is silent too.
+    func testMessageSoundAndCallRingtoneAreChosenSeparatelyOnThisDevice() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ada\(run)"
+        let mine = try await lab.register(me, "ada-secret-1", signedIn: true)
+        let bea = try await lab.register("bea\(run)", "bea-secret-1", signedIn: true)
+        let roomId = try await bea.createConversationForCalls(with: mine.userId, encrypted: false)
+        try await mine.join(roomId)
+        try await bea.send("The kiln is ready.", to: roomId)
+
+        app.launchArguments += ["--push-gateway", gateway, "--push-token", String(repeating: "a7", count: 32),
+                                "--tell-notifications", "--no-microphone"]
+        signIn(lab, me, "ada-secret-1")
+        let turnOn = app.buttons["notice Turn on"]
+        XCTAssertTrue(turnOn.waitForExistence(timeout: 60))
+        answer(turnOn, allowing: true)
+        XCTAssertTrue(turnOn.waitForNonExistence(timeout: 30))
+        let row = app.buttons["room bea\(run)"]
+        XCTAssertTrue(row.waitForExistence(timeout: 60))
+
+        let messages = app.segmentedControls["message-sound"]
+        let calls = app.segmentedControls["call-ringtone"]
+        openSettings()
+        reach(calls, "the two sound choices")
+        XCTAssertTrue(messages.buttons["Default"].isSelected)
+        XCTAssertTrue(calls.buttons["Default"].isSelected)
+        shot("sounds-default")
+        messages.buttons["Silent"].tap()
+        try await eventually("silent messages alone", seconds: 10) {
+            messages.buttons["Silent"].isSelected && calls.buttons["Default"].isSelected
+        }
+        shot("silent-messages")
+        calls.buttons["Silent"].tap()
+        try await eventually("both silent", seconds: 10) {
+            messages.buttons["Silent"].isSelected && calls.buttons["Silent"].isSelected
+        }
+        closeAccount()
+        app.terminate()
+        app.launchArguments.removeAll { $0 == "--forget-everything" }
+        app.launch()
+        XCTAssertTrue(row.waitForExistence(timeout: 60))
+        openSettings()
+        reach(calls, "the sound choices after a restart")
+        XCTAssertTrue(messages.buttons["Silent"].isSelected)
+        XCTAssertTrue(calls.buttons["Silent"].isSelected)
+        messages.buttons["Default"].tap()
+        try await eventually("only the call ringtone silent", seconds: 10) {
+            messages.buttons["Default"].isSelected && calls.buttons["Silent"].isSelected
+        }
+        shot("silent-calls")
+        closeAccount()
+
+        try await bea.joinCall(in: roomId)
+        try await bea.ring(in: roomId, for: 90)
+        let ring = element("ring-told")
+        try await eventually("the incoming call", seconds: 60) { ring.exists && ring.label == "bea\(run) is calling" }
+        try await bea.leaveCall(in: roomId)
+        try await eventually("the ring gone", seconds: 60) { !self.element("ring").exists }
+        let told = element("notifications-told")
+        try await eventually("missed without a sound") {
+            told.exists && told.label.contains("Missed call |  | bea\(run) |  | silent | ")
+        }
+    }
+
     func testNoToTheOfferIsRememberedAndTellsTheHomeserverNothing() async throws {
         let lab = try Lab()
         let me = "uma\(Lab.run)"

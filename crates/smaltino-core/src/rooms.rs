@@ -25,7 +25,7 @@ use matrix_sdk::{
                     invite_user::v3::{
                         InvitationRecipient, InviteUserId, Request as InviteUserRequest,
                     },
-                    joined_rooms,
+                    joined_rooms, leave_room,
                 },
                 room::{
                     Visibility,
@@ -38,7 +38,7 @@ use matrix_sdk::{
             InitialStateEvent, StateEventType, TimelineEventType,
             room::{
                 encryption::RoomEncryptionEventContent,
-                join_rules::{AllowRule, RoomJoinRulesEventContent},
+                join_rules::{AllowRule, JoinRule, RoomJoinRulesEventContent},
                 member::MembershipState,
             },
             space::{child::SpaceChildEventContent, parent::SpaceParentEventContent},
@@ -120,18 +120,20 @@ pub enum RoomListFilter {
     Favourites,
     Rooms,
     Mentions,
+    Invitations,
 }
 
 #[derive(Debug)]
 struct ConversationScope {
-    filter: RoomListFilter,
+    filters: Vec<RoomListFilter>,
     room_ids: Option<BTreeSet<String>>,
 }
 
 impl ConversationScope {
-    fn new(filter: RoomListFilter, room_ids: Option<Vec<String>>) -> Self {
+    fn new(mut filters: Vec<RoomListFilter>, room_ids: Option<Vec<String>>) -> Self {
+        filters.retain(|f| *f != RoomListFilter::All);
         Self {
-            filter,
+            filters,
             room_ids: room_ids.map(|ids| ids.into_iter().collect()),
         }
     }
@@ -147,28 +149,39 @@ impl ConversationScope {
         if has_joined_successor(room) {
             return false;
         }
+        let filters = &self.filters;
         if room.state() == RoomState::Invited && !accepted_lately(room) {
-            return self.filter == RoomListFilter::All;
+            // With no selection the list includes its invitations section.
+            return filters.iter().all(|f| *f == RoomListFilter::Invitations);
         }
         // A space is no conversation: only there where it is asked for by its ID, as its own
         // page does (the rooms of a space are asked for without the spaces inside it).
         if room.is_space() {
-            return self.filter == RoomListFilter::All && self.room_ids.is_some();
+            return filters.is_empty() && self.room_ids.is_some();
         }
-        match self.filter {
-            RoomListFilter::All => true,
-            RoomListFilter::Unread => {
-                if room.is_marked_unread() {
-                    return true;
-                }
-                let count = unread(room, gaps).await;
-                count.messages > 0 || count.notifications > 0 || count.mentions > 0
-            }
-            RoomListFilter::Direct => room.is_direct().await.unwrap_or(false),
-            RoomListFilter::Favourites => room.is_favourite(),
-            RoomListFilter::Rooms => !room.is_direct().await.unwrap_or(false),
-            RoomListFilter::Mentions => unread(room, gaps).await.mentions > 0,
+        if filters.contains(&RoomListFilter::Invitations) {
+            return false;
         }
+        if filters.contains(&RoomListFilter::Favourites) && !room.is_favourite() {
+            return false;
+        }
+        let direct = filters.contains(&RoomListFilter::Direct);
+        let rooms = filters.contains(&RoomListFilter::Rooms);
+        if direct && rooms {
+            return false;
+        }
+        if (direct || rooms) && room.is_direct().await.unwrap_or(false) != direct {
+            return false;
+        }
+        // Every mention is unread. Count once even with both chips selected.
+        if filters.contains(&RoomListFilter::Mentions) {
+            return unread(room, gaps).await.mentions > 0;
+        }
+        if filters.contains(&RoomListFilter::Unread) && !room.is_marked_unread() {
+            let count = unread(room, gaps).await;
+            return count.messages > 0 || count.notifications > 0 || count.mentions > 0;
+        }
+        true
     }
 }
 
@@ -261,6 +274,8 @@ pub struct RoomSummary {
     /// person who is in it on two devices is named once. Empty when there is no call.
     pub in_call: Vec<Person>,
     pub latest: Option<LatestEvent>,
+    // Whether the group default applies to notifications, including pending invitations.
+    pub group_notifications: bool,
 }
 
 /// A room's picture; a conversation with one other person borrows theirs if it has none.
@@ -801,14 +816,12 @@ async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) ->
         is_low_priority: room.is_low_priority(),
         is_space: room.is_space(),
         is_muted: muted(room, state, heard).await,
-        is_public: matches!(
-            room.join_rule(),
-            Some(matrix_sdk::ruma::events::room::join_rules::JoinRule::Public)
-        ),
+        is_public: matches!(room.join_rule(), Some(JoinRule::Public)),
         member_count: room.joined_members_count(),
         inviter,
         in_call: in_call(room).await,
         latest,
+        group_notifications: crate::tending::group_notifications(room),
     }
 }
 
@@ -818,6 +831,17 @@ async fn is_member(room: &Room) -> bool {
         room.get_member_no_sync(room.own_user_id()).await,
         Ok(Some(own)) if *own.membership() == MembershipState::Join
     )
+}
+
+/// A join from another device can reach the server before this device's next sync.
+/// Check again after the request in case our local view changed while it was in flight.
+async fn still_invited(room: &Room) -> Result<bool> {
+    let open = || room.state() == RoomState::Invited && !accepted_lately(room);
+    if !open() {
+        return Ok(false);
+    }
+    let joined = room.client().send(joined_rooms::v3::Request::new()).await?;
+    Ok(open() && !joined.joined_rooms.iter().any(|id| id == room.room_id()))
 }
 
 /// A room, for one of the accounts that this process may hold.
@@ -1380,6 +1404,44 @@ impl App {
         Ok(self.room(room_id)?.matrix_to_permalink().await?.to_string())
     }
 
+    /// Report the room first. A refusal leaves the invitation open. Once the report
+    /// was accepted, false means we could not confirm the decline. Do not report again.
+    pub async fn report_and_decline(&self, room_id: &str, reason: &str) -> Result<bool> {
+        let room = self.room(room_id)?;
+        if !still_invited(&room).await? {
+            return Err(Error::InvitationClosed);
+        }
+        self.report_room(room_id, reason).await?;
+        // A report may take long enough for the invitation to have been accepted.
+        // Room::leave would also leave predecessors and treat a forbidden leave as
+        // successful. Only decline this particular room, as in leave_space.
+        let Ok(current) = self.room(room_id) else {
+            return Ok(false);
+        };
+        if !still_invited(&current).await.unwrap_or(false)
+            || self
+                .client
+                .send(leave_room::v3::Request::new(current.room_id().to_owned()))
+                .await
+                .is_err()
+        {
+            return Ok(false);
+        }
+        // As with an ordinary decline, forget the invitation once sync shows it
+        // as left. A later invitation or a failure to forget cannot undo the decline.
+        for _ in 0..SETTLE_CHECKS {
+            match current.state() {
+                RoomState::Invited => sleep(JOIN_CHECK_INTERVAL).await,
+                RoomState::Left => {
+                    let _ = current.forget().await;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        Ok(true)
+    }
+
     /// Leaves a room; for a room one is only invited to, this declines the invitation, and
     /// for one asked to join, it withdraws the request. A declined invitation is forgotten
     /// too, as the SDK and Element do it: it is not listed among the rooms left, and a new
@@ -1420,17 +1482,18 @@ impl App {
         self.watch_room_list(page, None, "", on_update)
     }
 
-    /// Starts with the requested conversation filter, space and search from the first update.
+    /// Applies every selected filter, space and search from the first update.
+    /// An empty selection shows all conversations and invitations.
     pub fn subscribe_filtered_rooms(
         &self,
-        filter: RoomListFilter,
+        filters: Vec<RoomListFilter>,
         room_ids: Option<Vec<String>>,
         query: &str,
         on_update: Callback<RoomList>,
     ) -> RoomListHandle {
         self.watch_room_list(
             interface_page(),
-            Some(ConversationScope::new(filter, room_ids)),
+            Some(ConversationScope::new(filters, room_ids)),
             query,
             on_update,
         )
@@ -1597,11 +1660,11 @@ impl RoomListHandle {
         let _ = self.ask.send(Wanted::Matching(text.to_owned()));
     }
 
-    /// Changes the category and optional space membership before applying the page limit.
-    pub fn set_filter(&self, filter: RoomListFilter, room_ids: Option<Vec<String>>) {
+    /// Intersects the selected filters and optional space before applying the page limit.
+    pub fn set_filter(&self, filters: Vec<RoomListFilter>, room_ids: Option<Vec<String>>) {
         let _ = self
             .ask
-            .send(Wanted::Filter(ConversationScope::new(filter, room_ids)));
+            .send(Wanted::Filter(ConversationScope::new(filters, room_ids)));
     }
 
     /// Adds the next rooms to the list, if there are any.

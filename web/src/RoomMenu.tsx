@@ -8,13 +8,28 @@ import { IconButton } from "./Icon";
 import { ListRow } from "./ListRow";
 import { SectionHeader } from "./SectionHeader";
 import { ErrorText } from "./ErrorText";
+import { TextInput } from "./TextInput";
 
-/** How much can be heard of a room, in the order it is offered: here, and in the room's info. */
-export const HEARING: [Notifying, string][] = [
-  ["all", t("All messages")],
-  ["mentions", t("Mentions only")],
-  ["mute", t("Mute")],
-];
+export type HearingChoice = Notifying | "default";
+
+/** No choice is marked until sync has brought the account's rules. A room can have its
+ * own rule even when it gives the same notifications as the account's default. */
+export function hearingOf(tending?: Tending) {
+  const effective = tending?.notifying ?? undefined;
+  const choice: HearingChoice | undefined = effective ? tending?.room_notifying ?? "default" : undefined;
+  return { effective, choice, inherited: tending?.default_notifying ?? undefined };
+}
+
+/** The same four choices here and in the room's info, with the default for this kind of room. */
+export function hearingChoices(inherited?: Notifying): [HearingChoice, string][] {
+  const names = { all: t("All messages"), mentions: t("Mentions only"), mute: t("Mute") };
+  return [
+    ["default", inherited ? t("Default ({mode})", { mode: names[inherited] }) : t("Default")],
+    ["all", names.all],
+    ["mentions", names.mentions],
+    ["mute", names.mute],
+  ];
+}
 
 /** Told of a room (by its ID) whose hearing was chosen on this page. */
 const heard = new EventTarget();
@@ -24,8 +39,9 @@ const heard = new EventTarget();
  * whatever shows that choice (`onHeard`): the info, open beside the list, shows the choice
  * made in the menu.
  */
-export async function hear(client: Client, roomId: string, how: Notifying): Promise<void> {
-  await client.setNotifying(roomId, how);
+export async function hear(client: Client, roomId: string, how: HearingChoice): Promise<void> {
+  if (how === "default") await client.resetNotifying(roomId);
+  else await client.setNotifying(roomId, how);
   heard.dispatchEvent(new CustomEvent<string>("heard", { detail: roomId }));
 }
 
@@ -47,10 +63,43 @@ export function onHeard(roomId: string, changed: () => void): () => void {
   return () => heard.removeEventListener("heard", listener);
 }
 
+/** From the list or the room's info. Name the room here, as a different one may be open. */
+export function ReportRoomDialog({ client, room, onClose, onSaid }: {
+  client: Client;
+  room: RoomSummary;
+  onClose: () => void;
+  onSaid: (text: string) => void;
+}) {
+  const [why, setWhy] = useState("");
+  // Sync may withdraw membership while the question is open.
+  const joined = room.membership === "joined";
+  useEffect(() => {
+    if (!joined) onClose();
+  }, [joined, onClose]);
+  if (!joined) return null;
+  return (
+    <ConfirmDialog
+      title={t("Report this room?")}
+      text={t("It is reported to those who run your server. Nobody in it is told.")}
+      action={t("Report")}
+      lockWhileBusy
+      onConfirm={async () => {
+        await client.reportRoom(room.id, why);
+        onClose();
+        onSaid(t("Reported."));
+      }}
+      onCancel={onClose}
+    >
+      <p className="text" dir="auto"><strong>{room.name || t("Unnamed room")}</strong></p>
+      <TextInput label={t("Reason (optional)")} value={why} onChange={setWhy} limit={300} />
+    </ConfirmDialog>
+  );
+}
+
 /**
  * What the user can do about a room from the list, behind the dots on its row: keep it
  * among the favourites, mark it as unread or read, choose how much to hear of it, and
- * leave it, after saying so once more in a dialog.
+ * report or leave it, after saying so once more in a dialog.
  * `onLeft` is called once it is left.
  * All of it is there at once, from what the list knows, as on Android; how the room is
  * kept now is asked when the menu opens, and followed while it is open, and only the choice
@@ -58,19 +107,21 @@ export function onHeard(roomId: string, changed: () => void): () => void {
  * the same menu where the pointer is: `pointer`, a new one for every such click. It is gone
  * through as every menu here is (`useMenuMarks`), and the focus returns to where it was
  * when it closes. As Android's sheet of it: the room's picture and name at its head, a
- * drawing by each thing it does, how much is heard a choice of three under its header, and
- * leaving in the error colour (styles.css, "Menus").
+ * drawing by each thing it does, how much is heard a choice of four under its header, and
+ * reporting and leaving in the error colour (styles.css, "Menus").
  */
 export function RoomMenu({
   client,
   room,
   pointer,
   onLeft,
+  onSaid,
 }: {
   client: Client;
   room: RoomSummary;
   pointer?: MenuPoint;
   onLeft?: () => void;
+  onSaid: (text: string) => void;
 }) {
   const [at, setAt] = useState<DOMRect>();
   // Whether it was asked for from the keyboard, and what had the focus then.
@@ -91,8 +142,7 @@ export function RoomMenu({
   }, [at]);
   const [tending, setTending] = useState<Tending>();
   const [problem, setProblem] = useState<string>();
-  // Whether leaving was chosen, and is now asked to be made sure of.
-  const [leaving, setLeaving] = useState(false);
+  const [asking, setAsking] = useState<"report" | "leave">();
   const name = room.name || t("Unnamed room");
   // Asked as it opens, and again whenever what holds may have changed while it is open: a
   // choice made in the room's info beside it, the account's rules as sync brings them (a
@@ -127,7 +177,7 @@ export function RoomMenu({
       offHeard();
       offRules();
     };
-  }, [client, room.id, at]);
+  }, [client, room.id, room.group_notifications, room.is_encrypted, at]);
   // Escape closes it, wherever the keys go.
   useEffect(() => {
     if (!at) return;
@@ -143,6 +193,7 @@ export function RoomMenu({
       (e) => setProblem(e instanceof Error ? e.message : String(e)),
     );
   const favourite = tending?.favourite ?? room.is_favourite;
+  const hearing = hearingOf(tending);
   const low = tending?.low_priority ?? room.is_low_priority;
   const unread = (tending?.marked_unread ?? room.marked_unread) || room.unread_messages > 0 || room.unread_notifications > 0;
   // What each of its entries is: a row of a menu (styles.css, "Menus").
@@ -224,19 +275,33 @@ export function RoomMenu({
                 </div>
                 {/* (None ticked while the core does not know: before sync has brought the
                     account's rules, which it is asked again for as they come.) */}
-                {HEARING.map(([how, says]) => (
+                {hearingChoices(hearing.inherited).map(([how, says]) => (
                   <ListRow
                     key={how}
                     role="menuitemradio"
-                    aria-checked={tending?.notifying === how}
+                    aria-checked={hearing.choice === how}
                     headline={says}
-                    leading={{ radio: { checked: tending?.notifying === how } }}
+                    wrap={how === "default"}
+                    leading={{ radio: { checked: hearing.choice === how } }}
                     {...item}
                     onClick={() => act(hear(client, room.id, how))}
                   />
                 ))}
               </div>
               <div role="separator" />
+              {room.membership === "joined" && (
+                <ListRow
+                  role="menuitem"
+                  headline={t("Report room")}
+                  leading={{ icon: "report" }}
+                  danger
+                  {...item}
+                  onClick={() => {
+                    setAt(undefined);
+                    setAsking("report");
+                  }}
+                />
+              )}
               <ListRow
                 role="menuitem"
                 headline={t("Leave room")}
@@ -245,21 +310,24 @@ export function RoomMenu({
                 {...item}
                 onClick={() => {
                   setAt(undefined);
-                  setLeaving(true);
+                  setAsking("leave");
                 }}
               />
             </div>
           </div>,
           overPage(),
         )}
-      {leaving && (
+      {asking === "report" && (
+        <ReportRoomDialog client={client} room={room} onClose={() => setAsking(undefined)} onSaid={onSaid} />
+      )}
+      {asking === "leave" && (
         <ConfirmDialog
           title={t("Leave {name}?", { name })}
           text={t("You will stop receiving its messages.")}
           action={t("Leave")}
           busyAction={t("Leaving…")}
-          onConfirm={() => client.leaveRoom(room.id).then(() => (setLeaving(false), onLeft?.()))}
-          onCancel={() => setLeaving(false)}
+          onConfirm={() => client.leaveRoom(room.id).then(() => (setAsking(undefined), onLeft?.()))}
+          onCancel={() => setAsking(undefined)}
         />
       )}
     </>

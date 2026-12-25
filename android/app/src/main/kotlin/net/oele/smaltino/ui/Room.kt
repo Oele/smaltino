@@ -596,7 +596,7 @@ fun RoomScreen(
             if (room.membership == Membership.KNOCKED) {
                 AskedToJoin(client, room, onWithdrawn = onBack)
             } else if (room.membership == Membership.INVITED) {
-                Invitation(client, room, onDeclined = onBack)
+                key(client, room.id) { Invitation(client, room, onDeclined = onBack) }
             } else {
                 // Those asking to join, for those who may let them in; the way back to the
                 // room this one replaced.
@@ -793,7 +793,7 @@ fun RoomScreen(
  * An invitation opened, as Element X shows one: what the room is (its picture and name, how
  * many are in it and what it is about, as its summary tells the one invited) and who invited
  * (their picture, name and Matrix ID, which a look-alike name cannot borrow), then the answers:
- * "Decline" or "Accept", the main one last, and "Decline and ignore" under them. As on the web
+ * "Decline" or "Accept", the main one last, and ignoring or reporting under them. As on the web
  * and iOS.
  */
 @Composable
@@ -820,7 +820,10 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
     val members = seen?.members?.takeIf { it > 0uL } ?: room.memberCount.takeIf { it > 0uL }
     val name = room.name.ifEmpty { t("Unnamed room") }
 
+    val reports = LocalInvitationReports.current
+    val answering = busy != null || reports.busy(room.id)
     fun answer(how: String, call: suspend () -> Unit, then: () -> Unit = {}) {
+        if (busy != null || reports.busy(room.id)) return
         busy = how
         problem = null
         scope.launch {
@@ -907,14 +910,14 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
                 // the way out first and the main answer last, as a dialog's answers are.
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(
-                        enabled = busy == null,
+                        enabled = !answering,
                         onClick = { answer("decline", { client.leaveRoom(room.id) }, onDeclined) },
                         modifier = Modifier.testTag("decline"),
                     ) {
                         Text(if (busy == "decline") t("Declining…") else t("Decline"))
                     }
                     // Joined, the room list says so, and this screen shows the conversation instead.
-                    Button(enabled = busy == null && !suspended, onClick = { answer("join", { client.joinRoom(room.id) }) }, modifier = Modifier.testTag("accept")) {
+                    Button(enabled = !answering && !suspended, onClick = { answer("join", { client.joinRoom(room.id) }) }, modifier = Modifier.testTag("accept")) {
                         Text(if (busy == "join") t("Joining…") else t("Accept"))
                     }
                 }
@@ -922,7 +925,7 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
                 // ignored from then on; asked once more.
                 if (who != null) {
                     var ignoring by remember { mutableStateOf(false) }
-                    DangerTextButton(enabled = busy == null, onClick = { ignoring = true }, modifier = Modifier.testTag("decline-ignore")) {
+                    DangerTextButton(enabled = !answering, onClick = { ignoring = true }, modifier = Modifier.testTag("decline-ignore")) {
                         Text(t("Decline and ignore"))
                     }
                     if (ignoring) {
@@ -943,6 +946,7 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
                         )
                     }
                 }
+                DeclineAndReport(client, room, enabled = !answering, row = false)
             }
         }
     }

@@ -1,6 +1,7 @@
 import { t } from "./i18n";
-import { KnownRooms, useScopedRooms } from "./known-rooms";
+import { ALL_CONVERSATIONS, KnownRooms, useScopedRooms } from "./known-rooms";
 import { RoomMenu } from "./RoomMenu";
+import { APP_LINK, shareApp } from "./projectSite";
 import { Ringing } from "./Ringing";
 import { ContextMenu, type MenuPoint, menuPoint } from "./ContextMenu";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, type CSSProperties } from "react";
@@ -8,7 +9,7 @@ import { Call, type CallState } from "./call";
 import { CallBar, type Calls, CallScreen, CallsContext } from "./CallBar";
 import { rememberName } from "./core";
 import type { AccountState, Client, LeftRoom, Person, PictureRules, PublicRoom, RoomList, RoomListFilter, RoomSummary, Security, SyncState, Verification, WatchedRooms } from "./core";
-import { AccountLocked, AccountStateContext, SuspendedBanner, suspendedWords, useSuspended } from "./account";
+import { AccountLocked, AccountStateContext, LEAVING_ACCOUNT, SuspendedBanner, suspendedWords, useSuspended } from "./account";
 import { Avatar } from "./Avatar";
 import { MatrixLinks } from "./MessageText";
 import { Button } from "./Button";
@@ -19,8 +20,8 @@ import { MediaAskedList, NOT_KNOWN_YET, PictureRulesContext, PictureSettingOpene
 import { showTheme } from "./appearance";
 import { localpart } from "./format";
 import { ListRow } from "./ListRow";
-import { RailRoom, RoomRow } from "./RoomRow";
-import { InvitationAnswers } from "./Invitation";
+import { RailRoom, RoomRow, UnreadBadge } from "./RoomRow";
+import { InvitationAnswers, InvitationReports } from "./Invitation";
 import { SectionHeader } from "./SectionHeader";
 import { NewChat, STARTING, type Starting } from "./NewChat";
 import { announce, announceMissed, attending, notifyDecided, notifyNotNow, type NotifyState, notifyState, onAttention, onNotifyChange, seen, takeMissed, turnOnNotifications } from "./notify";
@@ -42,6 +43,7 @@ import { Unfold } from "./Unfold";
 import { Banner } from "./Banner";
 import { EmptyState } from "./EmptyState";
 import { ErrorText } from "./ErrorText";
+import { TextInput } from "./TextInput";
 import { LoadingBar, LoadingRows, LoadingView } from "./Loading";
 import { duration, easing, lessMotion, useListMotion } from "./motion";
 import { ConversationFilters } from "./ConversationFilters";
@@ -234,7 +236,7 @@ function Conversations({
   const baseWatch = useRef<WatchedRooms>(undefined);
   const [search, setSearch] = useState<SearchState>();
   const finding = search?.tab === "chats" ? search.text : "";
-  const [filter, setFilter] = useState<RoomListFilter>("all");
+  const [filters, setFilters] = useState<RoomListFilter[]>(ALL_CONVERSATIONS);
   const narrowed = finding.trim() !== "";
   // The one call this page can be in, kept here so that it goes on whatever is looked at.
   const [callState, setCallState] = useState<CallState>();
@@ -402,19 +404,20 @@ function Conversations({
     return () => clearTimeout(timer);
   }, [finding]);
   const searching = search?.everywhere && search.tab === "chats";
-  const viewFilter = searching ? "all" : filter;
+  const viewFilters = searching ? ALL_CONVERSATIONS : filters;
+  const unfiltered = viewFilters.length === 0;
   const scope = searching ? undefined : spaceIds;
   const nameQuery = searching ? query : "";
-  const { list: visible, watch } = useScopedRooms(client, true, viewFilter, scope, nameQuery);
-  const sections = viewFilter === "all" ? ONE_LIST : MATCHES;
+  const { list: visible, watch } = useScopedRooms(client, true, viewFilters, scope, nameQuery);
+  const sections = unfiltered || viewFilters.includes("invitations") ? ONE_LIST : MATCHES;
   const inList = visible?.rooms;
   // Paging All also discovers older spaces in the background room inventory.
-  const moreBase = viewFilter === "all" && !scope && !nameQuery && list?.has_more;
+  const moreBase = unfiltered && !scope && !nameQuery && list?.has_more;
   const showMore = () => {
     if (visible?.has_more) watch.current?.showMore();
     if (moreBase) baseWatch.current?.showMore();
   };
-  const more = !searching && filter === "all" && space && inSpace?.space === space ? inSpace.rooms.filter((r) => !r.joined) : [];
+  const more = !searching && filters.length === 0 && space && inSpace?.space === space ? inSpace.rooms.filter((r) => !r.joined) : [];
   // The rows of the list, and its headings, go to their new places as rooms move up with
   // something new, come, go, or are found by name (motion.ts), as on Android.
   const roomsNav = useRef<HTMLElement>(null);
@@ -543,6 +546,38 @@ function Conversations({
   // What the "+" under the list offers, while its menu is open; and what was chosen from it.
   const [newMenu, setNewMenu] = useState<MenuPoint>();
   const [starting, setStarting] = useState<Starting>();
+  const invite = useRef<AbortController>(undefined);
+  const dismissInviteCopy = useRef<() => void>(undefined);
+  const [manualLink, setManualLink] = useState<HTMLElement>();
+  useLayoutEffect(() => {
+    const clear = () => {
+      invite.current?.abort();
+      setManualLink(undefined);
+      setNewMenu(undefined);
+    };
+    clear();
+    window.addEventListener(LEAVING_ACCOUNT, clear);
+    window.addEventListener("pagehide", clear);
+    return () => {
+      invite.current?.abort();
+      window.removeEventListener(LEAVING_ACCOUNT, clear);
+      window.removeEventListener("pagehide", clear);
+    };
+  }, [client, account.state]);
+  async function inviteToApp() {
+    const from = newMenu?.from;
+    if (!from || account.state !== "usable") return;
+    dismissInviteCopy.current?.();
+    dismissInviteCopy.current = undefined;
+    from.focus({ preventScroll: true });
+    const request = new AbortController();
+    invite.current = request;
+    const result = await shareApp(request.signal);
+    if (request.signal.aborted) return;
+    invite.current = undefined;
+    if (result === "copied") dismissInviteCopy.current = overAll.say(t("Link copied."));
+    if (result === "failed") setManualLink(from);
+  }
   const [showingSecurity, setShowingSecurity] = useState(false);
   // Where the account's dialog opens: at the setting of when pictures show, from the offer of
   // that choice by a picture that waits (MediaOffer.tsx); else where it would.
@@ -680,7 +715,7 @@ function Conversations({
   // page. Keep observing it by ID when the global list does not contain it.
   const listed = rooms?.find((r) => r.id === selected);
   const selectedIds = useMemo(() => selected ? [selected] : undefined, [selected]);
-  const selectedRoom = useScopedRooms(client, !!selected && !listed, "all", selectedIds);
+  const selectedRoom = useScopedRooms(client, !!selected && !listed, ALL_CONVERSATIONS, selectedIds);
   const open = listed ?? selectedRoom.list?.rooms.find((r) => r.id === selected)
     ?? inList?.find((r) => r.id === selected);
   // On a phone the conversation slides away when it is left (see the styles): for as long
@@ -833,6 +868,7 @@ function Conversations({
     <PictureSettingOpener.Provider value={openPictureSetting}>
     <CallsContext.Provider value={calls}>
     <JoinFailedLater.Provider value={overAll.say}>
+    <InvitationReports key={client.userId} list={list}>
     <div
       ref={chat}
       className="chat"
@@ -937,8 +973,8 @@ function Conversations({
           {space && <IconButton icon="info" label={t("Space info")} onClick={() => setSpaceInfo(space)} />}
           </div>
         )}
-        {rooms !== undefined && (
-          <ConversationFilters value={filter} onChange={setFilter} />
+        {rooms !== undefined && !searching && (
+          <ConversationFilters value={filters} onChange={setFilters} />
         )}
         {/* While the hierarchy is pending, show its loading bar. */}
         {askingSpace && <LoadingBar words={t("Loading your conversations…")} after={askingAgain ? 0 : undefined} />}
@@ -965,10 +1001,10 @@ function Conversations({
           {railed ? null : inList === undefined ? (
             <LoadingRows count={ROOMS_WAITING} words={t("Loading your conversations…")} />
           ) : inList.length === 0 && !(space && (more.length > 0 || askingSpace || spaceFailed)) ? (
-            !narrowed && viewFilter !== "all" ? (
+            !narrowed && !unfiltered ? (
               // A filter that leaves nothing: said so, with the way back to all of them (in the
               // space chosen, if one is), as Element X has it.
-              <EmptyState size="page" icon="filter" text={t("No conversations match this filter.")} action={{ label: t("Show all"), onClick: () => setFilter("all") }} />
+              <EmptyState size="page" icon="filter" text={t("No conversations match this filter.")} action={{ label: t("Show all"), onClick: () => setFilters(ALL_CONVERSATIONS) }} />
             ) : narrowed || space ? (
               <EmptyState text={narrowed ? t("No room with that name.") : t("You are in none of this space's rooms yet.")} />
             ) : (
@@ -980,7 +1016,7 @@ function Conversations({
               // A section can be folded away under its heading, as in Element; not while
               // a room is being looked for by name, which is then nowhere to be seen.
               const plain = title === CONVERSATIONS;
-              const foldable = !plain && viewFilter === "all" && !narrowed;
+              const foldable = !plain && unfiltered && !narrowed;
               const closed = foldable && folded.includes(title);
               const unread = shown.reduce((sum, r) => sum + (r.membership === "invited" ? 1 : r.unread_notifications || r.unread_messages), 0);
               return shown.length === 0 ? null : (
@@ -996,13 +1032,7 @@ function Conversations({
                     count={closed ? shown.length : undefined}
                     expanded={!closed}
                     onFold={foldable ? () => fold(title) : undefined}
-                    badge={
-                      closed && title !== INVITES && unread > 0 ? (
-                        <span className="badge" aria-label={t("{unread} unread", { unread })}>
-                          {unread}
-                        </span>
-                      ) : undefined
-                    }
+                    badge={closed && title !== INVITES && unread > 0 ? <UnreadBadge unread={unread} section /> : undefined}
                   />}
                   {!closed && (
                     <ul className="rooms">
@@ -1013,6 +1043,7 @@ function Conversations({
                           room={r}
                           current={r.id === selected}
                           onSelect={() => setSelected(r.id)}
+                          onSaid={overAll.say}
                           // A room left from the list while it is open is closed with it.
                           onLeft={() => setSelected((now) => (now === r.id ? undefined : now))}
                           // Accepted from its row: the conversation opened; a space chosen above
@@ -1064,7 +1095,7 @@ function Conversations({
             </button>
           )}
           {/* The rooms left, apart from the list, as Element keeps them: to join again or forget. */}
-          {!railed && left.length > 0 && !narrowed && !space && filter === "all" && (
+          {!railed && left.length > 0 && !narrowed && !space && filters.length === 0 && (
             <button type="button" className="link more" data-flip="left" onClick={() => setShowingLeft(true)}>
               {t("Rooms you left ({n})", { n: left.length })}
             </button>
@@ -1124,21 +1155,25 @@ function Conversations({
           aria-expanded={newMenu !== undefined}
           onClick={(e) => {
             const box = e.currentTarget.getBoundingClientRect();
-            setNewMenu({ x: box.right, y: box.top - 8, above: true, keys: e.detail === 0 });
+            invite.current?.abort();
+            setNewMenu({ x: box.right, y: box.top - 8, above: true, keys: e.detail === 0, from: e.currentTarget });
           }}
         >
           <Icon name="plus" />
         </button>
         )}
-        {newMenu && (
+        {newMenu && account.state === "usable" && (
           <ContextMenu
             at={newMenu}
             label={t("New chat, room or space")}
-            items={STARTING.map(([kind, label]) => ({
-              label,
-              icon: ({ person: "person", room: "room", space: "space", join: "join" } as const)[kind],
-              onSelect: () => setStarting(kind),
-            }))}
+            items={[
+              ...STARTING.map(([kind, label]) => ({
+                label,
+                icon: ({ person: "person", room: "room", space: "space", join: "join" } as const)[kind],
+                onSelect: () => setStarting(kind),
+              })),
+              { label: t("Invite people to Smaltino"), icon: "share", onSelect: inviteToApp },
+            ]}
             onClose={() => setNewMenu(undefined)}
           />
         )}
@@ -1146,6 +1181,20 @@ function Conversations({
       {/* (Not in the list's pane, which is out of sight while the list is hidden, and what is in
           it with it: a dialog too.) */}
       {showingKeys && <ShortcutsDialog onClose={() => setShowingKeys(false)} />}
+      {manualLink && (
+        <Dialog
+          title={t("Invite people to Smaltino")}
+          onClose={() => {
+            setManualLink(undefined);
+            requestAnimationFrame(() => {
+              if (document.activeElement === document.body) manualLink.focus({ preventScroll: true });
+            });
+          }}
+        >
+          <ErrorText text={t("The link could not be copied.")} assertive />
+          <TextInput label={t("Link")} value={APP_LINK} readOnly autoFocus onFocus={(event) => event.currentTarget.select()} onChange={() => {}} />
+        </Dialog>
+      )}
       {joining && (
         <LinkJoining
           key={`${joining.address} ${joining.eventId ?? ""}`}
@@ -1279,6 +1328,7 @@ function Conversations({
         <Toast shown={overAll.shown} />
       </div>
     </div>
+    </InvitationReports>
     </JoinFailedLater.Provider>
     </CallsContext.Provider>
     </PictureSettingOpener.Provider>
@@ -1510,6 +1560,7 @@ function RoomEntry({
   room,
   current,
   onSelect,
+  onSaid,
   onLeft,
   onAccepted,
 }: {
@@ -1517,6 +1568,7 @@ function RoomEntry({
   room: RoomSummary;
   current: boolean;
   onSelect: () => void;
+  onSaid: (text: string) => void;
   onLeft: () => void;
   onAccepted: () => void;
 }) {
@@ -1525,7 +1577,11 @@ function RoomEntry({
   return (
     <li data-flip={room.id} onContextMenu={invited ? undefined : (e) => setPointer(menuPoint(e) ?? pointer)}>
       <RoomRow client={client} room={room} current={current} onSelect={onSelect} />
-      {invited ? <InvitationAnswers client={client} room={room} onAccepted={onAccepted} /> : <RoomMenu client={client} room={room} pointer={pointer} onLeft={onLeft} />}
+      {invited ? (
+        <InvitationAnswers client={client} room={room} onAccepted={onAccepted} onDeclined={onLeft} />
+      ) : (
+        <RoomMenu client={client} room={room} pointer={pointer} onLeft={onLeft} onSaid={onSaid} />
+      )}
     </li>
   );
 }

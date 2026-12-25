@@ -72,10 +72,19 @@ abstract class AppTest {
     protected open val lab = InstrumentationRegistry.getArguments().getString("smaltinoLab") ?: "http://localhost:38008"
     protected val account get() = (instrumentation.targetContext.applicationContext as SmaltinoApplication).account
 
-    protected fun chooseConversationFilter(label: String) {
-        app.onNodeWithTag("conversation-filter").performClick()
-        app.onNode(hasText(t(label)) and hasAnyAncestor(hasTestTag("conversation-filter-options"))).performClick()
-        waitFor("the selected conversation filter", hasTestTag("conversation-filter") and hasText(t(label)))
+    protected fun toggleConversationFilter(label: String) {
+        val filter = hasText(t(label)) and hasAnyAncestor(hasTestTag("conversation-filter"))
+        val chip = app.onNode(filter).performScrollTo()
+        val before = chip.fetchSemanticsNode().config[SemanticsProperties.Selected]
+        chip.performClick()
+        waitFor("the $label filter toggled", filter and SemanticsMatcher.expectValue(SemanticsProperties.Selected, !before))
+    }
+
+    protected fun clearConversationFilters() {
+        app.onNodeWithTag("conversation-filter-clear").performClick()
+        waitUntil("the filters cleared") {
+            app.onAllNodes(hasTestTag("conversation-filter-clear")).fetchSemanticsNodes().isEmpty()
+        }
     }
 
     /** Different for every test that runs: names made with it are new to the server. */

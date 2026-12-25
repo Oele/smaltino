@@ -156,7 +156,7 @@ final class StandInCallScreen: SystemCallScreen {
         Task {
             if has("refuse") { return taken(.other("as the test wants it")) }
             if has("quiet") { return taken(.quiet) }
-            CallScreenLog.note("ringing", id)
+            CallScreenLog.note(NotificationSound.call.silent ? "ringing silently" : "ringing", id)
             taken(nil)
             play(id)
         }

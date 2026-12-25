@@ -96,6 +96,8 @@ struct SettingsView: View {
     @State private var themeProblem: String?
     /// How much a notification shows on this device (kept where the extension reads it).
     @State private var shows = NotificationShows.chosen
+    @AppStorage(NotificationSound.message.rawValue, store: AppGroup.defaults) private var quietMessages = false
+    @AppStorage(NotificationSound.call.rawValue, store: AppGroup.defaults) private var quietCalls = false
     @Environment(\.colorScheme) private var scheme
     /// Whether the system is asked for less motion: the page is then brought back to the
     /// sizes of text at once.
@@ -162,6 +164,7 @@ struct SettingsView: View {
             Form {
                 Group {
                     notifications
+                    sounds
                     heardOf
                     told
                     SealedRoomSettings()
@@ -234,6 +237,38 @@ struct SettingsView: View {
         } header: {
             SettingsHeader(t("Notifications"), id: "notifications-head")
         }
+    }
+
+    private var sounds: some View {
+        Section {
+            if Push.built {
+                soundChoice(t("Message sound"), id: "message-sound", silent: $quietMessages)
+            }
+            soundChoice(t("Call ringtone"), id: "call-ringtone", silent: $quietCalls)
+                .onChange(of: quietCalls) { Ringing.shared.updateTone() }
+        } header: {
+            SettingsHeader(t("Sounds"), id: "sounds-head")
+        } footer: {
+            if Push.built {
+                Text(t("For all accounts on this device. If Smaltino cannot process a notification, iOS may still play a sound."))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func soundChoice(_ title: String, id: String, silent: Binding<Bool>) -> some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            SectionHeader(title, tone: .primary, atTop: true, inCards: true)
+            Picker(title, selection: silent) {
+                Text(t("Default")).tag(false)
+                Text(t("Silent")).tag(true)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier(id)
+            .chipsAtLargeText(title, id: id, options: [(false, t("Default")), (true, t("Silent"))],
+                              chosen: silent.wrappedValue) { silent.wrappedValue = $0 }
+        }
+        .padding(.vertical, Space.xxs)
     }
 
     /// How much a notification shows on this device, as Signal and WhatsApp let one choose:
@@ -621,6 +656,10 @@ struct SettingsView: View {
             .id(Self.sizes)
         } header: {
             SettingsHeader(t("Text size"), id: "text-size-heading")
+        }
+        Section {
+            Setting(t("Show unread counts"), t("Turn off to show dots in the conversation list."),
+                    on: look.unreadCounts, id: "show-unread-counts") { look.showUnreadCounts($0) }
         }
     }
 }

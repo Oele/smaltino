@@ -3,6 +3,10 @@ import type { Notifying } from "./Notifying";
 
 /**
  * How the user keeps one room, as it stands now.
+ * `default_notifying` is the account setting for this kind of room.
+ * `room_notifying` is the room's own choice, even when equal to the default.
+ * With no such choice, `notifying` follows the default. All three are absent
+ * until this device knows the account's rules.
  */
 export type Tending = { favourite: boolean, 
 /**
@@ -25,4 +29,4 @@ notifying: Notifying | null,
 /**
  * Whether the user may delete what others wrote here, as those who keep order may.
  */
-may_delete_others: boolean, };
+may_delete_others: boolean, default_notifying: Notifying | null, room_notifying: Notifying | null, };

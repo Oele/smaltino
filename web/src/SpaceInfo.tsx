@@ -9,7 +9,7 @@ import { ErrorText, errorWords } from "./ErrorText";
 import { t } from "./i18n";
 import { useJoin } from "./joins";
 import { JoinRequestsDialog } from "./Knocking";
-import { useScopedRooms } from "./known-rooms";
+import { ALL_CONVERSATIONS, GROUP_ROOMS, useScopedRooms } from "./known-rooms";
 import { ListRow } from "./ListRow";
 import { LoadingInline, LoadingRows } from "./Loading";
 import { OwnPicture } from "./OwnPicture";
@@ -78,7 +78,7 @@ export function SpaceInfo({
   // behind the dialog, which may not have come to all of them.)
   const walked = [...new Set(path.map((place) => place.id))].join(" ");
   const ids = useMemo(() => walked.split(" "), [walked]);
-  const { list } = useScopedRooms(client, true, "all", ids);
+  const { list } = useScopedRooms(client, true, ALL_CONVERSATIONS, ids);
   const [mine, setMine] = useState(spaces);
   useEffect(() => {
     if (list) setMine(list.rooms.filter((r) => r.is_space && r.membership === "joined"));
@@ -426,7 +426,7 @@ function Held({
 }) {
   // Joined or left meanwhile, here or on another device: the row follows.
   const ids = useMemo(() => home?.rooms.map((r) => r.id), [home]);
-  const { list, watch } = useScopedRooms(client, ids !== undefined && ids.length > 0, "all", ids);
+  const { list, watch } = useScopedRooms(client, ids !== undefined && ids.length > 0, ALL_CONVERSATIONS, ids);
   useEffect(() => {
     if (list?.has_more) watch.current?.showMore();
   }, [list, watch]);
@@ -641,7 +641,7 @@ function RoomsPage({
 /** A room the user is in, chosen by name from all of them, to list in a space. Not those the space holds already, also deeper down. */
 function AddRoom({ client, spaceId, spaceName, onClose, onAdded }: { client: Client; spaceId: string; spaceName: string; onClose: () => void; onAdded: () => void }) {
   const [sought, setSought] = useState("");
-  const { list, watch } = useScopedRooms(client, true, "rooms", undefined, sought.trim());
+  const { list, watch } = useScopedRooms(client, true, GROUP_ROOMS, undefined, sought.trim());
   const [held, setHeld] = useState<Set<string>>();
   const [failed, setFailed] = useState<string>();
   const [attempt, setAttempt] = useState(0);

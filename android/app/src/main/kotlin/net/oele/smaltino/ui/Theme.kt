@@ -49,6 +49,10 @@ object Appearance {
     var chosen by mutableStateOf(Brightness.SYSTEM)
         private set
 
+    /** Only the badges in this device's conversation list, including folded sections. */
+    var showUnreadCounts by mutableStateOf(true)
+        private set
+
     /** The theme, by the name the account keeps it by: "smaltino", "nord", ... */
     var theme by mutableStateOf("smaltino")
         private set
@@ -62,6 +66,7 @@ object Appearance {
     /** Reads what was chosen before; called once, when the app starts. */
     fun load(context: Context) {
         chosen = Brightness.entries.firstOrNull { it.id == kept(context).getString("brightness", null) } ?: Brightness.SYSTEM
+        showUnreadCounts = kept(context).getBoolean("unread-counts", true)
         theme = kept(context).getString("theme", null) ?: "smaltino"
         accent = kept(context).getString("accent", null) ?: "gold"
     }
@@ -69,6 +74,11 @@ object Appearance {
     fun choose(context: Context, brightness: Brightness) {
         chosen = brightness
         kept(context).edit().putString("brightness", brightness.id).apply()
+    }
+
+    fun chooseUnreadCounts(context: Context, show: Boolean) {
+        showUnreadCounts = show
+        kept(context).edit().putBoolean("unread-counts", show).apply()
     }
 
     /** Shows the account's theme at once (chosen here, or heard of from another device), and keeps it here for the next start. */

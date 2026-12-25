@@ -302,26 +302,30 @@ class ChatTest : AppTest() {
             waitFor("what can be done about the room", hasText(t("Notifications")))
         }
         more()
-        // Check the bottom edge with the notification choices in view.
+        // Check the bottom edge with its last lines in view.
         expandSheet()
-        val under = screen.bottom - app.onNodeWithText(t("Mute")).fetchSemanticsNode().boundsInWindow.bottom
+        val leave = app.onNodeWithText(t("Leave room")).performScrollTo().assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+        val report = app.onNodeWithText(t("Report room")).assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+        val mute = app.onNodeWithText(t("Mute")).assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+        assertTrue("Mute above Report and Leave", mute.bottom <= report.top && report.bottom <= leave.top)
+        val under = screen.bottom - leave.bottom
         assertTrue("the sheet at the bottom, $under px under its last line", under >= 0f && under < 120 * dp)
         shot("room-sheet")
-        app.onNodeWithText(t("Add to favourites")).performClick()
-        chooseConversationFilter("Favourites")
+        app.onNodeWithText(t("Add to favourites")).performScrollTo().performClick()
+        toggleConversationFilter("Favourites")
         waitFor("the room in Favourites", hasText(lastSaid))
         more()
         expandSheet()
-        app.onNodeWithText(t("Mute")).performClick()
+        app.onNodeWithText(t("Mute")).performScrollTo().performClick()
         waitUntil("the choices gone") { app.onAllNodes(hasText(t("Notifications"))).fetchSemanticsNodes().isEmpty() }
         more()
         expandSheet()
-        app.onNodeWithText(t("All messages")).performClick()
+        app.onNodeWithText(t("All messages")).performScrollTo().performClick()
         waitUntil("the choices gone again") { app.onAllNodes(hasText(t("Notifications"))).fetchSemanticsNodes().isEmpty() }
         more()
         app.onNodeWithText(t("Remove from favourites")).performClick()
         waitFor("no favourites left", hasText(t("No conversations match this filter.")))
-        chooseConversationFilter("All conversations")
+        clearConversationFilters()
         waitFor("the room in All conversations", hasText(lastSaid))
         // Put aside as of low priority: a section of its own, last; and back again.
         more()

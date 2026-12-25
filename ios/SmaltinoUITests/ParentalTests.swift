@@ -125,6 +125,8 @@ final class ParentalTests: RoomTest {
         XCTAssertTrue(elsewhereRow.waitForNonExistence(timeout: 30), "the other room, no longer listed")
         XCTAssertTrue(classRow.exists, "the class, listed")
         XCTAssertFalse(start.exists, "no way to something new")
+        XCTAssertTrue(roomFilter("Unread").exists, "the other filters")
+        XCTAssertFalse(roomFilter("Invitations").exists, "no filter for invitations, which are not shown")
         shot("parental-list")
         // The search finds conversations by name, only those allowed; no messages.
         app.buttons["search-open"].tap()

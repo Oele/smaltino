@@ -1,13 +1,17 @@
 package net.oele.smaltino
 
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -22,10 +26,13 @@ import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.isEnabled
-import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import kotlinx.coroutines.runBlocking
@@ -37,6 +44,7 @@ import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicReference
 import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.Notifying
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.RoomSummary
 import org.junit.After
@@ -57,6 +65,99 @@ class RoomsTest : AppTest() {
 
     @After
     fun standInGone() = Intents.release()
+
+    /** The last choice of the "+" offers only the public link, even inside a filtered space. */
+    @Test
+    fun invitePeopleToSmaltinoFromTheList() {
+        val cancelled = Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+        intending(hasAction(Intent.ACTION_CHOOSER)).respondWith(cancelled)
+        intending(hasAction(Intent.ACTION_SEND)).respondWith(cancelled)
+        register("ivy$run", "ivy-secret-1")
+        signIn("ivy$run", "ivy-secret-1")
+        waitFor("the empty list", hasText(t("No conversations yet.")))
+        val mine = account.everyone().single()
+        val studio = runBlocking { mine.createSpace("Studio", emptyList()) }
+        runBlocking { mine.createRoom("Clay workshop", emptyList(), false, studio) }
+        val chip = hasText("Studio") and hasAnyAncestor(hasContentDescription(t("Spaces")))
+        waitFor("the space", chip)
+        app.onNode(chip).performClick()
+        waitFor("the space selected", hasTestTag("space-info"))
+        waitFor("the room in it", hasText("Clay workshop"))
+        toggleConversationFilter("Rooms")
+        val filter = hasText(t("Rooms")) and hasAnyAncestor(hasTestTag("conversation-filter")) and isSelected()
+        val button = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        val invite = hasTestTag("start-invite") and hasText(t("Invite people to Smaltino")) and button
+        val copy = hasTestTag("start-invite-copy") and hasContentDescription(t("Copy link")) and button
+        fun openMenu() {
+            app.onNodeWithTag("new").performClick()
+            waitFor("the invitation", invite)
+            waitFor("a separate copy button", copy)
+            expandSheet()
+            app.onNode(invite).performScrollTo().assertIsDisplayed()
+        }
+        fun backInList() {
+            waitUntil("the sheet closed") { app.onAllNodes(invite or copy).fetchSemanticsNodes().isEmpty() }
+            waitFor("the same filter", filter)
+            waitFor("the space still selected", hasTestTag("space-info"))
+            waitFor("the room still there", hasText("Clay workshop"))
+        }
+        val clipboard = instrumentation.targetContext.getSystemService(ClipboardManager::class.java)!!
+        fun copied(): String? {
+            var value: String? = null
+            instrumentation.runOnMainSync { value = clipboard.primaryClip?.getItemAt(0)?.text?.toString() }
+            return value
+        }
+        fun choosers() = Intents.getIntents().filter { it.action == Intent.ACTION_CHOOSER }
+        openMenu()
+        val order = listOf("person", "room", "space", "join", "invite").map {
+            app.onNodeWithTag("start-$it").fetchSemanticsNode().boundsInWindow.top
+        }
+        assertTrue("the invitation follows all four existing choices", order.zipWithNext().all { (a, b) -> a < b })
+        shotInEach("app-invite-menu")
+        // (Only now: Android shows what was copied over the sheet's last row for a while.)
+        instrumentation.runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("test", "before")) }
+        back()
+        backInList()
+        assertTrue("dismissing does not share", choosers().isEmpty())
+        assertEquals("before", copied())
+
+        // Enter on the row, like a tap, opens Android's chooser. No recipient is selected.
+        openMenu()
+        instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_TAB)
+        app.onNode(invite).requestFocus()
+        waitFor("the invitation focused", invite and isFocused())
+        app.onNode(invite).performKeyInput { pressKey(Key.Enter) }
+        waitUntil("Android's chooser") { choosers().size == 1 }
+        @Suppress("DEPRECATION")
+        val offered = choosers().single().getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+        assertEquals(Intent.ACTION_SEND, offered.action)
+        assertEquals("text/plain", offered.type)
+        assertEquals(setOf(Intent.EXTRA_TEXT), offered.extras!!.keySet())
+        assertEquals("https://smaltino.org/", offered.getStringExtra(Intent.EXTRA_TEXT))
+        assertTrue("no recipient or attachment", offered.data == null && offered.component == null && offered.getPackage() == null)
+        // Android can also put the text in ClipData while preparing a send intent.
+        offered.clipData?.let { clip ->
+            assertEquals(1, clip.itemCount)
+            val item = clip.getItemAt(0)
+            assertEquals("https://smaltino.org/", item.text.toString())
+            assertTrue("plain text only", item.uri == null && item.intent == null && item.htmlText == null)
+        }
+        backInList()
+        assertEquals("before", copied())
+        shot("app-invite-cancelled")
+
+        openMenu()
+        app.onNode(copy).performClick()
+        waitFor("copy confirmed", hasText(t("Link copied.")) and hasAnyAncestor(hasTestTag("toast")))
+        backInList()
+        assertEquals("https://smaltino.org/", copied())
+        shot("app-invite-copied")
+        openMenu()
+        app.onNodeWithTag("start-join").performClick()
+        waitFor("Join still opens the room search", hasTestTag("join-sought"))
+        assertEquals("no further chooser", 1, choosers().size)
+        assertTrue("no direct send", Intents.getIntents().none { it.action == Intent.ACTION_SEND })
+    }
 
     @Test
     fun startAConversationAndRunARoom() {
@@ -402,6 +503,74 @@ class RoomsTest : AppTest() {
         waitFor("the ban lifted by Ida", hasText(t("{actor} unbanned {who}", "actor" to "Ida Kiln", "who" to "jon$run")))
     }
 
+    private val selectedHearing = isSelected() and (
+        hasTestTag("hear-default") or hasTestTag("hear-all") or hasTestTag("hear-mentions") or hasTestTag("hear-mute")
+    )
+
+    /** The words of the choice to follow the account, which says what it has now. */
+    private fun byDefault(mode: String) = t("Default ({mode})", "mode" to t(mode))
+
+    @Test
+    fun reportingARoomFromTheList() {
+        register("ivy$run", "ivy-secret-1")
+        signIn("ivy$run", "ivy-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val mine = account.everyone().single()
+        val shelf = runBlocking {
+            mine.createRoom("Kiln rota", emptyList(), false, null)
+            mine.createRoom("Glaze shelf", emptyList(), false, null)
+        }
+        waitFor("both rooms", hasText("Kiln rota"))
+        waitFor("both rooms", hasText("Glaze shelf"))
+
+        fun ask(name: String, why: String) {
+            app.onNodeWithText(name).performTouchInput { longClick() }
+            waitFor("the sheet for $name", hasTestTag("room-menu-head") and hasText(name))
+            expandSheet()
+            waitFor("reporting offered for the joined room", hasTestTag("report-room-list"))
+            val leave = app.onNodeWithText(t("Leave room")).performScrollTo().assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val report = app.onNode(hasTestTag("report-room-list") and hasText(t("Report room"))).assertIsDisplayed()
+            assertEquals("Report immediately before Leave", leave.top, report.fetchSemanticsNode().boundsInRoot.bottom, 1f)
+            report.performClick()
+            waitFor("the question", hasText(t("Report this room?")))
+            app.onNodeWithTag("room-menu-head").assertDoesNotExist()
+            app.onNode(hasTestTag("report-room-target") and hasText(name)).assertIsDisplayed()
+            val reason = app.onNodeWithTag("report-room-reason")
+            assertEquals("a fresh reason", "", reason.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+            reason.performTextReplacement(why)
+            waitFor("the reason for reporting $name", hasTestTag("report-room-reason") and hasText(why))
+            app.onNodeWithTag("report-room-confirm").assertIsDisplayed()
+        }
+
+        // Cancelling restores the same sheet and must not carry a reason into another room.
+        ask("Glaze shelf", "not meant for the other room")
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the question gone") { app.onAllNodes(hasTestTag("report-room-reason")).fetchSemanticsNodes().isEmpty() }
+        waitFor("the same sheet back", hasTestTag("room-menu-head") and hasText("Glaze shelf"))
+        expandSheet()
+        app.onNodeWithTag("report-room-list").performScrollTo().assertIsDisplayed()
+        back()
+        waitUntil("the sheet gone") { app.onAllNodes(hasTestTag("room-menu-head")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithText(t("Reported.")).assertDoesNotExist()
+
+        ask("Kiln rota", "nothing but noise")
+        shotInEach("report-from-list")
+        app.onNodeWithTag("report-room-confirm").performClick()
+        waitFor("the server accepted the report", hasText(t("Reported.")) and hasAnyAncestor(hasTestTag("toast")))
+        app.onNodeWithTag("room-menu-head").assertDoesNotExist()
+        app.onNodeWithTag("report-room-confirm").assertDoesNotExist()
+        app.onNodeWithText("Kiln rota").assertIsDisplayed()
+        app.onNodeWithText("Glaze shelf").assertIsDisplayed()
+
+        // Membership can change while the confirmation is open.
+        ask("Glaze shelf", "never sent")
+        runBlocking { mine.leaveRoom(shelf) }
+        waitUntil("the sheet and question closed with the room") {
+            app.onAllNodes(hasTestTag("room-menu-head") or hasTestTag("report-room-confirm") or hasText("Glaze shelf")).fetchSemanticsNodes().isEmpty()
+        }
+        app.onNodeWithText("Kiln rota").assertIsDisplayed()
+    }
+
     /**
      * A room's sheet in the list follows how much is heard of the room while it is open: the
      * room muted on another device (through the server, as the SDK mutes: a rule of the
@@ -417,17 +586,26 @@ class RoomsTest : AppTest() {
         waitFor("the room in the list", hasText("Glaze shelf"))
         app.onNode(hasText("Glaze shelf")).performTouchInput { longClick() }
         waitFor("what can be done about the room", hasText(t("Notifications")))
-        waitFor("every message heard, as the room was made", isSelected() and hasText(t("All messages")))
+        waitFor("every message by default", isSelected() and hasText(byDefault("All messages")))
         val rule = JSONObject()
             .put("conditions", JSONArray().put(JSONObject().put("kind", "event_match").put("key", "room_id").put("pattern", room)))
             .put("actions", JSONArray())
         val token = JSONObject(elsewhere.session()).getString("access_token")
         send("PUT", "/_matrix/client/v3/pushrules/global/override/${URLEncoder.encode(room, "UTF-8")}", rule, token)
         waitFor("the room muted, in the sheet that stayed open", isSelected() and hasText(t("Mute")))
-        val chosen = isSelected() and (hasText(t("All messages")) or hasText(t("Mentions only")) or hasText(t("Mute")))
-        assertEquals("choices marked", 1, app.onAllNodes(chosen).fetchSemanticsNodes().size)
-        back()
+        assertEquals("choices marked", 1, app.onAllNodes(selectedHearing).fetchSemanticsNodes().size)
+        // The default changes, but the mute stays until the room is set back to Default.
+        runBlocking { elsewhere.setDefaultHearing(true, Notifying.MENTIONS) }
+        waitFor("the updated account setting", hasText(byDefault("Mentions only")))
+        waitFor("still muted", isSelected() and hasText(t("Mute")))
+        expandSheet()
+        app.onNodeWithTag("hear-default").performScrollTo().performClick()
         waitUntil("the sheet gone") { app.onAllNodes(hasText(t("Notifications"))).fetchSemanticsNodes().isEmpty() }
+        app.onNode(hasText("Glaze shelf")).performTouchInput { longClick() }
+        waitFor("the room follows the account again", isSelected() and hasText(byDefault("Mentions only")))
+        assertEquals("only Default marked", 1, app.onAllNodes(selectedHearing).fetchSemanticsNodes().size)
+        back()
+        waitUntil("the sheet gone again") { app.onAllNodes(hasText(t("Notifications"))).fetchSemanticsNodes().isEmpty() }
     }
 
     /**
@@ -457,7 +635,7 @@ class RoomsTest : AppTest() {
                 }
                 app.onNode(hasText("Slip trail")).performTouchInput { longClick() }
                 waitFor("what can be done about the room", hasText(t("Notifications")))
-                waitFor("every message heard, as the room was made", isSelected() and hasText(t("All messages")))
+                waitFor("every message heard, as the room was made", isSelected() and hasText(byDefault("All messages")))
                 app.waitForIdle()
                 touchable("halfway, at the $size size")
                 shot("room-sheet-halfway-$size")
@@ -484,7 +662,7 @@ class RoomsTest : AppTest() {
 
     /**
      * How much to hear of a room is chosen in its info as well as from its sheet in the list,
-     * as on the web and iOS: three rows under "Notifications", the one that holds chosen. The
+     * as on the web and iOS: four rows under "Notifications", the one that holds chosen. The
      * server keeps what is chosen in either, and the other shows the same. The info follows a
      * choice made on another device while it is open. As in the browser tests.
      */
@@ -501,10 +679,9 @@ class RoomsTest : AppTest() {
                 (0 until all.length()).map { all.getJSONObject(it) }.firstOrNull { it.optString("rule_id") == room }
             }
             if (own("override") != null) return "mute"
-            val actions = own("room")?.getJSONArray("actions") ?: return "all"
+            val actions = own("room")?.getJSONArray("actions") ?: return "default"
             return if ((0 until actions.length()).any { actions.opt(it) == "notify" }) "all" else "mentions"
         }
-        val chosen = isSelected() and (hasText(t("All messages")) or hasText(t("Mentions only")) or hasText(t("Mute")))
         fun openInfo() {
             app.onNodeWithText("Bell tower").performClick()
             waitFor("the way to the room's info", hasTestTag("room-title"))
@@ -517,12 +694,27 @@ class RoomsTest : AppTest() {
         signInAnotherDevice("ida$run", "ida-secret-1")
         waitFor("the room in the list", hasText("Bell tower"))
         openInfo()
-        shotInEach("room-notify-info")
         waitFor("how much is heard of it", hasTestTag("notifications-head"))
-        waitFor("every message heard, as the room was made", hasTestTag("hear-all") and isSelected())
+        val following = hasTestTag("hear-default") and isSelected()
+        waitFor("every message by default", following and hasText(byDefault("All messages")))
+        app.onNodeWithTag("notifications-head").performScrollTo()
+        shotInEach("room-notify-info")
+        // A choice equal to the default is still a room rule. It survives the account changing.
+        app.onNodeWithTag("hear-all").performScrollTo().performClick()
+        waitFor("all messages explicitly", hasTestTag("hear-all") and isSelected())
+        assertEquals("only All marked", 1, app.onAllNodes(selectedHearing).fetchSemanticsNodes().size)
+        waitUntil("an explicit rule at the server") { kept() == "all" }
+        runBlocking { elsewhere.setDefaultHearing(true, Notifying.MENTIONS) }
+        waitFor("the changed default in the open info", hasText(byDefault("Mentions only")))
+        waitFor("All still chosen", hasTestTag("hear-all") and isSelected())
+        app.onNodeWithTag("hear-default").performScrollTo().performClick()
+        waitFor("back to the default", following and hasText(byDefault("Mentions only")))
+        waitUntil("the room rule gone at the server") { kept() == "default" }
+        runBlocking { elsewhere.setDefaultHearing(true, Notifying.ALL) }
+        waitFor("following the changed account setting", following and hasText(byDefault("All messages")))
         app.onNodeWithTag("hear-mentions").performScrollTo().performClick()
         waitFor("mentions only, chosen", hasTestTag("hear-mentions") and isSelected())
-        assertEquals("choices marked", 1, app.onAllNodes(chosen).fetchSemanticsNodes().size)
+        assertEquals("choices marked", 1, app.onAllNodes(selectedHearing).fetchSemanticsNodes().size)
         waitUntil("mentions only, at the server") { kept() == "mentions" }
         shotInEach("room-notify")
 
@@ -542,8 +734,8 @@ class RoomsTest : AppTest() {
 
         // Heard of again on another device while the info is open: it follows.
         send("DELETE", "/_matrix/client/v3/pushrules/global/override/${URLEncoder.encode(room, "UTF-8")}", "", token)
-        waitFor("all messages again, from the other device, in the info that stayed open", hasTestTag("hear-all") and isSelected())
-        assertEquals("choices marked", 1, app.onAllNodes(chosen).fetchSemanticsNodes().size)
+        waitFor("the other device restored the default in the open info", following and hasText(byDefault("All messages")))
+        assertEquals("choices marked", 1, app.onAllNodes(selectedHearing).fetchSemanticsNodes().size)
         // Muted once more, from the info: the server has that too.
         app.onNodeWithTag("hear-mute").performScrollTo().performClick()
         waitFor("muted, chosen in the info", hasTestTag("hear-mute") and isSelected())

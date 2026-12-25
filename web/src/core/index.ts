@@ -325,7 +325,7 @@ export interface JoinedCall {
 export interface WatchedRooms {
   /** Only the rooms whose name contains `text`, among all the device knows; "" for all. */
   find(text: string): void;
-  setFilter(filter: RoomListFilter, roomIds?: string[]): void;
+  setFilter(filters: RoomListFilter[], roomIds?: string[]): void;
   /** Adds the next rooms to the list, if there are any. */
   showMore(): void;
   stop(): void;
@@ -826,6 +826,11 @@ export class Client {
     return this.device.deviceId;
   }
 
+  /** The current session's recent sync status changes, without any error details. */
+  diagnosticLog(): Promise<string> {
+    return this.call("diagnosticLog");
+  }
+
   startSync(): Promise<void> {
     return this.call("startSync");
   }
@@ -1081,17 +1086,17 @@ export class Client {
   }
 
   /** The room list, its first rooms and whether there are more, now and on every change. */
-  watchRooms(listener: (list: RoomList) => void, filter?: RoomListFilter, roomIds?: string[], query = ""): WatchedRooms {
-    const { number, started, stop } = filter === undefined
+  watchRooms(listener: (list: RoomList) => void, filters?: RoomListFilter[], roomIds?: string[], query = ""): WatchedRooms {
+    const { number, started, stop } = filters === undefined
       ? listening("subscribeRooms", listener)
-      : listening("subscribeFilteredRooms", listener, [filter, roomIds ?? null, query]);
+      : listening("subscribeFilteredRooms", listener, [filters, roomIds ?? null, query]);
     const call = (method: string, args: unknown[] = []) =>
       void started
         .then(() => ask({ op: "subscription", listener: number, method, args }))
         .catch((e) => console.warn(`the room list did not take ${method}`, e));
     return {
       find: (text) => call("find", [text]),
-      setFilter: (filter, roomIds) => call("setFilter", [filter, roomIds ?? null]),
+      setFilter: (filters, roomIds) => call("setFilter", [filters, roomIds ?? null]),
       showMore: () => call("showMore"),
       stop,
     };
@@ -1563,6 +1568,11 @@ export class Client {
     return this.call("reportRoom", [roomId, reason]);
   }
 
+  /** False means the report succeeded but the decline was not confirmed. */
+  reportAndDecline(roomId: string, reason: string): Promise<boolean> {
+    return this.call("reportAndDecline", [roomId, reason]);
+  }
+
   /** Declines an invitation and ignores who sent it. */
   async declineAndIgnore(roomId: string): Promise<void> {
     await this.call("declineAndIgnore", [roomId]);
@@ -1710,6 +1720,11 @@ export class Client {
    */
   setNotifying(roomId: string, how: Notifying): Promise<void> {
     return this.call("setNotifying", [roomId, how]);
+  }
+
+  /** Removes the room's own choice and returns the inherited notification mode after sync. */
+  resetNotifying(roomId: string): Promise<Notifying> {
+    return this.call("resetNotifying", [roomId]);
   }
 
   /**

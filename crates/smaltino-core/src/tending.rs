@@ -4,14 +4,16 @@
 use std::time::Duration;
 
 use matrix_sdk::{
-    NotificationSettingsError, Room,
+    NotificationSettingsError, Room, RoomState,
     notification_settings::RoomNotificationMode,
     ruma::{
-        OwnedEventId,
+        OwnedEventId, RoomId,
+        api::client::push::get_pushrules_all,
         events::{
             push_rules::PushRulesEventContent, receipt::ReceiptThread,
             room::message::RoomMessageEventContent,
         },
+        push::{Action, PushCondition, RuleKind},
     },
     timeout::timeout,
 };
@@ -32,6 +34,12 @@ const CHOICE_WAIT: Duration = Duration::from_secs(15);
 /// rules that were behind the server's (`App::unmute_room`).
 const RULES_WAIT: Duration = Duration::from_secs(5);
 
+/// Keep the menus in step with the SDK's choice of default. Pending invitations
+/// count here, whereas the number shown in the people list counts only joins.
+pub(crate) fn group_notifications(room: &Room) -> bool {
+    room.active_members_count() > 2
+}
+
 /// How much of a room the user is told about.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -46,7 +54,48 @@ pub enum Notifying {
     Mute,
 }
 
+impl From<RoomNotificationMode> for Notifying {
+    fn from(mode: RoomNotificationMode) -> Self {
+        match mode {
+            RoomNotificationMode::AllMessages => Self::All,
+            RoomNotificationMode::MentionsAndKeywordsOnly => Self::Mentions,
+            RoomNotificationMode::Mute => Self::Mute,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RoomNotifications {
+    default: Notifying,
+    choice: Option<Notifying>,
+}
+
+impl RoomNotifications {
+    fn effective(self) -> Notifying {
+        self.choice.unwrap_or(self.default)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Restore {
+    Default,
+    Unmute,
+}
+
+impl Restore {
+    fn done(self, modes: RoomNotifications) -> bool {
+        match self {
+            Self::Default => modes.choice.is_none(),
+            Self::Unmute => modes.effective() != Notifying::Mute,
+        }
+    }
+}
+
 /// How the user keeps one room, as it stands now.
+/// `default_notifying` is the account setting for this kind of room.
+/// `room_notifying` is the room's own choice, even when equal to the default.
+/// With no such choice, `notifying` follows the default. All three are absent
+/// until this device knows the account's rules.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -67,27 +116,31 @@ pub struct Tending {
     pub notifying: Option<Notifying>,
     /// Whether the user may delete what others wrote here, as those who keep order may.
     pub may_delete_others: bool,
+    pub default_notifying: Option<Notifying>,
+    pub room_notifying: Option<Notifying>,
 }
 
 impl App {
     /// How the user keeps a room: asked when the choices are shown.
     pub async fn tending(&self, room_id: &str) -> Result<Tending> {
         let room = self.room(room_id)?;
-        let notifying = self.notifying(&room).await;
+        let modes = self.room_notifications(&room).await;
         let power_levels = room.power_levels_or_default().await;
         Ok(Tending {
             favourite: room.is_favourite(),
             low_priority: room.is_low_priority(),
             marked_unread: room.is_marked_unread(),
-            notifying,
+            notifying: modes.map(RoomNotifications::effective),
             may_delete_others: power_levels.user_can_redact_event_of_other(room.own_user_id()),
+            default_notifying: modes.map(|m| m.default),
+            room_notifying: modes.and_then(|m| m.choice),
         })
     }
 
     /// How much is heard of `room`, as the account's rules on this device have it: what the
     /// user chose for the room, or without a choice what their general settings give a room
     /// of its kind. `None` while this device does not know (`Tending::notifying`).
-    async fn notifying(&self, room: &Room) -> Option<Notifying> {
+    async fn room_notifications(&self, room: &Room) -> Option<RoomNotifications> {
         let known = async {
             // Only rules that sync brought say anything: until it has, the SDK goes by those
             // a server gives every new account, and so does one that cannot read them.
@@ -99,22 +152,24 @@ impl App {
             if !matches!(&brought, Ok(Some(rules)) if rules.deserialize().is_ok()) {
                 return None;
             }
-            let mode = if let Some(mode) = room.user_defined_notification_mode().await {
-                mode
+            // Read both from the rules sync has brought. A choice remains explicit
+            // even if it happens to be the same as the current default.
+            let settings = self.client.notification_settings().await;
+            let choice = if room.state() == RoomState::Joined {
+                settings
+                    .get_user_defined_room_notification_mode(room.room_id())
+                    .await
+                    .map(Notifying::from)
             } else {
-                let encrypted = room.encryption_state().is_encrypted();
-                let one_to_one = room.active_members_count() <= 2;
-                self.client
-                    .notification_settings()
-                    .await
-                    .get_default_room_notification_mode(encrypted.into(), one_to_one.into())
-                    .await
+                None
             };
-            Some(match mode {
-                RoomNotificationMode::AllMessages => Notifying::All,
-                RoomNotificationMode::MentionsAndKeywordsOnly => Notifying::Mentions,
-                RoomNotificationMode::Mute => Notifying::Mute,
-            })
+            let encrypted = room.encryption_state().is_encrypted();
+            let one_to_one = !group_notifications(room);
+            let default = settings
+                .get_default_room_notification_mode(encrypted.into(), one_to_one.into())
+                .await
+                .into();
+            Some(RoomNotifications { default, choice })
         };
         // Not waited for long: the settings are asked of the SDK, which on a slow day keeps
         // them to itself, and the rest of the answer is at hand.
@@ -288,14 +343,44 @@ impl App {
         }
     }
 
+    /// Removes this room's own choice, including one equal to the current default.
+    /// Returns what the room inherits once sync has brought the change.
+    pub async fn reset_notifying(&self, room_id: &str) -> Result<Notifying> {
+        self.restore_notifications(room_id, Restore::Default).await
+    }
+
     /// Hears of a muted room again, as Element X's "Unmute" does: as the user's general
     /// settings have a room of its kind, or every message where those mute it too. Returns
     /// how much is heard of it now. Done, as `set_notifying` is, once this device has it back
     /// from the server; a room that is not muted is left as it is.
     pub async fn unmute_room(&self, room_id: &str) -> Result<Notifying> {
+        self.restore_notifications(room_id, Restore::Unmute).await
+    }
+
+    /// Both SDK settings and `account().push_rules()` read local storage. After a
+    /// change timed out waiting for sync, that storage may still show the default.
+    /// Check the same room and mute rules as the SDK, directly on the server.
+    async fn server_has_room_choice(&self, room_id: &RoomId) -> Result<bool> {
+        let rules = self
+            .client
+            .send(get_pushrules_all::v3::Request::new())
+            .await?
+            .global;
+        Ok(rules.get(RuleKind::Room, room_id).is_some()
+            || rules.override_.iter().any(|rule| {
+                rule.enabled
+                    && !rule.actions.iter().any(Action::should_notify)
+                    && rule.conditions.iter().any(|condition| {
+                        matches!(condition, PushCondition::EventMatch(data)
+                            if data.key == "room_id" && data.pattern == *room_id)
+                    })
+            }))
+    }
+
+    async fn restore_notifications(&self, room_id: &str, action: Restore) -> Result<Notifying> {
         let room = self.room(room_id)?;
         let encrypted = room.encryption_state().is_encrypted();
-        let one_to_one = room.active_members_count() <= 2;
+        let one_to_one = !group_notifications(&room);
         // One change at a time, each until it is back: the SDK decides how to unmute from
         // the rules it has stored, and a choice still on its way is not among them. The room
         // muted from the choice under the room info's head, and Unmute pressed at once in its
@@ -305,13 +390,39 @@ impl App {
         let _turn = self.hearing_changes.lock().await;
         // (Listened to before the change is asked for, as in `set_notifying`.)
         let mut brought = self.notification_settings().await.subscribe_to_changes();
+        if matches!(action, Restore::Default) {
+            let modes = self
+                .room_notifications(&room)
+                .await
+                .ok_or(Error::NotificationsUnknown)?;
+            if action.done(modes) {
+                if !self.server_has_room_choice(room.room_id()).await? {
+                    return Ok(modes.default);
+                }
+                // The SDK can only delete rules it has seen. If sync caught up
+                // during the request, carry on with the ordinary reset below.
+                self.room_notifications(&room)
+                    .await
+                    .and_then(|m| m.choice)
+                    .ok_or(Error::NotificationsUnknown)?;
+            }
+        }
         let mut tries = 0;
         loop {
             let settings = self.client.notification_settings().await;
-            match settings
-                .unmute_room(room.room_id(), encrypted.into(), one_to_one.into())
-                .await
-            {
+            let change = match action {
+                Restore::Default => {
+                    settings
+                        .delete_user_defined_room_rules(room.room_id())
+                        .await
+                }
+                Restore::Unmute => {
+                    settings
+                        .unmute_room(room.room_id(), encrypted.into(), one_to_one.into())
+                        .await
+                }
+            };
+            match change {
                 Ok(()) => break,
                 // The SDK takes away the room's own rules as the rules it has stored have
                 // them, and those can be a step behind the server: muting it put its rule in
@@ -321,10 +432,10 @@ impl App {
                 Err(NotificationSettingsError::UnableToRemovePushRule) if tries < 5 => {
                     tries += 1;
                     let _ = timeout(brought.recv(), RULES_WAIT).await;
-                    if room.user_defined_notification_mode().await
-                        != Some(RoomNotificationMode::Mute)
+                    if let Some(modes) = self.room_notifications(&room).await
+                        && action.done(modes)
                     {
-                        break;
+                        return Ok(modes.effective());
                     }
                 }
                 Err(e) => return Err(e.into()),
@@ -333,12 +444,10 @@ impl App {
         let back = timeout(
             async {
                 loop {
-                    if room.user_defined_notification_mode().await
-                        != Some(RoomNotificationMode::Mute)
-                        && let Some(now) = self.notifying(&room).await
-                        && now != Notifying::Mute
+                    if let Some(modes) = self.room_notifications(&room).await
+                        && action.done(modes)
                     {
-                        return Some(now);
+                        return Some(modes.effective());
                     }
                     if let Err(RecvError::Closed) = brought.recv().await {
                         return None;
@@ -352,5 +461,37 @@ impl App {
             Ok(Some(now)) => Ok(now),
             _ => Err(Error::ChoiceNotBack),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Notifying, Restore, RoomNotifications};
+
+    #[test]
+    fn following_the_default_is_distinct_from_choosing_the_same_mode() {
+        for default in [Notifying::All, Notifying::Mentions] {
+            for choice in [
+                None,
+                Some(Notifying::All),
+                Some(Notifying::Mentions),
+                Some(Notifying::Mute),
+            ] {
+                let modes = RoomNotifications { default, choice };
+                assert_eq!(modes.effective(), choice.unwrap_or(default));
+                assert_eq!(Restore::Default.done(modes), choice.is_none());
+                assert_eq!(Restore::Unmute.done(modes), choice != Some(Notifying::Mute));
+            }
+        }
+    }
+
+    #[test]
+    fn a_muted_default_completes_reset_but_not_unmute() {
+        let modes = RoomNotifications {
+            default: Notifying::Mute,
+            choice: None,
+        };
+        assert!(Restore::Default.done(modes));
+        assert!(!Restore::Unmute.done(modes));
     }
 }

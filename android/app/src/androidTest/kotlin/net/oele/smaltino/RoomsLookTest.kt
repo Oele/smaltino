@@ -4,6 +4,7 @@ import androidx.compose.ui.test.hasClickAction
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ComposeTimeoutException
@@ -18,8 +19,12 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsDisplayed
@@ -42,6 +47,7 @@ import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.TimelineItem
+import net.oele.smaltino.ui.Appearance
 import net.oele.smaltino.ui.DarkColors
 import net.oele.smaltino.ui.LightColors
 import org.json.JSONArray
@@ -192,6 +198,126 @@ class RoomsLookTest : AppTest() {
         }
     }
 
+    /** Counts and dots are two presentations of the same unread conversations. */
+    @Test
+    fun unreadCountsAndDotsInTheConversationList() {
+        val pia = register("pia$run", "pia-secret-1")
+        register("ada$run", "ada-secret-1")
+        val ada = peer("ada$run", "ada-secret-1")
+        val adaToken = token(ada)
+        signIn("pia$run", "pia-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val mine = account.everyone().single()
+        val notes = runBlocking { mine.createRoom("My notes", emptyList(), false, null) }
+        say(token(mine), notes, "Buy more clay")
+        val (kiln, wheel) = runBlocking {
+            listOf("Kiln club", "Wheel room").map { name ->
+                ada.createRoom(name, listOf(pia), false, null).also { mine.joinRoom(it) }
+            }
+        }
+        val club = hasText("Kiln club") and hasClickAction()
+        val named = hasText("Wheel room") and hasClickAction()
+        val marked = hasText("My notes") and hasContentDescription(t("Marked as unread"))
+        val two = hasContentDescription(t("{unread} unread", "unread" to 2))
+        val mention = named and hasContentDescription(t("{unread} unread, with a mention of you", "unread" to 1))
+        val folded = hasTestTag("section-Low priority") and hasText("${t("Low priority")} (1)")
+        waitFor("the wheel room", named)
+        waitFor("the kiln club", club)
+        waitFor("my own note", hasText("${t("You")}: Buy more clay"))
+        runBlocking { mine.markRoomUnread(notes, true) }
+        waitFor("the marked room", marked)
+        say(adaToken, kiln, "Firing on Friday")
+        say(adaToken, kiln, "Bring your own glaze")
+        say(adaToken, wheel, "Pia, the wheel is free", mention = pia)
+        waitFor("the count by default", club and two and hasText("2"))
+        waitFor("the mention and its count", mention and hasText("@1"))
+        shot("unread-counts")
+
+        val context = instrumentation.targetContext
+        val preferences = context.getSharedPreferences("appearance", Context.MODE_PRIVATE)
+        fun showCounts(on: Boolean) {
+            app.onNodeWithContentDescription("Account").performClick()
+            accountTab("settings")
+            val setting = hasText(t("Show unread counts")) and hasText(t("Turn off to show dots in the conversation list.")) and
+                SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
+            waitFor("the unread counts switch", setting)
+            val row = app.onNode(setting).performScrollTo()
+            if (on) row.assertIsOff() else row.assertIsOn()
+            row.performClick()
+            if (on) row.assertIsOn() else row.assertIsOff()
+            assertTrue("kept on this device", preferences.getBoolean("unread-counts", !on) == on)
+            if (!on) shot("unread-switch")
+            app.onNodeWithContentDescription("Back to rooms").performClick()
+            waitFor("the list again", hasTestTag("conversation-list"))
+        }
+        fun dots(where: SemanticsMatcher) {
+            waitFor("the number still spoken", where and two)
+            waitFor("the mention without its count", mention and hasText("@"))
+            waitFor("the mark still distinct", marked)
+            app.onNode(where and hasText("2")).assertDoesNotExist()
+            app.onNode(named and hasText("@1")).assertDoesNotExist()
+            app.onNode(hasTestTag("unread-dot") and two, useUnmergedTree = true).assertIsDisplayed()
+            app.onNode(hasTestTag("marked-unread"), useUnmergedTree = true).assertIsDisplayed()
+        }
+        try {
+            showCounts(false)
+            dots(club)
+            shotInEach("unread-dots")
+            runBlocking { mine.setLowPriority(kiln, true) }
+            dots(folded)
+            shot("unread-folded")
+
+            // A new activity keeps the process. Read the device preferences again as at startup.
+            instrumentation.runOnMainSync { Appearance.load(context) }
+            startAgain()
+            dots(folded)
+            shotInEach("unread-reopened")
+            showCounts(true)
+            waitFor("the total beside the number of rooms", folded and two and hasText("2"))
+            waitFor("the mention counted again", mention and hasText("@1"))
+            app.onNode(folded).performClick()
+            waitFor("the room counted again", club and two and hasText("2"))
+            shot("unread-restored")
+
+            showCounts(false)
+            dots(club)
+            val rooms = AtomicReference<List<RoomSummary>>(emptyList())
+            val watching = mine.subscribeRooms(object : RoomListListener {
+                override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
+            })
+            try {
+                waitUntil("all three still unread at the core") {
+                    val current = rooms.get()
+                    current.any { it.id == kiln && (it.unreadMessages == 2uL || it.unreadNotifications == 2uL) } &&
+                        current.any { it.id == wheel && it.unreadMentions > 0u } && current.any { it.id == notes && it.markedUnread }
+                }
+                for ((id, room) in listOf(kiln to club, wheel to named, notes to (hasText("My notes") and hasClickAction()))) {
+                    app.onNode(room).performClick()
+                    waitFor("the room open", hasTestTag("composer"))
+                    waitUntil("the room read at the core") {
+                        rooms.get().any {
+                            it.id == id && it.unreadMessages == 0uL && it.unreadNotifications == 0uL &&
+                                it.unreadMentions == 0uL && !it.markedUnread
+                        }
+                    }
+                    app.onNodeWithContentDescription("Back to rooms").performClick()
+                    waitFor("the room in the list again", room)
+                }
+            } finally {
+                watching.cancel()
+            }
+            waitUntil("the unread, mention and marked indicators cleared") {
+                app.onAllNodes(two or mention or marked or hasText("@")).fetchSemanticsNodes().isEmpty() &&
+                    app.onAllNodes(hasTestTag("unread-dot") or hasTestTag("marked-unread"), useUnmergedTree = true)
+                        .fetchSemanticsNodes().isEmpty()
+            }
+            shot("unread-cleared")
+        } finally {
+            preferences.edit().remove("unread-counts").apply()
+            instrumentation.runOnMainSync { Appearance.load(context) }
+        }
+    }
+
     @Test
     fun recentConversationsAndIndependentFilters() {
         // An installation upgrading with its old grouped preference still stored.
@@ -223,27 +349,43 @@ class RoomsLookTest : AppTest() {
             app.onAllNodes(hasText(label)).fetchSemanticsNodes().isEmpty()
         }
         fun select(label: String) = app.onNodeWithText(t(label)).performClick()
-        val choices = listOf("All conversations", "Unread", "DMs", "Favourites", "Rooms", "Mentions")
-        fun checkMenu(active: String) {
-            app.onNode(hasTestTag("conversation-filter") and hasText(t(active))).performClick()
-            val options = hasAnyAncestor(hasTestTag("conversation-filter-options"))
+        val choices = listOf("Unread", "DMs", "Rooms", "Favourites", "Mentions", "Invitations")
+        val options = hasAnyAncestor(hasTestTag("conversation-filter"))
+        fun checkFilters(vararg active: String) {
+            val names = if (active.isEmpty()) choices else choices + "Clear"
             val items = app.onAllNodes(options and hasClickAction()).fetchSemanticsNodes()
-            assertTrue("exactly six filters", items.size == choices.size)
-            var previousBottom = 0f
-            for (choice in choices) {
+            assertTrue("just the filter chips and Clear when needed", items.size == names.size)
+            val bounds = choices.map { choice ->
                 val item = app.onNode(options and hasText(t(choice)))
-                item.assertIsDisplayed()
-                if (choice == active) item.assertIsSelected() else item.assertIsNotSelected()
-                val bounds = item.fetchSemanticsNode().boundsInWindow
-                assertTrue("$choice follows the previous choice vertically", bounds.top >= previousBottom)
-                previousBottom = bounds.bottom
+                if (choice in active) item.assertIsSelected() else item.assertIsNotSelected()
+                item.getUnclippedBoundsInRoot()
             }
-            back()
-            waitUntil("the menu is dismissed") { app.onAllNodes(options).fetchSemanticsNodes().isEmpty() }
+            assertTrue("the filters in order on one line", bounds.zipWithNext().all { (left, right) ->
+                left.top == right.top && left.right <= right.left
+            })
+            if (active.isNotEmpty()) app.onNode(options and hasText(t("Clear"))).assertIsDisplayed()
         }
-        checkMenu("All conversations")
+        // A sliver passes assertIsDisplayed. Check the whole selected chip
+        // without moving the strip after the tap or after coming back.
+        fun fullyVisible(label: String) {
+            val chip = app.onNode(options and hasText(t(label)))
+            chip.assertIsSelected()
+            var bounds = "no measurements"
+            try {
+                waitUntil("all of $label visible beside Clear") {
+                    val whole = chip.getUnclippedBoundsInRoot()
+                    val visible = chip.fetchSemanticsNode().boundsInRoot
+                    val clear = app.onNodeWithTag("conversation-filter-clear").fetchSemanticsNode().boundsInRoot
+                    val width = (whole.right.value - whole.left.value) * dp
+                    bounds = "whole=$whole, width=${width}px, visible=$visible, clear=$clear"
+                    visible.width > 0 && abs(visible.width - width) <= 1f && visible.right <= clear.left + 1f
+                }
+            } catch (e: AssertionError) {
+                throw AssertionError("${e.message} ($bounds)", e)
+            }
+        }
+        checkFilters()
         app.onNodeWithText(t("List layout")).assertDoesNotExist()
-        app.onNodeWithText(t("DMs")).assertDoesNotExist()
         app.onNodeWithTag("section-Favourites").assertDoesNotExist()
         waitFor("the favourite DM in the combined list", hasText(chatName))
         waitFor("the DM's recent message", hasText("${t("You")}: On my way"))
@@ -257,31 +399,71 @@ class RoomsLookTest : AppTest() {
         app.onNodeWithTag("section-Invites").performClick()
         waitFor("the invitation opens", hasText("Invitation only"))
 
-        chooseConversationFilter("DMs")
+        app.onNodeWithTag("section-Invites").performClick()
+        gone("Invitation only")
+        toggleConversationFilter("DMs")
         waitFor("the favourite in DMs", hasText(chatName))
         gone("Workshop")
         gone("Invitation only")
-        checkMenu("DMs")
-        chooseConversationFilter("Favourites")
-        waitFor("the favourite DM in Favourites", hasText(chatName))
+        checkFilters("DMs")
+        toggleConversationFilter("Favourites")
+        waitFor("the favourite DM", hasText(chatName))
         app.onNodeWithTag("section-Favourites").assertDoesNotExist()
-        chooseConversationFilter("Unread")
+        checkFilters("DMs", "Favourites")
+        fullyVisible("Favourites")
+        shotInEach("list-filters-combined")
+
+        // Rooms replaces DMs but keeps Favourites. Each filter would find
+        // a conversation on its own and none matches both.
+        toggleConversationFilter("Rooms")
+        checkFilters("Rooms", "Favourites")
+        waitFor("no favourite rooms", hasText(t("No conversations match this filter.")))
+        gone(chatName)
+        gone("Workshop")
+        toggleConversationFilter("Invitations")
+        checkFilters("Invitations")
+        waitFor("the invitation despite its folded section", hasText("Invitation only"))
+        waitFor("accepting from the filtered list", hasTestTag("row-accept"))
+        waitFor("declining from the filtered list", hasTestTag("row-decline"))
+        fullyVisible("Invitations")
+        shot("list-filters-invitations")
+        app.onNodeWithTag("search-open").performClick()
+        waitFor("the search", hasTestTag("search"))
+        app.onNodeWithContentDescription(t("Back")).performClick()
+        waitFor("the invitation on returning from search", hasText("Invitation only"))
+        checkFilters("Invitations")
+        fullyVisible("Invitations")
+
+        toggleConversationFilter("Unread")
+        checkFilters("Unread")
+        gone("Invitation only")
         waitFor("the manually marked room", hasText("Workshop"))
         gone(chatName)
         runBlocking { mine.setLowPriority(channel, true) }
         waitFor("a low-priority room stays in Unread", hasText("Workshop"))
         select("Studio")
         waitFor("Unread inside the Space", hasText("Workshop"))
-        chooseConversationFilter("DMs")
+        toggleConversationFilter("DMs")
+        checkFilters("Unread", "DMs")
+        waitFor("no unread DMs inside the Space", hasText(t("No conversations match this filter.")))
+        toggleConversationFilter("Unread")
+        checkFilters("DMs")
         waitFor("empty DMs inside the Space", hasText(t("No conversations match this filter.")))
         select("All spaces")
         waitFor("the same filter across Spaces", hasText(chatName))
-        chooseConversationFilter("Rooms")
+        toggleConversationFilter("Rooms")
         waitFor("the room in Rooms", hasText("Workshop"))
         gone(chatName)
-        chooseConversationFilter("Mentions")
+        toggleConversationFilter("Rooms")
+        checkFilters()
+        waitFor("deselecting the last filter restores the list", hasText(chatName))
+        toggleConversationFilter("Mentions")
         waitFor("no mentions", hasText(t("No conversations match this filter.")))
-        chooseConversationFilter("All conversations")
+        fullyVisible("Mentions")
+        toggleConversationFilter("Unread")
+        checkFilters("Unread", "Mentions")
+        clearConversationFilters()
+        checkFilters()
         waitFor("the whole list again", hasText(chatName))
         waitFor("the folded low-priority section", hasText("${t("Low priority")} (1)"))
         gone("Workshop")
@@ -518,11 +700,11 @@ class RoomsLookTest : AppTest() {
         waitUntil("the rooms left closed") { app.onAllNodes(hasTestTag("left-rooms")).fetchSemanticsNodes().isEmpty() }
         list.performScrollToIndex(0)
         waitFor("the rooms again", hasText("${t("You")}: Buy more clay"))
-        chooseConversationFilter("Favourites")
+        toggleConversationFilter("Favourites")
         waitFor("the filtered favourite", hasText("Kiln club"))
         still("favourites")
         row("a favourite in the filtered list", hasText("Kiln club"), 72)
-        chooseConversationFilter("All conversations")
+        clearConversationFilters()
 
         // The search's conversations, as the list has them; among them one in which nothing
         // was said yet, as tall as the others.

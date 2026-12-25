@@ -169,10 +169,10 @@ impl RoomListSubscription {
     }
 
     #[wasm_bindgen(js_name = setFilter)]
-    pub fn set_filter(&self, filter: JsValue, room_ids: JsValue) -> Result<(), JsError> {
+    pub fn set_filter(&self, filters: JsValue, room_ids: JsValue) -> Result<(), JsError> {
         if let Some(list) = &*self.0.borrow() {
             list.set_filter(
-                serde_wasm_bindgen::from_value(filter).map_err(shape_error)?,
+                serde_wasm_bindgen::from_value(filters).map_err(shape_error)?,
                 serde_wasm_bindgen::from_value(room_ids).map_err(shape_error)?,
             );
         }
@@ -535,6 +535,11 @@ impl Client {
         self.app.user_id().to_owned()
     }
 
+    #[wasm_bindgen(js_name = diagnosticLog)]
+    pub fn diagnostic_log(&self) -> String {
+        self.app.diagnostic_log()
+    }
+
     #[wasm_bindgen(getter, js_name = deviceId)]
     pub fn device_id(&self) -> String {
         self.app.device_id().to_owned()
@@ -867,13 +872,13 @@ impl Client {
     #[wasm_bindgen(js_name = subscribeFilteredRooms)]
     pub fn subscribe_filtered_rooms(
         &self,
-        filter: JsValue,
+        filters: JsValue,
         room_ids: JsValue,
         query: &str,
         on_update: Function,
     ) -> Result<RoomListSubscription, JsError> {
         let handle = self.app.subscribe_filtered_rooms(
-            serde_wasm_bindgen::from_value(filter).map_err(shape_error)?,
+            serde_wasm_bindgen::from_value(filters).map_err(shape_error)?,
             serde_wasm_bindgen::from_value(room_ids).map_err(shape_error)?,
             query,
             callback(on_update),
@@ -1588,6 +1593,12 @@ impl Client {
             .map_err(js_error)
     }
 
+    /// Removes the room's own choice and returns the inherited notification mode.
+    #[wasm_bindgen(js_name = resetNotifying)]
+    pub async fn reset_notifying(&self, room_id: String) -> Result<JsValue, JsError> {
+        to_js(&self.app.reset_notifying(&room_id).await.map_err(js_error)?)
+    }
+
     /// Hears of a muted room again, as the user's general settings have it (or every
     /// message): resolves to how much is heard of it now, a `Notifying`.
     #[wasm_bindgen(js_name = unmuteRoom)]
@@ -1683,6 +1694,19 @@ impl Client {
     pub async fn report_room(&self, room_id: String, reason: String) -> Result<(), JsError> {
         self.app
             .report_room(&room_id, &reason)
+            .await
+            .map_err(js_error)
+    }
+
+    /// Reports an invited room. False means the report succeeded but the decline was not confirmed.
+    #[wasm_bindgen(js_name = reportAndDecline)]
+    pub async fn report_and_decline(
+        &self,
+        room_id: String,
+        reason: String,
+    ) -> Result<bool, JsError> {
+        self.app
+            .report_and_decline(&room_id, &reason)
             .await
             .map_err(js_error)
     }

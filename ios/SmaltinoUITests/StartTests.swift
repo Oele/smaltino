@@ -3,6 +3,75 @@ import XCTest
 /// Starting things from the "+" on the room list: a conversation with someone, a room of
 /// one's own, and joining a room that is there already.
 final class StartTests: AppTest {
+    /// Share the app itself from a filtered list. Cancel once, then use only iOS's Copy.
+    func testThePlusSharesOnlyThePublicAppLink() async throws {
+        let lab = try Lab()
+        let me = "mia\(Lab.run)"
+        let mine = try await lab.register(me, "mia-secret-1", signedIn: true)
+        signIn(lab, me, "mia-secret-1")
+        let empty = showing("No conversations yet.")
+        XCTAssertTrue(empty.waitForExistence(timeout: 60))
+        chooseRoomFilter("Unread")
+        let filtered = showing("No conversations match this filter.")
+        XCTAssertTrue(filtered.waitForExistence(timeout: 30))
+
+        let invite = app.buttons["start-invite"]
+        tap(app.buttons["start"], until: invite, "what the + offers")
+        XCTAssertEqual(invite.label, "Invite people to Smaltino")
+        for kind in ["person", "room", "space", "join"] {
+            let neighbor = app.buttons["start-\(kind)"]
+            XCTAssertTrue(neighbor.isHittable)
+            XCTAssertLessThan(neighbor.frame.midY, invite.frame.midY)
+        }
+        shot("invite-app-menu")
+        invite.tap()
+        let sheet = app.otherElements["ActivityListView"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 30))
+        shot("invite-app-share")
+        let close = app.buttons["Close"]
+        if close.exists && close.isHittable {
+            close.tap()
+        } else {
+            // Dismiss the popover above the bottom bar by touching outside it.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+        }
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(filtered.waitForExistence(timeout: 30))
+        XCTAssertTrue(roomFilter("Unread").isSelected)
+
+        UIPasteboard.general.string = "before sharing"
+        start("invite")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 30))
+        let copy = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'com.apple.UIKit.activity.CopyToPasteboard' OR label == 'Copy'")).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 30))
+        copy.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(filtered.waitForExistence(timeout: 30))
+        XCTAssertTrue(roomFilter("Unread").isSelected)
+
+        // Paste in a local field. Never open the link, send anything or submit the form.
+        start("room")
+        let field = element("room-name")
+        XCTAssertTrue(field.waitForExistence(timeout: 30))
+        field.tap()
+        let paste = app.menuItems["Paste"]
+        for _ in 0..<3 where !paste.exists {
+            field.press(forDuration: 1.2)
+            _ = paste.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(paste.exists)
+        paste.tap()
+        try await eventually("the exact public URL") { field.value as? String == "https://smaltino.org/" }
+        shot("invite-app-copied")
+        element("cancel").tap()
+        XCTAssertTrue(filtered.waitForExistence(timeout: 30))
+        clearRoomFilters()
+        XCTAssertTrue(empty.waitForExistence(timeout: 30))
+        let joined = try await mine.joinedRooms()
+        XCTAssertTrue(joined.isEmpty)
+    }
+
     func testAChatARoomAndJoiningOneFromThePlus() async throws {
         let lab = try Lab()
         let run = Lab.run

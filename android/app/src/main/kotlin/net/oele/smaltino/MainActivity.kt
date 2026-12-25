@@ -35,6 +35,8 @@ import android.os.Bundle
 import net.oele.smaltino.ui.SearchTab
 import net.oele.smaltino.ui.AccountLockedScreen
 import net.oele.smaltino.ui.LocalParentalLock
+import net.oele.smaltino.ui.LocalInvitationReports
+import net.oele.smaltino.ui.rememberInvitationReports
 import net.oele.smaltino.ui.LocalSuspended
 import net.oele.smaltino.ui.ParentalCodeDialog
 import net.oele.smaltino.ui.CallPip
@@ -682,6 +684,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
         LocalMatrixLinks provides follow,
         LocalParentalLock provides parental.locked,
         LocalSuspended provides (restricted is AccountState.Suspended),
+        LocalInvitationReports provides rememberInvitationReports(client),
         LocalPictureRules provides pictureRulesOf(client),
         // Others' pictures asked for one by one: one list for the account (PictureRules.kt).
         LocalMediaAsked provides MediaAsked.of(client),

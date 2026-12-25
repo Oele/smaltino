@@ -46,7 +46,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -65,6 +64,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -93,14 +94,19 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import net.oele.smaltino.AppLock
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.HearingListener
 import net.oele.smaltino.InternalException
 import net.oele.smaltino.JoinRequestsListener
+import net.oele.smaltino.SmaltinoApplication
+import net.oele.smaltino.Stage
 import net.oele.smaltino.Subscription
 import net.oele.smaltino.backOnMain
+import net.oele.smaltino.core.AccountState
 import net.oele.smaltino.core.Hearing
 import net.oele.smaltino.core.History
 import net.oele.smaltino.core.Notifying
@@ -216,7 +222,7 @@ fun RoomDetailsScreen(
     // under the name, where a room has its address, and a row to them.
     val other = room.directWith?.takeIf { room.isDirect }
     // How much is heard of it: chosen at the head of the info (Mute, Unmute) and in its rows.
-    val heard = rememberHeardOfRoom(client, room.id)
+    val heard = rememberHeardOfRoom(client, room)
     // The call this app is in, if any, and the way into this room's, as over the conversation.
     val anyCall by Calls.state.collectAsStateWithLifecycle()
     val call = anyCall?.takeIf { it.account == client.userId() }
@@ -634,28 +640,8 @@ fun RoomDetailsScreen(
                 told.value = Told(t("Invited {who}.", "who" to (person.displayName ?: localpart(person.userId))))
             }
         }
-        "report" -> {
-            var why by rememberSaveable { mutableStateOf("") }
-            AlertDialog(
-                onDismissRequest = { asking = null },
-                title = { Text(t("Report this room?")) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(Space.l)) {
-                        Text(t("It is reported to those who run your server. Nobody in it is told."))
-                        TextInput(why, { why = it }, Modifier.fillMaxWidth().testTag("report-room-reason"), label = t("Reason (optional)"), limit = 300)
-                    }
-                },
-                confirmButton = {
-                    DangerTextButton(
-                        onClick = {
-                            asking = null
-                            attempt(then = { told.value = Told(t("Reported.")) }) { client.reportRoom(room.id, why.trim()) }
-                        },
-                        modifier = Modifier.testTag("report-room-confirm"),
-                    ) { Text(t("Report")) }
-                },
-                dismissButton = { TextButton(onClick = { asking = null }) { Text(t("Cancel")) } },
-            )
+        "report" -> if (!locked) ReportRoomDialog(room, onDismiss = { asking = null }) { reason ->
+            attempt(then = { told.value = Told(t("Reported.")) }) { client.reportRoom(room.id, reason) }
         }
         "leave" -> AlertDialog(
             onDismissRequest = { asking = null },
@@ -716,6 +702,123 @@ fun RoomDetailsScreen(
             },
         )
     }
+}
+
+/** One request per invitation, shared by the two panes even when a row scrolls away. */
+internal class InvitationReports(val scope: CoroutineScope) {
+    enum class State { Sending, Reported, DeclineFailed }
+    val rooms = mutableStateMapOf<String, State>()
+
+    fun busy(id: String) = rooms[id]?.let { it != State.DeclineFailed } == true
+}
+
+internal val LocalInvitationReports = staticCompositionLocalOf<InvitationReports> { error("No account") }
+
+@Composable
+internal fun rememberInvitationReports(client: Client): InvitationReports {
+    val scope = rememberCoroutineScope()
+    val reports = remember(client) { InvitationReports(scope) }
+    // A report which was taken must not be sent again while this invitation remains.
+    // The next invitation to the same room is independent, even beyond the first list page.
+    for ((id, state) in reports.rooms) {
+        if (state != InvitationReports.State.Sending) key(client, id) {
+            val current by rememberRooms(client, RoomListFilter.ALL, listOf(id)).list.collectAsStateWithLifecycle()
+            LaunchedEffect(current) {
+                val list = current ?: return@LaunchedEffect
+                if (list.rooms.none { it.id == id && it.membership == Membership.INVITED }) reports.rooms.remove(id)
+            }
+        }
+    }
+    return reports
+}
+
+@Composable
+internal fun DeclineAndReport(client: Client, room: RoomSummary, enabled: Boolean, row: Boolean) {
+    if (LocalParentalLock.current || LocalSuspended.current || appLocked() || room.membership != Membership.INVITED) return
+    val reports = LocalInvitationReports.current
+    val account = (LocalContext.current.applicationContext as SmaltinoApplication).account
+    val name = room.name.ifEmpty { t("Unnamed room") }
+    val id = room.id
+    val state = reports.rooms[id]
+    var asking by remember(client, id, name) { mutableStateOf(false) }
+    var failure by remember(client, id) { mutableStateOf<String?>(null) }
+    fun current() = !AppLock.locked.value && (account.stage.value as? Stage.SignedIn)?.client === client &&
+        account.accountState.value == AccountState.Usable && !client.parental().locked
+    val button = if (row) Modifier.testTag("row-decline-report").semantics {
+        contentDescription = t("Decline and report: {name}", "name" to name)
+    } else Modifier.testTag("decline-report")
+    DangerTextButton(
+        modifier = button,
+        enabled = enabled && state == null,
+        onClick = { asking = true },
+    ) { Text(t("Decline and report")) }
+    if (state == InvitationReports.State.DeclineFailed) {
+        ErrorText(t("The room was reported. The invitation may still be open."), urgent = true)
+    } else if (state == null) {
+        failure?.let { ErrorText(it, Modifier.testTag("decline-report-error"), urgent = true) }
+    }
+    if (asking && enabled && state == null) key(client, id, name) {
+        DisposableEffect(Unit) { onDispose { asking = false } }
+        ReportRoomDialog(room, invitation = true, onDismiss = { asking = false }) { reason ->
+            if (!asking || !current() || reports.rooms.containsKey(id)) return@ReportRoomDialog
+            asking = false
+            failure = null
+            reports.rooms[id] = InvitationReports.State.Sending
+            reports.scope.launch {
+                try {
+                    if (!current()) {
+                        reports.rooms.remove(id)
+                        return@launch
+                    }
+                    val declined = carriedThrough { client.reportAndDecline(id, reason) }
+                    backOnMain {
+                        reports.rooms[id] = if (declined) InvitationReports.State.Reported else InvitationReports.State.DeclineFailed
+                    }
+                } catch (e: ClientException) {
+                    backOnMain {
+                        reports.rooms.remove(id)
+                        failure = e.message ?: t("That did not work.")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A room named in the question when declining, or separately when already joined. */
+@Composable
+internal fun ReportRoomDialog(room: RoomSummary, onDismiss: () -> Unit, invitation: Boolean = false, onReport: (String) -> Unit) {
+    var why by if (invitation) remember(room.id) { mutableStateOf("") } else rememberSaveable(room.id) { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = if (invitation) null else ({ Text(t("Report this room?")) }),
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.l)) {
+                if (invitation) {
+                    // A long room name must scroll with the explanation and the reason.
+                    Text(
+                        t("Decline and report {name}?", "name" to room.name.ifEmpty { t("Unnamed room") }),
+                        style = MaterialTheme.typography.headlineSmall,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                } else {
+                    Text(room.name.ifEmpty { t("Unnamed room") }, modifier = Modifier.testTag("report-room-target"), style = MaterialTheme.typography.titleMedium)
+                }
+                Text(t("It is reported to those who run your server. Nobody in it is told."))
+                TextInput(why, { why = it }, Modifier.fillMaxWidth().testTag("report-room-reason"), label = t("Reason (optional)"), limit = 300)
+            }
+        },
+        confirmButton = {
+            DangerTextButton(
+                onClick = {
+                    onReport(why.trim())
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("report-room-confirm"),
+            ) { Text(if (invitation) t("Decline and report") else t("Report")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(t("Cancel")) } },
+    )
 }
 
 /**
@@ -1428,7 +1531,7 @@ internal fun PageRow(drawing: Drawing, label: String, clickLabel: String?, tag: 
 
 /**
  * How much is heard of the room, in its info: what holds, once the core has said, and the ways
- * to change it. The rows that choose one of three ([RoomHearing]) and the Mute or Unmute at the
+ * to change it. The rows under [RoomHearing] and the Mute or Unmute at the
  * head of the info both show it, and both change it.
  *
  * A choice shows at once and is kept by the server; the room's sheet in the list asks the
@@ -1441,7 +1544,8 @@ internal fun PageRow(drawing: Drawing, label: String, clickLabel: String?, tag: 
  */
 @Stable
 private class HeardOfRoom {
-    var now by mutableStateOf<Notifying?>(null)
+    var choice by mutableStateOf<RoomNotifications?>(null)
+    val now get() = choice?.effective
     var problem by mutableStateOf<String?>(null)
     /** Whether the problem is a question that failed, asked again by "Try again". */
     var retry by mutableStateOf(false)
@@ -1455,7 +1559,7 @@ private class HeardOfRoom {
      *  not asked about: a choice can take the rules through a step between the two (mute, say,
      *  is taken away before mentions are put in), which would show for a moment. */
     var choosing = 0
-    var choose: (Notifying) -> Unit = {}
+    var choose: (Notifying?) -> Unit = {}
     var unmute: () -> Unit = {}
 
     /** Says what could not be had; [again] where asking once more may help. */
@@ -1466,9 +1570,10 @@ private class HeardOfRoom {
 }
 
 @Composable
-private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
+private fun rememberHeardOfRoom(client: Client, room: RoomSummary): HeardOfRoom {
+    val roomId = room.id
     val scope = rememberCoroutineScope()
-    val heard = remember(roomId) { HeardOfRoom() }
+    val heard = remember(client, roomId) { HeardOfRoom() }
     // Asked as it opens, and again while no answer has come and while the core does not know
     // (as the room's sheet does); an answer that knows is taken while nothing is marked. Each
     // answer is put on the screen from the main thread (backOnMain), as the sheet's are.
@@ -1477,7 +1582,7 @@ private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
             launch {
                 try {
                     val tending = client.tending(roomId)
-                    backOnMain { if (heard.now == null && heard.choosing == 0) heard.now = tending.notifying }
+                    backOnMain { if (heard.now == null && heard.choosing == 0) heard.choice = tending.roomNotifications() }
                 } catch (e: ClientException) {
                     backOnMain { if (heard.now == null) heard.failed(e.message.orEmpty(), again = true) }
                 } catch (e: InternalException) {
@@ -1488,31 +1593,35 @@ private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
             delay(1_500)
         }
     }
-    // And whenever sync brings the account's rules, for as long as the info is open, unless a
-    // choice made here is on its way. The same answer as before changes nothing.
-    DisposableEffect(client, roomId) {
+    // Sync can also change the default while a room override is being saved. Read both
+    // together after the last choice, as well as when rules arrive while the info is open.
+    fun refresh() {
+        if (heard.choosing > 0) return
+        val question = ++heard.asked
+        scope.launch {
+            try {
+                val latest = client.tending(roomId).roomNotifications() ?: return@launch
+                backOnMain {
+                    if (question == heard.asked) {
+                        heard.choice = latest
+                        if (heard.retry) heard.problem = null
+                    }
+                }
+            } catch (_: ClientException) {
+                // What was known stays shown. A failed initial question is reported above.
+            } catch (_: InternalException) {
+            }
+        }
+    }
+    // The inherited mode can also change when the room grows or becomes encrypted.
+    DisposableEffect(client, roomId, room.groupNotifications, room.isEncrypted) {
         var subscription: Subscription? = null
         var gone = false
         scope.launch {
             val following = client.subscribeHearing(
                 object : HearingListener {
                     override fun onUpdate(hearing: Hearing) = onMain {
-                        if (gone || heard.choosing > 0) return@onMain
-                        val question = ++heard.asked
-                        scope.launch {
-                            try {
-                                val tending = client.tending(roomId)
-                                backOnMain {
-                                    if (!gone && question == heard.asked && heard.choosing == 0 && tending.notifying != null) {
-                                        heard.now = tending.notifying
-                                        if (heard.retry) heard.problem = null
-                                    }
-                                }
-                            } catch (_: ClientException) {
-                                // (What it was stays shown; a question that failed is said as it opens.)
-                            } catch (_: InternalException) {
-                            }
-                        }
+                        if (!gone) refresh()
                     }
                 },
             )
@@ -1524,22 +1633,32 @@ private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
         }
     }
     heard.choose = choose@{ how ->
-        if (how == heard.now) return@choose
-        val before = heard.now
-        heard.asked++
+        val before = heard.choice
+        if (before != null && how == before.explicit) return@choose
+        val question = ++heard.asked
         heard.choosing++
-        heard.now = how
+        (how ?: before?.inherited)?.let { heard.choice = RoomNotifications(it, before?.inherited, how) }
         heard.problem = null
         scope.launch {
             try {
-                client.setNotifying(roomId, how)
+                if (how == null) {
+                    val after = client.resetNotifying(roomId)
+                    backOnMain { if (question == heard.asked) heard.choice = RoomNotifications(after, after, null) }
+                } else {
+                    client.setNotifying(roomId, how)
+                }
             } catch (e: ClientException) {
                 backOnMain {
-                    heard.now = before
-                    heard.failed(e.message.orEmpty(), again = false)
+                    if (question == heard.asked) {
+                        heard.choice = before
+                        heard.failed(e.message.orEmpty(), again = false)
+                    }
                 }
             } finally {
-                backOnMain { heard.choosing-- }
+                backOnMain {
+                    heard.choosing--
+                    refresh()
+                }
             }
         }
     }
@@ -1547,20 +1666,27 @@ private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
     // much that is, so it shows once it has come.
     heard.unmute = unmute@{
         if (heard.now != Notifying.MUTE || heard.unmuting) return@unmute
-        heard.asked++
+        val question = ++heard.asked
         heard.choosing++
         heard.unmuting = true
         heard.problem = null
         scope.launch {
             try {
                 val after = client.unmuteRoom(roomId)
-                backOnMain { heard.now = after }
+                backOnMain {
+                    // Unmute restores the default unless it too mutes, when it sets a room rule.
+                    if (question == heard.asked) {
+                        val inherited = heard.choice?.inherited
+                        heard.choice = RoomNotifications(after, inherited, after.takeIf { inherited == Notifying.MUTE })
+                    }
+                }
             } catch (e: ClientException) {
-                backOnMain { heard.failed(e.message.orEmpty(), again = false) }
+                backOnMain { if (question == heard.asked) heard.failed(e.message.orEmpty(), again = false) }
             } finally {
                 backOnMain {
                     heard.choosing--
                     heard.unmuting = false
+                    refresh()
                 }
             }
         }
@@ -1568,20 +1694,11 @@ private fun rememberHeardOfRoom(client: Client, roomId: String): HeardOfRoom {
     return heard
 }
 
-/**
- * How much is heard of the room, in its info: one of three, each a row with its choice where
- * the drawings of the rows above stand, under a header, as the room's sheet in the list has
- * them, and as the web's and iOS's room info do: three rows show at a glance what holds and
- * take one touch, where a row that opened the three would hide them behind a second.
- */
+/** The room's choices and any problem reading or saving them. */
 @Composable
 private fun RoomHearing(heard: HeardOfRoom) {
     SectionHeader(t("Notifications"), Modifier.testTag("notifications-head"))
-    Column(Modifier.selectableGroup()) {
-        for ((how, says) in hearingChoices()) {
-            ListRow(says, Modifier.testTag("hear-${how.name.lowercase()}"), leading = Leading.Radio(heard.now == how) { heard.choose(how) })
-        }
-    }
+    RoomHearingChoices(heard.choice, choose = heard.choose)
     heard.problem?.let {
         ErrorText(
             it,

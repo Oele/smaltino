@@ -454,9 +454,9 @@ internal fun SheetAction(drawing: Drawing, label: String, danger: Boolean = fals
  * whether it holds.
  */
 @Composable
-internal fun SheetChoice(label: String, chosen: Boolean, modifier: Modifier = Modifier, onChoose: () -> Unit) {
+internal fun SheetChoice(label: String, chosen: Boolean, modifier: Modifier = Modifier, wrap: Boolean = false, onChoose: () -> Unit) {
     val (row, cut) = keptFromEdge(modifier)
-    ListRow(label, row, leading = Leading.Radio(chosen, if (cut) null else onChoose))
+    ListRow(label, row, leading = Leading.Radio(chosen, if (cut) null else onChoose), wrap = wrap)
 }
 
 /**

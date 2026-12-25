@@ -65,7 +65,9 @@ class LanguageWalkTest : AppTest() {
 
         // What the "+" starts, in its language; a room, to have a conversation to write in.
         app.onNodeWithContentDescription(t("New chat, room or space")).performClick()
-        for (what in listOf("Chat with someone", "New room", "New space", "Join a room")) waitFor(what, hasText(t(what)))
+        for (what in listOf("Chat with someone", "New room", "New space", "Join a room", "Invite people to Smaltino")) {
+            waitFor(what, hasText(t(what)))
+        }
         app.onNodeWithText(t("New room")).performClick()
         app.onNodeWithText(t("Room name")).performTextReplacement("Oven")
         app.onNodeWithText(t("Create room")).performClick()
