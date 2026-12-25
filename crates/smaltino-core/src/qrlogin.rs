@@ -47,6 +47,7 @@ use crate::{
     App, Callback, Error, Result, Session, SessionKeeper, StoreConfig,
     app::{self, Server},
     renewals::{self, Shared},
+    verification::CodeFor,
 };
 
 /// What a QR sign-in asks of the user next, on the device that is told it.
@@ -239,7 +240,7 @@ impl QrLogin {
         on_a_device: bool,
         on_step: Callback<QrStep>,
     ) -> Result<App> {
-        let code = QrCodeData::from_bytes(code).map_err(|_| Error::NotASignInCode)?;
+        let code = read(code)?;
         let homeserver = homeserver_of(&code).ok_or(Error::NotASignInCode)?;
         let store_name = app::new_store_name(store);
         let client = app::build_client(
@@ -338,6 +339,14 @@ impl QrLogin {
     }
 }
 
+/// What a scanned code says, if it is one to sign in with.
+fn read(code: &[u8]) -> Result<QrCodeData> {
+    if CodeFor::of(code) == CodeFor::Verifying {
+        return Err(Error::AVerificationCode);
+    }
+    QrCodeData::from_bytes(code).map_err(|_| Error::NotASignInCode)
+}
+
 /// Where a new device that scanned `code` signs in: at the server the code names, if it is
 /// one that a device signed in shows. MSC4108's names the server; MSC4388's the base URL of
 /// the homeserver where the two meet, which is the signed-in device's own (where that device
@@ -405,7 +414,7 @@ impl App {
         code: &[u8],
         on_step: Callback<QrStep>,
     ) -> Result<()> {
-        let code = QrCodeData::from_bytes(code).map_err(|_| Error::NotASignInCode)?;
+        let code = read(code)?;
         let oauth = self.client.oauth();
         let server = server_of(&oauth).await?;
         let grant = oauth.grant_login_with_qr_code().scan(&code);

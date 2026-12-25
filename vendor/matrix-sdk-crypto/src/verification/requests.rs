@@ -12,6 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Changed for smaltino on 2026-12-25: a done that arrives before our user has
+// confirmed the scan of our QR code does not end the request, and a request can be
+// cancelled with a code of the caller's. See vendor/README.md and
+// vendor/matrix-sdk-crypto.patch in the smaltino repository.
+
 use std::{ops::Add, sync::Arc, time::Duration};
 
 use as_variant::as_variant;
@@ -177,6 +182,19 @@ impl RequestHandle {
 
             if let Some(updated) = guard.cancel(true, cancel_code) {
                 ObservableWriteGuard::set(&mut guard, updated);
+            }
+        }
+    }
+
+    /// The verification that the request transitioned into has concluded.
+    #[cfg(feature = "qrcode")]
+    pub fn mark_as_done(&self) {
+        if let Some(observable) = self.inner.upgrade() {
+            let mut guard = observable.write();
+
+            let done = as_variant!(&*guard, InnerRequest::Transitioned(s) => s.clone().concluded());
+            if let Some(done) = done {
+                ObservableWriteGuard::set(&mut guard, InnerRequest::Done(done));
             }
         }
     }
@@ -547,7 +565,8 @@ impl VerificationRequest {
         self.cancel_with_code(CancelCode::User)
     }
 
-    fn cancel_with_code(&self, cancel_code: CancelCode) -> Option<OutgoingVerificationRequest> {
+    /// Cancel the verification request, with a code that says why.
+    pub fn cancel_with_code(&self, cancel_code: CancelCode) -> Option<OutgoingVerificationRequest> {
         let mut guard = self.inner.write();
 
         let send_to_everyone = self.we_started() && matches!(*guard, InnerRequest::Created(_));
@@ -773,6 +792,19 @@ impl VerificationRequest {
                 flow_id = self.flow_id().as_str(),
                 "Marking a verification request as done"
             );
+
+            // A device that scanned our QR code is done before our user has
+            // confirmed that; the verification keeps its done until then, and
+            // marks the request as done itself. (Looked at without holding the
+            // request: the verification's cancellation takes the two the other
+            // way round.)
+            #[cfg(feature = "qrcode")]
+            if let InnerRequest::Transitioned(s) = self.inner.get()
+                && let Verification::QrV1(qr) = &s.state.verification
+                && qr.awaits_confirmation()
+            {
+                return;
+            }
 
             let mut guard = self.inner.write();
             if let Some(updated) = guard.receive_done(content) {
@@ -1027,6 +1059,10 @@ struct RequestState<S: Clone> {
 
 impl<S: Clone> RequestState<S> {
     fn into_done(self, _: &DoneContent<'_>) -> RequestState<Done> {
+        self.concluded()
+    }
+
+    fn concluded(self) -> RequestState<Done> {
         RequestState::<Done> {
             verification_cache: self.verification_cache,
             store: self.store,

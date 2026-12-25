@@ -12,7 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::Arc;
+// Changed for smaltino on 2026-12-25: a done of the device that scanned our code
+// counts also when it arrives before our user has confirmed the scan, and the
+// code's secret is not printed. See vendor/README.md and
+// vendor/matrix-sdk-crypto.patch in the smaltino repository.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use as_variant::as_variant;
 use eyeball::{ObservableWriteGuard, SharedObservable};
@@ -152,16 +160,32 @@ pub struct QrVerification {
     identities: IdentitiesBeingVerified,
     request_handle: Option<RequestHandle>,
     we_started: bool,
+    /// Whether the other side's `m.key.verification.done` arrived while our
+    /// user had yet to confirm that it scanned our code. The device that
+    /// scanned has nothing to wait for and may send its done right behind its
+    /// `m.key.verification.start`. See
+    /// [`QrVerification::conclude_with_early_done`].
+    done_received: Arc<AtomicBool>,
 }
 
 #[cfg(not(tarpaulin_include))]
 impl std::fmt::Debug for QrVerification {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The data of the code and most of the states hold the shared secret,
+        // which is not for a log.
+        let state = match &*self.state.read() {
+            InnerState::Created(_) => "Created",
+            InnerState::Scanned(_) => "Scanned",
+            InnerState::Confirmed(_) => "Confirmed",
+            InnerState::Reciprocated(_) => "Reciprocated",
+            InnerState::Done(_) => "Done",
+            InnerState::Cancelled(_) => "Cancelled",
+        };
+
         f.debug_struct("QrVerification")
             .field("flow_id", &self.flow_id)
-            .field("inner", &self.inner)
-            .field("state", &self.state)
-            .finish()
+            .field("state", &state)
+            .finish_non_exhaustive()
     }
 }
 
@@ -346,6 +370,57 @@ impl QrVerification {
         }
     }
 
+    /// Whether the other side's done would be too early now: our code is on
+    /// screen, or scanned without our user having confirmed that.
+    pub(crate) fn awaits_confirmation(&self) -> bool {
+        matches!(*self.state.read(), InnerState::Created(_) | InnerState::Scanned(_))
+    }
+
+    /// Conclude the verification if the other side's
+    /// `m.key.verification.done` arrived before our user confirmed that it
+    /// scanned our code.
+    ///
+    /// To be called once the request that
+    /// [`QrVerification::confirm_scanning`] returned has been sent. Returns
+    /// what is to be sent now, as for a done that arrives after that. Does
+    /// nothing if no done has arrived: the verification then concludes when it
+    /// does.
+    pub async fn conclude_with_early_done(
+        &self,
+    ) -> Result<
+        (Option<OutgoingVerificationRequest>, Option<SignatureUploadRequest>),
+        CryptoStoreError,
+    > {
+        if self.done_received.load(Ordering::SeqCst) && self.has_been_confirmed() {
+            self.conclude_confirmed().await
+        } else {
+            Ok((None, None))
+        }
+    }
+
+    /// Our user confirmed that the other side scanned our code, and the other
+    /// side is done as well.
+    async fn conclude_confirmed(
+        &self,
+    ) -> Result<
+        (Option<OutgoingVerificationRequest>, Option<SignatureUploadRequest>),
+        CryptoStoreError,
+    > {
+        let (verified_device, verified_identity) = match &*self.inner {
+            QrVerificationData::Verification(_) => {
+                (None, self.identities.identity_being_verified.as_ref())
+            }
+            QrVerificationData::SelfVerification(_) => {
+                (Some(&self.identities.device_being_verified), None)
+            }
+            QrVerificationData::SelfVerificationNoMasterKey(_) => {
+                (None, self.identities.identity_being_verified.as_ref())
+            }
+        };
+
+        self.mark_as_done(QrState::<Confirmed>::into_done(verified_device, verified_identity)).await
+    }
+
     fn content_to_request(&self, content: OutgoingContent) -> OutgoingVerificationRequest {
         match content {
             OutgoingContent::Room(room_id, content) => {
@@ -384,7 +459,15 @@ impl QrVerification {
                 VerificationResult::SignatureUpload(s) => (None, Some(s)),
             };
 
+        let done = matches!(new_state, InnerState::Done(_));
         self.state.set(new_state);
+
+        // The request is done as well, also when the done that concludes the
+        // verification arrived too early to say so (see `done_received`).
+        if done && let Some(request) = &self.request_handle {
+            request.mark_as_done();
+        }
+
         Ok((content.map(|c| self.content_to_request(c)), request))
     }
 
@@ -395,25 +478,21 @@ impl QrVerification {
         (Option<OutgoingVerificationRequest>, Option<SignatureUploadRequest>),
         CryptoStoreError,
     > {
-        let state = self.state.get();
+        let state = {
+            let state = self.state.read();
+
+            // Noted while the state is held, so that a confirmation at the same
+            // moment comes either before this or after the note.
+            if matches!(*state, InnerState::Created(_) | InnerState::Scanned(_)) {
+                debug!("The other side is done before we confirmed that it scanned our code");
+                self.done_received.store(true, Ordering::SeqCst);
+            }
+
+            state.clone()
+        };
 
         Ok(match state {
-            InnerState::Confirmed(s) => {
-                let (verified_device, verified_identity) = match &*self.inner {
-                    QrVerificationData::Verification(_) => {
-                        (None, self.identities.identity_being_verified.as_ref())
-                    }
-                    QrVerificationData::SelfVerification(_) => {
-                        (Some(&self.identities.device_being_verified), None)
-                    }
-                    QrVerificationData::SelfVerificationNoMasterKey(_) => {
-                        (None, self.identities.identity_being_verified.as_ref())
-                    }
-                };
-
-                let new_state = s.clone().into_done(content, verified_device, verified_identity);
-                self.mark_as_done(new_state).await?
-            }
+            InnerState::Confirmed(_) => self.conclude_confirmed().await?,
             InnerState::Reciprocated(s) => {
                 let (verified_device, verified_identity) = match &*self.inner {
                     QrVerificationData::Verification(_) => {
@@ -666,6 +745,7 @@ impl QrVerification {
             identities,
             we_started,
             request_handle,
+            done_received: Arc::default(),
         })
     }
 
@@ -687,6 +767,7 @@ impl QrVerification {
             identities,
             we_started,
             request_handle,
+            done_received: Arc::default(),
         }
     }
 
@@ -841,8 +922,6 @@ impl QrState<Done> {
 
 impl QrState<Confirmed> {
     fn into_done(
-        self,
-        _: &DoneContent<'_>,
         verified_device: Option<&DeviceData>,
         verified_identity: Option<&UserIdentityData>,
     ) -> QrState<Done> {

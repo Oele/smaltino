@@ -483,7 +483,7 @@ class TrustTest : AppTest() {
             app.onAllNodesWithTag("me").assertCountEquals(0)
             shot("signin-device-offer")
             app.onNodeWithText(t("Accept")).performScrollTo().performClick()
-            waitFor("the comparison", hasTestTag("emoji"))
+            toTheEmoji()
             waitUntil("the emoji at the first device") { first.verification.get() is Verification.Comparing }
             val theirs = (first.verification.get() as Verification.Comparing).emoji
             assertTrue("seven emoji", theirs.size == 7)
@@ -513,6 +513,7 @@ class TrustTest : AppTest() {
         // The first device is asked, and accepts.
         waitUntil("the request at the first device") { first.verification.get() is Verification.Requested }
         runBlocking { first.client.acceptVerification() }
+        toTheEmoji()
 
         // Both show the same emoji.
         waitFor("the emoji", hasText(t("Do both devices show these, in the same order?")))
@@ -613,6 +614,7 @@ class TrustTest : AppTest() {
         }
         waitUntil("the request at jan") { jan.verification.get() is Verification.Requested }
         runBlocking { jan.client.acceptVerification() }
+        toTheEmoji()
 
         // Both see the same emoji, and say so.
         waitFor("the emoji", hasText(t("Do you and {name} see these, in the same order? Compare over a call, or in person.", "name" to "jan$run"), substring = true))

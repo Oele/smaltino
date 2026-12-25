@@ -1011,14 +1011,13 @@ export class Client {
     return listen("subscribeDevices", listener);
   }
 
-  /** Offers to compare emoji with one of the account's other devices. */
+  /** Offers to verify one of the account's other devices, by a code or the emoji. */
   requestVerificationOf(deviceId: string): Promise<void> {
     return this.call("requestVerificationOf", [deviceId]);
   }
 
   /**
-   * Asks another person to verify with this account by comparing emoji; they accept in
-   * their own app. The request travels in the direct chat with them, started if needed.
+   * Asks another person to verify with this account; they accept in their own app. The request travels in the direct chat with them, started if needed.
    */
   requestVerificationOfPerson(userId: string): Promise<void> {
     return this.call("requestVerificationOfPerson", [userId]);
@@ -1029,9 +1028,37 @@ export class Client {
     return this.call("signOutDevices", [deviceIds, password]);
   }
 
-  /** Accepts another device's request to compare emoji. */
+  /** Accepts another device's request to verify. */
   acceptVerification(): Promise<void> {
     return this.call("acceptVerification");
+  }
+
+  /** With the choice between a code and the emoji on screen: the emoji, on both devices. */
+  compareEmojiInstead(): Promise<void> {
+    return this.call("compareEmojiInstead");
+  }
+
+  /** The other device says it worked, now that it has scanned the code shown here. */
+  confirmCodeScanned(): Promise<void> {
+    return this.call("confirmCodeScanned");
+  }
+
+  /** The other device does not say so: another one may have scanned the code. */
+  denyCodeScanned(): Promise<void> {
+    return this.call("denyCodeScanned");
+  }
+
+  /**
+   * Whether this device can scan a code that another one shows. A browser does not: for the
+   * tests, which hand a code in (`Comparison`).
+   */
+  setScansCodes(can: boolean): Promise<void> {
+    return this.call("setScansCodes", [can]);
+  }
+
+  /** A code scanned to verify with; `false` if it has nothing to do with this. */
+  scanVerificationCode(code: Uint8Array): Promise<boolean> {
+    return this.call("scanVerificationCode", [code]);
   }
 
   /** The user says both devices show the same. */

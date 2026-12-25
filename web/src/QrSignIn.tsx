@@ -82,8 +82,12 @@ function QrScreen({ title, step, onClose, children }: { title: string; step?: Qr
   );
 }
 
-/** A QR code of `code`'s bytes (byte mode), as a picture. */
-function QrCode({ code, label }: { code: number[]; label: string }) {
+/**
+ * A QR code of `code`'s bytes (byte mode), as a picture: always dark on light, as a camera
+ * wants it. (The bytes themselves are on the page in development builds only, for the tests
+ * to scan.)
+ */
+export function QrCode({ code, label }: { code: number[]; label: string }) {
   const [picture, setPicture] = useState<string>();
   useEffect(() => {
     let current = true;
@@ -94,7 +98,7 @@ function QrCode({ code, label }: { code: number[]; label: string }) {
       current = false;
     };
   }, [code]);
-  return picture ? <img className="qr-code" src={picture} alt={label} data-code={code.join(",")} width={288} height={288} /> : null;
+  return picture ? <img className="qr-code" src={picture} alt={label} data-code={import.meta.env.DEV ? code.join(",") : undefined} width={288} height={288} /> : null;
 }
 
 /** What one step of a QR sign-in asks of the user, on this device. */

@@ -132,8 +132,9 @@ func qrPayload(_ bytes: Data) -> (payload: Data, version: Int)? {
     return nil
 }
 
-/// Whether the bytes of a QR code begin as a sign-in code's: MSC4388's, or MSC4108's.
-func isSignInCode(_ bytes: Data) -> Bool {
+/// Whether the bytes of a QR code begin as one of Matrix's: a sign-in code's (MSC4388's, or
+/// MSC4108's), or a code to verify with. (Which of the two it is, the core says.)
+func isMatrixCode(_ bytes: Data) -> Bool {
     ["IO_ELEMENT_MSC4388", "MATRIX"].contains { bytes.starts(with: Array($0.utf8)) }
 }
 
@@ -151,9 +152,10 @@ func qrCode(in image: CGImage) -> Data? {
     return nil
 }
 
-/// A QR code of `code`'s bytes, drawn black on white.
+/// A QR code of `code`'s bytes, drawn black on white, light or dark; `label` says what it is for.
 struct QrCodeView: View {
     let code: Data
+    let label: String
 
     var body: some View {
         Group {
@@ -171,7 +173,7 @@ struct QrCodeView: View {
         .frame(width: 268, height: 268)
         .background(Color.white)
         .accessibilityElement()
-        .accessibilityLabel(t("QR code to sign in with"))
+        .accessibilityLabel(label)
         .accessibilityAddTraits(.isImage)
         .accessibilityIdentifier("qr-code")
     }
@@ -212,6 +214,21 @@ enum QrStandIn {
         return nil
     }
 
+    /// The bytes of the code in that picture; or what a test did wrong, in so many words (no
+    /// one else comes here).
+    static func read(_ picture: String) throws -> Data {
+        guard let image = UIImage(contentsOfFile: picture)?.cgImage else {
+            throw Wrong(what: "--qr-scans: no picture at \(picture)")
+        }
+        guard let bytes = qrCode(in: image) else { throw Wrong(what: "--qr-scans: no QR code in the picture") }
+        return bytes
+    }
+
+    struct Wrong: LocalizedError {
+        let what: String
+        var errorDescription: String? { what }
+    }
+
     /// `--qr-approval-shown`: the page to approve at is shown as its address, for the test
     /// to go to, in place of being opened in a browser.
     static var approvalShown: Bool {
@@ -221,6 +238,11 @@ enum QrStandIn {
         return false
         #endif
     }
+}
+
+/// Whether there is something to scan a code with on this device.
+func canScanCodes() -> Bool {
+    QrStandIn.picture != nil || AVCaptureDevice.default(for: .video) != nil
 }
 
 /// Why the camera cannot be used.
@@ -261,7 +283,7 @@ private final class QrCamera: NSObject, AVCaptureMetadataOutputObjectsDelegate, 
             guard let descriptor = code.descriptor as? CIQRCodeDescriptor,
                   let bytes = qrBytes(descriptor.errorCorrectedPayload, version: descriptor.symbolVersion),
                   // (Some other code that is in sight is not what is looked for.)
-                  isSignInCode(bytes) else { continue }
+                  isMatrixCode(bytes) else { continue }
             MainActor.assumeIsolated {
                 found?(bytes)
                 found = nil
@@ -291,8 +313,10 @@ private struct QrCameraView: UIViewRepresentable {
     func updateUIView(_ view: Preview, context: Context) {}
 }
 
-/// Scanning a sign-in code with the camera, on a sheet: `scanned` is given its bytes.
-private struct QrScanner: View {
+/// Scanning a code with the camera, on a sheet: `scanned` is given its bytes. `words` in
+/// place of what is asked for, where a code before it was not the one.
+struct QrScanner: View {
+    var words: String?
     let scanned: (Data) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -309,7 +333,7 @@ private struct QrScanner: View {
                 }
                 VStack {
                     Spacer()
-                    Text(problem ?? t("Scan the code the other device shows"))
+                    Text(problem ?? words ?? t("Scan the code the other device shows"))
                         .multilineTextAlignment(.center)
                         .padding(Space.m)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.m))
@@ -391,20 +415,13 @@ private final class QrFlow {
             scanning = true
             return
         }
-        // (Said in so many words what a test did wrong: no one else comes here.)
-        guard let image = UIImage(contentsOfFile: picture)?.cgImage else {
+        do {
+            then(try QrStandIn.read(picture))
+        } catch {
             login = nil
             step = nil
-            problem = "--qr-scans: no picture at \(picture)"
-            return
+            problem = error.localizedDescription
         }
-        guard let bytes = qrCode(in: image) else {
-            login = nil
-            step = nil
-            problem = "--qr-scans: no QR code in the picture"
-            return
-        }
-        then(bytes)
     }
 
     /// Gives up, where the other device can still be told so.
@@ -460,7 +477,7 @@ private struct QrStepView: View {
         VStack(spacing: Space.l) {
             switch step {
             case let .showCode(code):
-                QrCodeView(code: code)
+                QrCodeView(code: code, label: t("QR code to sign in with"))
                 Text(newDevice
                     ? t("On a device where you are signed in, open Smaltino (or Element): Account, Devices, “Link a new device”, and scan this code.")
                     : t("On the new device, choose “Sign in with a QR code” in Smaltino (or Element), and scan this code."))

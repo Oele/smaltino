@@ -167,7 +167,7 @@ pub use timeline::{
 };
 pub use timeline_change::TimelineChange;
 pub use transport::allow_plain_http;
-pub use verification::{Verification, VerificationEmoji};
+pub use verification::{Verification, VerificationCode, VerificationEmoji};
 pub use woken::Woken;
 #[cfg(target_family = "wasm")]
 pub use woken::{Answer, answer_in_browser};

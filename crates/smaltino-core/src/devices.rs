@@ -9,7 +9,6 @@ use matrix_sdk::{
             device::get_device,
             uiaa::{AuthData, MatrixUserIdentifier, Password, UserIdentifier},
         },
-        events::key::verification::VerificationMethod,
     },
     sleep::sleep,
 };
@@ -214,7 +213,7 @@ impl App {
         Ok(())
     }
 
-    /// Offers to compare emoji with one of the account's other devices. This is how a
+    /// Offers to verify one of the account's other devices, by a code or the emoji. This is how a
     /// device that is already verified vouches for a new sign-in; the flow from here on is
     /// the one [`App::subscribe_verification`] reports.
     pub async fn request_verification_of(&self, device_id: &str) -> Result<()> {
@@ -228,7 +227,7 @@ impl App {
             .ok_or_else(|| Error::UnknownDevice(device_id.to_owned()))?;
         self.end_verification().await;
         let request = device
-            .request_verification_with_methods(vec![VerificationMethod::SasV1])
+            .request_verification_with_methods(self.verifier.methods())
             .await?;
         self.verifier
             .begin(request, None, Verification::self_waiting(&self.client));
