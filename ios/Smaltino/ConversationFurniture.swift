@@ -692,6 +692,61 @@ struct ScrollFound: UIViewRepresentable {
     }
 }
 
+/// Where the messages of a conversation stand in the stack iOS lays them out in, as far as it
+/// has laid them out: only those in sight and a few around them. Of the others it guesses how
+/// high they are, and guesses again as it goes, so the height of all of it says where a message
+/// stands only roughly. (Not observed: nothing is drawn by it.)
+@MainActor
+final class StackPlaces {
+    /// The name of the stack's own space.
+    static let stack = "messages"
+
+    /// Where each was last told to stand, and after how many pages of older messages.
+    private var told: [String: (top: CGFloat, page: Int)] = [:]
+    /// Those that are laid out now.
+    private var laid: Set<String> = []
+    /// How often older messages came above.
+    private var page = 0
+    /// Where those that were laid out stood as older messages last came.
+    private(set) var before: [String: CGFloat] = [:]
+    /// Told of each that stands elsewhere than it did.
+    var moved: ((String) -> Void)?
+
+    func stands(_ id: String, at top: CGFloat) {
+        told[id] = (top, page)
+        moved?(id)
+    }
+
+    func laid(_ id: String, _ out: Bool) {
+        if out { laid.insert(id) } else { laid.remove(id) }
+    }
+
+    /// Older messages are about to come above: keeps where all stand, those of `but` aside.
+    func older(but: [String]) {
+        before = told.filter { laid.contains($0.key) && !but.contains($0.key) }.mapValues(\.top)
+        page += 1
+    }
+
+    /// Where the message stands since older ones last came, once iOS has laid it out again.
+    func now(_ id: String) -> CGFloat? {
+        told[id].flatMap { $0.page == page ? $0.top : nil }
+    }
+}
+
+/// On a message in the stack: says where it stands there (`StackPlaces`). (In the stack's own
+/// space, where nothing changes as the reader moves the conversation.)
+struct StandsAt: ViewModifier {
+    let id: String
+    let standing: StackPlaces
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(StackPlaces.stack)).minY } action: { standing.stands(id, at: $0) }
+            .onAppear { standing.laid(id, true) }
+            .onDisappear { standing.laid(id, false) }
+    }
+}
+
 /// On the scroll view of the messages: what the reader reads stays where it is as older
 /// messages load above it. With `defaultScrollAnchor(.bottom)` alone the conversation follows
 /// the latest at its end, and further up stands still for what comes below; but there it kept
@@ -732,6 +787,11 @@ private struct PlaceHeld: ViewModifier {
         /// place is held (`letGo`). What comes above changes nothing about that, however much
         /// of it there is, and in how many passes its height is known.
         var fromEnd: CGFloat?
+        /// The topmost message wholly in sight, and how far below the top of that it stands:
+        /// what the place is held by once iOS has laid it out where it stands now. (By the end
+        /// alone, what is read stood 10 points off, one time in ten: what lies between, out of
+        /// sight, is only guessed. ConversationTests, 25 December 2026.)
+        var row: (id: String, below: CGFloat)?
         var since = Date.distantPast
         /// How many times a place was held or let go of: only the last one is gone to again.
         var times = 0
@@ -767,7 +827,9 @@ private struct PlaceHeld: ViewModifier {
                 // (RoomView's `toLatest`), a place held before is let go of at once: gone to
                 // again after that, it took her back up from what she had sent. And once
                 // something came below, which moves nothing by itself.
-                if place.fromEnd != nil, (now.toEnd <= 1 && was.toEnd > 1) || (conversation.grewBelow ?? .distantPast) > place.since {
+                // (Not where the height changed as well: older messages turned out 147 points
+                // less high than guessed, and the place gone to lay past the end for a moment.)
+                if place.fromEnd != nil, (now.toEnd <= 1 && was.toEnd > 1 && now.high == was.high) || (conversation.grewBelow ?? .distantPast) > place.since {
                     letGo()
                 }
                 // Only for what came above just now (older messages), and not at the end,
@@ -787,16 +849,25 @@ private struct PlaceHeld: ViewModifier {
                     goThere()
                 }
             }
+            .onAppear {
+                conversation.standing.moved = { id in
+                    if id == place.row?.id { goThere() }
+                }
+            }
     }
 
     /// Holds the place the reader is at in `was`, the measures before anything came above it;
     /// or the one that is held already, where a page comes right behind another.
     private func hold(_ was: Measures) {
-        if place.fromEnd == nil || position.isPositionedByUser { place.fromEnd = was.high - was.down }
+        if place.fromEnd == nil || position.isPositionedByUser {
+            place.fromEnd = was.high - was.down
+            place.row = conversation.standing.before.filter { $0.value >= was.down }.min { $0.value < $1.value }
+                .map { (id: $0.key, below: $0.value - was.down) }
+        }
         place.since = Date()
         place.times += 1
         let this = place.times
-        position.scrollTo(y: place.high - (place.fromEnd ?? 0))
+        if let top { position.scrollTo(y: top) }
         // Again after this pass, and twice more. In the pass in which the content grew,
         // iOS went to it by the top's inset further, and 12 points to the side (the
         // messages' inset), and only a later pass put that right. (Not once the reader
@@ -814,8 +885,15 @@ private struct PlaceHeld: ViewModifier {
 
     /// Goes to the place held, if there is one and the reader has not moved it since.
     private func goThere() {
-        guard let fromEnd = place.fromEnd, !position.isPositionedByUser else { return }
-        position.scrollTo(y: place.high - fromEnd)
+        guard let top, !position.isPositionedByUser else { return }
+        position.scrollTo(y: top)
+    }
+
+    /// How far down the place held is now, if there is one: by the message it is held by, or
+    /// by the end until iOS has laid that out.
+    private var top: CGFloat? {
+        if let row = place.row, let stands = conversation.standing.now(row.id) { return stands - row.below }
+        return place.fromEnd.map { place.high - $0 }
     }
 
     /// Lets go of the place held, so that iOS does not go to it again. It did, at each later
@@ -829,6 +907,7 @@ private struct PlaceHeld: ViewModifier {
     private func letGo() {
         place.times += 1
         place.fromEnd = nil
+        place.row = nil
         position = ScrollPosition()
     }
 }

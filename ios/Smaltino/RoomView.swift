@@ -116,6 +116,9 @@ final class Conversation {
     @ObservationIgnored var grewAbove: Date?
     /// When something else last came to stand at the end: the place read is kept no longer then.
     @ObservationIgnored var grewBelow: Date?
+    /// Where the messages stand in their stack, as iOS lays them out (`StandsAt`), and where
+    /// they stood as older ones last came (`HoldsThePlaceRead`).
+    @ObservationIgnored let standing = StackPlaces()
     /// Why the conversation could not be opened, if it could not: said in its place, with the
     /// way to try again (`again`).
     private(set) var failed: String?
@@ -406,6 +409,8 @@ final class Conversation {
         if items.count > self.items.count, let first = self.items.firstIndex(where: { $0.message != nil }),
            let moved = items.firstIndex(where: { $0.id == self.items[first].id }), moved > first {
             grewAbove = Date()
+            // (Not the first message itself: it may lose its day and its sender to what comes.)
+            standing.older(but: self.items[...first].map(\.id))
         }
         self.items = items
         if isEmpty != items.isEmpty { isEmpty = items.isEmpty }
@@ -918,6 +923,7 @@ struct RoomView: View {
             } action: { stackEnd.stack($0) }
             // (So that it can be told which messages are in sight: ConversationFurniture.swift.)
             .modifier(MessagesInSight())
+            .coordinateSpace(.named(StackPlaces.stack))
             .background { ScrollFound(conversation: conversation) }
             .padding(.leading, MessageMeasure.inset.leading)
             // In a thread leave the way down its own space beside the messages. Keep it
@@ -1947,6 +1953,7 @@ private struct ConversationRows: View {
                 }
             }
             .modifier(Arrives(now: conversation.justCame(item.id)))
+            .modifier(StandsAt(id: item.id, standing: conversation.standing))
         }
         // Who sent a message is in doubt, or someone's identity changed (Shields.swift).
         .environment(\.messageShields, shields(in: items))
