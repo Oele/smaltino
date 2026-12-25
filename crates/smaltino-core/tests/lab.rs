@@ -12640,6 +12640,100 @@ async fn a_room_is_opened_at_a_message_from_long_ago() {
     assert_eq!(words, wanted);
 }
 
+/// A part of a room that was open before is as the room is now when it is opened again: what
+/// was corrected since has its new words, and what was deleted is gone. (The SDK keeps such a
+/// part, and tells it nothing of what happens in the room while nobody looks at it.)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_of_a_room_opened_again_is_as_it_is_now() {
+    use serde_json::json;
+
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("again{}", common::run());
+    register(&lab, &name, "again-secret-1").await;
+    let http = reqwest::Client::new();
+    let access = api_login(&lab, &name, "again-secret-1").await;
+    let room = api_create_public_room(&lab, &access, "Kiln log", &name).await;
+    let mut said = Vec::new();
+    for n in 0..60 {
+        said.push(api_say_id(&http, &lab, &access, &room, &format!("firing {n}")).await);
+    }
+
+    let (app, _sub, mut rooms) = syncing(&store, &lab, &name, "again-secret-1").await;
+    wait_for(&mut rooms, "the room in the list", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    let (on_live, mut live) = channel::<Vec<TimelineItem>>();
+    let _live = app.open_timeline(&room, on_live).await.unwrap();
+    wait_for(&mut live, "the latest", |items| {
+        has_text(items, "firing 59")
+    })
+    .await;
+
+    let (on_first, mut first) = channel::<Vec<TimelineItem>>();
+    let there = app
+        .open_timeline_at(&room, &said[10], on_first)
+        .await
+        .unwrap();
+    wait_for(
+        &mut first,
+        "a word far back, and the one before it",
+        |items| {
+            has_text(items, "firing 9")?;
+            has_text(items, "firing 10")
+        },
+    )
+    .await;
+    drop(there);
+
+    let events = format!("{lab}/_matrix/client/v3/rooms/{room}");
+    let correction = json!({
+        "msgtype": "m.text", "body": "* firing 10, too hot",
+        "m.new_content": { "msgtype": "m.text", "body": "firing 10, too hot" },
+        "m.relates_to": { "rel_type": "m.replace", "event_id": said[10] },
+    });
+    for (path, body) in [
+        ("send/m.room.message/corrected".to_owned(), correction),
+        (format!("redact/{}/gone", said[9]), json!({})),
+    ] {
+        http.put(format!("{events}/{path}"))
+            .bearer_auth(&access)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    // (Sync has brought both by the time that it brings what was said after them.)
+    api_say_id(&http, &lab, &access, &room, "the kiln is cold").await;
+    wait_for(&mut live, "what was said since", |items| {
+        has_text(items, "the kiln is cold")
+    })
+    .await;
+
+    let (on_again, mut again) = channel::<Vec<TimelineItem>>();
+    let _there = app
+        .open_timeline_at(&room, &said[10], on_again)
+        .await
+        .unwrap();
+    wait_for(&mut again, "the words as they are now", |items| {
+        has_text(items, "firing 10, too hot")?;
+        has_text(items, "firing 11")
+    })
+    .await;
+    assert_eq!(
+        has_text(&again.borrow(), "firing 9"),
+        None,
+        "what was deleted is still there"
+    );
+}
+
 /// How many messages the room of the tests of going far back holds (`JUMP_SAID` changes it:
 /// 2000 for a measurement); the one gone to is half way back, out of reach of the two pages
 /// looked through first.

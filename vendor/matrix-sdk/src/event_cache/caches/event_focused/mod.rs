@@ -13,8 +13,10 @@
 // limitations under the License.
 //
 // Changed for smaltino on 2026-11-26: `EventFocusThreadMode::Automatic` says whether to hide
-// in-thread events, as the timeline asks, instead of always hiding them. See
-// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
+// in-thread events, as the timeline asks, instead of always hiding them.
+// Changed for smaltino on 2026-12-26: `refresh`, which asks the server for the events once more
+// before a part of a room is opened again, and the server is asked without the lock on the state
+// of all caches. See vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 //! Event-focused timeline cache.
 //!
@@ -33,7 +35,7 @@
 //! case where we'd want to persist these caches on disk (e.g., for permalinks
 //! to work across sessions).
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use eyeball_im::VectorDiff;
 use matrix_sdk_base::{
@@ -41,10 +43,12 @@ use matrix_sdk_base::{
     event_cache::{Event, Gap},
     linked_chunk::OwnedLinkedChunkId,
 };
-use matrix_sdk_common::{linked_chunk::ChunkIdentifier, serde_helpers::extract_thread_root};
-use ruma::{OwnedEventId, OwnedRoomId, RoomId, UInt, api::Direction};
+use matrix_sdk_common::{
+    linked_chunk::ChunkIdentifier, serde_helpers::extract_thread_root, timeout::timeout,
+};
+use ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt, api::Direction};
 use tokio::sync::broadcast::{Receiver, Sender};
-use tracing::{instrument, trace};
+use tracing::{instrument, trace, warn};
 
 #[cfg(feature = "e2e-encryption")]
 use super::super::redecryptor::{MaybeResolvedEvent, TryResolveEvents};
@@ -61,7 +65,9 @@ use super::{
 use crate::{
     Room,
     event_cache::caches::room::LinkedChunkUpdateSender,
-    paginators::{PaginationResult, Paginator, StartFromResult, thread::PaginableThread},
+    paginators::{
+        PaginationResult, PaginationTokens, Paginator, StartFromResult, thread::PaginableThread,
+    },
     room::{IncludeRelations, MessagesOptions, RelationsOptions, WeakRoom},
 };
 
@@ -104,6 +110,29 @@ pub(crate) enum EventFocusedPaginationMode {
     },
 }
 
+/// (smaltino) How long the server is waited for in [`EventFocusedCache::refresh`].
+const REFRESH_WAIT: Duration = Duration::from_secs(5);
+
+/// (smaltino) The answer to `/context`: the events around the focused one, and
+/// the pagination tokens at both ends.
+type Around = (StartFromResult, PaginationTokens);
+
+/// (smaltino) Ask the server for the events around `focused_event_id`.
+async fn ask_around(
+    room: &WeakRoom,
+    focused_event_id: &EventId,
+    num_context_events: u16,
+) -> Result<Around> {
+    let room = room.get().ok_or(EventCacheError::ClientDropped)?;
+
+    trace!(num_context_events, "fetching event with context via /context");
+
+    let paginator = Paginator::new(room);
+    let result = paginator.start_from(focused_event_id, UInt::from(num_context_events)).await?;
+
+    Ok((result, paginator.tokens()))
+}
+
 pub struct EventFocusedCacheState {
     /// The room owning this event-focused cache.
     room: WeakRoom,
@@ -135,7 +164,7 @@ pub struct EventFocusedCacheState {
 impl EventFocusedCacheState {
     /// Initialize the cache from a focused event.
     ///
-    /// This uses `/context` to fetch the event with surrounding context.
+    /// This takes the event with its surrounding context, from `/context`.
     ///
     /// This detects if the event is part of a thread and sets up the
     /// appropriate pagination mode.
@@ -145,15 +174,16 @@ impl EventFocusedCacheState {
     /// - Backward token (start): Gap at the front of the linked chunk.
     /// - Forward token (end): Gap at the back of the linked chunk.
     #[instrument(skip(self), fields(room_id = %self.room.room_id(), event_id = %self.focused_event_id))]
-    async fn start_from(
+    fn start_from(
         &mut self,
         num_context_events: u16,
         thread_mode: EventFocusThreadMode,
-    ) -> Result<StartFromResult> {
+        around: Around,
+    ) -> StartFromResult {
         self.initial_num_context_events = num_context_events;
         self.thread_mode = thread_mode;
 
-        let result = self.reload_impl().await?;
+        let result = self.take_in(around);
 
         // Empty the updates_as_vector_diffs(), since it's impossible for an
         // observer to have subscribed to this cache yet, since this code is
@@ -164,7 +194,7 @@ impl EventFocusedCacheState {
         // diffs and as a set of initial events.
         let _ = self.chunk.updates_as_vector_diffs();
 
-        Ok(result)
+        result
     }
 
     /// Reload the event-focused cache: only the last events will be reloaded,
@@ -177,24 +207,17 @@ impl EventFocusedCacheState {
         &mut self,
         _preprocessing: ReloadPreprocessing,
     ) -> Result<Vec<VectorDiff<Event>>> {
-        let _ = self.reload_impl().await?;
+        let around =
+            Box::pin(ask_around(&self.room, &self.focused_event_id, self.initial_num_context_events))
+                .await?;
+        let _ = self.take_in(around);
 
         Ok(self.chunk.updates_as_vector_diffs())
     }
 
-    /// Replace existing events, then load and store fresh events from
-    /// `/context`.
-    async fn reload_impl(&mut self) -> Result<StartFromResult> {
-        let room = self.room.get().ok_or(EventCacheError::ClientDropped)?;
-        let num_context_events = self.initial_num_context_events;
+    /// Replace existing events with fresh ones from `/context`.
+    fn take_in(&mut self, (result, tokens): Around) -> StartFromResult {
         let thread_mode = self.thread_mode;
-
-        trace!(num_context_events, "fetching event with context via /context");
-
-        let paginator = Paginator::new(room);
-
-        let result =
-            paginator.start_from(&self.focused_event_id, UInt::from(num_context_events)).await?;
 
         // Detect if the focused event is part of a thread.
         let thread_root = match thread_mode {
@@ -230,9 +253,6 @@ impl EventFocusedCacheState {
                     .and_then(|event| extract_thread_root(event.raw()))
             }
         };
-
-        // Get pagination tokens from the paginator.
-        let tokens = paginator.tokens();
 
         if let Some(root_id) = thread_root {
             trace!(thread_root = %root_id, "focused event is part of a thread, setting up thread pagination");
@@ -298,7 +318,7 @@ impl EventFocusedCacheState {
 
         self.propagate_changes();
 
-        Ok(result)
+        result
     }
 
     /// Add initial events to the chunk, with gaps for pagination tokens.
@@ -658,7 +678,62 @@ impl EventFocusedCache {
         num_context_events: u16,
         thread_mode: EventFocusThreadMode,
     ) -> Result<StartFromResult> {
-        self.inner.write().await?.start_from(num_context_events, thread_mode).await
+        // (smaltino) The server is asked before the state is locked for writing: that
+        // lock is one for all the caches of all the rooms.
+        let (room, focused_event_id) = {
+            let state = self.inner.read().await?;
+            (state.room.clone(), state.focused_event_id.clone())
+        };
+        // (On the heap: it would make every future that opens a timeline a large one.)
+        let around = Box::pin(ask_around(&room, &focused_event_id, num_context_events)).await?;
+
+        Ok(self.inner.write().await?.start_from(num_context_events, thread_mode, around))
+    }
+
+    /// (smaltino) Ask the server for the events once more, where nobody looks at
+    /// them: this cache hears nothing of what happens in the room, so that a
+    /// message corrected or deleted since would be shown as it was. Where the
+    /// server does not answer, the events stay what they were.
+    pub(super) async fn refresh(&self) -> Result<()> {
+        let (room, focused_event_id, num_context_events, thread_mode) = {
+            let state = self.inner.read().await?;
+
+            if state.update_sender.receiver_count() > 0 {
+                return Ok(());
+            }
+
+            (
+                state.room.clone(),
+                state.focused_event_id.clone(),
+                state.initial_num_context_events,
+                state.thread_mode,
+            )
+        };
+
+        let around = match timeout(
+            Box::pin(ask_around(&room, &focused_event_id, num_context_events)),
+            REFRESH_WAIT,
+        )
+        .await
+        {
+            Ok(Ok(around)) => around,
+            Ok(Err(error)) => {
+                warn!(%error, "The events around a message could not be asked for again");
+                return Ok(());
+            }
+            Err(_) => {
+                warn!("The server did not say in time what is around a message now");
+                return Ok(());
+            }
+        };
+
+        let mut state = self.inner.write().await?;
+
+        if state.update_sender.receiver_count() == 0 {
+            state.start_from(num_context_events, thread_mode, around);
+        }
+
+        Ok(())
     }
 
     /// Paginate backwards in this event-focused timeline, be it room or thread
