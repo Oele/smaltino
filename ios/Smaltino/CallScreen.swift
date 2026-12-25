@@ -60,6 +60,13 @@ struct CallScreen: View {
                                     .accessibilityIdentifier("call-calling")
                             }
                         }
+                        // Or the other is waited for, who may be back any moment.
+                        if !state.over, let waiting = callOnlyWaiting(state, others) {
+                            Text(waiting)
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(callInk.opacity(0.8))
+                                .accessibilityIdentifier("call-waiting")
+                        }
                     }
                     .padding(Space.l)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -120,7 +127,7 @@ struct CallScreen: View {
 
     private func name(of member: String) -> String {
         guard let member = state.members.first(where: { $0.memberId == member }) else { return t("Someone") }
-        return people.first { $0.userId == member.userId }?.displayName ?? localpart(member.userId)
+        return callMemberName(state, people, member.userId)
     }
 }
 
@@ -249,6 +256,6 @@ struct CallStage: View {
     private func name(of member: String) -> String {
         if member == CallPicture.own { return t("You") }
         guard let member = state.members.first(where: { $0.memberId == member }) else { return t("Someone") }
-        return people.first { $0.userId == member.userId }?.displayName ?? localpart(member.userId)
+        return callMemberName(state, people, member.userId)
     }
 }

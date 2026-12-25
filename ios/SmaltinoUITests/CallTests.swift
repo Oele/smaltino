@@ -569,15 +569,8 @@ final class CallTests: RoomTest {
         // From here on the app's core hears nothing new: the proxy holds every answer to its
         // syncs, also one under way. The one sync that joining a call asks for by itself, of
         // the sticky events of the room (a GET of /v3/sync, which the call waits for), is
-        // answered meanwhile, with nothing of the room. (The first rule that fits is applied.
-        // The app's session is the one that joined this room through the proxy; the join's
-        // answer names the room.)
-        let joins = try await askProxy(proxy, "POST", "/_proxy/log", [
-            "method": "POST", "path": #"/(?:rooms/[^/?]+/join|join/[^/?]+)(?:\?.*)?$"#,
-            "response": #""room_id"\s*:\s*"# + NSRegularExpression.escapedPattern(for: "\"\(roomId)\""),
-        ]) as? [[String: Any]]
-        let tokens = Set((joins ?? []).compactMap { $0["token"] as? String }.filter { !$0.isEmpty })
-        let token = try XCTUnwrap(tokens.count == 1 ? tokens.first : nil, "the app's session, which joined the room")
+        // answered meanwhile, with nothing of the room. (The first rule that fits is applied.)
+        let token = try await tokenThatJoined(roomId, at: proxy)
         var held: [Int] = []
         for rule: [String: Any] in [
             ["action": "answer", "token": token, "path": #"/v3/sync\?"#, "json": ["next_batch": "held"]],
@@ -619,6 +612,88 @@ final class CallTests: RoomTest {
         still(out)
         out.tap()
         bobs.leave()
+        try await atBob.eventually("bob out of the call", in: self) { atBob.state?.over == true }
+    }
+
+    /// A homeserver that does not hear from someone in a call for a while ends their membership
+    /// of it, though they talk on through the SFU. The other waits for them, and says so, rather
+    /// than taking them to have left; the call goes on at both ends, and they are in it as before
+    /// once their homeserver has them again. First bob's app is cut off, then ann's (her call's
+    /// screen stays, and bob waits for her). Hanging up still ends the call at once. As
+    /// Android's and the web's test of the same.
+    func testACallOfTwoOutlastsEitherLosingTheirHomeserverForAWhile() async throws {
+        try needsAnSfu()
+        guard let proxy = labProxy() else { throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test") }
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "awayann\(run)"
+        let mine = try await lab.register(me, "ann-secret-1")
+        try await lab.register("awaybob\(run)", "bob-secret-1")
+        let bob = try await Peer.signIn(Lab(through: proxy), "awaybob\(run)", "bob-secret-1")
+        try await bob.client.setDisplayName(name: "Bob Lark")
+        let roomId = try await bob.client.startDirectChat(userId: mine.userId)
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(Lab(through: proxy), me, "ann-secret-1")
+        let start = element("call-voice")
+        expandSection("Invites")
+        let accept = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'accept '")).firstMatch
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to talk")
+        tap(accept, until: start, "the conversation")
+
+        // Bob calls, and she answers.
+        let atBob = CallSeen()
+        let bobs = CallSession(client: bob.client, roomId: roomId, roomName: me, encrypted: true, standIn: true) { atBob.state = $0 }
+        bobs.start()
+        let ring = element("ring-answer")
+        XCTAssertTrue(ring.waitForExistence(timeout: 60), "the ring")
+        ring.tap()
+        let told = element("call-told")
+        try await says(told, "In the call with Bob Lark.", "in the call with bob")
+        try await atBob.eventually("ann in the call, at bob", seconds: 60, in: self) { atBob.state?.members.count == 2 && atBob.state?.connected == true }
+        try await eventually("bob heard, at ann", seconds: 60) { self.value(of: told).contains("heard") }
+
+        // Nothing a session asks its homeserver arrives, until it is let go.
+        func cutOff(_ token: String) async throws -> Int {
+            let made = try await askProxy(proxy, "POST", "/_proxy/rules", ["action": "fail", "token": token]) as? [String: Any]
+            let id = try XCTUnwrap(made?["id"] as? Int, "the proxy's rule")
+            addTeardownBlock { Self.removeRule(proxy, id) }
+            return id
+        }
+        func token(of session: String) throws -> String {
+            let read = try JSONSerialization.jsonObject(with: Data(session.utf8)) as? [String: Any]
+            return try XCTUnwrap(read?["access_token"] as? String, "bob's access token")
+        }
+
+        // Bob's homeserver hears nothing of him: she waits for him, in the call still.
+        let bobsCut = try await cutOff(token(of: bob.client.session()))
+        let waiting = element("call-waiting")
+        try await eventually("waiting for bob", seconds: 60) { waiting.exists && waiting.label == "Waiting for Bob Lark…" }
+        XCTAssertEqual(told.label, "Waiting for Bob Lark…", "the call's bar")
+        shot("call-waiting")
+        try await Task.sleep(for: .seconds(5))
+        XCTAssertTrue(waiting.exists, "waiting for bob still")
+        XCTAssertFalse(element("call-left").exists, "bob said to have left")
+        XCTAssertTrue(value(of: told).contains("heard"), "bob heard still")
+        Self.removeRule(proxy, bobsCut)
+        try await says(told, "In the call with Bob Lark.", "bob back in it")
+
+        // Now ann's of her: her call goes on, and bob waits for her.
+        let annsCut = try await cutOff(tokenThatJoined(roomId, at: proxy))
+        try await atBob.eventually("ann waited for, at bob", seconds: 60, in: self) { atBob.state?.away.contains { $0.userId == mine.userId } == true }
+        try await Task.sleep(for: .seconds(5))
+        XCTAssertTrue(element("call-screen").exists, "ann's call goes on")
+        XCTAssertEqual(atBob.state?.members.count, 2, "the call goes on for bob")
+        Self.removeRule(proxy, annsCut)
+        try await atBob.eventually("ann back in it, at bob", seconds: 60, in: self) { atBob.state?.away.isEmpty == true && atBob.state?.members.count == 2 }
+        try await says(told, "In the call with Bob Lark.", "and bob at ann's")
+        XCTAssertFalse(atBob.saidLeft, "nobody said to have left, at bob")
+
+        // He hangs up: that is the end of it for her too, at once.
+        bobs.leave()
+        let hungUp = Date()
+        try await eventually("her call over too", seconds: 15) { !self.element("call-screen").exists && !self.element("in-call-bar").exists }
+        print("her call was over \(Date().timeIntervalSince(hungUp)) s after he hung up")
         try await atBob.eventually("bob out of the call", in: self) { atBob.state?.over == true }
     }
 
@@ -812,6 +887,17 @@ final class CallTests: RoomTest {
     /// Takes a rule of the lab proxy away again, and lets go of what it holds. (Waited for
     /// without the main actor: also in a teardown block, which XCTest runs on the main thread
     /// after a failed assertion, where waiting for the main actor waits for ever.)
+    /// The access token of the app's session: the one that joined this room through the proxy
+    /// (the join's answer names the room).
+    private func tokenThatJoined(_ roomId: String, at proxy: String) async throws -> String {
+        let joins = try await askProxy(proxy, "POST", "/_proxy/log", [
+            "method": "POST", "path": #"/(?:rooms/[^/?]+/join|join/[^/?]+)(?:\?.*)?$"#,
+            "response": #""room_id"\s*:\s*"# + NSRegularExpression.escapedPattern(for: "\"\(roomId)\""),
+        ]) as? [[String: Any]]
+        let tokens = Set((joins ?? []).compactMap { $0["token"] as? String }.filter { !$0.isEmpty })
+        return try XCTUnwrap(tokens.count == 1 ? tokens.first : nil, "the app's session, which joined the room")
+    }
+
     private nonisolated static func removeRule(_ proxy: String, _ id: Int) {
         var request = URLRequest(url: URL(string: proxy + "/_proxy/rules/\(id)")!)
         request.httpMethod = "DELETE"
@@ -1559,7 +1645,11 @@ final class CallSeen: CustomStringConvertible {
 
     init() { _ = Self.saying }
 
-    var state: CallState?
+    var state: CallState? {
+        didSet { if state?.left != nil { saidLeft = true } }
+    }
+    /// Whether it ever told that someone had left.
+    private(set) var saidLeft = false
 
     /// Waits until `check` holds, as `AppTest.eventually`; one that does not says what was
     /// last told here.

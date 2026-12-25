@@ -34,6 +34,9 @@ struct CallState {
     var status: CallStatus?
     /// Who is in it, longest first: ourselves among them once others can see us.
     var members: [CallMember] = []
+    /// Those of them who are waited for: their homeserver has not heard from them for a while,
+    /// and they are there still (`callWaiting`).
+    var away: [CallAway] = []
     /// Who left it last, of those who were in it with us, if anyone has: with nobody else in
     /// it, that they left is said, not that they are being called (`callLeft`).
     var left: CallLeaver?
@@ -155,6 +158,8 @@ private final class CallConnection {
 private enum CallRoomEvent: Sendable {
     /// Sound or pictures of this identity could be decrypted: its key reached us.
     case decrypted(identity: String)
+    /// Someone came to the SFU.
+    case came
     /// Someone is gone from the SFU.
     case gone(identity: String)
     /// Someone's camera or screen is there to be seen, by the id of its publication.
@@ -177,6 +182,8 @@ private final class CallRoomEvents: NSObject, RoomDelegate, @unchecked Sendable 
         let owner = room.remoteParticipants.values.first { $0.trackPublications[trackPublication.sid] != nil }
         if let identity = owner?.identity?.stringValue { heard(.decrypted(identity: identity)) }
     }
+
+    func room(_: Room, participantDidConnect _: RemoteParticipant) { heard(.came) }
 
     func room(_: Room, participantDidDisconnect participant: RemoteParticipant) {
         if let identity = participant.identity?.stringValue { heard(.gone(identity: identity)) }
@@ -252,6 +259,8 @@ final class CallSession {
     private var keys: [CallKey] = []
     /// Through which SFU each member was heard.
     private var heardThrough: [String: ObjectIdentifier] = [:]
+    /// Whom the core was last told the SFUs have; none before it was told or while we cannot know.
+    private var toldAtSfu: [String]?
 
     // What the core tells, taken up one after the other: one thing told may take a while to
     // act on (reaching another SFU), and the next must not overtake it.
@@ -374,7 +383,7 @@ final class CallSession {
         switch update {
         case .status(let status):
             change { $0.status = status }
-        case let .members(members, left):
+        case let .members(members, away, left):
             // Heard as well: a member whose sound was decrypted before the core told of them,
             // or who was away from the core's list for a moment (as a homeserver that restarts
             // may have them) while their sound went on coming.
@@ -403,6 +412,7 @@ final class CallSession {
             if late > 0 { NSLog("smaltino-call: %d picture(s) named once the core told of their member", late) }
             change {
                 $0.members = members
+                $0.away = away
                 $0.left = left
                 $0.heard = kept.union(through.keys)
                 $0.pictures = pictures
@@ -505,13 +515,35 @@ final class CallSession {
         }
         NSLog("smaltino-call: reached the SFU %@ in %.1f s", sfu.url, Date().timeIntervalSince(began))
         made.up = true
+        tellAtSfu()
         return made
+    }
+
+    /// Tells the core whom the SFUs have besides us, or that we cannot know while a connection
+    /// to one is being got back: someone whose homeserver loses them for a while is waited for
+    /// as long as they are there, rather than taken to have left. As the web's and Android's.
+    private func tellAtSfu() {
+        guard let joined, !ended, !leaving else { return }
+        let reached = connections.filter(\.up)
+        let known = reached.contains(where: \.own) && reached.allSatisfy { !$0.settling && $0.room.connectionState == .connected }
+        let there = known ? reached.flatMap { $0.room.remoteParticipants.keys.map(\.stringValue) }.sorted() : nil
+        guard there != toldAtSfu else { return }
+        toldAtSfu = there
+        joined.atSfu(identities: there)
     }
 
     /// What an SFU tells of what comes through it.
     private func on(_ connection: CallConnection, _ event: CallRoomEvent) {
         guard connections.contains(where: { $0 === connection }) else { return }
+        // (Once what it means for the connection has been noted below.)
+        defer {
+            switch event {
+            case .came, .gone, .reconnecting, .reconnected: tellAtSfu()
+            default: break
+            }
+        }
         switch event {
+        case .came: break
         case .decrypted(let identity):
             connection.decrypted.insert(identity)
             guard let member = memberOf(identity) else {
@@ -612,6 +644,7 @@ final class CallSession {
     private func lost(_ connection: CallConnection, _ why: LiveKitErrorType?) {
         guard !ended, connection.up, connections.contains(where: { $0 === connection }) else { return }
         connections.removeAll { $0 === connection }
+        tellAtSfu()
         // What came through it is gone.
         let room = ObjectIdentifier(connection.room)
         let unheard = heardThrough.filter { $0.value == room }.map(\.key)

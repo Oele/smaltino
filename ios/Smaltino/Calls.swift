@@ -224,6 +224,30 @@ func callLeft(_ left: CallLeaver) -> String {
     t("{who} left", ["who": left.name ?? localpart(left.userId)])
 }
 
+/// That someone is waited for, if anyone is: the homeserver has not heard from them for a while,
+/// and they are in the call still (as on Android and the web).
+func callWaiting(_ state: CallState) -> String? {
+    var names: [String] = []
+    for away in state.away {
+        let name = away.name ?? localpart(away.userId)
+        if !names.contains(name) { names.append(name) }
+    }
+    return names.isEmpty ? nil : t("Waiting for {name}…", ["name": names.joined(separator: ", ")])
+}
+
+/// The same where nobody else is in the call (`others`) but people who are waited for: that is
+/// then all there is to say of it.
+func callOnlyWaiting(_ state: CallState, _ others: [CallMember]) -> String? {
+    guard !others.isEmpty, others.allSatisfy({ other in state.away.contains { $0.memberId == other.memberId } }) else { return nil }
+    return callWaiting(state)
+}
+
+/// What a member goes by: as the room has them in its call (`people`), or, waited for, as the
+/// call has them.
+func callMemberName(_ state: CallState, _ people: [Person], _ userId: String) -> String {
+    people.first { $0.userId == userId }?.displayName ?? state.away.first { $0.userId == userId }?.name ?? localpart(userId)
+}
+
 /// What the bar says of where the call stands. `people` are the room's people in the call,
 /// for their names.
 func callStanding(_ state: CallState, people: [Person], ownId: String) -> String {
@@ -236,16 +260,19 @@ func callStanding(_ state: CallState, people: [Person], ownId: String) -> String
     case .leaving, .left: return t("Leaving the call…")
     default:
         if state.held { return t("The call is on hold.") }
+        let others = state.members.filter { !$0.own && $0.userId != ownId }
+        if let waiting = callOnlyWaiting(state, others) { return waiting }
         var names: [String] = []
-        for member in state.members where !member.own && member.userId != ownId {
-            let name = people.first { $0.userId == member.userId }?.displayName ?? localpart(member.userId)
+        for member in others {
+            let name = callMemberName(state, people, member.userId)
             if !names.contains(name) { names.append(name) }
         }
-        return switch names.count {
+        let inIt = switch names.count {
         case 0: state.left.map(callLeft) ?? t("You are in the call. Nobody else is yet.")
         case 1: t("In the call with {name}.", ["name": names[0]])
         default: t("In the call with {names}.", ["names": names.joined(separator: ", ")])
         }
+        return callWaiting(state).map { "\(inIt) \($0)" } ?? inIt
     }
 }
 
