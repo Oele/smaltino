@@ -125,22 +125,22 @@ internal fun LeaveSpaceDialog(
         problem = null
         scope.launch {
             try {
-                // (To its end, also where this goes away on the way: the space's screen closes as it is left.)
-                val departure = carriedThrough {
-                    val done = client.leaveSpace(space.id, ticked.map { it.id })
+                // (To its end, and what came of it told too, also where this goes away on the way: the
+                // list can have lost the space, and the space's screen closed, before the answer is here.)
+                carriedThrough {
+                    val departure = client.leaveSpace(space.id, ticked.map { it.id })
                     // What lay ready to be sent in them is no longer kept.
-                    for (room in done.left) Drafts.left(context, client.userId(), room)
-                    done
-                }
-                backOnMain {
-                    busy = false
-                    if (departure.spaceLeft) {
-                        onDismiss()
-                    } else {
-                        stuck = departure
-                        chosen = departure.notLeft.map { it.id }.toSet()
+                    for (room in departure.left) Drafts.left(context, client.userId(), room)
+                    backOnMain {
+                        busy = false
+                        if (departure.spaceLeft) {
+                            onDismiss()
+                        } else {
+                            stuck = departure
+                            chosen = departure.notLeft.map { it.id }.toSet()
+                        }
+                        onLeft(departure)
                     }
-                    onLeft(departure)
                 }
             } catch (e: ClientException) {
                 // Nothing was left. What can be left is asked for again: it may have changed.
