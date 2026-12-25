@@ -38,9 +38,13 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class VerifyCodeTest : AppTest() {
+    /** What the first device listens with: let go of, it is cleaned up and hears no more. */
+    private val listening = mutableListOf<Subscription>()
+
     @After
     fun noStandIn() {
         QrScanning.forTests = null
+        listening.forEach { it.cancel() }
     }
 
     /** The account's first device, which vouches for itself: the core alone, with where its verification stands. */
@@ -50,12 +54,12 @@ class VerifyCodeTest : AppTest() {
         client.setScansCodes(scans)
         val trust = AtomicReference<DeviceTrust?>(null)
         val stage = AtomicReference<Verification>(Verification.Idle)
-        client.subscribeSecurity(
+        listening += client.subscribeSecurity(
             object : SecurityListener {
                 override fun onChange(security: Security) = trust.set(security.device)
             },
         )
-        client.subscribeVerification(
+        listening += client.subscribeVerification(
             object : VerificationListener {
                 override fun onChange(verification: Verification) = stage.set(verification)
             },
