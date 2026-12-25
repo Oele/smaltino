@@ -460,9 +460,14 @@ extension SystemCalls: PKPushRegistryDelegate {
 private final class CallKitScreen: NSObject, SystemCallScreen, CXProviderDelegate {
     private let provider: CXProvider
     private let controller = CXCallController()
+    /// Whether it was told to ring without a sound.
+    private var silent = NotificationSound.call.silent
 
-    override init() {
+    /// With the ringtone the user has for calls, or none (`NotificationSound`): iOS rings on its
+    /// call screen itself, and is kept from that only with a sound that has nothing in it.
+    private static func configuration(silent: Bool) -> CXProviderConfiguration {
         let has = CXProviderConfiguration()
+        if silent { has.ringtoneSound = "no-ringtone.wav" }
         // One call at a time, of any number of people, as the app has it.
         has.maximumCallGroups = 1
         has.maximumCallsPerCallGroup = 1
@@ -473,7 +478,11 @@ private final class CallKitScreen: NSObject, SystemCallScreen, CXProviderDelegat
         has.includesCallsInRecents = false
         // On the call screen's way back into the app.
         has.iconTemplateImageData = UIImage(named: "CallMark")?.pngData()
-        provider = CXProvider(configuration: has)
+        return has
+    }
+
+    override init() {
+        provider = CXProvider(configuration: Self.configuration(silent: silent))
         super.init()
         provider.setDelegate(self, queue: nil)
     }
@@ -492,6 +501,10 @@ private final class CallKitScreen: NSObject, SystemCallScreen, CXProviderDelegat
 
     func ring(_ id: UUID, from who: String, taken: @escaping @MainActor (SystemCallRefused?) -> Void) {
         CallScreenLog.note("ring", id)
+        if silent != NotificationSound.call.silent {
+            silent.toggle()
+            provider.configuration = Self.configuration(silent: silent)
+        }
         provider.reportNewIncomingCall(with: id, update: Self.update(who)) { error in
             onMain {
                 guard let error else {

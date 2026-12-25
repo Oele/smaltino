@@ -202,7 +202,9 @@ enum CallNotifications {
         content.subtitle = AccountsHere.all().count > 1 ? handed.account : ""
         content.threadIdentifier = CallNotification.thread(of: handed.roomId)
         content.categoryIdentifier = CallNotification.category
-        content.sound = RingSound.ready(within: handed.until.timeIntervalSinceNow) ?? .defaultRingtone
+        if !NotificationSound.call.silent {
+            content.sound = RingSound.ready(within: handed.until.timeIntervalSinceNow) ?? .defaultRingtone
+        }
         content.userInfo = ["room_id": handed.roomId, "account": handed.account, CallNotification.ring: handed.eventId]
         inTurn {
             do {

@@ -22,7 +22,8 @@ final class SystemCallTests: RoomTest {
 
     /// Eva signed in, and the app ended: as it is when a ring comes hours later. Encrypted where
     /// a test is about sound: what a call says of who is heard it knows from their decryption.
-    private func evaAway(encrypted: Bool = false) async throws -> Rung {
+    /// `silent`: she chose that calls make no sound on this device.
+    private func evaAway(encrypted: Bool = false, silent: Bool = false) async throws -> Rung {
         let lab = try Lab()
         let run = Lab.run
         let eva = try await lab.register("eva\(run)", "eva-secret-1", signedIn: true)
@@ -33,6 +34,14 @@ final class SystemCallTests: RoomTest {
         app.launchArguments += ["--tell-notifications", "--no-microphone"]
         signIn(lab, "eva\(run)", "eva-secret-1")
         XCTAssertTrue(app.buttons["room fay\(run)"].waitForExistence(timeout: 60), "the conversation with fay")
+        if silent {
+            openSettings()
+            let calls = app.segmentedControls["call-ringtone"]
+            reach(calls, "the choice of a ringtone")
+            calls.buttons["Silent"].tap()
+            try await eventually("no ringtone, chosen", seconds: 10) { calls.buttons["Silent"].isSelected }
+            closeAccount()
+        }
         app.terminate()
         return Rung(run: run, eva: eva, fay: fay, roomId: roomId)
     }
@@ -187,6 +196,33 @@ final class SystemCallTests: RoomTest {
         XCTAssertFalse(words(since: start).contains { $0.hasPrefix("ring") }, "no word of it to the call screen: \(words(since: start))")
         XCTAssertTrue(element("ring").exists, "the app rings on")
         app.terminate()
+        try await fay.leaveCall(in: roomId)
+    }
+
+    /// Where the user chose that calls make no sound on this device, neither does the call
+    /// screen, nor the notification where iOS does not take the ring.
+    func testWithoutARingtoneTheCallScreenAndTheNotificationAreSilent() async throws {
+        let rung = try await evaAway(silent: true)
+        let (fay, roomId) = (rung.fay, rung.roomId)
+        try await fay.joinCall(in: roomId)
+        let event = try await fay.ring(in: roomId, for: 90)
+
+        var start = started(for: event, of: rung, "-")
+        try await saying("ringing silently", since: start, "on the call screen without a sound")
+        app.terminate()
+
+        start = started(for: event, of: rung, "refuse")
+        allowNotifications()
+        app.terminate()
+        start = started(for: event, of: rung, "refuse", when: "away")
+        XCUIDevice.shared.press(.home)
+        try await Task.sleep(for: .seconds(4))
+        app.activate()
+        try await saying("ring \(rung.caller)", since: start, "asked first")
+        let shown = element("notifications-told")
+        try await eventually("its notification, silent") {
+            shown.label.components(separatedBy: " ¶ ").contains { $0.contains("\(rung.caller) is calling") && $0.contains("| silent |") }
+        }
         try await fay.leaveCall(in: roomId)
     }
 
