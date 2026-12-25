@@ -5,8 +5,8 @@
 #   scripts/android-emulators.sh start [NAME…]   start those that adb does not show, wait
 #                                                until they have booted, wake them
 #   scripts/android-emulators.sh status          one line for each
-#   scripts/android-emulators.sh stop NAME       one of them down, as it is: it starts from
-#                                                there again, in seconds
+#   scripts/android-emulators.sh stop NAME       one of them down; what is on it stays, and
+#                                                a start after it takes a minute or so
 #   scripts/android-emulators.sh restart NAME    down and up again: for one that hangs.
 #                                                Neither while a test runs on it
 #
@@ -78,7 +78,7 @@ state() { "$adb" devices | awk -v serial="emulator-$(port "$1")" '$1 == serial {
 booted() { [ "$("$adb" -s "emulator-$(port "$1")" shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ]; }
 
 # ex2 is ex's definition under another name: what it runs and what device it is. What is
-# on ex (its data, its snapshots) is not copied; the emulator makes those for ex2 itself.
+# on ex (its data) is not copied.
 define() {
     [ ! -f "$avds/$1.avd/config.ini" ] || return 0
     [ "$1" != ex ] || { echo "the AVD ex is not there, and is not made here: see the top of $0" >&2; exit 1; }
@@ -160,23 +160,15 @@ start() {
         return
     fi
     define "$name"
-    if ! launch "$name"; then
-        # One whose saved state does not load goes on to start without it, and crashed at that
-        # (25 December 2026, twice in a row): once more, from the first without that state.
-        # What is on it stays, and it saves its state anew when it is stopped.
-        grep -q 'Failed to load snapshot' "$log" || return 1
-        echo "$name: its saved state did not load: started without it"
-        launch "$name" -no-snapshot-load || return 1
-    fi
+    launch "$name" || return 1
     wake "$name"
     mend_status_bar "$name" || return 1
     echo "$name: started in $((SECONDS - began)) s; woken; draws on $(draws "$name")"
 }
 
-# The emulator's own start, until it has booted; more options for it after the name.
+# The emulator's own start, until it has booted.
 launch() {
     local name=$1 log=.lab/emulator-$1.log began=$SECONDS
-    shift
     mkdir -p .lab
     # What the last one said is kept beside it: an emulator that died tells why there, and a
     # start after it would otherwise write over it. One that did not end with "EXIT status=0"
@@ -189,7 +181,10 @@ launch() {
         fi
         mv -f "$log" "$log.before"
     fi
-    local command=("$emulator_sdk/emulator/emulator" -avd "$name" -no-window -no-audio -no-boot-anim -port "$(port "$name")" "$@")
+    # Always a whole start, and no memory saved when it is stopped (-no-snapshot): what was
+    # saved on a busy disk did not load, three times on 25 December 2026, after which the
+    # emulator crashed or hung. A whole start takes a minute or so. What is on it stays.
+    local command=("$emulator_sdk/emulator/emulator" -avd "$name" -no-window -no-audio -no-boot-anim -no-snapshot -port "$(port "$name")")
     if [ -x "$display" ]; then
         command=("$display" "${command[@]}" -gpu host)
     else
@@ -205,8 +200,8 @@ launch() {
     # (stdbuf: line by line, so that the times are right, and nothing is lost in a buffer
     # when it crashes. --expand-environment=no: systemd would otherwise put its own
     # environment in for the script's ${…}.)
-    # Told to stop, it writes its memory to the disk, 4 GB, and kills itself when that is
-    # not done in 20 seconds, as on a busy machine it is not: so it is given more.
+    # Told to stop, it kills itself when it is not done in 20 seconds, as on a busy machine it
+    # may not be: so it is given more.
     local unit=smaltino-emulator-$name
     systemctl --user reset-failed "$unit" 2> /dev/null || true
     # In smaltino.slice with the other lab units, so that a machine shared with other work can
@@ -223,7 +218,7 @@ launch() {
             [ "$s" -le 128 ] || sig=" signal=SIG$(kill -l "$s")"
             echo "$(date "+%F %T") EXIT status=$s$sig" >> "$log"
             exit "$s"' emulator "$PWD/$log" "${command[@]}"
-    # A first start of all takes minutes; one from the snapshot it left, seconds.
+    # A first start of all takes minutes.
     for _ in $(seq 360); do
         ! booted "$name" || break
         systemctl --user is-active --quiet "$unit" || { echo "$name: the emulator gave up, see $log:" >&2; tail -5 "$log" >&2; return 1; }
@@ -238,10 +233,11 @@ stop() {
     serial="emulator-$(port "$name")"
     [ -n "$(state "$name")" ] || { echo "$name: was not running"; return 0; }
     "$adb" -s "$serial" shell svc power stayon false 2> /dev/null || true
+    # (What Android has not written yet, first: it goes as with the power cut.)
+    timeout 60 "$adb" -s "$serial" shell sync 2> /dev/null || true
     "$adb" -s "$serial" emu kill > /dev/null 2>&1 || true
-    # It writes its snapshot before it goes, and holds the AVD's lock until then: the lock
-    # names its process. (One that was killed leaves the lock behind, of a process that is
-    # no more.)
+    # It holds the AVD's lock until it is gone: the lock names its process. (One that was
+    # killed leaves the lock behind, of a process that is no more.)
     local lock=$avds/$name.avd/hardware-qemu.ini.lock holder
     for _ in $(seq 180); do
         if [ -z "$(state "$name")" ]; then
