@@ -889,7 +889,11 @@ class NotifyTest : AppTest() {
         assumeTrue("Android 14 on", Build.VERSION.SDK_INT >= 34)
         wokenByARing { rung ->
             waitUntil("the ring's service in the foreground") { ringsService()?.foreground == true }
-            fun ofRings() = manager.activeNotifications.filter { it.notification.channelId == "rings" }
+            // (Android heads the notifications that stand loose with one of its own, in the app's
+            // name and on the channel of one of them, once there are two: Kiln's invitation stands too.)
+            fun ofRings() = manager.activeNotifications.filter {
+                it.notification.channelId == "rings" && it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0
+            }
             waitUntil("the ring's notification as the service's own") {
                 ofRings().singleOrNull()?.let { it.id == rung.event.hashCode() && it.notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0 } == true
             }
