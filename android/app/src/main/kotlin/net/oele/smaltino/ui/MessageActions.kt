@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -73,6 +74,7 @@ import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.PostingListener
 import net.oele.smaltino.TypingListener
+import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.Person
 import net.oele.smaltino.core.Posting
 import net.oele.smaltino.core.Reader
@@ -106,6 +108,8 @@ fun MessageActions(
     onReact: (String) -> Unit,
     onReply: () -> Unit,
     onEdit: () -> Unit,
+    /** Changes a poll of the user's own, in a form; none where that cannot be done, or not any more. */
+    onEditPoll: (suspend (question: String, answers: List<String>, several: Boolean, hidden: Boolean) -> Unit)? = null,
     /** Deletes it, with why if the user says: the room can read that. */
     onDelete: (String) -> Unit,
     /** A link to the message, for others; null while the timeline is not open. */
@@ -147,6 +151,7 @@ fun MessageActions(
     var confirming by remember { mutableStateOf(false) }
     var forwarding by remember { mutableStateOf(false) }
     var reporting by remember { mutableStateOf(false) }
+    var polling by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     // Suspended: what others would see (an answer, a reaction, an edit, a pin, a forward) is
@@ -267,6 +272,17 @@ fun MessageActions(
         return
     }
 
+    if (polling) {
+        val poll = item.body as? EventBody.Poll
+        // Voted in, ended or changed elsewhere while the form was open: it closes.
+        if (poll == null || roomId == null || onEditPoll == null || suspended) {
+            LaunchedEffect(Unit) { onDismiss() }
+        } else {
+            PollDialog(roomId, poll, onDone = onDismiss, submit = onEditPoll)
+        }
+        return
+    }
+
     // What can be done with a message comes up from below, as Material has it: a sheet,
     // sent away with a swipe down, a touch beside it or the back key.
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -331,7 +347,12 @@ fun MessageActions(
                         onDismiss()
                     }
                 }
-                if (item.editable && !suspended && posting.mayPost) {
+                if (item.body is EventBody.Poll) {
+                    // (A form of its own; what is in the box stays as it is.)
+                    if (onEditPoll != null && !suspended) {
+                        SheetAction(Drawing.Edit, t("Edit poll"), modifier = Modifier.testTag("poll-edit")) { polling = true }
+                    }
+                } else if (item.editable && !suspended && posting.mayPost) {
                     SheetAction(Drawing.Edit, t("Edit")) {
                         onEdit()
                         onDismiss()

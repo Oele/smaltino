@@ -1624,6 +1624,15 @@ private fun ConversationAt(
     }
     val inRoom = LocalInRoom.current
     acting?.let { item ->
+        // The poll as it was pressed, while it still is that: nobody voted, which `editable`
+        // counts also where a poll keeps who chose what until its end, nor has it ended or been
+        // changed elsewhere. The core asks the same again as it is changed.
+        fun changeable(): Timeline? {
+            val open = timeline?.takeIf { inRoom && replacedBy == null && mayAdd.mayPost } ?: return null
+            if ((item.body as? EventBody.Poll)?.ended != false || item.eventId == null || !item.isOwn) return null
+            val now = items.firstOrNull { it is TimelineItem.Event && it.eventId == item.eventId } as? TimelineItem.Event
+            return open.takeIf { now != null && now.editable && now.actionable && now.body == item.body }
+        }
         MessageActions(
             client,
             item,
@@ -1632,6 +1641,10 @@ private fun ConversationAt(
             onReact = { key -> react(item, key) },
             onReply = { draft = Draft.Reply(item) },
             onEdit = { draft = Draft.Edit(item) },
+            onEditPoll = if (changeable() == null) null else { question, answers, several, hidden ->
+                // (Asked again: it can have waited behind what was still being sent.)
+                changeable()?.editPoll(item.id, question, answers, several, hidden)
+            },
             onDelete = { reason -> ask { it.deleteMessageWithReason(item.id, reason) } },
             permalink = timeline?.let { open -> suspend { open.permalink(item.id) } },
             versions = timeline?.let { open -> suspend { open.editHistory(item.id) } },
@@ -4640,7 +4653,12 @@ private fun Composer(
             if (reply != null && drafting === reply) onDone()
             toLatest()
         }
-        if (polling) timeline?.let { PollDialog(roomId, it, reply?.to?.id, onSent = sentFromSheet) { polling = false } }
+        if (polling) timeline?.let { open ->
+            PollDialog(roomId, onDone = { polling = false }) { question, answers, several, hidden ->
+                open.sendPoll(question, answers, several, hidden, reply?.to?.id)
+                sentFromSheet()
+            }
+        }
         if (locating) timeline?.let { LocationSheet(client, roomId, it, reply?.to?.id, onSent = sentFromSheet) { locating = false } }
         // The people named in what is written as pills, as in the messages (and as Element has
         // them): their words in the colour for that, on a ground drawn behind them.
@@ -5041,31 +5059,45 @@ fun OpeningScreen(onBack: () -> Unit, backToRooms: Boolean = true) {
 }
 
 /**
- * A poll asked from the attach panel, as Element X has it and as on the web: the question,
- * two to twenty answers (one more field whenever the last is filled in), and whether
- * several may be chosen and whether who chose what is kept until it has ended.
+ * A poll asked from the attach panel, as Element X has it and as on the web, or one's own
+ * ([original]) changed from its message before anyone voted: the question, two to twenty
+ * answers (one more field whenever the last is filled in), and whether several may be chosen
+ * and whether who chose what is kept until it has ended.
  */
 @Composable
-private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onSent: () -> Unit, onDone: () -> Unit) {
-    var question by rememberSaveable { mutableStateOf("") }
-    var answers by remember { mutableStateOf(listOf("", "")) }
-    var several by rememberSaveable { mutableStateOf(false) }
-    var hidden by rememberSaveable { mutableStateOf(false) }
+internal fun PollDialog(
+    roomId: String,
+    original: EventBody.Poll? = null,
+    onDone: () -> Unit,
+    submit: suspend (question: String, answers: List<String>, several: Boolean, hidden: Boolean) -> Unit,
+) {
+    val before = remember(original) { original?.answers?.map { it.text } }
+    val wasSeveral = original != null && original.maxSelections > 1u
+    val wasHidden = original != null && !original.showsVotes
+    var question by rememberSaveable { mutableStateOf(original?.question.orEmpty()) }
+    var answers by remember { mutableStateOf(before?.let { if (it.size < 20) it + "" else it } ?: listOf("", "")) }
+    var several by rememberSaveable { mutableStateOf(wasSeveral) }
+    var hidden by rememberSaveable { mutableStateOf(wasHidden) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val filled = answers.map(String::trim).filter(String::isNotEmpty)
+    // (Nothing changed: nothing to save.)
+    val changed = original == null || question.trim() != original.question || filled != before || several != wasSeveral || hidden != wasHidden
+    // A change that is on its way cannot be taken back: the form stays until it is known how it went.
+    val saving = original != null && busy
     AlertDialog(
-        onDismissRequest = onDone,
-        title = { Text(t("Poll")) },
+        onDismissRequest = { if (!saving) onDone() },
+        title = { Text(if (original == null) t("Poll") else t("Edit poll")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.s)) {
                 TextInput(
                     question,
                     { question = it },
-                    Modifier.fillMaxWidth().testTag("poll-question").focusedAtOnce(),
+                    Modifier.fillMaxWidth().testTag("poll-question").focusedAtOnce(original == null),
                     label = t("Question"),
                     kind = FieldKind.Lines(4),
+                    enabled = !saving,
                 )
                 answers.forEachIndexed { n, answer ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -5080,10 +5112,13 @@ private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onS
                             },
                             Modifier.weight(1f).testTag("poll-answer-$n"),
                             label = t("Answer {n}", "n" to n + 1),
+                            enabled = !saving,
                         )
                         if (answers.size > 2) {
-                            DrawnButton(Drawing.Close, t("Remove answer {n}", "n" to n + 1), onClick = {
+                            DrawnButton(Drawing.Close, t("Remove answer {n}", "n" to n + 1), enabled = !saving, onClick = {
                                 answers = answers.filterIndexed { m, _ -> m != n }
+                                // (Out of the full twenty: again a field to fill in.)
+                                if (answer.isNotBlank() && answers.last().isNotBlank()) answers = answers + ""
                             })
                         }
                     }
@@ -5093,6 +5128,7 @@ private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onS
                     t("Several answers may be chosen"),
                     Modifier.outset(),
                     leading = Leading.Check(several) { several = it },
+                    enabled = !saving,
                     density = RowDensity.Compact,
                     wrap = true,
                 )
@@ -5101,6 +5137,7 @@ private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onS
                     Modifier.outset(),
                     supporting = t("Until then everyone sees only their own choice."),
                     leading = Leading.Check(hidden) { hidden = it },
+                    enabled = !saving,
                     density = RowDensity.Compact,
                     wrap = true,
                 )
@@ -5109,14 +5146,13 @@ private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onS
         },
         confirmButton = {
             TextButton(
-                enabled = !busy && question.isNotBlank() && filled.size >= 2,
+                enabled = !busy && changed && question.isNotBlank() && filled.size >= 2,
                 onClick = {
                     busy = true
                     problem = null
                     SendOrder.launch(scope, roomId) {
                         try {
-                            timeline.sendPoll(question, filled, several, hidden, replyTo)
-                            onSent()
+                            submit(question, filled, several, hidden)
                             onDone()
                         } catch (e: ClientException) {
                             problem = e.message
@@ -5124,9 +5160,17 @@ private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onS
                         }
                     }
                 },
-                modifier = Modifier.testTag("poll-ask"),
-            ) { Text(if (busy) t("Asking…") else t("Ask")) }
+                modifier = Modifier.testTag(if (original == null) "poll-ask" else "poll-save"),
+            ) {
+                Text(
+                    when {
+                        original != null -> if (busy) t("Saving…") else t("Save")
+                        busy -> t("Asking…")
+                        else -> t("Ask")
+                    },
+                )
+            }
         },
-        dismissButton = { TextButton(onClick = onDone) { Text(t("Cancel")) } },
+        dismissButton = { TextButton(onClick = onDone, enabled = !saving) { Text(t("Cancel")) } },
     )
 }

@@ -78,6 +78,14 @@ import { windowAtMost } from "./textSize";
 
 type EventItem = Extract<TimelineItem, { kind: "event" }>;
 type MediaBody = Extract<EventBody, { type: "media" }>;
+type PollItem = EventItem & { body: Extract<EventBody, { type: "poll" }>; event_id: string };
+
+/** The core's `editable` counts any response, also in a poll that keeps its results hidden. */
+function editablePoll(item: EventItem, client: Client): item is PollItem {
+  return item.body.type === "poll" && item.is_own && item.sender === client.userId &&
+    !!item.event_id && item.actionable && item.editable && !item.body.ended;
+}
+
 /**
  * A message to go to. `takeFile` gives the file that is to be forwarded once the message is
  * found, once: the room's files know it only by its event, and the conversation or the thread
@@ -1397,6 +1405,21 @@ function Conversation({
   }, [forwarding, toForward, timeline, toasts.say]);
   // The box itself: not where the account is suspended, nor where the user may not write.
   const writing = boxed && !suspended && posting.may_post;
+  // A poll has a form of its own, which leaves what is in the box as it is.
+  const mayEditPoll = useContext(JoinedRoom) && writable && !suspended && posting.may_post && !chosen && !!timeline;
+  const [editingPoll, setEditingPoll] = useState<{ timeline: Timeline; item: PollItem }>();
+  const closePoll = useCallback(() => setEditingPoll(undefined), []);
+  function edit(item: EventItem) {
+    if (item.body.type !== "poll") setDraft({ kind: "edit", item });
+    else if (mayEditPoll && timeline && editablePoll(item, client)) setEditingPoll({ timeline, item });
+  }
+  // A vote, a deletion, another change or its end can come in while the form is open: it closes.
+  const stillEditable = editingPoll && mayEditPoll && editingPoll.timeline === timeline &&
+    items.some((item) => item.kind === "event" && item.event_id === editingPoll.item.event_id && editablePoll(item, client) &&
+      JSON.stringify(item.body) === JSON.stringify(editingPoll.item.body));
+  useLayoutEffect(() => {
+    if (editingPoll && !stillEditable) closePoll();
+  }, [editingPoll, stillEditable, closePoll]);
   const namer = useRef<(person: Member, among: Member[]) => void>(undefined);
   const ways = useMemo(
     () => ({ show: onPerson, mention: writing ? (person: Member, among: Member[]) => namer.current?.(person, among) : undefined, openRoom: onOpenRoom }),
@@ -1435,6 +1458,7 @@ function Conversation({
          <ThreadOpener.Provider value={onThread}>
           <Choosing.Provider value={choosing}>
           <ForwardTo.Provider value={forwardTo}>
+          <PollEditing.Provider value={mayEditPoll}>
           {opening ? (
             <LoadingView key={attempts} words={t("Opening…")} after={attempts > 0 ? 0 : undefined} />
           ) : (
@@ -1444,7 +1468,7 @@ function Conversation({
             items={items}
             timeline={timeline}
             onReply={(to) => setDraft({ kind: "reply", to })}
-            onEdit={(item) => setDraft({ kind: "edit", item })}
+            onEdit={edit}
             onPerson={onPerson}
             sought={wanted === gone ? undefined : wanted}
             around={at !== undefined}
@@ -1468,6 +1492,7 @@ function Conversation({
             onForward={setForwarding}
           />
           )}
+          </PollEditing.Provider>
           </ForwardTo.Provider>
           </Choosing.Provider>
          </ThreadOpener.Provider>
@@ -1536,6 +1561,9 @@ function Conversation({
           onClose={() => setSending(undefined)}
         />
       )}
+      {editingPoll && stillEditable && (
+        <PollDialog roomId={roomId} timeline={editingPoll.timeline} edit={editingPoll.item} onDone={closePoll} />
+      )}
       {/* A room that was replaced takes nothing more: the way to the new room instead. */}
       <Unfold>
         {at === undefined && !chosen && replacedBy && !thread && onOpenRoom && <Replaced client={client} roomId={roomId} onOpenRoom={onOpenRoom} />}
@@ -1563,9 +1591,10 @@ function Conversation({
         onCommanded={onCommanded}
         onEditLast={() => {
           // The latest message of one's own that can be changed, as Element's arrow up has it.
-          const last = items.findLast((i): i is EventItem => i.kind === "event" && i.is_own && i.editable);
+          const last = items.findLast((i): i is EventItem => i.kind === "event" && i.is_own && i.editable &&
+            (i.body.type !== "poll" || (mayEditPoll && editablePoll(i, client))));
           if (!last) return false;
-          setDraft({ kind: "edit", item: last });
+          edit(last);
           return true;
         }}
       />
@@ -1764,6 +1793,9 @@ const OpenRoomMessage = createContext<(eventId: string) => void>(() => {});
 
 /** Whether the user is in the room that is open, its threads included. */
 const JoinedRoom = createContext(false);
+
+/** Whether the user may change a poll of their own here, while nobody has voted. */
+const PollEditing = createContext(false);
 
 /** Whether the user may delete what others wrote in the conversation that is open. */
 const Moderating = createContext(false);
@@ -3263,6 +3295,10 @@ const EventRow = memo(function EventRow({
   const adding = useContext(MayAdd);
   const answers = !suspended && adding.may_post;
   const reacts = !suspended && adding.may_react;
+  const editsPolls = useContext(PollEditing);
+  const editLabel = !answers || !item.editable ? undefined
+    : item.body.type !== "poll" ? t("Edit")
+    : editsPolls && editablePoll(item, client) ? t("Edit poll") : undefined;
   // The server takes a report only of a message it has, from someone in the room.
   const reports = useContext(JoinedRoom) && !!timeline && !!item.event_id && !item.is_own;
   // What was done with it ("Link copied."), said for a moment at the foot of the conversation.
@@ -3471,7 +3507,7 @@ const EventRow = memo(function EventRow({
     const there = !menu.unsent;
     if (there && answers) items.push({ label: t("Reply"), icon: "reply", apart: items.length > 0, onSelect: () => onReply(item) });
     if (there && reacts) items.push({ label: t("React"), icon: "react", apart: !answers && items.length > 0, onSelect: () => setAsking("reaction") });
-    if (there && answers && item.editable) items.push({ label: t("Edit"), icon: "edit", onSelect: () => onEdit(item) });
+    if (there && editLabel) items.push({ label: editLabel, icon: "edit", onSelect: () => onEdit(item) });
     if (copyable) {
       items.push({
         label: t("Copy text"),
@@ -3696,7 +3732,7 @@ const EventRow = memo(function EventRow({
               onClick={() => setAsking(asking === "reaction" ? undefined : "reaction")}
             />
           )}
-          {item.editable && answers && <IconButton icon="edit" label={t("Edit")} onClick={() => onEdit(item)} />}
+          {editLabel && <IconButton icon="edit" label={editLabel} onClick={() => onEdit(item)} />}
           {copyable && (
             <IconButton
               icon="copy"
@@ -6041,43 +6077,77 @@ function touching(): boolean {
 }
 
 /**
- * A poll asked from the attach panel, as Element has it: the question, two to twenty
+ * A poll asked from the attach panel, as Element has it, or one's own changed from its
+ * message: the question, two to twenty
  * answers (one more field whenever the last is filled in), and whether several may be
  * chosen and whether who chose what is kept until it has ended.
  */
-function PollDialog({ roomId, timeline, replyTo, onSent, onDone }: { roomId: string; timeline: Timeline; replyTo?: string; onSent: () => void; onDone: () => void }) {
-  const [question, setQuestion] = useState("");
-  const [answers, setAnswers] = useState(["", ""]);
-  const [several, setSeveral] = useState(false);
-  const [hidden, setHidden] = useState(false);
+function PollDialog(props: { roomId: string; timeline: Timeline; onDone: () => void } & (
+  | { edit: PollItem }
+  | { edit?: undefined; replyTo?: string; onSent: () => void }
+)) {
+  const { roomId, timeline, edit, onDone } = props;
+  const [question, setQuestion] = useState(edit?.body.question ?? "");
+  const [answers, setAnswers] = useState(() => {
+    if (!edit) return ["", ""];
+    const texts = edit.body.answers.map((answer) => answer.text);
+    return texts.length < 20 ? [...texts, ""] : texts;
+  });
+  const [several, setSeveral] = useState((edit?.body.max_selections ?? 1) > 1);
+  const [hidden, setHidden] = useState(edit ? !edit.body.shows_votes : false);
   const [busy, setBusy] = useState(false);
+  const saving = !!edit && busy;
   const [problem, setProblem] = useState<string>();
   const filled = answers.filter((answer) => answer.trim());
-  const ready = question.trim() !== "" && filled.length >= 2;
-  const sent = () => {
-    onSent();
-    onDone();
-  };
+  // (Nothing changed: nothing to save.)
+  const changed = !edit || question.trim() !== edit.body.question || several !== edit.body.max_selections > 1 ||
+    hidden === edit.body.shows_votes || filled.map((answer) => answer.trim()).join("\n") !== edit.body.answers.map((answer) => answer.text).join("\n");
+  const ready = question.trim() !== "" && filled.length >= 2 && changed;
+  // A change can wait behind a file that is being sent. Once the conversation has taken this
+  // form away (someone voted) or the account is left, it does not go after all.
+  const current = useRef(false);
+  useLayoutEffect(() => {
+    if (!edit) return;
+    current.current = true;
+    const cancel = () => {
+      current.current = false;
+      onDone();
+    };
+    window.addEventListener(LEAVING_ACCOUNT, cancel);
+    return () => {
+      current.current = false;
+      window.removeEventListener(LEAVING_ACCOUNT, cancel);
+    };
+  }, [edit, onDone]);
   return (
-    <Dialog title={t("Poll")} onClose={onDone}>
+    <Dialog title={edit ? t("Edit poll") : t("Poll")} onClose={onDone} busy={saving}>
       <form
         className="stack poll-form"
         onSubmit={(e) => {
           e.preventDefault();
+          if (!ready || busy) return;
           setBusy(true);
           setProblem(undefined);
-          inOrder(roomId, () => timeline.sendPoll(question, filled, several, hidden, replyTo)).then(sent, (e) => {
+          inOrder(roomId, async () => {
+            if (!props.edit) await timeline.sendPoll(question, filled, several, hidden, props.replyTo);
+            else if (current.current) await timeline.editPoll(props.edit.id, question, filled, several, hidden);
+          }).then(() => {
+            if (!props.edit) props.onSent();
+            else if (!current.current) return;
+            onDone();
+          }, (e) => {
             setProblem(e instanceof Error ? e.message : String(e));
             setBusy(false);
           });
         }}
       >
-        <TextInput kind="multiline" lines={4} label={t("Question")} value={question} onChange={setQuestion} autoFocus />
+        <TextInput kind="multiline" lines={4} label={t("Question")} value={question} onChange={setQuestion} disabled={saving} autoFocus />
         {answers.map((answer, n) => (
           <span key={n} className="poll-answer-field">
             <TextInput
               label={t("Answer {n}", { n: n + 1 })}
               value={answer}
+              disabled={saving}
               onChange={(value) => {
                 const now = answers.map((was, m) => (m === n ? value : was));
                 // One more field once the last is written in, up to twenty.
@@ -6086,7 +6156,11 @@ function PollDialog({ roomId, timeline, replyTo, onSent, onDone }: { roomId: str
               }}
             />
             {answers.length > 2 && (
-              <IconButton icon="close" label={t("Remove answer {n}", { n: n + 1 })} onClick={() => setAnswers(answers.filter((_, m) => m !== n))} />
+              <IconButton icon="close" label={t("Remove answer {n}", { n: n + 1 })} disabled={saving} onClick={() => {
+                const now = answers.filter((_, m) => m !== n);
+                // (Out of the full twenty: again a field to fill in.)
+                setAnswers(answer.trim() && now.at(-1)?.trim() ? [...now, ""] : now);
+              }} />
             )}
           </span>
         ))}
@@ -6095,6 +6169,7 @@ function PollDialog({ roomId, timeline, replyTo, onSent, onDone }: { roomId: str
           className="outset"
           density="compact"
           wrap
+          disabled={saving}
           leading={{ check: { checked: several, onChange: setSeveral } }}
           headline={t("Several answers may be chosen")}
         />
@@ -6102,17 +6177,18 @@ function PollDialog({ roomId, timeline, replyTo, onSent, onDone }: { roomId: str
           className="outset"
           density="compact"
           wrap
+          disabled={saving}
           leading={{ check: { checked: hidden, onChange: setHidden } }}
           headline={t("Results only when the poll has ended")}
           supporting={t("Until then everyone sees only their own choice.")}
         />
         {problem && <ErrorText text={problem} assertive />}
         <span className="dialog-actions">
-          <button type="button" className="link" onClick={onDone}>
+          <button type="button" className="link" onClick={onDone} disabled={saving}>
             {t("Cancel")}
           </button>
           <button type="submit" className="link" disabled={busy || !ready}>
-            {busy ? t("Asking…") : t("Ask")}
+            {edit ? (busy ? t("Saving…") : t("Save")) : (busy ? t("Asking…") : t("Ask"))}
           </button>
         </span>
       </form>

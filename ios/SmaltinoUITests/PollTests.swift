@@ -6,6 +6,122 @@ import XCTest
 /// kept until it has ended, and ended by who asked. As the web's "a poll is asked, voted in
 /// and ended".
 final class PollTests: FurnitureTest {
+    /// One original event and one replacement, as received by a different account.
+    /// A response to an undisclosed poll must close even an already open editor.
+    func testAPollCanBeEditedBeforeTheFirstVote() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let login = "uma\(run)"
+        let me = try await lab.register(login, "uma-secret-1", signedIn: true)
+        let vic = try await lab.register("vic\(run)", "vic-secret-1", signedIn: true)
+        let room = "Clay days \(run)"
+        let roomId = try await me.createRoom(named: room, invite: [vic.userId])
+        try await vic.join(roomId)
+        let start = "org.matrix.msc3381.poll.start", text = "org.matrix.msc1767.text"
+        let original = try await me.sendEvent(start, [
+            start: [
+                "kind": "org.matrix.msc3381.poll.disclosed", "max_selections": 1,
+                "question": [text: "Which day"],
+                "answers": [["id": "fri", text: "Friday"], ["id": "sat", text: "Saturday"]],
+            ],
+            text: "Which day\n1. Friday\n2. Saturday",
+        ], to: roomId)
+        func polls() async throws -> [[String: Any]] {
+            try await vic.events(in: roomId).filter {
+                $0["sender"] as? String == me.userId && ($0["type"] as? String)?.hasSuffix("poll.start") == true
+            }
+        }
+
+        signIn(lab, login, "uma-secret-1")
+        let heading = element("poll-question-asked")
+        touch(app.buttons["room \(room)"], until: heading, "the sent poll")
+        let draft = "save the blue tiles"
+        write(draft, in: "composer")
+        let edit = element("action-edit-poll"), save = element("poll-save")
+        let question = element("poll-question")
+        func openEditor() {
+            press(heading, until: edit, "a poll correction")
+            XCTAssertFalse(element("action-edit").exists, "a poll never opens in the text composer")
+            tap(edit, until: save, "the existing question")
+            XCTAssertFalse(element("poll-ask").exists)
+            XCTAssertFalse(save.isEnabled, "nothing changed yet")
+        }
+
+        openEditor()
+        XCTAssertEqual(question.value as? String, "Which day")
+        XCTAssertEqual(element("poll-answer-0").value as? String, "Friday")
+        XCTAssertEqual(element("poll-answer-1").value as? String, "Saturday")
+        XCTAssertFalse(isOn(toggle("poll-several")))
+        XCTAssertFalse(isOn(toggle("poll-hidden")))
+        flip("poll-hidden")
+        XCTAssertTrue(save.isEnabled)
+        element("poll-cancel").tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(element("composer").value as? String, draft)
+        let before = try await polls()
+        XCTAssertEqual(before.compactMap { $0["event_id"] as? String }, [original])
+
+        openEditor()
+        XCTAssertFalse(isOn(toggle("poll-hidden")), "the cancelled change is gone")
+        question.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.5)).tap()
+        question.typeText(" next week?")
+        write("Sunday\n", in: "poll-answer-2")
+        XCTAssertTrue(element("poll-answer-3").waitForExistence(timeout: 10))
+        flip("poll-several")
+        flip("poll-hidden")
+        XCTAssertTrue(save.isEnabled)
+        shot("poll-edit")
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(element("vote Sunday").waitForExistence(timeout: 30))
+        XCTAssertEqual(heading.label, "Which day next week?")
+        XCTAssertEqual(element("composer").value as? String, draft)
+        XCTAssertTrue(element("poll-state").label.contains("Who chose what is shown when the poll ends. Choose up to 3."))
+
+        try await eventually("the correction reached Vic") { try await polls().count >= 2 }
+        let received = try await polls()
+        XCTAssertEqual(received.count, 2)
+        XCTAssertEqual(received.filter { $0["event_id"] as? String == original }.count, 1)
+        let editEvent = try XCTUnwrap(received.first { $0["event_id"] as? String != original })
+        let content = try XCTUnwrap(editEvent["content"] as? [String: Any])
+        let relation = try XCTUnwrap(content["m.relates_to"] as? [String: Any])
+        XCTAssertEqual(relation["rel_type"] as? String, "m.replace")
+        XCTAssertEqual(relation["event_id"] as? String, original)
+        let replacement = try XCTUnwrap(content["m.new_content"] as? [String: Any])
+        let poll = try XCTUnwrap(replacement[start] as? [String: Any])
+        XCTAssertEqual((poll["question"] as? [String: Any])?[text] as? String, "Which day next week?")
+        XCTAssertEqual(poll["kind"] as? String, "org.matrix.msc3381.poll.undisclosed")
+        XCTAssertEqual(poll["max_selections"] as? Int, 3)
+        let options = try XCTUnwrap(poll["answers"] as? [[String: Any]])
+        XCTAssertEqual(options.compactMap { $0[text] as? String }, ["Friday", "Saturday", "Sunday"])
+        let sunday = try XCTUnwrap(options.last?["id"] as? String)
+
+        openEditor()
+        XCTAssertTrue(isOn(toggle("poll-several")))
+        XCTAssertTrue(isOn(toggle("poll-hidden")))
+        XCTAssertEqual(element("poll-answer-2").value as? String, "Sunday")
+        flip("poll-several")
+        XCTAssertTrue(save.isEnabled)
+        try await vic.sendEvent("org.matrix.msc3381.poll.response", [
+            "m.relates_to": ["rel_type": "m.reference", "event_id": original],
+            "org.matrix.msc3381.poll.response": ["answers": [sunday]],
+        ], to: roomId)
+        XCTAssertTrue(save.waitForNonExistence(timeout: 30), "a hidden vote withdraws the edit")
+        XCTAssertEqual(element("composer").value as? String, draft)
+        checkNoEdit(heading)
+        let after = try await polls()
+        XCTAssertEqual(after.count, 2, "no second replacement or new poll")
+    }
+
+    private func checkNoEdit(_ heading: XCUIElement) {
+        let reply = element("action-reply")
+        press(heading, until: reply, "the poll's actions")
+        XCTAssertFalse(element("action-edit-poll").exists)
+        XCTAssertFalse(element("action-edit").exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+        XCTAssertTrue(reply.waitForNonExistence(timeout: 10))
+    }
+
     func testAPollIsAskedVotedInAndEnded() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -39,6 +155,7 @@ final class PollTests: FurnitureTest {
         XCTAssertEqual(state.label, "No votes yet.")
         XCTAssertFalse(element("poll-end").exists, "only the one who asked may end it")
         shot("poll")
+        checkNoEdit(element("poll-question-asked"))  // Someone else's, even before a vote.
 
         // A vote: it shows as chosen and counted, and Yke's side has it.
         friday.tap()
@@ -117,6 +234,9 @@ final class PollTests: FurnitureTest {
         end.tap()
         XCTAssertTrue(showing("The poll has ended. No votes yet.").waitForExistence(timeout: 30), "her poll, ended")
         XCTAssertTrue(end.waitForNonExistence(timeout: 10), "nothing more to end")
+        let ended = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'poll-question-asked' AND label == 'Which glazes?'")).firstMatch
+        checkNoEdit(ended)  // One's own, ended with no votes.
         try await eventually("the end at Yke") {
             try await yke.events(in: roomId).contains { event in
                 (event["type"] as? String)?.hasSuffix("poll.end") == true && event["sender"] as? String == myId

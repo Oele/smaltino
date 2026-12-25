@@ -62,7 +62,7 @@ final class MessageWork {
 
     /// The account the conversation is open in; none before it came on screen.
     @ObservationIgnored private(set) var session: Session?
-    @ObservationIgnored private var roomId = ""
+    @ObservationIgnored private(set) var roomId = ""
     @ObservationIgnored private var conversation: Conversation?
     @ObservationIgnored private var tellings = 0
     /// When the conversation came on screen.
@@ -224,6 +224,26 @@ final class MessageWork {
 
     /// Whether the user is in the room, not only looking at one they left.
     var inRoom: Bool { session?.watch(roomId).room?.membership == .joined }
+
+    /// Whether the user may change this poll now: their own, with the server, not ended, and
+    /// still what was pressed; and nobody voted, which `editable` counts also where the poll
+    /// keeps who chose what until its end. The core asks the same again as it is changed.
+    func mayEditPoll(_ message: Message) -> Bool {
+        guard case let .poll(_, _, _, _, ended) = message.body, !ended, let eventId = message.eventId,
+              let session, let conversation, inRoom, conversation.posting.mayPost, session.account == .usable,
+              session.watch(roomId).room?.replacedBy == nil,
+              let now = conversation.items.lazy.compactMap(\.message).first(where: { $0.eventId == eventId })
+        else { return false }
+        return now.isOwn && now.actionable && now.editable && now.body == message.body
+    }
+
+    /// Changes it, behind what is still being sent in the room; false where it may not be
+    /// changed any more by then, and nothing goes.
+    func editPoll(_ message: Message, _ question: String, _ answers: [String], several: Bool, hidden: Bool) async throws -> Bool {
+        guard mayEditPoll(message), let timeline = conversation?.timeline else { return false }
+        try await timeline.editPoll(id: message.id, question: question, answers: answers, several: several, hidden: hidden)
+        return true
+    }
 
     /// Reports a message to those who run the server, with why if that was said; and, where that
     /// was chosen too, ignores who wrote it from then on. Two requests, the second only once the

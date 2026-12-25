@@ -37,6 +37,7 @@ struct PollCard: View {
     let showsVotes: Bool
     let ended: Bool
     @Environment(Conversation.self) private var conversation: Conversation?
+    @Environment(\.heldMessage) private var held
 
     /// The answers the user chose.
     private var mine: [String] { answers.filter { $0.voters.contains(session.userId) }.map(\.id) }
@@ -47,6 +48,11 @@ struct PollCard: View {
         VStack(alignment: .leading, spacing: Space.s) {
             Text(question)
                 .fontWeight(.semibold)
+                // A long press of its own: the card's is not seen between its buttons, which
+                // keep their taps.
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .highPriorityGesture(LongPressGesture(minimumDuration: 0.4).onEnded { _ in held?() })
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("poll-question-asked")
             ForEach(answers, id: \.id) { answer in
@@ -137,25 +143,60 @@ struct PollCard: View {
 }
 
 /// A poll asked from the "+" beside the box, as Element X has it and as on the web and
-/// Android: the question, two to twenty answers (one more field whenever the last is filled
+/// Android, or one's own changed from its message before anyone voted, which leaves what is in
+/// the box as it is: the question, two to twenty answers (one more field whenever the last is filled
 /// in), and whether several may be chosen and whether who chose what is kept until it has
 /// ended.
 struct PollSheet: View {
-    let conversation: Conversation
-    let replyTo: String?
-    /// Called when it was asked: the reader is brought to the latest, where it stands.
-    let sent: () -> Void
+    private enum Purpose {
+        case ask(Conversation, replyTo: String?, sent: () -> Void)
+        case change(Message, MessageWork)
+    }
+    private let purpose: Purpose
+    private let roomId: String
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.suspended) private var suspended
     @State private var question = ""
     @State private var answers = ["", ""]
     @State private var several = false
     @State private var hidden = false
     @State private var busy = false
+    /// Whether the poll could not be changed any more while the form was open.
+    @State private var withdrawn = false
     @State private var problem: String?
     @FocusState private var asking: Bool
 
+    /// `sent`: called when it was asked: the reader is brought to the latest, where it stands.
+    init(conversation: Conversation, replyTo: String?, sent: @escaping () -> Void) {
+        purpose = .ask(conversation, replyTo: replyTo, sent: sent)
+        roomId = conversation.roomId
+    }
+
+    init(changing message: Message, work: MessageWork) {
+        purpose = .change(message, work)
+        roomId = work.roomId
+        guard case let .poll(question, answers, maximum, showsVotes, _) = message.body else { return }
+        _question = State(initialValue: question)
+        let texts = answers.map(\.text)
+        _answers = State(initialValue: texts.count < 20 ? texts + [""] : texts)
+        _several = State(initialValue: maximum > 1)
+        _hidden = State(initialValue: !showsVotes)
+    }
+
     private var filled: [String] { answers.map(\.trimmed).filter { !$0.isEmpty } }
+    private var changing: Bool { if case .change = purpose { true } else { false } }
+    /// Whether it may still be changed: a vote, its end or a change from another device can
+    /// come in while the form is open.
+    private var allowed: Bool {
+        guard case let .change(message, work) = purpose else { return true }
+        return !suspended && work.mayEditPoll(message)
+    }
+    /// (Nothing changed: nothing to save.)
+    private var changed: Bool {
+        guard case let .change(message, _) = purpose, case let .poll(was, options, maximum, showsVotes, _) = message.body else { return true }
+        return question.trimmed != was || filled != options.map(\.text) || several != (maximum > 1) || hidden == showsVotes
+    }
 
     var body: some View {
         NavigationStack {
@@ -164,7 +205,7 @@ struct PollSheet: View {
                     TextField(t("Question"), text: $question, prompt: .quiet(t("Question")), axis: .vertical)
                         .accessibilityLabel(t("Question"))
                         .focused($asking)
-                        .focusedAtOnce($asking)
+                        .focusedAtOnce($asking, !changing)
                         .accessibilityIdentifier("poll-question")
                 }
                 .raised()
@@ -182,7 +223,11 @@ struct PollSheet: View {
                                 .accessibilityLabel(t("Answer {n}", ["n": n + 1]))
                                 .accessibilityIdentifier("poll-answer-\(n)")
                             if answers.count > 2 {
-                                Button { answers.remove(at: n) } label: {
+                                Button {
+                                    let taken = answers.remove(at: n)
+                                    // (Out of the full twenty: again a field to fill in.)
+                                    if !taken.trimmed.isEmpty, answers.last?.trimmed.isEmpty == false { answers.append("") }
+                                } label: {
                                     Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.onSurfaceVariant)
                                 }
                                 .buttonStyle(.borderless)
@@ -207,38 +252,56 @@ struct PollSheet: View {
                 }
                 .raised()
             }
+            .disabled(changing && busy)
             .surfaces()
             .scrollDismissesKeyboard(.interactively)
-            .navigationTitle(t("Poll"))
+            .navigationTitle(changing ? t("Edit poll") : t("Poll"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(t("Cancel")) { dismiss() }.onGlass()
+                        .disabled(changing && busy)
+                        .accessibilityIdentifier("poll-cancel")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(busy ? t("Asking…") : t("Ask"), action: ask)
-                        .disabled(busy || question.trimmed.isEmpty || filled.count < 2)
+                    Button(changing ? (busy ? t("Saving…") : t("Save")) : (busy ? t("Asking…") : t("Ask")), action: send)
+                        .disabled(busy || !allowed || !changed || question.trimmed.isEmpty || filled.count < 2)
                         .onGlass()
-                        .accessibilityIdentifier("poll-ask")
+                        .accessibilityIdentifier(changing ? "poll-save" : "poll-ask")
                 }
             }
         }
+        .interactiveDismissDisabled(changing && busy)
+        // (Its own change comes in before the server's answer to it: that closes it as well.)
+        .onChange(of: allowed, initial: true) { _, now in
+            guard !now else { return }
+            withdrawn = true
+            dismiss()
+        }
     }
 
-    private func ask() {
+    private func send() {
         busy = true
         problem = nil
-        SendOrder.run(in: conversation.roomId) {
-            // (Asked before the conversation was open: it goes once it is.)
-            guard let timeline = await conversation.atHand() else {
-                problem = t("Could not open the conversation")
-                busy = false
-                return
-            }
+        let question = question.trimmed, answers = filled, several = several, hidden = hidden
+        SendOrder.run(in: roomId) {
             do {
-                try await timeline.sendPoll(question: question.trimmed, answers: filled, several: several, hidden: hidden, replyTo: replyTo)
-                sent()
-                dismiss()
+                switch purpose {
+                case let .ask(conversation, replyTo, sent):
+                    // (Asked before the conversation was open: it goes once it is.)
+                    guard let timeline = await conversation.atHand() else {
+                        problem = t("Could not open the conversation")
+                        busy = false
+                        return
+                    }
+                    try await timeline.sendPoll(question: question, answers: answers, several: several, hidden: hidden, replyTo: replyTo)
+                    sent()
+                case let .change(message, work):
+                    // (Gone meanwhile, behind what was still being sent: nothing goes.)
+                    guard !withdrawn else { return }
+                    _ = try await work.editPoll(message, question, answers, several: several, hidden: hidden)
+                }
+                if !withdrawn { dismiss() }
             } catch {
                 problem = said(error)
                 busy = false

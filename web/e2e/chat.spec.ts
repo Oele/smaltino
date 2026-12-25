@@ -15078,6 +15078,117 @@ test("a poll is asked, voted in and ended", async ({ browser }) => {
   await expect(seen).toBeInViewport();
 });
 
+test("an author can edit a poll in place until the first vote or the end", async ({ browser }) => {
+  const run = runId();
+  const { ann, benToken, kiln, b } = await twoRooms(browser, run);
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  await openRow(a, `Kiln ${run}`);
+  await openRow(b, `Kiln ${run}`);
+  const poll = (page: Page, question: string) => page.getByRole("group", { name: `Poll: ${question}`, exact: true });
+  const message = (page: Page, question: string) => messages(page).locator("li.message").filter({ has: poll(page, question) });
+  const changes = async () => (await rawEvents(benToken, kiln)).filter((e) => e.type.endsWith(".poll.start"))
+    .map((e) => e.content["m.relates_to"] ?? null);
+  async function actions(page: Page, question: string) {
+    // The local echo can have its event ID before the message actions are available.
+    await expect(message(page, question).locator(".message-actions")).toBeAttached();
+    await poll(page, question).locator("strong").click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "Message actions" });
+    await expect(menu.getByRole("menuitem", { name: "Copy link to message" })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "Edit", exact: true })).toHaveCount(0);
+    return menu.getByRole("menuitem", { name: "Edit poll", exact: true });
+  }
+  const before = "Which day?";
+  const after = "Which glazes?";
+  await say(a, `/poll ${before} | Friday | Saturday`);
+  await expect(composer(a)).toHaveValue("");
+  await expect(message(b, before)).toHaveAttribute("data-event-id", /^\$/);
+  const id = (await message(b, before).getAttribute("data-event-id"))!;
+  await expect(await actions(b, before)).toHaveCount(0);
+  await b.keyboard.press("Escape");
+
+  // The keyboard shortcut edits the poll itself, without turning its fallback text into a message.
+  await expect(message(a, before)).toHaveAttribute("data-event-id", id);
+  await expect(message(a, before).locator('.message-actions button[aria-label="Edit poll"]')).toBeAttached();
+  await composer(a).press("ArrowUp");
+  const form = a.getByRole("dialog", { name: "Edit poll" });
+  const question = form.getByLabel("Question", { exact: true });
+  const answer = (n: number) => form.getByLabel(`Answer ${n}`, { exact: true });
+  const several = form.getByRole("checkbox", { name: "Several answers may be chosen" });
+  const hidden = form.getByRole("checkbox", { name: /^Results only when the poll has ended/ });
+  const save = form.getByRole("button", { name: "Save", exact: true });
+  await expect(question).toHaveValue(before);
+  await expect(answer(1)).toHaveValue("Friday");
+  await expect(answer(2)).toHaveValue("Saturday");
+  await expect(save).toBeDisabled();
+  await expect(several).not.toBeChecked();
+  await expect(hidden).not.toBeChecked();
+  await question.fill("Discard this change");
+  await form.getByRole("button", { name: "Cancel" }).click();
+  await expect(form).toHaveCount(0);
+  await expect(composer(a)).toHaveValue("");
+  expect(await changes()).toEqual([null]);
+
+  await composer(a).fill("a draft for later");
+  await (await actions(a, before)).click();
+  await expect(question).toHaveValue(before);
+  await question.fill(after);
+  await answer(1).fill("celadon");
+  await answer(2).fill("");
+  await expect(save).toBeDisabled();
+  await answer(2).fill("tenmoku");
+  await answer(3).fill("shino");
+  await several.check();
+  await hidden.check();
+  await expect(save).toBeEnabled();
+  if (process.env.SMALTINO_MEDIA_SHOTS) {
+    for (const scheme of ["light", "dark"] as const) {
+      await a.emulateMedia({ colorScheme: scheme });
+      await a.screenshot({ path: `${process.env.SMALTINO_MEDIA_SHOTS}/poll-edit-${scheme}.png` });
+    }
+    await a.emulateMedia({ colorScheme: null });
+  }
+  await save.click();
+  await expect(form).toHaveCount(0);
+  await expect(composer(a)).toHaveValue("a draft for later");
+  await expect(message(b, after)).toHaveAttribute("data-event-id", id);
+  await expect(messages(b).locator(".poll")).toHaveCount(1);
+  await expect(poll(b, after).locator(".poll-text")).toHaveText(["celadon", "tenmoku", "shino"]);
+  await expect(poll(b, after)).toContainText("Who chose what is shown when the poll ends. Choose up to 3.");
+  const replacement = [{ rel_type: "m.replace", event_id: id }, null];
+  expect(await changes()).toEqual(replacement);
+
+  // Even a vote hidden from the author must withdraw an already-open editor.
+  await poll(a, after).locator("strong").hover();
+  await message(a, after).getByRole("button", { name: "Edit poll", exact: true }).click();
+  await expect(several).toBeChecked();
+  await expect(hidden).toBeChecked();
+  await expect(answer(3)).toHaveValue("shino");
+  await question.fill("Too late");
+  const vote = poll(b, after).getByRole("button", { name: /celadon/ });
+  await vote.click();
+  await expect(vote).toHaveAttribute("aria-pressed", "true");
+  await expect(form).toHaveCount(0);
+  await expect(await actions(a, after)).toHaveCount(0);
+  await a.keyboard.press("Escape");
+  await expect(composer(a)).toHaveValue("a draft for later");
+  expect(await changes()).toEqual(replacement);
+
+  // Ending an unanswered poll also removes the action.
+  const last = "Close now?";
+  await say(a, `/poll ${last} | Yes | No`);
+  await expect(message(a, last)).toHaveAttribute("data-event-id", /^\$/);
+  await expect(await actions(a, last)).toBeVisible();
+  await a.keyboard.press("Escape");
+  await poll(a, last).getByRole("button", { name: "End the poll" }).click();
+  await expect(poll(a, last)).toContainText("The poll has ended.");
+  await expect(await actions(a, last)).toHaveCount(0);
+  await a.keyboard.press("Escape");
+  await composer(a).press("ArrowUp");
+  await expect(form).toHaveCount(0);
+  await expect(composer(a)).toHaveValue("");
+});
+
 // The commands of IRC and of other Matrix clients, written where a message is written.
 test("commands: /topic, /invite, /kick, /nick, /part, /join and /msg", async ({ browser }) => {
   const run = runId();
