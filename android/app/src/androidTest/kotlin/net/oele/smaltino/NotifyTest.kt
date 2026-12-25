@@ -276,7 +276,7 @@ class NotifyTest : AppTest() {
         val pam = peer("pam$run", "pam-secret-1")
         val room = runBlocking { pam.createRoom("Notices", listOf(ole), false, null) }
         joinedBefore("ole$run", "ole-secret-1", room)
-        runBlocking { pam.setLevels(room, pam.roomSettings(room).levels.copy(say = Role.MODERATOR)) }
+        runBlocking { pam.roomSettings(room).levels.let { pam.setLevels(room, it, it.copy(say = Role.MODERATOR)) } }
         signIn("ole$run", "ole-secret-1")
         waitFor("the room in the list", hasText("Notices"))
         // Staying connected, where the build has it, as a person who wants notifications
