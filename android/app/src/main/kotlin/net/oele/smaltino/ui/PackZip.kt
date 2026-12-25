@@ -29,6 +29,7 @@ import net.oele.smaltino.SmaltinoApplication
 import net.oele.smaltino.Stage
 import net.oele.smaltino.backOnMain
 import net.oele.smaltino.core.AccountState
+import net.oele.smaltino.core.ClientException
 import net.oele.smaltino.t
 
 internal class PackZip(val pending: String?, val choose: (String) -> Unit) {
@@ -58,7 +59,8 @@ internal fun rememberPackZip(client: Client, roomId: String, personal: Boolean):
         val scope = rememberCoroutineScope()
         var pending by remember { mutableStateOf<String?>(null) }
         var writing by remember { mutableStateOf(false) }
-        var failed by remember { mutableStateOf(false) }
+        var failed by remember { mutableStateOf<String?>(null) }
+        val again = t("Could not save this pack. Try again.")
         fun current() = scope.isActive && !AppLock.locked.value &&
             (account.stage.value as? Stage.SignedIn)?.client === client &&
             account.accountState.value !is AccountState.Locked && !client.parental().locked
@@ -85,8 +87,10 @@ internal fun rememberPackZip(client: Client, roomId: String, personal: Boolean):
                     }
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    backOnMain { if (current()) failed = true }
+                } catch (e: Exception) {
+                    // (Trying again would end the same way where it is too large: the core says so.)
+                    val problem = if (e is ClientException.PackTooLarge) errorWords(e) else again
+                    backOnMain { if (current()) failed = problem }
                 } finally {
                     backOnMain {
                         pending = null
@@ -95,11 +99,11 @@ internal fun rememberPackZip(client: Client, roomId: String, personal: Boolean):
                 }
             }
         }
-        if (failed) {
+        failed?.let { problem ->
             AlertDialog(
-                onDismissRequest = { failed = false },
-                text = { ErrorText(t("Could not save this pack. Try again."), urgent = true) },
-                confirmButton = { TextButton(onClick = { failed = false }) { Text(t("Close")) } },
+                onDismissRequest = { failed = null },
+                text = { ErrorText(problem, urgent = true) },
+                confirmButton = { TextButton(onClick = { failed = null }) { Text(t("Close")) } },
             )
         }
         PackZip(pending) { selected ->
@@ -109,7 +113,7 @@ internal fun rememberPackZip(client: Client, roomId: String, personal: Boolean):
                     picker.launch("emoji.zip")
                 } catch (_: RuntimeException) {
                     pending = null
-                    failed = true
+                    failed = again
                 }
             }
         }

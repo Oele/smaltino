@@ -1786,6 +1786,7 @@
   "that pack of stickers is not there (any more)": "ese paquete de stickers no está (o ya no está)",
   "a sticker needs a name of letters or digits": "un sticker necesita un nombre de letras o cifras",
   "cannot read these emoji files or they are too large": "no se pueden leer estos archivos de emojis o son demasiado grandes",
+  "This pack is too large to save as a ZIP.": "Este paquete es demasiado grande para guardarlo como ZIP.",
   "check the emoji preview again before importing": "vuelve a revisar la vista previa de los emoji antes de importar",
   "you cannot add emoji to this room": "no puedes añadir emoji a esta sala",
   "not signed in": "sin sesión iniciada",

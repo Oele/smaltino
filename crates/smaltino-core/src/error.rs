@@ -122,6 +122,8 @@ pub enum Error {
     NoSuchPack,
     StickerNeedsAName,
     BadEmojiZip,
+    /// More, or larger, pictures than a ZIP of a pack holds.
+    PackTooLarge,
     EmojiPreviewChanged,
     CannotAddEmoji,
     CannotChangePacks,
@@ -327,6 +329,7 @@ impl std::fmt::Display for Error {
             Self::NoSuchPack => t("that pack of stickers is not there (any more)"),
             Self::StickerNeedsAName => t("a sticker needs a name of letters or digits"),
             Self::BadEmojiZip => t("cannot read these emoji files or they are too large"),
+            Self::PackTooLarge => t("This pack is too large to save as a ZIP."),
             Self::EmojiPreviewChanged => t("check the emoji preview again before importing"),
             Self::CannotAddEmoji => t("you cannot add emoji to this room"),
             Self::CannotChangePacks => t("you cannot change this room's emoji and stickers"),

@@ -9,6 +9,7 @@ import { ListRow } from "./ListRow";
 export function SavePack({ client, roomId = null, packKey = "" }: { client: Client; roomId?: string | null; packKey?: string }) {
   const pending = useRef<symbol | undefined>(undefined);
   const [state, setState] = useState<"ready" | "saving" | "failed">("ready");
+  const [problem, setProblem] = useState("");
   function cancel() {
     pending.current = undefined;
     setState("ready");
@@ -42,8 +43,11 @@ export function SavePack({ client, roomId = null, packKey = "" }: { client: Clie
         setTimeout(() => URL.revokeObjectURL(url), 60_000);
       }
       setState("ready");
-    } catch {
-      if (pending.current === request) setState("failed");
+    } catch (e) {
+      if (pending.current !== request) return;
+      // (Trying again would end the same way: the core says so.)
+      setProblem(e instanceof Error && e.name === "PackTooLarge" ? e.message : t("Could not save this pack. Try again."));
+      setState("failed");
     } finally {
       if (pending.current === request) pending.current = undefined;
     }
@@ -58,7 +62,7 @@ export function SavePack({ client, roomId = null, packKey = "" }: { client: Clie
         <ListRow leading={{ icon: "download" }} headline={label} disabled={saving} onClick={save} aria-live="polite" />
       )}
       {saving && <Button kind="text" onClick={cancel}>{t("Cancel")}</Button>}
-      {state === "failed" && <ErrorText text={t("Could not save this pack. Try again.")} assertive />}
+      {state === "failed" && <ErrorText text={problem} assertive />}
     </>
   );
 }

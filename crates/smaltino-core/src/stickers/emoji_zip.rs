@@ -23,7 +23,9 @@ const MAX_ARCHIVE: usize = 16 * MIB;
 const MAX_ENTRIES: usize = 2048;
 const MAX_IMAGES: usize = 1000;
 const MAX_SIDE: u32 = 1024;
-const MAX_PIXELS: u64 = 24 * MIB as u64;
+/// For all pictures together: as many as a pack takes, each as large as Matrix has a sticker
+/// (512 pixels on each side). They are read one after the other, so this is time, not memory.
+const MAX_PIXELS: u64 = MAX_IMAGES as u64 * 512 * 512;
 /// The longer side of a pack's own picture made from a larger one, and how large that may be.
 const FACE_SIDE: u32 = 512;
 const MAX_PHOTO_SIDE: u32 = 10_000;
@@ -176,8 +178,11 @@ pub(super) struct Export {
 
 impl Export {
     pub(super) fn new(count: usize) -> Result<Self> {
-        if !(1..=MAX_IMAGES).contains(&count) || count + MANIFESTS.len() > MAX_ENTRIES {
+        if count == 0 {
             return Err(Error::BadEmojiZip);
+        }
+        if count > MAX_IMAGES {
+            return Err(Error::PackTooLarge);
         }
         Ok(Self {
             zip: ZipWriter::new(Cursor::new(Vec::new())),
@@ -191,13 +196,13 @@ impl Export {
 
     fn write_file(&mut self, filename: &str, data: &[u8]) -> Result<()> {
         if data.len() > MIB {
-            return Err(Error::BadEmojiZip);
+            return Err(Error::PackTooLarge);
         }
         // Stored entries also fit the reader's larger uncompressed byte budget.
         self.bytes_left = self
             .bytes_left
             .checked_sub(data.len())
-            .ok_or(Error::BadEmojiZip)?;
+            .ok_or(Error::PackTooLarge)?;
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         self.zip
             .start_file(filename, options)
@@ -213,9 +218,12 @@ impl Export {
             .and_then(|n| n.checked_sub(1))
             .ok_or(Error::BadEmojiZip)?;
         if bytes.len() > MIB || bytes.len() > self.bytes_left {
-            return Err(Error::BadEmojiZip);
+            return Err(Error::PackTooLarge);
         }
-        let (format, _, _) = picture(bytes, &mut self.pixels_left)?.ok_or(Error::BadEmojiZip)?;
+        // (An error, rather than none: over the budget.)
+        let (format, _, _) = picture(bytes, &mut self.pixels_left)
+            .map_err(|_| Error::PackTooLarge)?
+            .ok_or(Error::BadEmojiZip)?;
         let mut base = pack_name(name).map_err(|_| Error::BadEmojiZip)?;
         // Windows treats these as device names even with an image extension.
         if matches!(
@@ -253,7 +261,7 @@ impl Export {
             .into_inner();
         // Include all headers and the central directory in the final size check.
         if data.len() > MAX_ARCHIVE {
-            return Err(Error::BadEmojiZip);
+            return Err(Error::PackTooLarge);
         }
         Ok(data)
     }
@@ -1013,8 +1021,9 @@ mod tests {
 
     #[test]
     fn an_export_must_include_exactly_the_promised_set_of_valid_pictures() {
-        for count in [0, MAX_IMAGES + 1, usize::MAX] {
-            assert!(matches!(Export::new(count), Err(Error::BadEmojiZip)));
+        assert!(matches!(Export::new(0), Err(Error::BadEmojiZip)));
+        for count in [MAX_IMAGES + 1, usize::MAX] {
+            assert!(matches!(Export::new(count), Err(Error::PackTooLarge)));
         }
         let mut short = Export::new(2).unwrap();
         short.push("wave", PNG).unwrap();
@@ -1029,7 +1038,6 @@ mod tests {
             ("pretend.png", b"not an image"),
             ("broken", &PNG[..32]),
             ("wide", wall),
-            ("large", &vec![0; MIB + 1]),
         ];
         for &(name, data) in invalid {
             let mut export = Export::new(2).unwrap();
@@ -1041,6 +1049,9 @@ mod tests {
             ));
             assert!(matches!(export.finish(), Err(Error::BadEmojiZip)));
         }
+        let mut export = Export::new(1).unwrap();
+        let large = export.push("large", &vec![0; MIB + 1]);
+        assert!(matches!(large, Err(Error::PackTooLarge)));
     }
 
     #[test]
@@ -1048,15 +1059,37 @@ mod tests {
         let mut export = Export::new(2).unwrap();
         export.pixels_left = 64 * 48;
         export.push("one", PNG).unwrap();
-        assert!(matches!(export.push("two", PNG), Err(Error::BadEmojiZip)));
+        assert!(matches!(export.push("two", PNG), Err(Error::PackTooLarge)));
         let mut export = Export::new(2).unwrap();
         export.bytes_left = PNG.len() * 2 - 1;
         export.push("one", PNG).unwrap();
-        assert!(matches!(export.push("two", PNG), Err(Error::BadEmojiZip)));
+        assert!(matches!(export.push("two", PNG), Err(Error::PackTooLarge)));
         let mut export = Export::new(1).unwrap();
         export.bytes_left = PNG.len();
         export.push("one", PNG).unwrap();
-        assert!(matches!(export.finish(), Err(Error::BadEmojiZip)));
+        assert!(matches!(export.finish(), Err(Error::PackTooLarge)));
+    }
+
+    /// Stickers are 512 pixels on each side, and a pack from elsewhere has up to 200.
+    #[test]
+    fn a_large_pack_of_stickers_is_saved_and_read_again() {
+        let mut sticker = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(512, 512)
+            .write_to(&mut sticker, ImageFormat::Png)
+            .unwrap();
+        let sticker = sticker.into_inner();
+        let mut export = Export::new(200).unwrap();
+        for n in 0..200 {
+            export.push(&format!("sticker_{n}"), &sticker).unwrap();
+        }
+        let (images, skipped) = unpack(&export.finish().unwrap(), HashSet::new()).unwrap();
+        assert_eq!((images.len(), skipped), (200, 0));
+        let files = (0..200).map(|n| EmojiFile {
+            name: format!("sticker_{n}.png"),
+            bytes: sticker.clone(),
+        });
+        let (images, skipped) = selected_files(files.collect(), HashSet::new()).unwrap();
+        assert_eq!((images.len(), skipped), (200, 0));
     }
 
     #[test]

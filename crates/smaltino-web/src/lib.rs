@@ -59,12 +59,14 @@ fn js_error(e: smaltino_core::Error) -> JsError {
 
 /// As `js_error`, with the error's `name` telling apart what the page says in its own place:
 /// of an address a new room was to have, `AddressTaken` or `AddressInvalid`; of someone in a
-/// call whose SFU this device may not use, `MemberNotSecure` (said beside the call).
+/// call whose SFU this device may not use, `MemberNotSecure` (said beside the call); of a pack
+/// that is to be saved, `PackTooLarge` (trying again does not help).
 fn named_js_error(e: smaltino_core::Error) -> JsValue {
     let name = match &e {
         smaltino_core::Error::RoomAddressTaken(_) => Some("AddressTaken"),
         smaltino_core::Error::RoomAddressInvalid(_) => Some("AddressInvalid"),
         smaltino_core::Error::MemberCallNotSecure(_) => Some("MemberNotSecure"),
+        smaltino_core::Error::PackTooLarge => Some("PackTooLarge"),
         _ => None,
     };
     let error = JsValue::from(js_error(e));
@@ -2083,11 +2085,11 @@ impl Client {
         &self,
         room_id: Option<String>,
         key: String,
-    ) -> Result<Vec<u8>, JsError> {
+    ) -> Result<Vec<u8>, JsValue> {
         self.app
             .export_emoji_zip(room_id.as_deref(), &key)
             .await
-            .map_err(js_error)
+            .map_err(named_js_error)
     }
 
     #[wasm_bindgen(js_name = importEmojiZip)]
