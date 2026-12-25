@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json, value::RawValue};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use super::{EMOTICON, NAME_AT_MOST, PACK, PackUse, pack_name};
+use super::{EMOTICON, NAME_AT_MOST, PACK, PackUse, WAITED_FOR, pack_name};
 use crate::{App, Error, Result};
 
 const MIB: usize = 1024 * 1024;
@@ -626,7 +626,10 @@ impl App {
         if room.state() != RoomState::Joined {
             return Err(Error::CannotAddEmoji);
         }
-        let (packs, may_change) = self.packs().with_permissions(room_id, EMOTICON).await?;
+        let (packs, may_change) = self
+            .packs()
+            .with_permissions(room_id, EMOTICON, WAITED_FOR)
+            .await?;
         if !may_change {
             return Err(Error::CannotAddEmoji);
         }

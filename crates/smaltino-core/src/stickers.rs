@@ -14,10 +14,13 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use futures_util::future::join;
+use futures_util::future::{join_all, join3};
 use matrix_sdk::ruma::{
     OwnedMxcUri, OwnedRoomId, OwnedUserId, RoomId, UInt, UserId,
-    api::client::state::{get_state_event_for_key, get_state_events},
+    api::{
+        client::state::{get_state_event_for_key, get_state_events},
+        error::ErrorKind,
+    },
     events::{
         AnyMessageLikeEventContent, AnyStateEvent, GlobalAccountDataEventType, StateEventType,
         room::{
@@ -54,9 +57,13 @@ pub use mastodon::{ServerEmoji, ServerEmojiGroup, ServerEmojiList};
 pub(crate) use own::hidden;
 pub use signal::{SignalPack, SignalSticker};
 
-/// How long the server is given for the packs that are asked of it: a message waits for them,
-/// and so does the picker.
+/// How long the server is given for the packs that are asked of it where a message waits for
+/// them, or the picker: after that, what sync has brought does. (Not where it is asked what the
+/// user may do, or for an import: those wait for the answer.)
 const ASKED_WITHIN: Duration = Duration::from_secs(5);
+
+/// How long it is given there: the whole state of a large room takes a slow server that long.
+const WAITED_FOR: Duration = Duration::from_secs(60);
 
 const PACK: &str = "m.room.image_pack";
 const PACK_BEFORE: &str = "im.ponies.room_emotes";
@@ -336,6 +343,12 @@ fn is_answer(error: &Error) -> bool {
     matches!(error, Error::Http(e) if e.as_client_api_error().is_some())
 }
 
+/// Whether the server refused what was asked, as it does for a room that was left.
+fn is_refused(error: &Error) -> bool {
+    matches!(error, Error::Http(e)
+        if e.as_client_api_error().is_some_and(|api| matches!(api.status_code.as_u16(), 403 | 404)))
+}
+
 /// The packs a room holds itself, by key, as sync brought them: under the name that lasts.
 async fn from_sync(room: &Room) -> BTreeMap<String, Value> {
     let state: Vec<_> = room
@@ -410,21 +423,56 @@ impl Packs<'_> {
     }
 
     /// One pack of a room, asked of the server: under the name that lasts, or else
-    /// the one from before. With the name it was found under.
-    pub(crate) async fn pack_of(&self, room: &RoomId, key: &str) -> Option<(&'static str, Value)> {
+    /// the one from before. With the name it was found under. An error where the server did not
+    /// say: a pack that could not be asked for is not taken for none, and written anew.
+    pub(crate) async fn pack_of(
+        &self,
+        room: &RoomId,
+        key: &str,
+    ) -> Result<Option<(&'static str, Value)>> {
         for event_type in [PACK, PACK_BEFORE] {
-            let request = get_state_event_for_key::v3::Request::new(
-                room.to_owned(),
-                StateEventType::from(event_type),
-                key.to_owned(),
-            );
-            if let Ok(found) = self.0.send(request).await
-                && let Ok(content) = serde_json::from_str::<Value>(found.event_or_content.get())
-            {
-                return Some((event_type, content));
+            if let Some(content) = self.pack_under(room, event_type, key).await? {
+                return Ok(Some((event_type, content)));
             }
         }
-        None
+        Ok(None)
+    }
+
+    /// The pack under one of its two names, none where the room has nothing there.
+    async fn pack_under(
+        &self,
+        room: &RoomId,
+        event_type: &str,
+        key: &str,
+    ) -> Result<Option<Value>> {
+        let request = get_state_event_for_key::v3::Request::new(
+            room.to_owned(),
+            StateEventType::from(event_type),
+            key.to_owned(),
+        );
+        match self.0.send(request).await {
+            Ok(found) => Ok(serde_json::from_str(found.event_or_content.get()).ok()),
+            Err(e) if e.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// A pack of another room that the user has in every room, with its pictures for `usage`:
+    /// as the server has it, or as sync brought it where the server does not say in time.
+    async fn pack_along(&self, room: &RoomId, key: &str, usage: &str) -> Option<ImagePack> {
+        let content = match timeout(self.pack_of(room, key), ASKED_WITHIN).await {
+            Ok(Ok(found)) => found?.1,
+            // The user is no longer in the room.
+            Ok(Err(e)) if is_refused(&e) => return None,
+            Ok(Err(_)) | Err(_) => from_sync(&self.0.get_room(room)?).await.remove(key)?,
+        };
+        let read = read_pack(&content, usage).filter(|read| !read.images.is_empty())?;
+        let may_change = self.may_change_packs(room).await;
+        let named = || self.room_name(room);
+        Some(ImagePack {
+            attribution: None,
+            ..read.into_pack(Some(room), key, named, true, may_change)
+        })
     }
 
     /// Whether the user may change the packs of a room.
@@ -453,14 +501,15 @@ impl Packs<'_> {
     /// and its first pack, which is there even before it has been made. Asked of the server each time: packs are not part of
     /// what sync brings.
     pub(crate) async fn of_room(&self, room_id: &str, usage: &str) -> Result<Vec<ImagePack>> {
-        Ok(self.with_permissions(room_id, usage).await?.0)
+        let packs = self.with_permissions(room_id, usage, ASKED_WITHIN);
+        Ok(packs.await?.0)
     }
 
     async fn emoji_permissions(&self, room_id: &str) -> Result<EmojiPermissions> {
         // Only the current room determines what can be added. Opening the form
         // must not wait for each pack the user has brought from other rooms.
         let here = <&RoomId>::try_from(room_id)?;
-        let (packs, permission) = self.local_packs(here, STICKER, &[]).await?;
+        let (packs, permission) = self.local_packs(here, STICKER, &[], WAITED_FOR).await?;
         let may_import = permission.ok_or(Error::CannotAddEmoji)?;
         // An emoji-only default pack is not a target for stickers. (One that was deleted
         // or redacted is: adding to it makes it again.)
@@ -475,18 +524,25 @@ impl Packs<'_> {
         })
     }
 
+    /// The packs of the room itself, and whether the user may change them: as the server says
+    /// `within` this time, and otherwise as sync has it. The whole state of a large room can
+    /// take longer than a picker waits; what the user may do does not change by that.
     async fn local_packs(
         &self,
         here: &RoomId,
         usage: &str,
         everywhere: &[(String, String)],
+        within: Duration,
     ) -> Result<(Vec<ImagePack>, Option<bool>)> {
-        let (own, permission) = match timeout(self.held(here), ASKED_WITHIN).await {
-            Ok(Err(e)) if is_answer(&e) => return Err(e),
+        let (own, permission) = match timeout(self.held(here), within).await {
             Ok(Ok(held)) => held,
-            // Without a connection, what sync brought: one's own pack does not wait for it.
+            Ok(Err(e)) if is_answer(&e) => return Err(e),
+            // Without a connection too: one's own pack does not wait for it.
             Ok(Err(_)) | Err(_) => match self.0.get_room(here) {
-                Some(room) => (from_sync(&room).await, None),
+                Some(room) => (
+                    from_sync(&room).await,
+                    Some(self.may_change_packs(here).await),
+                ),
                 None => (BTreeMap::new(), None),
             },
         };
@@ -532,46 +588,44 @@ impl Packs<'_> {
         Ok((packs, permission))
     }
 
-    async fn with_permissions(&self, room_id: &str, usage: &str) -> Result<(Vec<ImagePack>, bool)> {
+    /// The packs offered in a room ([`Packs::of_room`]), and whether the user may change the
+    /// room's own; the server has `within` this time for the room's whole state.
+    async fn with_permissions(
+        &self,
+        room_id: &str,
+        usage: &str,
+        within: Duration,
+    ) -> Result<(Vec<ImagePack>, bool)> {
         let here = <&RoomId>::try_from(room_id)?;
         let everywhere = self.everywhere().await;
-        let (local, of_spaces) = join(
-            self.local_packs(here, usage, &everywhere),
+        // The room of the user's own emoji holds the own pack alone, which comes first.
+        let own = |room: &RoomId| self.0.get_room(room).is_some_and(|room| hidden(&room));
+        // All that is asked is asked at once: whoever waits, waits for the slowest answer.
+        let along = everywhere.iter().map(async |(room, key)| {
+            let room = <&RoomId>::try_from(room.as_str()).ok()?;
+            if room == here || own(room) {
+                return None;
+            }
+            self.pack_along(room, key, usage).await
+        });
+        let (local, of_spaces, along) = join3(
+            self.local_packs(here, usage, &everywhere, within),
             self.of_spaces(here, usage, &everywhere),
+            join_all(along),
         )
         .await;
         let (mut local, permission) = local?;
-
-        // The room of the user's own emoji holds the own pack alone, which comes first.
-        let own = |room: &RoomId| self.0.get_room(room).is_some_and(|room| hidden(&room));
         if own(here) {
             local.clear();
         }
         let mut packs = Vec::new();
-        for (room, key) in &everywhere {
-            let Ok(room) = <&RoomId>::try_from(room.as_str()) else {
-                continue;
-            };
-            if own(room) {
-                continue;
-            }
-            if room == here {
+        for ((room, key), along) in everywhere.iter().zip(along) {
+            if room == here.as_str() {
                 if let Some(at) = local.iter().position(|pack| pack.key == *key) {
                     packs.push(local.remove(at));
                 }
-                continue;
             }
-            if let Some((_, content)) = self.pack_of(room, key).await
-                && let Some(read) = read_pack(&content, usage)
-                && !read.images.is_empty()
-            {
-                let may_change = self.may_change_packs(room).await;
-                let named = || self.room_name(room);
-                packs.push(ImagePack {
-                    attribution: None,
-                    ..read.into_pack(Some(room), key, named, true, may_change)
-                });
-            }
+            packs.extend(along);
         }
 
         packs.extend(local);
@@ -897,7 +951,7 @@ impl App {
         let name = pack_name(name)?;
         let parsed = mime.parse().map_err(|_| Error::BadMime(mime.to_owned()))?;
         let size = bytes.len();
-        let (event_type, mut content) = match self.packs().pack_of(&room, key).await {
+        let (event_type, mut content) = match self.packs().pack_of(&room, key).await? {
             // (The first pack is made again where it was deleted; another is not.)
             Some(found) if key.is_empty() || is_pack(&found.1) => found,
             None if key.is_empty() => (PACK, json!({ "images": {} })),
@@ -933,7 +987,7 @@ impl App {
         let (event_type, mut content) = self
             .packs()
             .pack_of(&room, key)
-            .await
+            .await?
             .ok_or(Error::NoSuchPack)?;
         content
             .get_mut("images")
@@ -1033,7 +1087,7 @@ impl TimelineHandle {
 #[cfg(test)]
 mod tests {
     use matrix_sdk::ruma::{events::AnyStateEvent, serde::Raw, user_id};
-    use serde_json::json;
+    use serde_json::{Map, Value, json};
 
     use super::{EMOTICON, STICKER, can_edit_packs, pack_name, read_everywhere, read_pack};
 
@@ -1115,6 +1169,178 @@ mod tests {
         assert_eq!(allowed.pack_key.as_deref(), Some("clay"));
     }
 
+    /// Has the client know these joined rooms, by their state, and this list of packs that are
+    /// for every room.
+    async fn synced(
+        server: &MockServer,
+        client: &matrix_sdk::Client,
+        rooms: &[(&str, Value)],
+        everywhere: &Value,
+    ) {
+        let joined: Map<String, Value> = rooms
+            .iter()
+            .map(|(id, state)| {
+                let mut state = state.as_array().unwrap().clone();
+                for (n, event) in state.iter_mut().enumerate() {
+                    event["event_id"] = json!(format!("$e{n}"));
+                    event["origin_server_ts"] = json!(7);
+                    event["sender"] = json!("@other:example.org");
+                }
+                ((*id).to_owned(), json!({"state": {"events": state}}))
+            })
+            .collect();
+        let _sync = Mock::given(method("GET"))
+            .and(path_regex("/v3/sync$"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "next_batch": "one", "rooms": {"join": joined},
+                "account_data": {"events": [{"type": super::EVERYWHERE, "content": {"rooms": everywhere}}]},
+            })))
+            .mount_as_scoped(server)
+            .await;
+        client
+            .sync_once(matrix_sdk::config::SyncSettings::default())
+            .await
+            .unwrap();
+    }
+
+    fn with_a_pack(key: &str, picture: &str, level: u32) -> Value {
+        let images = json!({picture: {"url": format!("mxc://example.org/{picture}")}});
+        json!([
+            {"type": "m.room.create", "state_key": "", "sender": "@other:example.org", "content": {"room_version": "11"}},
+            {"type": "m.room.member", "state_key": "@me:example.org", "content": {"membership": "join"}},
+            {"type": "m.room.power_levels", "state_key": "", "content": {"users": {"@me:example.org": level}}},
+            {"type": super::PACK, "state_key": key, "content": {"images": images}},
+        ])
+    }
+
+    /// The whole state of a large room can take longer than the picker waits: what sync brought
+    /// is there then, and an admin may still add to it. Who asks what they may do, or imports,
+    /// waits for the answer.
+    #[tokio::test]
+    async fn a_room_whose_state_takes_long_still_lets_its_admin_add() {
+        let (server, client) = signed_in().await;
+        let packs = super::Packs(&client);
+        let known = [
+            ("!mine:example.org", with_a_pack("", "cup", 100)),
+            ("!theirs:example.org", with_a_pack("", "kiln", 0)),
+        ];
+        synced(&server, &client, &known, &json!({})).await;
+        let slow = super::ASKED_WITHIN + std::time::Duration::from_secs(1);
+        let now = with_a_pack("", "wheel", 100);
+        Mock::given(method("GET"))
+            .and(path_regex("/state$"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(now)
+                    .set_delay(slow),
+            )
+            .mount(&server)
+            .await;
+        let offered = async |room: &str, within| {
+            let asked = packs.with_permissions(room, EMOTICON, within).await;
+            let (offered, may_change) = asked.unwrap();
+            assert_eq!(offered[0].may_change, may_change);
+            (offered[0].images[0].name.clone(), may_change)
+        };
+        let ((picker, others), (import, allowed)) = tokio::join!(
+            async {
+                tokio::join!(
+                    offered("!mine:example.org", super::ASKED_WITHIN),
+                    offered("!theirs:example.org", super::ASKED_WITHIN),
+                )
+            },
+            async {
+                tokio::join!(
+                    offered("!mine:example.org", super::WAITED_FOR),
+                    packs.emoji_permissions("!mine:example.org"),
+                )
+            }
+        );
+        assert_eq!(picker, ("cup".to_owned(), true));
+        assert_eq!(others, ("kiln".to_owned(), false));
+        assert_eq!(import, ("wheel".to_owned(), true));
+        assert!(allowed.unwrap().may_import);
+    }
+
+    /// Packs taken along from other rooms are asked for at once, and one that does not come in
+    /// time is there as sync brought it: neither the picker nor a message waits for each.
+    #[tokio::test]
+    async fn packs_of_other_rooms_are_asked_for_together_and_not_for_ever() {
+        let (server, client) = signed_in().await;
+        let packs = super::Packs(&client);
+        let ids = ["!a:example.org", "!b:example.org", "!c:example.org"];
+        let mut known: Vec<(&str, Value)> = ids
+            .iter()
+            .zip(["ant", "bee", "cat"])
+            .map(|(id, picture)| (*id, with_a_pack("art", picture, 0)))
+            .collect();
+        known.push(("!here:example.org", with_a_pack("", "cup", 0)));
+        let everywhere: Map<String, Value> = ids
+            .iter()
+            .chain(&["!unknown:example.org", "!left:example.org"])
+            .map(|id| ((*id).to_owned(), json!({"art": {}})))
+            .collect();
+        synced(&server, &client, &known, &json!(everywhere)).await;
+        let answer = |path: &'static str, answer: ResponseTemplate| {
+            Mock::given(method("GET"))
+                .and(path_regex(path))
+                .respond_with(answer)
+                .mount(&server)
+        };
+        let new = json!({"images": {"new": {"url": "mxc://example.org/new"}}});
+        let short = std::time::Duration::from_secs(1);
+        let long = std::time::Duration::from_secs(20);
+        let given = |after| {
+            ResponseTemplate::new(200)
+                .set_body_json(&new)
+                .set_delay(after)
+        };
+        answer(
+            "/rooms/!here[^/]*/state$",
+            ResponseTemplate::new(200).set_body_json(json!([])),
+        )
+        .await;
+        answer("/rooms/!a[^/]*/state/", given(short)).await;
+        answer(
+            "/rooms/!left[^/]*/state/",
+            ResponseTemplate::new(403)
+                .set_body_json(json!({"errcode": "M_FORBIDDEN", "error": "No"})),
+        )
+        .await;
+        answer("/rooms/", given(long)).await;
+        let started = std::time::Instant::now();
+        let shown = packs.of_room("!here:example.org", EMOTICON).await.unwrap();
+        let took = started.elapsed();
+        let names: Vec<&str> = shown.iter().map(|pack| &*pack.images[0].name).collect();
+        assert_eq!(names, ["new", "bee", "cat"]);
+        assert!(took < super::ASKED_WITHIN + short, "{took:?}");
+    }
+
+    /// A pack that the server could not be asked for is not one that is not there: what is
+    /// added would be written in its place.
+    #[tokio::test]
+    async fn a_pack_that_cannot_be_asked_for_is_not_none() {
+        let (server, client) = signed_in().await;
+        let packs = super::Packs(&client);
+        let room = matrix_sdk::ruma::room_id!("!kiln:example.org");
+        let error = |status, code: &str| {
+            ResponseTemplate::new(status).set_body_json(json!({"errcode": code, "error": "No"}))
+        };
+        let answers = async |answer: ResponseTemplate| {
+            let _answer = Mock::given(method("GET"))
+                .and(path_regex("/state/"))
+                .respond_with(answer)
+                .mount_as_scoped(&server)
+                .await;
+            packs.pack_of(room, "").await
+        };
+        assert!(matches!(answers(error(404, "M_NOT_FOUND")).await, Ok(None)));
+        assert!(answers(error(403, "M_FORBIDDEN")).await.is_err());
+        let content = json!({"images": {}});
+        let found = answers(ResponseTemplate::new(200).set_body_json(&content)).await;
+        assert_eq!(found.unwrap(), Some((super::PACK, content)));
+    }
+
     #[tokio::test]
     async fn unreadable_permissions_are_retryable_and_packs_stay_read_only() {
         let (server, client) = signed_in().await;
@@ -1134,7 +1360,10 @@ mod tests {
             packs.emoji_permissions(room).await,
             Err(super::Error::CannotAddEmoji)
         ));
-        let (images, may_import) = packs.with_permissions(room, EMOTICON).await.unwrap();
+        let asked = packs
+            .with_permissions(room, EMOTICON, super::WAITED_FOR)
+            .await;
+        let (images, may_import) = asked.unwrap();
         assert!(!may_import);
         assert!(!images[0].may_change);
         assert_eq!(images[0].images[0].name, "wave");

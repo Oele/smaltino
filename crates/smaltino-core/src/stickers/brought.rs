@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::{
-    CREDIT_CHARS, EMOTICON, NAME_CHARS, PACK, PackImage, PackUse, emoji_zip, own, pack_name,
-    shown_line,
+    CREDIT_CHARS, EMOTICON, NAME_CHARS, PACK, PackImage, PackUse, WAITED_FOR, emoji_zip, own,
+    pack_name, shown_line,
 };
 use crate::{
     App, Error, Result,
@@ -87,7 +87,7 @@ impl App {
             if self.room(id)?.state() != RoomState::Joined {
                 return Err(Error::CannotAddEmoji);
             }
-            let (packs, may_change) = self.packs().with_permissions(id, EMOTICON).await?;
+            let (packs, may_change) = self.packs().with_permissions(id, EMOTICON, WAITED_FOR).await?;
             if !may_change {
                 return Err(Error::CannotAddEmoji);
             }
