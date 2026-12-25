@@ -8,10 +8,11 @@ import { Avatar } from "./Avatar";
 import type { CallPicture, CallState, PersonCall } from "./call";
 import type { CallLeaver } from "./core/generated/CallLeaver";
 import type { Client, Person, RoomSummary } from "./core";
-import { overPage } from "./ContextMenu";
+import { type MenuPoint, overPage, useMenuMarks, useMenuPlace } from "./ContextMenu";
 import { localpart } from "./format";
 import { t } from "./i18n";
 import { Icon, IconButton } from "./Icon";
+import { ListRow } from "./ListRow";
 import { Unfold } from "./Unfold";
 
 /** The call that is going on here, if any, and what can be done about calls. */
@@ -22,6 +23,8 @@ export interface Calls {
    * one `person` there takes no other call's place. Whether it was begun.
    */
   join(room: RoomSummary, person?: PersonCall): boolean;
+  /** Shows an emoji in the call for a moment, or raises our hand, or lowers it. */
+  gesture(what: string | boolean): void;
   mute(muted: boolean): void;
   /** Turns the camera on or off. */
   film(on: boolean): void;
@@ -67,6 +70,7 @@ export function roomCallActions(calls: Calls, room: RoomSummary, suspended: bool
 const nothing = () => undefined;
 export const CallsContext = createContext<Calls>({
   join: () => false,
+  gesture: nothing,
   mute: nothing,
   film: nothing,
   share: nothing,
@@ -101,6 +105,107 @@ function standing(state: CallState, people: Person[], ownId: string): string {
 
 function callName(state: CallState, room?: RoomSummary) {
   return state.personName || room?.name || t("Unnamed room");
+}
+
+/**
+ * What can be said in a call without a sound, behind one button, as on Android and iOS: an
+ * emoji for a moment, and a raised hand, which stays up until it is lowered. The button is
+ * lit while ours is up.
+ */
+function GestureButton({ state }: { state: CallState }) {
+  const calls = useContext(CallsContext);
+  const [at, setAt] = useState<MenuPoint>();
+  const own = state.members.find((m) => m.own);
+  if (!own || state.status !== "joined") return null;
+  const raised = state.hands.includes(own.member_id);
+  return (
+    <>
+      <IconButton
+        icon={raised ? "hand" : "react"}
+        label={raised ? t("Reactions, your hand is up") : t("Reactions")}
+        className={raised ? "raised" : undefined}
+        aria-haspopup="menu"
+        aria-expanded={at !== undefined}
+        onClick={(event) => {
+          const box = event.currentTarget.getBoundingClientRect();
+          setAt({ x: box.right, y: box.top, above: true, keys: event.detail === 0, from: event.currentTarget });
+        }}
+      />
+      {at && (
+        <GestureMenu
+          at={at}
+          raised={raised}
+          onChoose={(what) => {
+            setAt(undefined);
+            at.from?.focus({ preventScroll: true });
+            calls.gesture(what);
+          }}
+          onClose={() => {
+            at.from?.focus({ preventScroll: true });
+            setAt(undefined);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function GestureMenu({ at, raised, onChoose, onClose }: { at: MenuPoint; raised: boolean; onChoose: (what: string | boolean) => void; onClose: () => void }) {
+  const menu = useRef<HTMLDivElement>(null);
+  const place = useMenuPlace(menu, at);
+  const marks = useMenuMarks(menu, { fromKeys: at.keys === true, ready: place.visibility !== "hidden", onClose });
+  const emoji = [
+    ["👍", t("Thumbs up")],
+    ["🎉", t("Party")],
+    ["👏", t("Clapping")],
+    ["🥰", t("Love")],
+    ["😄", t("Laugh")],
+    ["👎", t("Thumbs down")],
+  ] as const;
+  return createPortal(
+    <div className="menu-backdrop" onClick={(event) => event.target === event.currentTarget && onClose()}>
+      <div ref={menu} className="menu" role="menu" aria-label={t("Reactions")} style={place} {...marks}>
+        <div className="call-emoji" role="none">
+          {emoji.map(([key, label]) => (
+            <button key={key} type="button" role="menuitem" className="icon-button" aria-label={label} title={label} onClick={() => onChoose(key)}>
+              {key}
+            </button>
+          ))}
+        </div>
+        <div role="separator" />
+        <ListRow
+          role="menuitem"
+          headline={raised ? t("Lower hand") : t("Raise hand")}
+          leading={{ icon: "hand" }}
+          density="compact"
+          highlight="bleed"
+          onClick={() => onChoose(!raised)}
+        />
+      </div>
+    </div>,
+    overPage(),
+  );
+}
+
+/** Who has a hand up, and the emoji shown just now, each with whose it is. */
+function Gestures({ state, nameOf }: { state: CallState; nameOf: (memberId: string) => string }) {
+  const said = [
+    ...state.hands.map((of) => ({ of, emoji: "✋", words: t("{name} raised a hand", { name: nameOf(of) }) })),
+    ...state.emoji.map(({ member_id: of, emoji }) => ({ of, emoji, words: t("{name} reacted with {emoji}", { name: nameOf(of), emoji }) })),
+  ];
+  return (
+    // (There from the start, empty: a reader of the screen tells what comes into it.)
+    <ul className="call-gestures" role="status" aria-label={t("Reactions")}>
+      {said.map(({ of, emoji, words }) => (
+        <li key={`${of} ${words}`}>
+          <span role="img" aria-label={words}>
+            {emoji}
+          </span>
+          <bdi aria-hidden="true">{nameOf(of)}</bdi>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 /**
@@ -140,6 +245,7 @@ export function CallBar({
             {elsewhere && (state.personName || room) && `${callName(state, room)}: `}
             {told}
             {!state.over && state.problem && ` ${state.problem}`}
+            {!state.over && state.unsaid && ` ${t("Could not send the reaction.")}`}
           </>
         );
         const go = elsewhere ? onOpen : !inScreen && !state.over ? () => calls.showScreen(true) : undefined;
@@ -188,6 +294,7 @@ export function CallBar({
                   onClick={() => calls.share(!state.screen)}
                 />
               )}
+              <GestureButton state={state} />
               <IconButton icon="thread" label={t("Back to the conversation")} onClick={() => calls.showScreen(false)} />
             </>
           )}
@@ -292,13 +399,16 @@ export function CallScreen({ client, ownId, room }: { client: Client; ownId: str
   return createPortal(
     <section className="call-screen" aria-label={t("The call")}>
       <div className="call-view">
-        {unreachable.length > 0 && (
-          <ul className="call-notices" role="status">
-            {unreachable.map((why) => (
-              <li key={why}>{why}</li>
-            ))}
-          </ul>
-        )}
+        <div className="call-over">
+          {unreachable.length > 0 && (
+            <ul className="call-notices" role="status">
+              {unreachable.map((why) => (
+                <li key={why}>{why}</li>
+              ))}
+            </ul>
+          )}
+          {!state.over && <Gestures state={state} nameOf={(of) => (state.members.some((m) => m.own && m.member_id === of) ? t("You") : nameOf(of))} />}
+        </div>
         {theirs.length === 0 && (
           <div className="call-face">
             <Avatar client={client} id={room?.id ?? state.roomId} url={room?.avatar_url} name={name} />

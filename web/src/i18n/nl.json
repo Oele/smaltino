@@ -1705,5 +1705,17 @@
   "This server doesn't use a secure connection": "Deze server gebruikt geen beveiligde verbinding",
   "Calls on this server don't use a secure connection": "Gesprekken op deze server gebruiken geen beveiligde verbinding",
   "This homeserver has no call server, so calls can't be made here.": "Deze homeserver heeft geen gespreksserver, dus gesprekken zijn hier niet mogelijk.",
-  "{name} can't be heard or seen: their call server isn't secure.": "{name} gebruikt een onbeveiligde gespreksserver en is daarom niet te horen of te zien."
+  "{name} can't be heard or seen: their call server isn't secure.": "{name} gebruikt een onbeveiligde gespreksserver en is daarom niet te horen of te zien.",
+  "Reactions, your hand is up": "Reacties, je hand is opgestoken",
+  "Raise hand": "Hand opsteken",
+  "Lower hand": "Hand laten zakken",
+  "Thumbs up": "Duim omhoog",
+  "Party": "Feest",
+  "Clapping": "Applaus",
+  "Love": "Liefde",
+  "Laugh": "Lachen",
+  "Thumbs down": "Duim omlaag",
+  "{name} raised a hand": "{name} stak een hand op",
+  "{name} reacted with {emoji}": "{name} reageerde met {emoji}",
+  "Could not send the reaction.": "De reactie kon niet worden verstuurd."
 }

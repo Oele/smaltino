@@ -1705,5 +1705,17 @@
   "This server doesn't use a secure connection": "Este servidor no usa una conexión segura",
   "Calls on this server don't use a secure connection": "Las llamadas de este servidor no usan una conexión segura",
   "This homeserver has no call server, so calls can't be made here.": "Este servidor no tiene servidor de llamadas, así que aquí no se pueden hacer llamadas.",
-  "{name} can't be heard or seen: their call server isn't secure.": "No se puede oír ni ver a {name}: su servidor de llamadas no es seguro."
+  "{name} can't be heard or seen: their call server isn't secure.": "No se puede oír ni ver a {name}: su servidor de llamadas no es seguro.",
+  "Reactions, your hand is up": "Reacciones, tienes la mano levantada",
+  "Raise hand": "Levantar la mano",
+  "Lower hand": "Bajar la mano",
+  "Thumbs up": "Pulgar arriba",
+  "Party": "Fiesta",
+  "Clapping": "Aplauso",
+  "Love": "Amor",
+  "Laugh": "Risa",
+  "Thumbs down": "Pulgar abajo",
+  "{name} raised a hand": "{name} levantó la mano",
+  "{name} reacted with {emoji}": "{name} reaccionó con {emoji}",
+  "Could not send the reaction.": "No se pudo enviar la reacción."
 }

@@ -310,6 +310,10 @@ export interface JoinedCall {
   ownSfu(): Promise<CallSfu>;
   /** The SFU a member's media comes from, if it is on one that can be got into. */
   sfuOf(memberId: string): Promise<CallSfu | undefined>;
+  /** Raises our hand, or lowers it: the listener hears of it, as of everybody's. */
+  setHand(raised: boolean): Promise<void>;
+  /** Shows an emoji to everybody in the call for a moment, ourselves among them. */
+  react(emoji: string): Promise<void>;
   /** Leaves the call: the listener hears of it ending. */
   leave(): void;
   /** Lets go of the call for good, which leaves it too, and ends what the listener hears. */
@@ -1114,6 +1118,8 @@ export class Client {
     return {
       ownSfu: () => call<CallSfu>("ownSfu"),
       sfuOf: async (memberId) => (await call<CallSfu | null>("sfuOf", [memberId])) ?? undefined,
+      setHand: (raised) => call("setHand", [raised]),
+      react: (emoji) => call("react", [emoji]),
       leave: () => void call("leave").catch(() => undefined),
       close: () => {
         listeners.delete(number);

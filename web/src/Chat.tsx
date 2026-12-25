@@ -263,6 +263,7 @@ function Conversations({
       mute: (muted) => void call.current?.mute(muted),
       film: (on) => void call.current?.film(on),
       share: (on) => void call.current?.share(on),
+      gesture: (what) => void call.current?.gesture(what),
       listen: (on) => call.current?.listen(on),
       leave: () => call.current?.leave(),
       dismiss: () => {

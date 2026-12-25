@@ -22162,7 +22162,7 @@ test("switching accounts while opening a call from a profile cancels the call", 
   expect(transports).toBe(0);
 });
 
-test("a voice call from a profile waits for the new direct conversation", async ({ browser, browserName }) => {
+test("a voice call from a profile goes to the conversation just made, before sync says it is with them", async ({ browser, browserName }) => {
   const run = runId();
   const ann = await register(`freshann${run}`);
   const ben = await register(`freshben${run}`);
@@ -22172,55 +22172,27 @@ test("a voice call from a profile waits for the new direct conversation", async 
   test.skip(browserName === "webkit" && (await keysStayInPage(a)), KEYS_STAY_IN_PAGE);
   const { room, profile } = await groupForProfile(a, ann, ben, ours, await apiToken(ben));
 
-  // Acknowledge the write now and let sync bring the real m.direct update later.
+  // The word that it is the conversation with Ben is taken, and never kept: no sync can bring it.
   let saved: Record<string, unknown> = {};
   await a.context().route((url) => decodeURIComponent(url.pathname).endsWith("/account_data/m.direct"), async (route) => {
     if (route.request().method() !== "PUT") return route.continue();
     saved = route.request().postDataJSON();
     await route.fulfill({ json: {}, headers: { "access-control-allow-origin": "*" } });
   });
-  // Wait until the profile's own subscription sees the new room without its direct
-  // entry. The main list can already show that room before the profile asks for it.
-  const early = await a.evaluateHandle(() => {
-    let id = "";
-    const post = Worker.prototype.postMessage;
-    Worker.prototype.postMessage = function (message, transfer) {
-      if (message.method === "subscribeFilteredRooms" && message.args[1]?.length === 1) {
-        this.addEventListener("message", ({ data }) => {
-          if (data.event !== message.listener) return;
-          const first = data.value.rooms[0];
-          if (first?.membership === "joined" && first.is_encrypted && !first.call_partner) id = first.id;
-        });
-      }
-      post.call(this, message, transfer as StructuredSerializeOptions);
-    };
-    return () => id;
-  });
-  const voice = profile.getByRole("button", { name: "Voice call" });
-  await voice.click();
+  await profile.getByRole("button", { name: "Voice call" }).click();
   await inviteAndCall(a, ben.name);
-  await expect.poll(() => early.evaluate((read) => read())).not.toBe("");
-  const direct = await early.evaluate((read) => read());
-  expect(saved[ben.userId]).toEqual([direct]);
-  expect(direct).not.toBe(room);
-  await expect(voice).toBeDisabled();
-  const bar = a.locator(".in-call-bar");
-  await expect(bar).toHaveCount(0);
-
-  await Promise.all([
-    a.context().waitForEvent("request", {
-      predicate: (r) => r.method() === "GET" && new URL(r.url()).pathname.endsWith("/rtc/transports"),
-      timeout: 30_000,
-    }),
-    setAccountData(ours, ann.userId, "m.direct", saved),
-  ]);
   await expect(profile).toHaveCount(0);
-  expect((await joinedRooms(ours)).sort()).toEqual([direct, room].sort());
+  const [direct, ...more] = (await joinedRooms(ours)).filter((id) => id !== room);
+  expect(more).toEqual([]);
+  expect(saved[ben.userId]).toEqual([direct]);
+  expect((await accountData(ours, ann.userId, "m.direct"))?.[ben.userId]).toBeUndefined();
+  const bar = a.locator(".in-call-bar");
   if (process.env.LAB_SERVER === "synapse") {
     await expect(bar).toContainText("The call ended", { timeout: 30_000 });
     await bar.getByRole("button", { name: "Close" }).click();
   } else {
     await expect(bar).toContainText("Nobody else is yet", { timeout: 30_000 });
+    expect((await rawEvents(ours, direct!)).some((event) => event.type.endsWith(".call.member"))).toBe(true);
     await bar.getByRole("button", { name: "Leave the call" }).click();
   }
   await expect(bar).toHaveCount(0);
@@ -22229,7 +22201,13 @@ test("a voice call from a profile waits for the new direct conversation", async 
 });
 
 /** The same devices, media and checks for calls from a profile and from the conversation itself. */
-async function directCall(browser: Browser, video: boolean, from: "profile" | "header" | "menu" | "info", refuse?: "microphone" | "camera") {
+async function directCall(
+  browser: Browser,
+  video: boolean,
+  from: "profile" | "header" | "menu" | "info",
+  refuse?: "microphone" | "camera",
+  during?: (a: Page, b: Page, ann: User, ben: User) => Promise<void>,
+) {
   test.skip(!!refuse && process.env.LAB_SERVER === "synapse", "This lab has no SFU, so the browser is never asked for media.");
   test.setTimeout(120_000);
   const run = runId();
@@ -22335,6 +22313,7 @@ async function directCall(browser: Browser, video: boolean, from: "profile" | "h
     // This lab offers no SFU. The failure must still be in the intended room.
     await expect(hers).toContainText("The call ended", { timeout: 30_000 });
     await expect(a.locator(".call-stage")).toHaveCount(0);
+    await expect(hers.getByRole("button", { name: /^Reactions/ })).toHaveCount(0);
     await hers.getByRole("button", { name: "Close" }).click();
   } else {
     await expect(screen.getByText(`Calling ${title}…`, { exact: true })).toBeVisible();
@@ -22378,6 +22357,7 @@ async function directCall(browser: Browser, video: boolean, from: "profile" | "h
       await expect(a.locator(".call-stage")).toHaveCount(0);
       await expect(b.locator(".call-stage")).toHaveCount(0);
     }
+    if (during) await during(a, b, ann, ben);
     expect((await rawEvents(ours, direct!)).some(member)).toBe(true);
     await hers.getByRole("button", { name: "Back to the conversation" }).click();
     await expect(messages(a).getByText("just the two of us")).toBeVisible();
@@ -22390,6 +22370,76 @@ async function directCall(browser: Browser, video: boolean, from: "profile" | "h
   await expect(messages(a).getByText("just the two of us")).toBeVisible();
   expect((await rawEvents(ours, room)).some(member)).toBe(false);
 }
+
+test("a raised hand and an emoji are seen by everybody in the call", async ({ browser }) => {
+  await directCall(browser, false, "info", undefined, async (a, b, ann, ben) => {
+    const call = (page: Page) => page.getByRole("region", { name: "The call" });
+    const button = (page: Page, name: string) => call(page).getByRole("button", { name, exact: true });
+    const seen = (page: Page, words: string) => call(page).getByRole("img", { name: words, exact: true });
+    const menu = a.getByRole("menu", { name: "Reactions" });
+    await a.setViewportSize({ width: 360, height: 740 });
+
+    // By the keys: the first is marked at once, Escape gives the focus back.
+    await button(a, "Reactions").press("Enter");
+    await expect(menu.getByRole("menuitem")).toHaveText(["👍", "🎉", "👏", "🥰", "😄", "👎", "Raise hand"]);
+    await expect(menu.getByRole("menuitem", { name: "Thumbs up" })).toBeFocused();
+    for (const item of await menu.getByRole("menuitem").all()) await expect(item).toBeInViewport({ ratio: 1 });
+    if (process.env.SHOTS) await a.screenshot({ path: "../.lab/shots/call-reactions-narrow.png" });
+    await a.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(button(a, "Reactions")).toBeFocused();
+
+    await button(a, "Reactions").press("Enter");
+    await a.keyboard.press("End");
+    await a.keyboard.press("Enter");
+    const hers = seen(b, `${ann.name} raised a hand`);
+    await expect(hers).toBeVisible({ timeout: 30_000 });
+    await expect(seen(a, "You raised a hand")).toBeVisible();
+    await expect(button(a, "Reactions, your hand is up")).toBeVisible();
+    for (const name of ["Reactions, your hand is up", "Leave the call"]) await expect(button(a, name)).toBeInViewport({ ratio: 1 });
+
+    // In a narrow window with the largest text, a long name is cut short: nothing runs over the
+    // edge, or over the call's own bar below.
+    await b.setViewportSize({ width: 320, height: 640 });
+    await b.evaluate(() => { document.documentElement.style.fontSize = "30px"; });
+    expect(await b.evaluate(() => {
+      const bar = document.querySelector(".call-screen .in-call-bar")!.getBoundingClientRect();
+      const over = document.querySelector(".call-over")!.getBoundingClientRect();
+      const pill = document.querySelector(".call-gestures li")!.getBoundingClientRect();
+      return { inside: pill.left >= 0 && pill.right <= innerWidth, clear: over.bottom <= bar.top + 1 };
+    })).toEqual({ inside: true, clear: true });
+    await b.evaluate(() => { document.documentElement.style.fontSize = ""; });
+    await b.setViewportSize({ width: 1280, height: 720 });
+
+    // An emoji beside it, for a moment.
+    await button(a, "Reactions, your hand is up").click();
+    await expect(menu.getByRole("menuitem", { name: "Lower hand" })).toBeVisible();
+    await menu.getByRole("menuitem", { name: "Party" }).click();
+    const party = seen(b, `${ann.name} reacted with 🎉`);
+    await expect(party).toBeVisible({ timeout: 30_000 });
+    if (process.env.SHOTS) {
+      await b.screenshot({ path: "../.lab/shots/call-hand.png" });
+      await a.screenshot({ path: "../.lab/shots/call-hand-narrow.png" });
+    }
+    await expect(party).toHaveCount(0, { timeout: 10_000 });
+    await expect(hers).toBeVisible();
+
+    await button(b, "Reactions").click();
+    await b.getByRole("menu", { name: "Reactions" }).getByRole("menuitem", { name: "Clapping" }).click();
+    await expect(seen(a, `${ben.name} reacted with 👏`)).toBeVisible({ timeout: 30_000 });
+
+    // Once lowered it is down for both.
+    await button(a, "Reactions, your hand is up").click();
+    await menu.getByRole("menuitem", { name: "Lower hand" }).click();
+    await expect(hers).toHaveCount(0, { timeout: 30_000 });
+    await expect(button(a, "Reactions")).toBeVisible();
+    // Nothing of it is in the conversation.
+    await button(b, "Back to the conversation").click();
+    await expect(messages(b).getByText("just the two of us")).toBeVisible();
+    await expect(messages(b).getByText(/[👏🎉🖐✋]/u)).toHaveCount(0);
+    await a.setViewportSize({ width: 1280, height: 720 });
+  });
+});
 
 test("a voice call in a narrow direct conversation leaves the camera off", async ({ browser }) => {
   await directCall(browser, false, "header");

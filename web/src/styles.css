@@ -1533,7 +1533,7 @@ button.icon-button.filled:hover:not(:disabled) {
 .in-call-bar button.icon-button[aria-pressed="true"]:hover:not(:disabled) {
   background: color-mix(in srgb, var(--md-sys-color-on-error) var(--md-sys-state-hover), var(--md-sys-color-error)); color: var(--md-sys-color-on-error);
 }
-.in-call-bar button.icon-button.lit[aria-pressed="true"]:hover:not(:disabled) {
+.in-call-bar button.icon-button.lit[aria-pressed="true"]:hover:not(:disabled), .in-call-bar button.icon-button.raised:is(:hover, [aria-expanded="true"]):not(:disabled) {
   background: color-mix(in srgb, var(--md-sys-color-on-primary) var(--md-sys-state-hover), var(--md-sys-color-primary)); color: var(--md-sys-color-on-primary);
 }
 /* A drawing: 24, of lines. */
@@ -2582,7 +2582,7 @@ button.link.danger:active:not(:disabled) { color: var(--pressed-error); }
 .in-call-bar.error { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
 .in-call-bar .icon-button { color: inherit; }
 .in-call-bar .icon-button[aria-pressed="true"] { background: var(--md-sys-color-error); color: var(--md-sys-color-on-error); }
-.in-call-bar .icon-button.lit[aria-pressed="true"] { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
+.in-call-bar .icon-button.lit[aria-pressed="true"], .in-call-bar .icon-button.raised { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); }
 .in-call-bar .hang-up, .in-call-bar .hang-up:hover:not(:disabled) { background: var(--md-sys-color-error); color: var(--md-sys-color-on-error); }
 .in-call-bar .hang-up:hover:not(:disabled) { filter: brightness(1.1); }
 .sidebar .in-call-bar { flex-wrap: wrap; }
@@ -2647,7 +2647,7 @@ body { letter-spacing: var(--interface-spacing, normal); }
   position: fixed; inset: 0; z-index: 30; display: grid; grid-template-rows: 1fr auto;
   background: #16120e; color: #f1e8de;
 }
-.call-view { position: relative; min-height: 0; }
+.call-view { position: relative; min-height: 0; overflow: hidden; /* (a long name in large text stays out of the bar) */ }
 .call-face { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: var(--space-m); padding: var(--space-l); text-align: center; }
 .call-face .avatar { width: 8rem; height: 8rem; font-size: 3.5rem; }
 .call-face h2 { margin: 0; font: var(--md-sys-typescale-headline-small); overflow-wrap: anywhere; }
@@ -2668,14 +2668,27 @@ body { letter-spacing: var(--interface-spacing, normal); }
 /* Who in the call cannot be heard or seen, and why (CallScreen, call.ts `unreachable`): over
    the top of the call, each in a pill of the error container, until they leave or can be
    reached; over the pictures, which it lets clicks through to. */
-.call-notices {
-  position: absolute; top: 0; left: 0; right: 0; z-index: 1; display: grid; justify-items: center; gap: var(--space-xs);
-  margin: 0; padding: var(--space-m); list-style: none; pointer-events: none;
+.call-over {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 1; max-height: 100%; box-sizing: border-box; overflow: hidden; /* (not over the bar below) */
+  display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--space-m); padding: var(--space-m); pointer-events: none;
 }
+.call-notices { display: grid; justify-items: center; gap: var(--space-xs); margin: 0; padding: 0; list-style: none; }
 .call-notices li {
   max-width: 40rem; padding: var(--space-xs) var(--space-m); border-radius: var(--radius-l);
   background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); font: var(--md-sys-typescale-body-medium); text-align: center;
 }
+/* Hands that are up and emoji shown for a moment, under those: each with whose it is. */
+.call-gestures { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-s); margin: 0; padding: 0; list-style: none; }
+.call-gestures li {
+  display: inline-flex; align-items: center; gap: var(--space-s); max-width: 100%; box-sizing: border-box; padding: var(--space-xs) var(--space-m); border-radius: var(--radius-full);
+  background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); font: var(--md-sys-typescale-title-small);
+}
+.call-gestures bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.call-gestures [role="img"] { flex: none; font: var(--md-sys-typescale-title-large); }
+/* The emoji to choose from, over the hand, in the menu of the call's button for them. */
+.call-emoji { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-xs); padding: 0 var(--space-s); }
+.call-emoji button.icon-button { color: inherit; font: var(--md-sys-typescale-title-large); }
+.menu[data-keys] .call-emoji button:focus { outline: 3px solid var(--md-sys-color-secondary); outline-offset: -3px; }
 /* On the call's screen, as on Android: what it is above, the buttons in a row under it, in the middle. */
 .call-screen .in-call-bar { justify-content: center; flex-wrap: wrap; }
 .call-screen .in-call-bar > .icon:first-child { display: none; }

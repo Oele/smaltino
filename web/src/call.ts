@@ -22,6 +22,7 @@ import { t } from "./i18n";
 import { localpart } from "./format";
 import type { CallKey } from "./core/generated/CallKey";
 import type { CallLeaver } from "./core/generated/CallLeaver";
+import type { CallEmoji } from "./core/generated/CallEmoji";
 import type { CallMember } from "./core/generated/CallMember";
 import type { CallSfu } from "./core/generated/CallSfu";
 import type { CallStatus } from "./core/generated/CallStatus";
@@ -48,6 +49,11 @@ export interface CallState {
    * it, that they left is said, not that they are being called.
    */
   left: CallLeaver | null;
+  /** Who has a hand up, longest up first, and the emoji shown for a moment: by the ids the members go by. */
+  hands: string[];
+  emoji: CallEmoji[];
+  /** An emoji of ours, or our hand, that could not be sent: said until the next one. */
+  unsaid?: boolean;
   /** Whether our microphone is kept silent. */
   muted: boolean;
   /** Whether what the others say is played: the speaker on, or off. */
@@ -160,7 +166,7 @@ export class Call {
     private readonly encrypted: boolean,
     private readonly onChange: (state: CallState) => void,
   ) {
-    this.state = { roomId, status: "connecting", members: [], left: null, muted: false, hearing: true, camera: false, screen: false, pictures: [], heard: [], unreachable: {}, over: false };
+    this.state = { roomId, status: "connecting", members: [], left: null, hands: [], emoji: [], muted: false, hearing: true, camera: false, screen: false, pictures: [], heard: [], unreachable: {}, over: false };
   }
 
   private change(more: Partial<CallState>) {
@@ -257,6 +263,9 @@ export class Call {
         }
         break;
       }
+      case "gestures":
+        this.change({ hands: update.hands, emoji: update.emoji });
+        break;
       case "key":
         this.allKeys.push(update.key);
         await Promise.all(this.connections.map((c) => c.keys?.set(update.key)));
@@ -496,6 +505,18 @@ export class Call {
 
   private unsee(id: string) {
     if (this.state.pictures.some((p) => p.id === id)) this.change({ pictures: this.state.pictures.filter((p) => p.id !== id) });
+  }
+
+  /** Shows an emoji in the call for a moment, or raises our hand, or lowers it. (What is seen of it, the core tells.) */
+  async gesture(what: string | boolean): Promise<void> {
+    if (!this.joined || this.left || this.ended) return;
+    this.change({ unsaid: false });
+    try {
+      await (typeof what === "string" ? this.joined.react(what) : this.joined.setHand(what));
+    } catch (e) {
+      console.warn("smaltino-call: a gesture was not sent:", e);
+      if (!this.left && !this.ended) this.change({ unsaid: true });
+    }
   }
 
   /** Turns our camera on or off. */
