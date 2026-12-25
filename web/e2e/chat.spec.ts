@@ -160,6 +160,15 @@ function composer(page: Page) {
   return page.getByRole("textbox", { name: "Message" });
 }
 
+/**
+ * Waits until the conversation on the screen is open. Its box is there before that, and what is
+ * sent from it waits: a test that goes on to anything else needs this.
+ */
+async function conversationOpen(page: Page, box = "Message") {
+  const composing = page.locator(".composer", { has: page.getByRole("textbox", { name: box }) });
+  await expect(composing.locator('button[aria-haspopup="dialog"]').first()).toBeEnabled();
+}
+
 /** Opens the picker by the message box, at its stickers. */
 async function openStickers(page: Page) {
   await page.getByRole("button", { name: "Emoji", exact: true }).click();
@@ -297,7 +306,7 @@ test("two people find each other, talk encrypted, and manage rooms", async ({ br
   await startNew(a, "Chat with someone");
   await a.getByLabel("Who do you want to talk to?").fill(bob.userId);
   await a.getByRole("button", { name: bob.userId }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   // (Encrypted: the lock before the room's name says so.)
   await expect(a.locator(".room > header").getByRole("button", { name: "Encrypted", exact: true })).toBeVisible();
 
@@ -306,7 +315,7 @@ test("two people find each other, talk encrypted, and manage rooms", async ({ br
   await row(b, /Invitation from/).click();
   await expect(b.locator(".invitation").getByRole("region", { name: "Invited by" })).toContainText(`${alice.name}${alice.userId}`);
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await expect(b.locator(".room > header").getByRole("button", { name: "Encrypted", exact: true })).toBeVisible();
 
   // Alice writes; Bob reads it; Bob answers; Alice reads that.
@@ -382,7 +391,7 @@ test("two people find each other, talk encrypted, and manage rooms", async ({ br
     await row(a, roomName).click();
   }
   await expect(a.getByRole("heading", { name: roomName })).toBeVisible();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
 
   await expandSection(b, "Invites");
   await row(b, roomName).click();
@@ -401,7 +410,7 @@ test("two people find each other, talk encrypted, and manage rooms", async ({ br
   await expandSection(b, "Invites");
   await row(b, roomName).click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await expect(a.getByText("2 people")).toBeVisible();
 
   // Bob leaves the room again: it goes from his list, and Alice sees him go.
@@ -765,7 +774,7 @@ test("joining a room that was waiting at sign-in shows every event once", async 
   await expandSection(g, "Invites");
   await row(g, "Mosaic workshop").click();
   await g.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(g)).toBeEnabled();
+  await conversationOpen(g);
   await row(a, "Mosaic workshop").click();
 
   const lines: [Page, string][] = [
@@ -799,7 +808,7 @@ test("the attach panel offers the camera on a phone, in a sheet from below", asy
   await startNew(page, "New room");
   await page.getByLabel("Room name").fill(`Snaps ${run}`);
   await page.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
   await page.getByRole("button", { name: "Attach" }).click();
   const panel = page.getByRole("dialog", { name: "Attach" });
   await expect(panel.getByRole("button")).toHaveText(["Gallery", "Camera", "Video", "File", "Poll", "Location", "Formatting"]);
@@ -856,7 +865,7 @@ test("the attach panel stands by the plus on a wide window, and goes by the keyb
   await startNew(page, "New room");
   await page.getByLabel("Room name").fill(`Panel ${run}`);
   await page.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
   const plus = page.getByRole("button", { name: "Attach" });
   await expect(plus).toHaveAttribute("aria-haspopup", "dialog");
   await expect(plus).toHaveAttribute("aria-expanded", "false");
@@ -946,7 +955,7 @@ test("an emoji the device's own font lacks is drawn all the same", async ({ brow
     await startNew(page, "New room");
     await page.getByLabel("Room name").fill(`Faces ${run}`);
     await page.getByRole("button", { name: "Create room" }).click();
-    await expect(composer(page)).toBeEnabled();
+    await conversationOpen(page);
     expect(fetched).not.toContain(emojiFont);
     await say(page, "so 🫪");
     const said = messages(page).getByText("so 🫪", { exact: true });
@@ -993,7 +1002,7 @@ test("an emoji the device's own font lacks is drawn all the same", async ({ brow
     await bare.route("**/fonts/smaltino-emoji.woff2", (route) => route.abort());
     await signInWithoutConfirming(bare, tom);
     await bare.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: new RegExp(`^Faces ${run}`) }).click();
-    await expect(composer(bare)).toBeEnabled();
+    await conversationOpen(bare);
     await expect(await pick(bare, "grinning face")).toBeVisible();
     const picker = bare.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
     for (const name of ["distorted face", "melting face", "smiling face with tear"]) {
@@ -1116,7 +1125,7 @@ test("reporting someone and a room, and declining an invitation with ignoring", 
   await expandSection(l, "Invites");
   await row(l, roomName).click();
   await l.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(l)).toBeEnabled();
+  await conversationOpen(l);
 
   // The room, from its info.
   const info = await roomInfo(l);
@@ -1165,7 +1174,7 @@ test("reporting someone and a room, and declining an invitation with ignoring", 
     await expect(row(l, louder)).toHaveCount(0);
     await expect(l.getByRole("button", { name: "Decline and ignore", exact: true })).toHaveCount(0);
     await row(l, roomName).click();
-    await expect(composer(l)).toBeEnabled();
+    await conversationOpen(l);
     await (await roomInfo(l, "People")).getByRole("listitem").filter({ hasText: kim.userId }).click();
     await expect.poll(() => writing).toBe(true);
     await expect(about.getByRole("button", { name: "Ignore", exact: true })).toBeVisible();
@@ -1711,7 +1720,7 @@ test("shields and an identity that changed", async ({ browser }) => {
   await expandSection(w, "Invites");
   await row(w, "Glazes").click();
   await w.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(w)).toBeEnabled();
+  await conversationOpen(w);
   await row(v, "Glazes").click();
   await say(v, "the kiln is hot");
   await expect(messages(w).getByText("the kiln is hot")).toBeVisible();
@@ -1758,7 +1767,7 @@ test("a fresh device keeps rooms closed until an explicit choice and remembers t
   await startNew(first, "New room");
   await first.getByLabel("Room name").fill("Glazes");
   await first.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(first)).toBeEnabled();
+  await conversationOpen(first);
   const page = await openPage(browser, undefined, { viewport: { width: 390, height: 844 } });
   // (That the new device has heard of the encrypted room, which signing out asks about.)
   const heard = page.context().waitForEvent("response", { predicate: async (r) => r.ok() && /\/sync(\?|$)/.test(r.url()) && (await r.text().catch(() => "")).includes("Glazes") });
@@ -1966,7 +1975,7 @@ test("a new device is verified by comparing emoji with a trusted one", async ({ 
   await startNew(a, "New room");
   await a.getByLabel("Room name").fill(roomName);
   await a.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await say(a, "note to self");
   await expect(messages(a).getByText("note to self")).toBeVisible();
 
@@ -2176,7 +2185,7 @@ test("a slow second attachment is retried on its own and a pending upload can be
   const send = page.getByRole("button", { name: "Send", exact: true });
   const message = (name: string) => messages(page).locator("li.message").filter({ has: page.getByRole("button", { name: `Show picture: ${name}` }) });
   try {
-    await expect(composer(page)).toBeEnabled();
+    await conversationOpen(page);
     await input.setInputFiles([picture("first.png"), picture("second.png")]);
     await expect(page.getByRole("list", { name: "Files to send" }).getByRole("listitem")).toHaveCount(2);
     await send.click();
@@ -2337,7 +2346,7 @@ test("wide screenshots keep the text at both edges clear of the message time", a
   const page = await openPage(browser);
   await signIn(page, ann);
   await openRow(page, name);
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
   const png = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width = 1600;
@@ -2550,11 +2559,11 @@ test("names, pictures and files", async ({ browser }) => {
   const found = b.getByRole("button", { name: /Alice Glass/ });
   await expect(found.locator("img")).toBeVisible();
   await found.click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await expandSection(a, "Invites");
   await row(a, /Invitation from/).click();
   await a.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await expect(messages(b).getByText("Alice Glass joined")).toBeVisible();
 
   // A picture; what is typed goes along as its caption.
@@ -3600,7 +3609,7 @@ test("an SVG drawing is shown as a picture, sent from here or come without a sma
   await signIn(b, bob);
   const send = async (room: string, name: string, svg: string) => {
     await openRow(b, room);
-    await expect(composer(b)).toBeEnabled();
+    await conversationOpen(b);
     await b.locator('.composer input[type="file"][multiple]').setInputFiles({ name, mimeType: "image/svg+xml", buffer: Buffer.from(svg) });
     await b.getByRole("button", { name: "Send", exact: true }).click();
   };
@@ -4093,7 +4102,7 @@ test("a conversation of two has no room's settings from the moment it is made", 
   await expect.poll(async () => (await joinedRooms(await apiToken(ola))).length).toBe(1);
   hold = false;
   for (const go of held) go();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
 });
 
 test("naming someone: an @ completes their name, and the message stands out for them", async ({ browser }) => {
@@ -4377,7 +4386,7 @@ test("a name typed in full is a mention, and a chosen one stays one when the roo
   const people = p.getByRole("listbox", { name: "People to mention" });
 
   // Typed out in full, the people offered left be: the space after the name puts them away.
-  await expect(composer(p)).toBeEnabled();
+  await conversationOpen(p);
   await composer(p).pressSequentially(`@${kiln}`);
   await expect(people.getByRole("option", { name: new RegExp(kiln) })).toBeVisible();
   await composer(p).pressSequentially(" hello");
@@ -4441,7 +4450,7 @@ test("a name typed out in full is a pill as soon as it is done, and a mention wh
   const pills = p.locator(".composer .field-pills .pill");
 
   // Still being written, the name is no pill: it might go on ("@kiln…fan").
-  await expect(composer(p)).toBeEnabled();
+  await conversationOpen(p);
   await composer(p).pressSequentially(`@${kiln}`);
   await expect(composer(p)).toHaveValue(`@${kiln}`);
   await expect(pills).toHaveCount(0);
@@ -4537,7 +4546,7 @@ test("pasted words come in plain, a long text goes, and one too large says so", 
         ]),
       [html, report],
     );
-    await expect(composer(p)).toBeEnabled();
+    await conversationOpen(p);
     await composer(p).focus();
     await composer(p).press("ControlOrMeta+V");
     await expect(composer(p)).toHaveValue(report);
@@ -5325,7 +5334,7 @@ test("with no tab open, the service worker reads a pushed message, also an encry
     await expandSection(b, "Invites");
     await row(b, "Greenhouse").click();
     await b.getByRole("button", { name: "Accept", exact: true }).click();
-    await expect(composer(b)).toBeEnabled();
+    await conversationOpen(b);
     await row(a, "Greenhouse").click();
     await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
 
@@ -5733,14 +5742,14 @@ test("typing, how far the other has read, and notifications", async ({ browser }
   await startNew(a, "Chat with someone");
   await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
   await a.getByRole("button", { name: ben.userId }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   // The list in sections, as in Element: the invitation under its own heading, in bold.
   await expandSection(b, "Invites");
   const invitation = b.getByRole("region", { name: "Invites" }).getByRole("button", { name: /Invitation from/ });
   await expect(invitation.locator(".list-row-headline")).toHaveCSS("font-weight", "600");
   await invitation.click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   // Once joined, the conversation is with a person, and nothing in it waits to be read. (Its
   // row by the name it goes by, not by its place: the list goes by what was said last, and
   // Kiln shed, made further on, comes above it there.)
@@ -5937,7 +5946,7 @@ for (const [code, locale] of [
     await a.getByLabel(L("Password")).fill(ann.password);
     await a.getByRole("button", { name: L("Sign in") }).click();
     await a.getByRole("navigation", { name: L("Rooms") }).locator("button.room-row").filter({ hasText: `Kiln talk ${run}` }).click();
-    await expect(a.getByRole("textbox", { name: L("Message") })).toBeEnabled();
+    await conversationOpen(a, L("Message"));
 
     const line = a.locator(".typing:not(.quiet) > span");
     for (const [count, english] of [
@@ -5976,7 +5985,7 @@ test("light or dark as chosen in the settings, whatever the browser says", async
   await page.emulateMedia({ colorScheme: "light" });
   await signIn(page, cas);
   await row(page, "Glaze notes").click();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
   // The conversation's ground, the rest of the page's, and the colours the browser draws
   // its own parts in (scroll bars, fields).
   const looks = () =>
@@ -6010,7 +6019,7 @@ test("light or dark as chosen in the settings, whatever the browser says", async
   expect(await looks()).toEqual({ ...dark, own: "dark" });
   // Kept when the page is loaded again.
   await page.reload();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
   expect(await looks()).toEqual({ ...dark, own: "dark" });
   await settings();
   await expect(appearance.getByRole("radio", { name: "Dark" })).toHaveAttribute("aria-checked", "true");
@@ -6018,7 +6027,7 @@ test("light or dark as chosen in the settings, whatever the browser says", async
   await choose("Black");
   expect(await looks()).toEqual({ conversation: "rgb(0, 0, 0)", rest: "rgb(0, 0, 0)", own: "dark" });
   await page.reload();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
   expect(await looks()).toEqual({ conversation: "rgb(0, 0, 0)", rest: "rgb(0, 0, 0)", own: "dark" });
   await settings();
   // And as the browser has it again.
@@ -6035,7 +6044,7 @@ test("light or dark as chosen in the settings, whatever the browser says", async
   await textSize.getByRole("radio", { name: "Largest" }).click();
   expect(await measure()).toBeCloseTo(normal * 1.25, 1);
   await page.reload();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
   expect(await measure()).toBeCloseTo(normal * 1.25, 1);
   await settings();
   await textSize.getByRole("radio", { name: "Normal" }).click();
@@ -6257,7 +6266,7 @@ test("themes: each in its own ground and accent, and the same on another device 
   await page.emulateMedia({ colorScheme: "light" });
   await signIn(page, tilde);
   await row(page, "Swatches").click();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
   const rgb = (hex: string) => `rgb(${[1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)).join(", ")})`;
   // The page's ground, the conversation's, and an accent: the header over the themes.
   const looks = (on: Page) =>
@@ -6320,7 +6329,7 @@ test("themes: each in its own ground and accent, and the same on another device 
   await signInWithoutConfirming(other, tilde);
   await expect(other.locator("html")).toHaveAttribute("data-accent", "teal");
   await row(other, "Swatches").click();
-  await expect(composer(other)).toBeEnabled();
+  await conversationOpen(other);
   await expect.poll(() => looks(other)).toMatchObject({ ground: rgb(gold.light!.ground), conversation: "rgb(255, 255, 255)" });
   // And follows what is chosen on the first, as it is chosen.
   await themes.getByRole("radio", { name: "Solarized" }).click();
@@ -6769,7 +6778,7 @@ test("room details: its name and topic, and the people in it", async ({ browser 
   await expandSection(i, "Invites");
   await row(i, roomName).click();
   await i.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(i)).toBeEnabled();
+  await conversationOpen(i);
   await expect(entry(igor)).not.toContainText("Invited");
   // They stand in groups by what they may do, and the list can be searched.
   await expect(people.getByRole("heading", { name: "Admins (1)" })).toBeVisible();
@@ -6992,7 +7001,7 @@ test("a message's actions stay inside a conversation narrowed by the room's info
   await expandSection(g, "Invites");
   await row(g, "Glaze notes").click();
   await g.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(g)).toBeEnabled();
+  await conversationOpen(g);
   const long = "a sentence about the glaze that goes on and on, ".repeat(10).trim();
   await say(g, long);
   await row(a, "Glaze notes").click();
@@ -7162,7 +7171,7 @@ test("nothing shows a scroll bar that was not meant", async ({ browser }) => {
   };
   await look("the new chat dialog");
   await page.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
   await look("an empty conversation");
   await say(page, "one line");
   await composer(page).fill("a line that waits in the box");
@@ -7246,7 +7255,7 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
   await expandSection(v, "Invites");
   await row(v, roomName).click();
   await v.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(v)).toBeEnabled();
+  await conversationOpen(v);
 
   const menu = u.getByRole("menu", { name: roomName });
   const open = async () => {
@@ -7407,7 +7416,7 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
   const i = await openPage(browser);
   await signIn(i, ida);
   await row(i, roomName).click();
-  await expect(composer(i)).toBeEnabled();
+  await conversationOpen(i);
 
   const info = await roomInfo(i);
   await expect(info.getByRole("heading", { name: "Notifications" })).toBeVisible();
@@ -7489,7 +7498,7 @@ test("a room marked as unread has a dot in the list until it is marked as read",
   const j = await openPage(browser);
   await signIn(j, jo);
   await openRow(j, ladle);
-  await expect(composer(j)).toBeEnabled();
+  await conversationOpen(j);
   const dot = row(j, kettle).getByRole("img", { name: "Marked as unread" });
   await expect(row(j, kettle)).toBeVisible();
   await expect(dot).toHaveCount(0);
@@ -7531,9 +7540,9 @@ test("a room marked as unread has a dot in the list until it is marked as read",
   await j.getByRole("menu", { name: kettle }).getByRole("menuitem", { name: "Mark as unread" }).click();
   await expect(dot).toBeVisible();
   await openRow(j, kettle);
-  await expect(composer(j)).toBeEnabled();
+  await conversationOpen(j);
   await openRow(j, ladle);
-  await expect(composer(j)).toBeEnabled();
+  await conversationOpen(j);
   await expect(dot).toHaveCount(0);
   await expect(row(j, kettle).locator(".list-row-headline")).toHaveCSS("font-weight", "400");
 });
@@ -7564,7 +7573,7 @@ test("a room's info lists its files and gives its link; a room is left from the 
   await expandSection(x, "Invites");
   await row(x, roomName).click();
   await x.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(x)).toBeEnabled();
+  await conversationOpen(x);
 
   // The header has the way to the info, and no longer its own ways to invite and to leave.
   const header = w.locator(".room > header");
@@ -7676,7 +7685,7 @@ test("joining a public room: found in the server's list, or by its address", asy
     await expect(listed).toContainText(`#glaze-swap-${run}:${server}`);
     await listed.getByRole("button", { name: `Join: Glaze swap ${run}` }).click();
     await expect(x.locator(".room > header").getByRole("heading", { name: `Glaze swap ${run}` })).toBeVisible();
-    await expect(composer(x)).toBeEnabled();
+    await conversationOpen(x);
   } else {
     // No list on this server: the room is joined by its address, like the next one.
     await startNew(x, "Join a room");
@@ -7901,7 +7910,7 @@ test("the list's + makes a space, and a room in it that the space's members may 
   await expect(offered).toContainText(`Wheel ${run}`);
   await offered.getByRole("button", { name: `Join: Wheel ${run}` }).click();
   await expect(b.locator(".room > header").getByRole("heading", { name: `Wheel ${run}` })).toBeVisible();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
 });
 
 // A room taken out of a space, as other clients and bridges do it: its link to the space
@@ -7956,7 +7965,7 @@ test("a message plays its effect over the conversation as it arrives", async ({ 
   await startNew(b, "Join a room");
   await b.getByLabel("Room name or address").fill(`#party-${run}:${server}`);
   await b.getByRole("button", { name: `Join #party-${run}:${server}` }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   const effect = b.locator("canvas.effect");
   // What was there before plays nothing.
   await expect(messages(b).getByText("an old 🎉 from before")).toBeVisible();
@@ -8191,7 +8200,7 @@ test("several messages are chosen and forwarded together", async ({ browser }) =
     await a.getByRole("button", { name: "Create room" }).click();
     await expect(a.getByRole("heading", { name })).toBeVisible();
   }
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   for (const words of ["the first glaze", "the second glaze", "the third glaze"]) {
     await say(a, words);
     await expect(messages(a).getByText(words)).toBeVisible();
@@ -8417,7 +8426,7 @@ test("a place is sent, and shown on a map where that is allowed", async ({ brows
   await a.getByLabel("Room name").fill(`Kiln ${run}`);
   await a.getByRole("button", { name: "Create room" }).click();
   await expect(a.getByRole("heading", { name: `Kiln ${run}` })).toBeVisible();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
 
   await a.getByRole("button", { name: "Attach" }).click();
   await a.getByRole("dialog", { name: "Attach" }).getByRole("button", { name: "Location" }).click();
@@ -8482,7 +8491,7 @@ test("a place is shared as it changes, and stopped", async ({ browser }) => {
   await row(l, `Walk ${run}`).click();
   await l.getByRole("button", { name: "Accept", exact: true }).click();
   await row(k, `Walk ${run}`).click();
-  await expect(composer(k)).toBeEnabled();
+  await conversationOpen(k);
 
   await k.getByRole("button", { name: "Attach" }).click();
   await k.getByRole("dialog", { name: "Attach" }).getByRole("button", { name: "Location" }).click();
@@ -8528,7 +8537,7 @@ test("a conversation is exported as text and as JSON", async ({ browser }) => {
   await startNew(u, "New room");
   await u.getByLabel("Room name").fill(`Glaze ${run}`);
   await u.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(u)).toBeEnabled();
+  await conversationOpen(u);
   await say(u, "first coat thin");
   await say(u, "second coat tick");
   const second = messages(u).getByRole("listitem").filter({ hasText: "second coat tick" });
@@ -8666,7 +8675,7 @@ test("the formatting bar marks what is selected", async ({ browser }) => {
   await startNew(w, "New room");
   await w.getByLabel("Room name").fill(`Marks ${run}`);
   await w.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(w)).toBeEnabled();
+  await conversationOpen(w);
 
   await w.getByRole("button", { name: "Attach" }).click();
   await w.getByRole("dialog", { name: "Attach" }).getByRole("button", { name: "Formatting" }).click();
@@ -8722,7 +8731,7 @@ test("the box only grows taller as lines are added, its plus and emoji inside it
   await startNew(n, "New room");
   await n.getByLabel("Room name").fill(`Letters ${run}`);
   await n.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(n)).toBeEnabled();
+  await conversationOpen(n);
   const tag = process.env.SHOTS_TAG ?? "after";
   const where = (locator: Locator) =>
     locator.evaluate((el) => {
@@ -8850,7 +8859,7 @@ test("the line being written stays in view once the box scrolls", async ({ brows
   await startNew(r, "New room");
   await r.getByLabel("Room name").fill(`Long notes ${run}`);
   await r.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(r)).toBeEnabled();
+  await conversationOpen(r);
   // The cursor at the end, and the words of the last line, which it is on, whole in what the
   // box shows: down to the foot of its letters (the line less the room a line keeps under
   // them, half of what it has over the size of its letters).
@@ -8914,7 +8923,7 @@ test("pictures wait to be asked for, as the settings say", async ({ browser }) =
   await expandSection(a, "Invites");
   await row(a, `Kiln photos ${run}`).click();
   await a.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
 
   await a.getByTitle("Account", { exact: true }).click();
   await a.getByRole("tab", { name: "Settings" }).click();
@@ -8926,7 +8935,7 @@ test("pictures wait to be asked for, as the settings say", async ({ browser }) =
   await a.getByRole("button", { name: "Close" }).click();
 
   await row(b, `Kiln photos ${run}`).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await b.locator('.composer input[type="file"]').setInputFiles(PICTURE);
   await b.getByRole("button", { name: "Send", exact: true }).click();
   // Bea's own shows; at Ada's it waits, and shows when she asks.
@@ -9194,7 +9203,7 @@ test("keyboard shortcuts", async ({ browser }) => {
 
   // The one below, and back up: in the order of the list.
   await row(k, `Beta ${run}`).click();
-  await expect(composer(k)).toBeEnabled();
+  await conversationOpen(k);
   const order = await k.getByRole("navigation", { name: "Rooms" }).locator("button.room-row").allInnerTexts();
   const betaFirst = order.findIndex((r) => r.includes(`Beta ${run}`)) < order.findIndex((r) => r.includes(`Alpha ${run}`));
   await k.keyboard.press(betaFirst ? "Alt+ArrowDown" : "Alt+ArrowUp");
@@ -9245,9 +9254,9 @@ test("read receipts and online status are kept to oneself when switched off", as
   await expandSection(b, "Invites");
   await row(b, `Quiet ${run}`).click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await row(a, `Quiet ${run}`).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
 
   const people = a.getByRole("list", { name: "People" });
   const about = a.getByRole("complementary", { name: `About ${bo.name}` });
@@ -9276,14 +9285,14 @@ test("read receipts and online status are kept to oneself when switched off", as
   // half a minute after it last said it was (seen 19 November), so there it may take that.
   await expect(async () => {
     await a.reload();
-    await expect(composer(a)).toBeEnabled();
+    await conversationOpen(a);
     await showBo();
     await expect(about.locator(".person-presence")).not.toHaveText("Online", { timeout: 3000 });
   }).toPass({ timeout: 60_000, intervals: [2000] });
 
   // As left, after a reload.
   await b.reload();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await b.getByTitle("Account", { exact: true }).click();
   await b.getByRole("tab", { name: "Settings" }).click();
   await expect(b.getByRole("switch", { name: "Read receipts" })).not.toBeChecked();
@@ -9304,7 +9313,7 @@ test("a status of one's own is set, seen by others and cleared", async ({ browse
   await expandSection(b, "Invites");
   await row(b, `Studio ${run}`).click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
 
   await a.getByTitle("Account", { exact: true }).click();
   await a.getByRole("tab", { name: "Profile" }).click();
@@ -9331,7 +9340,7 @@ test("a status of one's own is set, seen by others and cleared", async ({ browse
   await expect(a.locator(".own-status")).toContainText("No status");
   await expect(async () => {
     await b.reload();
-    await expect(composer(b)).toBeEnabled();
+    await conversationOpen(b);
     await showAda();
     await expect(about.locator(".person-status")).toHaveCount(0, { timeout: 2000 });
   }).toPass({ timeout: 30_000 });
@@ -9383,7 +9392,7 @@ test("a session asks once for account data and statuses that are not there", asy
   await expandSection(b, "Invites");
   await row(b, ada.name).click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   // Her page, and the account's own status.
   await b.locator(".room > header .title-button").click();
   await b.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: /^People/ }).click();
@@ -9408,7 +9417,7 @@ test("a session asks once for account data and statuses that are not there", asy
   await b.reload();
   await expect(b.getByRole("navigation", { name: "Rooms" })).toBeVisible();
   await openRow(b, ada.name);
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await b.waitForTimeout(5000);
   expect([...asked].filter(([path, answers]) => /\/account_data\//.test(path) && answers.includes(404))).toEqual([]);
   expect(notFoundAgain(asked)).toEqual([]);
@@ -9437,7 +9446,7 @@ test("asking to join a room, and being let in", async ({ browser }) => {
   await expect(b.getByRole("button", { name: "Withdraw request" })).toBeVisible();
 
   await row(a, `Glaze course ${run}`).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   const bar = a.getByRole("status").filter({ hasText: "1 person asks to join" });
   await expect(bar).toBeVisible();
   await bar.getByRole("button", { name: "View" }).click();
@@ -9451,7 +9460,7 @@ test("asking to join a room, and being let in", async ({ browser }) => {
   // An invitation now, which Bo takes up.
   await expect(b.getByRole("button", { name: "Accept", exact: true })).toBeVisible();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
 });
 
 // The room info's own rows, as Element X has them: who asks to join (where anyone may ask, for
@@ -9475,7 +9484,7 @@ test("room info: requests to join, the address and ID copied, a folded topic, ma
   await signIn(b, bo);
   await allowClipboard(a);
   await row(a, name).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   const info = await roomInfo(a);
 
   // The topic: its first three lines, and the way to the rest and back.
@@ -9530,7 +9539,7 @@ test("room info: requests to join, the address and ID copied, a folded topic, ma
   // To Bo, who may not let anyone in, there is no such row (once his info knows the room).
   await expect(b.getByRole("button", { name: "Accept", exact: true })).toBeVisible();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   const hisInfo = await roomInfo(b);
   await expect(hisInfo.getByRole("button", { name: /^Polls/ })).toBeVisible();
   await expect(hisInfo.getByRole("button", { name: /^People \(2\)/ })).toBeVisible();
@@ -9561,9 +9570,9 @@ test("a room is upgraded, and its members follow", async ({ browser }) => {
   await expandSection(b, "Invites");
   await row(b, `Kiln room ${run}`).click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await row(a, `Kiln room ${run}`).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
 
   const settings = await roomInfo(a, "Settings");
   await expect(settings).toContainText("Room version 11.");
@@ -9571,14 +9580,14 @@ test("a room is upgraded, and its members follow", async ({ browser }) => {
   await settings.getByRole("alertdialog", { name: "Upgrade this room?" }).getByRole("button", { name: "Upgrade" }).click();
   // The new room, which leads back to the old.
   await expect(a.getByRole("button", { name: "Older messages" })).toBeVisible();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
 
   // Bo, in the old room, is led to the new one.
   await expect(b.getByText("This room has been replaced, and is no longer used.", { exact: false })).toBeVisible();
   await expect(composer(b)).toHaveCount(0);
   await b.getByRole("button", { name: "Go to the new room" }).click();
   await expect(b.getByRole("button", { name: "Older messages" })).toBeVisible();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await expect(b.getByRole("listitem").filter({ hasText: `Kiln room ${run}` })).toHaveCount(1);
 });
 
@@ -9653,7 +9662,7 @@ test("an emoji of one's own is added from the emoji", async ({ browser }) => {
   await startNew(a, "New room");
   await a.getByLabel("Room name").fill(`Emoji ${run}`);
   await a.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await a.getByRole("button", { name: "Emoji", exact: true }).click();
   const picker = a.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
   await picker.getByRole("tab", { name: "Emoji" }).click();
@@ -9936,7 +9945,7 @@ test("Escape closes a local picture even when the upload replaces its dialog", a
   await startNew(page, "New room");
   await page.getByLabel("Room name").fill(`Local picture ${run}`);
   await page.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
   let release!: () => void;
   const uploading = new Promise<void>((done) => { release = done; });
   await page.context().route(/\/media\/v3\/upload(?:\?|$)/, async (route) => {
@@ -9975,7 +9984,7 @@ test("photos are sent smaller, unless switched off", async ({ browser }) => {
   await startNew(a, "New room");
   await a.getByLabel("Room name").fill(`Photos ${run}`);
   await a.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   // A photo of 3000 by 2000, made here.
   const photo = Buffer.from(
     await a.evaluate(async () => {
@@ -10063,7 +10072,7 @@ test("videos larger than 720p are sent as 720p, unless switched off", async ({ b
   const a = await openPage(browser);
   await signIn(a, vera);
   await row(a, roomName).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   const can = await a.evaluate(async () => {
     const encodes = async (check: () => Promise<{ supported?: boolean }>) => (await check().catch(() => ({ supported: false }))).supported === true;
     return {
@@ -10670,7 +10679,7 @@ test("a GIF is searched for at Giphy and sent as a picture", async ({ browser })
   await startNew(g, "New room");
   await g.getByLabel("Room name").fill(`Gifs ${run}`);
   await g.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(g)).toBeEnabled();
+  await conversationOpen(g);
 
   // Nothing is asked of Giphy before its tab is opened: the picker opens on the emoji, the
   // first of its three tabs. The GIFs show what is much used; the stickers are one click on.
@@ -10766,7 +10775,7 @@ test("the picker opens tall, and keeps the height its handle drags it to", async
   await startNew(p, "New room");
   await p.getByLabel("Room name").fill(`Tall picker ${run}`);
   await p.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(p)).toBeEnabled();
+  await conversationOpen(p);
 
   const emoji = p.getByRole("button", { name: "Emoji", exact: true });
   const picker = p.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
@@ -11581,7 +11590,7 @@ test("a message that was not sent is tried again or deleted", async ({ browser }
   await startNew(b, "New room");
   await b.getByLabel("Room name").fill(`Kiln ${run}`);
   await b.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await say(b, "this one goes");
   const sent = (text: string) => messages(b).getByRole("listitem").filter({ hasText: text }).getByRole("img", { name: "Sent" });
   await expect(sent("this one goes")).toBeVisible();
@@ -12335,7 +12344,7 @@ test("a message found far back is gone to at once, and the latest is one click a
   await z.getByRole("button", { name: "Back to the latest" }).click();
   await expect(older).toHaveCount(0);
   await expect(messages(z).getByText("filler 150 of many")).toBeInViewport();
-  await expect(composer(z)).toBeEnabled();
+  await conversationOpen(z);
 });
 
 // A link to a message far back in a long room, followed from that room: the message is on
@@ -12363,7 +12372,7 @@ test("a link to a message far back is followed quickly, and the latest is back a
   await row(z, `Ledger ${run}`).click();
   const link = messages(z).getByRole("link", { name: toTarget });
   await expect(link).toBeInViewport();
-  await expect(composer(z)).toBeEnabled();
+  await conversationOpen(z);
 
   // Only opening the live conversation needs a fresh read marker. A jump should
   // never have to wait for the server to answer that request again.
@@ -12391,7 +12400,7 @@ test("a link to a message far back is followed quickly, and the latest is back a
   console.log(`back at the latest in ${returned} ms`);
   await expect(messages(z).getByText(incoming, { exact: true })).toBeInViewport();
   await expect(z.getByText("You are looking at older messages.")).toHaveCount(0);
-  await expect(composer(z)).toBeEnabled();
+  await conversationOpen(z);
   // (Generous for a busy machine: about one second and at once, as a rule.)
   expect(there, "going to the linked message").toBeLessThan(4000);
   expect(returned, "going back to the latest").toBeLessThan(1500);
@@ -12406,7 +12415,7 @@ test("a link to a message far back is followed quickly, and the latest is back a
   expect(twice, "going to the linked message again").toBeLessThan(4000);
   await z.getByRole("button", { name: "Back to the latest" }).click();
   await expect(link).toBeInViewport();
-  await expect(composer(z)).toBeEnabled();
+  await conversationOpen(z);
   expect(markerReads).toBe(0);
 });
 
@@ -12497,7 +12506,7 @@ test("a message found far back is answered where it is, and the answer is seen a
   await expect(messages(z).getByText(last)).toBeVisible();
   await expect(card).toHaveCount(0);
   await expect(composer(z)).toHaveValue("");
-  await expect(composer(z)).toBeEnabled();
+  await conversationOpen(z);
   await expect(toLatest).toHaveCount(0);
   // It went out once, as an answer to that message.
   await expect(answer).toHaveCount(1);
@@ -12540,7 +12549,7 @@ test("a message's time and writer say more under the pointer, and going back the
   await startNew(u, "Join a room");
   await u.getByLabel("Room name or address").fill(`#days-${run}:${server}`);
   await u.getByRole("button", { name: `Join #days-${run}:${server}` }).click();
-  await expect(composer(u)).toBeEnabled();
+  await conversationOpen(u);
   await say(u, "a word of my own");
 
   // Every message has its time in its ground's bottom right corner, as in Element X: beside
@@ -12675,7 +12684,7 @@ test("a message is pinned, found among the pinned ones, gone to and unpinned", a
   await startNew(i, "New room");
   await i.getByLabel("Room name").fill(`Kiln rules ${run}`);
   await i.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(i)).toBeEnabled();
+  await conversationOpen(i);
   await say(i, "never open it hot");
   for (let n = 1; n <= 30; n++) await say(i, `small talk ${n}`);
   await expect(messages(i).getByText("small talk 30")).toBeInViewport();
@@ -13160,7 +13169,7 @@ test("commands: /topic, /invite, /kick, /nick, /part, /join and /msg", async ({ 
   await expandSection(p, "Invites");
   await row(p, renamed).click();
   await p.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(p)).toBeEnabled();
+  await conversationOpen(p);
   await expect(o.getByText("2 people · Throwing on Thursdays")).toBeVisible();
   await command(o, `/kick ${pete.userId} clay on the ceiling`);
   await expect(messages(o).getByText(`You removed ${pete.name}: clay on the ceiling`)).toBeVisible();
@@ -13927,7 +13936,7 @@ test("conversation filters keep recent chats together and respect the selected s
   await quick("Rooms");
   await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Kiln"]);
   await row(page, "Kiln").click();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
 
   // A manually marked room belongs under Unread, including when it has no badge count.
   await row(page, "Kiln").click({ button: "right" });
@@ -13946,7 +13955,7 @@ test("conversation filters keep recent chats together and respect the selected s
   await spaces.getByRole("button", { name: "All spaces", exact: true }).click();
   await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Direct line"]);
   await row(page, "Direct line").click();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
   await expect(nav).toContainText("No conversations match this filter.");
   await expect(page.locator(".room > header").getByRole("heading", { name: "Direct line" })).toBeVisible();
 });
@@ -14002,7 +14011,7 @@ test("room list: invitations answered in their row and opened with what the room
   // Kiln accepted from its row: joined, and open.
   await b.getByRole("button", { name: `Accept: ${kilnName}`, exact: true }).click();
   await expect(b.locator(".room > header").getByRole("heading", { name: kilnName })).toBeVisible();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await expect(b.getByRole("button", { name: `Accept: ${kilnName}`, exact: true })).toHaveCount(0);
 
   // Named in Wheel, not open: its count begins with "@", and says so.
@@ -14360,7 +14369,7 @@ test("finding a room by its name", async ({ browser }) => {
   await signIn(page, ada);
   await expect(row(page, "Glaze recipes")).toBeVisible();
   await row(page, "Mosaic workshop").click();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
 
   // One search, as on Android: the list's search icon opens it on its
   // Chats, the conversations whose name has what is typed, in any case.
@@ -14375,7 +14384,7 @@ test("finding a room by its name", async ({ browser }) => {
   // The list beside it is narrowed down as well; the room that was open stays open.
   await expect(row(page, "Glaze recipes")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Mosaic workshop" })).toBeVisible();
-  await expect(composer(page)).toBeEnabled();
+  await conversationOpen(page);
 
   await find.fill("slate");
   await expect(search.getByText("No conversation by that name.")).toBeVisible();
@@ -14543,7 +14552,7 @@ test("searching a conversation", async ({ browser }) => {
   await expandSection(v, "Invites");
   await row(v, roomName).click();
   await v.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(v)).toBeEnabled();
+  await conversationOpen(v);
 
   await v.locator(".room > header").getByRole("button", { name: "Search", exact: true }).click();
   await search.getByRole("searchbox").fill("cobalt");
@@ -14884,11 +14893,11 @@ test("a sync that is never answered is given up, at once when the machine slept"
   await startNew(a, "Chat with someone");
   await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
   await a.getByRole("button", { name: ben.userId }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await expandSection(b, "Invites");
   await b.getByRole("region", { name: "Invites" }).getByRole("button", { name: /Invitation from/ }).click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await say(a, "before the lid closes");
   await expect(messages(b).getByText("before the lid closes")).toBeVisible();
 
@@ -14943,11 +14952,11 @@ test("offline and catching up are said over the list and the conversation; what 
   await startNew(a, "Chat with someone");
   await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
   await a.getByRole("button", { name: ben.userId }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await expandSection(b, "Invites");
   await row(b, /Invitation from/).click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   for (const n of [1, 2, 3, 4, 5]) await say(a, `line ${n} of the log`);
   await expect(messages(b).getByText("line 5 of the log")).toBeVisible();
 
@@ -15044,7 +15053,7 @@ test("a page on an old version loads itself again, once nothing would be lost", 
   await startNew(a, "New room");
   await a.getByLabel("Room name").fill("Kiln");
   await a.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   let loads = 0;
   a.on("load", () => (loads += 1));
   const comeBack = () => a.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -15067,7 +15076,7 @@ test("a page on an old version loads itself again, once nothing would be lost", 
   await expect.poll(() => loads, { timeout: 20_000 }).toBe(1);
   await expect(composer(a)).toHaveValue("half a sentence");
   // (Sent once the conversation is there again to send it in.)
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await composer(a).press("Enter");
   await expect(messages(a).getByText("half a sentence")).toBeVisible();
   // And once is enough, also when the site goes on naming a version the page is not.
@@ -15135,7 +15144,7 @@ test("what lies ready to be sent is there again after a reload, until it is sent
   await a.context().route(/\/version\.txt/, (route) => route.fulfill({ body: `${served}\n`, contentType: "text/plain" }));
   await signIn(a, ann);
   await row(a, roomName).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   // A sticker in the room's own pack, to lay ready among the files.
   await openStickers(a);
   const picker = a.getByRole("dialog", { name: "Stickers" });
@@ -15183,7 +15192,7 @@ test("what lies ready to be sent is there again after a reload, until it is sent
   await expect.poll(laid).toEqual(numbered);
   await expect.poll(() => laidReadyKept(a)).toEqual({ lists: [5], files: ["picture.png", "tone.ogg", "sticker", "sticker (3)"].sort() });
   await a.reload();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await expect.poll(laid).toEqual(numbered);
   const removeFile = ready.getByRole("button", { name: "Remove sticker (4)", exact: true });
   await expect(removeFile).toHaveAttribute("title", "Remove sticker (4)");
@@ -15204,7 +15213,7 @@ test("what lies ready to be sent is there again after a reload, until it is sent
   await expect.poll(laid).toEqual(alike);
   await expect.poll(() => laidReadyKept(a)).toEqual({ lists: [5], files: ["picture.png", "tone.ogg", likeAudio, likeSticker].sort() });
   await a.reload();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await expect.poll(laid).toEqual(alike);
   await ready.getByRole("button", { name: "Remove tone.ogg (4)", exact: true }).press("Enter");
   await expect.poll(laid).toEqual(alike.slice(0, 3).concat("Remove sticker (4)"));
@@ -15230,7 +15239,7 @@ test("what lies ready to be sent is there again after a reload, until it is sent
     .toEqual(["m.room.message picture.png", "m.room.message tone.ogg", "m.sticker sticker"]);
   await expect.poll(() => laidReadyKept(a)).toEqual({ lists: [], files: [] });
   await a.reload();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await expect(messages(a).getByRole("button", { name: "Show picture: from the kiln" })).toBeVisible();
   await expect(ready).toHaveCount(0);
 
@@ -15333,7 +15342,7 @@ test("where the server makes no link previews none is asked for or offered", asy
   await expect(messages(a).getByText(written)).toBeVisible();
   // Written in an encrypted room: no offer.
   await openRow(a, `Unmade sealed ${run}`);
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await composer(a).fill(`see https://glass.example.org/sealed${run}`);
   await a.waitForTimeout(2000);
   await expect(a.getByTestId("add-preview")).toHaveCount(0);
@@ -15344,7 +15353,7 @@ test("where the server makes no link previews none is asked for or offered", asy
 
   // Bo's server says nothing of previews: the box offers one, as it did.
   await openRow(b, `Unmade sealed ${run}`);
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await composer(b).fill(`see https://glass.example.org/sealed${run}`);
   await expect(b.getByTestId("add-preview")).toBeVisible();
   expect(asked.bo).toHaveLength(0);
@@ -15367,7 +15376,7 @@ test("a link gets a preview, in an encrypted room only once that is switched on"
   await startNew(a, "New room");
   await a.getByLabel("Room name").fill("Glazes");
   await a.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
 
   // The room is encrypted: the server is not shown the link, and there is no preview.
   await say(a, "it is all on https://glass.example.org/smaltino, have a look");
@@ -15427,7 +15436,7 @@ test("a link's preview is shown in the box, goes along, and needs no reader's se
   await signIn(a, ann);
   await signIn(b, bo);
   await row(a, `Sent along ${run}`).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
 
   // Written, the link gets its card above the box, from Ann's server, once.
   const page = `https://glass.example.org/sent${run}`;
@@ -15564,7 +15573,7 @@ test("in an encrypted room a link's preview is offered, and fetched only when as
   await startNew(a, "New room");
   await a.getByLabel("Room name").fill(`Sealed ${run}`);
   await a.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
 
   const page = `https://glass.example.org/sealed${run}`;
   await composer(a).fill(`see ${page}`);
@@ -15635,7 +15644,7 @@ test("an edit keeps a link's preview or gets the new link's, a failed one is tri
   await b.getByRole("button", { name: "Close" }).click();
   await row(a, `Edits along ${run}`).click();
   await row(b, `Edits along ${run}`).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   const message = (page: Page, text: string) => messages(page).getByRole("listitem").filter({ has: page.locator(".text", { hasText: text }) });
   const outgoing = a.getByTestId("outgoing-preview");
 
@@ -16219,7 +16228,7 @@ test("a bar over the conversation opens out and closes, and the reader stays at 
   await signIn(a, ada);
   await row(a, `Glaze course ${run}`).click();
   await expect(messages(a).getByText("course note 24")).toBeVisible();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await expect.poll(() => fromEnd(a)).toBeLessThan(1);
 
   // Bo asks: the bar opens out from nothing; once it stands, the view is at the end.
@@ -16771,7 +16780,7 @@ test("what the pointer is on shows its own hover, and what is pressed a layer ov
   expect(createPressed.ground).toBe(filledHover);
   expect(createPressed.layer).toContain(await resolved("background", `color-mix(in srgb, ${createPressed.colour} 10%, transparent)`));
   await a.mouse.up();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await say(a, "a celadon for the cups");
   await expect(messages(a).getByText("a celadon for the cups")).toBeVisible();
 
@@ -18502,7 +18511,7 @@ test("banners are one band in three tones", async ({ browser }) => {
   // Una verifies Vic, which he is asked over his list (something to know, "Respond" its main).
   await u.getByRole("button", { name: "Back to rooms" }).first().click();
   await row(u, `Glazes ${run}`).click();
-  await expect(composer(u)).toBeEnabled();
+  await conversationOpen(u);
   const people = await roomInfo(u, "People");
   await people.getByRole("listitem").filter({ hasText: vic.userId }).click();
   await u.getByRole("complementary", { name: `About ${vic.name}` }).getByRole("button", { name: "Verify", exact: true }).click();
@@ -18924,7 +18933,7 @@ test("fields are one outlined field and one search pill", async ({ browser }) =>
 
   // ── Several lines: a poll's question grows from one line to four, then scrolls ──────────
   await row(i, `Fields ${run}`).click();
-  await expect(composer(i)).toBeEnabled();
+  await conversationOpen(i);
   await i.getByRole("button", { name: "Attach" }).click();
   await i.getByRole("dialog", { name: "Attach" }).getByRole("button", { name: "Poll" }).click();
   const making = i.getByRole("dialog", { name: "Poll" });
@@ -19046,7 +19055,7 @@ for (const [size, options] of [
     const a = await openPage(browser, undefined, options);
     await signIn(a, ann);
     await openRow(a, name);
-    await expect(composer(a)).toBeEnabled();
+    await conversationOpen(a);
     await a.getByRole("button", { name: "Attach", exact: true }).click();
     await a.getByRole("dialog", { name: "Attach" }).getByRole("button", { name: "Poll" }).click();
     const making = a.getByRole("dialog", { name: "Poll" });
@@ -19286,7 +19295,7 @@ test("selects, segments and chips are one look each", async ({ browser }) => {
 
   // ── Radio rows: who may join, each a sentence; the arrows go through them, choosing ──────
   await row(i, `Choices ${run}`).click();
-  await expect(composer(i)).toBeEnabled();
+  await conversationOpen(i);
   let settings = await roomInfo(i, "Settings");
   const joining = settings.getByRole("group", { name: "Who may join" });
   // (The room is in a space: its members, and its members or anyone who asks, are offered
@@ -19456,7 +19465,7 @@ test("a message of emoji and nothing else is shown large", async ({ browser }) =
   await startNew(a, "New room");
   await a.getByLabel("Room name").fill("Glaze");
   await a.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   // How large the letters of a message are, by its words.
   const size = async (words: string) => {
     const text = messages(a).getByText(words, { exact: true });
@@ -19586,7 +19595,7 @@ test("what is written and not sent stays with its conversation", async ({ browse
     await a.getByLabel("Room name").fill(name);
     await a.getByRole("button", { name: "Create room" }).click();
     await expect(a.getByRole("region", { name })).toBeVisible();
-    await expect(composer(a)).toBeEnabled();
+    await conversationOpen(a);
   }
   // Written in one conversation, it is not in the other, and is there again on coming back.
   await composer(a).fill("for the wheel, half");
@@ -19604,7 +19613,7 @@ test("what is written and not sent stays with its conversation", async ({ browse
   await openRow(a, /Kiln/);
   await expect(composer(a)).toHaveValue("for the kiln");
   // Sent, it is no longer kept. (The box takes keys once the conversation has opened.)
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await composer(a).press("Enter");
   await expect(messages(a).getByText("for the kiln")).toBeVisible();
   await openRow(a, /Wheel/);
@@ -19806,7 +19815,7 @@ test("several accounts in one browser: add one, switch, and sign out of one", as
   await startNew(a, "New room");
   await a.getByLabel("Room name").fill("Kiln");
   await a.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
 
   // A sign-in from before there could be several accounts is taken over as the first.
   await a.evaluate(() => {
@@ -20205,7 +20214,7 @@ test("signing in at the server's own page, and staying signed in as the tokens a
   await startNew(a, "New room");
   await a.getByLabel("Room name").fill("Kiln");
   await a.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await expect.poll(() => a.evaluate(() => localStorage.getItem("smaltino.sessions")), { timeout: 120_000, intervals: [5_000] }).not.toBe(first);
   await say(a, "after the renewal");
   await expect(messages(a).getByRole("listitem").filter({ hasText: "after the renewal" }).getByRole("img", { name: "Sent" })).toBeVisible();
@@ -20445,7 +20454,7 @@ test("returning to the known start of an empty or short room leaves the history 
   for (const name of names) {
     await openRow(page, name);
     await expect(start).toBeInViewport();
-    await expect(composer(page)).toBeEnabled();
+    await conversationOpen(page);
   }
   await expect(messages(page).getByText("A short conversation")).toBeInViewport();
   expect(await page.evaluate(() => (window as unknown as { historyWaits: number }).historyWaits)).toBe(0);
@@ -20902,7 +20911,7 @@ test("a message above what is drawn is gone to from a search and from what is pi
   await expect(cobalt).toBeInViewport();
   await expect(cobalt).toHaveClass(/found/);
   await expect(b.getByText("You are looking at older messages.")).toHaveCount(0);
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await expect(messages(b).getByText("long 250", { exact: true })).toBeAttached();
   await search.getByRole("button", { name: "Close" }).click();
 
@@ -21314,7 +21323,7 @@ test("files dropped on a conversation are laid ready to send", async ({ browser 
   await startNew(a, "New room");
   await a.getByLabel("Room name").fill("Kiln");
   await a.getByRole("button", { name: "Create room" }).click();
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
 
   // What a drag of two files from the desktop does, step by step, over the messages.
   const drag = (kind: string) =>
@@ -21404,7 +21413,7 @@ test("what a conversation is given while it opens is kept, and goes in order onc
   const a = await openPage(browser);
   await signIn(a, ann);
   await openRow(a, "Kiln");
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await holdOpening(a);
   await a.reload();
   await expect(composer(a)).toBeVisible();
@@ -21507,7 +21516,7 @@ test("a conversation that cannot be opened gives back what it was given meanwhil
   const a = await openPage(browser);
   await signIn(a, ann);
   await openRow(a, "Kiln");
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   await holdOpening(a);
   await a.reload();
   await expect(composer(a)).toBeVisible();
@@ -21581,7 +21590,7 @@ for (const [code, locale] of [
     await a.getByRole("menuitem", { name: L("New room") }).click();
     await a.getByLabel(L("Room name")).fill("Oven");
     await a.getByRole("button", { name: L("Create room") }).click();
-    await expect(a.getByRole("textbox", { name: L("Message") })).toBeEnabled();
+    await conversationOpen(a, L("Message"));
 
     // The translated choice and its six menu entries fit even in a 224 px sidebar.
     const sidebar = a.locator(".sidebar");
@@ -21640,7 +21649,7 @@ test("a call going on in a room shows on the room and in it", async ({ browser }
   await expandSection(b, "Invites");
   await row(b, /Firing/).click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
   await expect(b.locator(".call-bar")).toHaveCount(0);
 
   // Ann joins the room's call the way a call app does: an event of her own in the
@@ -21699,7 +21708,7 @@ test("the word of a call says how the call stands, and leads into it", async ({ 
   await expandSection(b, "Invites");
   await row(b, /Bell/).click();
   await b.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(b);
 
   const who = await (await fetch(`${LAB}/_matrix/client/v3/account/whoami`, { headers: { Authorization: `Bearer ${token}` } })).json();
   const inCall = async (joined: boolean) =>
@@ -24117,7 +24126,7 @@ test("a suspended or locked account is told so, and what still works keeps worki
   // Lifted: the app finds that by itself, and the refused message goes when tried again.
   expect(labAdmin("unsuspend", ann)).toBe(true);
   await expect(overList).toHaveCount(0, { timeout: 30_000 });
-  await expect(composer(a)).toBeEnabled();
+  await conversationOpen(a);
   if (sentWhileSuspended) {
     await unsent.getByRole("button", { name: "Try again" }).click();
   } else {
