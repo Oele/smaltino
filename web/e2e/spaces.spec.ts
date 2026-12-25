@@ -140,12 +140,15 @@ test("a large space comes in parts, and what cannot be had is said and asked for
   await expect(failed).toBeVisible();
   // What the device knows itself is there all the same.
   await expect(dialog.getByRole("button", { name: "Leave space" })).toBeVisible();
+  // (From here on: the development build, in which React does each effect twice, opens the
+  // page with two askings.)
+  parts.asked = [];
   parts.shut = false;
   await dialog.getByRole("button", { name: "Try again" }).click();
   await expect(failed).toHaveCount(0);
   const rooms = dialog.getByRole("list", { name: "Rooms", exact: true }).getByRole("listitem");
   await expect(rooms).toHaveCount(41);
-  expect(parts.asked).toEqual([null, null]);
+  expect(parts.asked).toEqual([null]);
   // The rest is asked for as its end comes into sight; that failed, what is there stays.
   await rooms.last().scrollIntoViewIfNeeded();
   await expect(dialog.getByText("Not the rest.")).toBeVisible();
@@ -154,7 +157,7 @@ test("a large space comes in parts, and what cannot be had is said and asked for
   await dialog.getByRole("button", { name: "Try again" }).click();
   await expect(rooms).toHaveCount(80);
   await expect(rooms.filter({ hasText: /^R?Room 41/ })).toHaveCount(1);
-  expect(parts.asked).toEqual([null, null, "2", "2"]);
+  expect(parts.asked).toEqual([null, "2", "2"]);
 });
 
 test("leaving a space leaves what was ticked, after a last question, and names what could not be left", async ({ page }) => {
