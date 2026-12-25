@@ -50,12 +50,16 @@ async fn someone(lab: &str, at: &str, name: &str) -> Someone {
 }
 
 impl Someone {
-    /// Waits until this device has each of `rooms` as one the user is in.
+    /// Waits until this device has each of `rooms` as one the user is in, with its state: one
+    /// that was just made or joined is on the list before sync has told anything of it.
     async fn is_in(&mut self, rooms: &[&str]) {
         wait_for(&mut self.list, "the rooms joined", |list| {
             rooms
                 .iter()
-                .all(|id| find(list, id).is_some_and(|r| r.membership == Membership::Joined))
+                .all(|id| {
+                    find(list, id)
+                        .is_some_and(|r| r.membership == Membership::Joined && r.member_count > 0)
+                })
                 .then_some(())
         })
         .await;
@@ -577,7 +581,8 @@ async fn a_large_space_comes_in_parts() {
     assert_eq!(home.rooms.len(), 1);
     let name = home.rooms[0].name.clone().unwrap();
     assert!(name.starts_with("Long name x") && name.ends_with('…'));
-    assert_eq!(name.chars().count(), 201);
+    // (Two hundred characters of it, less the one that turns the line around, and the "…".)
+    assert_eq!(name.chars().count(), 200);
     assert_eq!(home.subspaces.len(), 1);
     assert_eq!(home.subspaces[0].id, ids[1]);
     assert_eq!(home.more.as_deref(), Some("part2"));
