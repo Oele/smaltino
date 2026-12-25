@@ -321,6 +321,50 @@ class ComposerTest : AppTest() {
     }
 
     /**
+     * The words a message is corrected to, where that cannot be done after all (it was deleted
+     * meanwhile, on another device): neither they nor what was being written before are lost.
+     */
+    @Test
+    fun aCorrectionThatCannotBeSentIsThereToSendAgain() {
+        register("cleo$run", "cleo-secret-1")
+        val token = token("cleo$run", "cleo-secret-1")
+        signIn("cleo$run", "cleo-secret-1")
+        waitFor("an empty list", hasText(t("No conversations yet.")))
+        val name = "Firing log $run"
+        val room = runBlocking { account.everyone().single().createRoom(name, emptyList(), false, null) }
+        val first = JSONObject(
+            send(
+                "PUT",
+                "/_matrix/client/v3/rooms/${path(room)}/send/m.room.message/${UUID.randomUUID()}",
+                JSONObject().put("msgtype", "m.text").put("body", "fire at 1180"),
+                token,
+            ),
+        ).getString("event_id")
+        waitFor("the room", hasText(name))
+        app.onNodeWithText(name).performClick()
+        waitFor("the message", hasText("fire at 1180"))
+        app.onNodeWithTag("composer").performTextReplacement("a line half written")
+        val editing = hasContentDescription(t("Editing your message"))
+        app.onNode(hasText("fire at 1180")).performTouchInput { longClick() }
+        waitFor("what can be done with one's own message", hasText(t("Edit")))
+        app.onNodeWithText(t("Edit")).performClick()
+        waitFor("the card that says what is corrected", editing)
+        waitFor("its words in the box", hasTestTag("composer") and hasText("fire at 1180"))
+        app.onNodeWithTag("composer").performTextReplacement("fire at 1220")
+        send("PUT", "/_matrix/client/v3/rooms/${path(room)}/redact/${path(first)}/${UUID.randomUUID()}", JSONObject(), token)
+        waitUntil("the message deleted here too") { app.onAllNodes(hasText("fire at 1180")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithContentDescription(t("Save")).performClick()
+        // The message is corrected again, with the new words.
+        waitFor("the new words, back", hasTestTag("composer") and hasText("fire at 1220"))
+        waitFor("corrected again", editing)
+        shot("correction-back")
+        // Given up, what was written before is back.
+        app.onNode(hasContentDescription(t("Cancel"))).performClick()
+        waitFor("what was being written", hasTestTag("composer") and hasText("a line half written"))
+        assertTrue("nothing corrected any more", app.onAllNodes(editing).fetchSemanticsNodes().isEmpty())
+    }
+
+    /**
      * Even at the highest stop of the picker under the box, a strip of the messages stays in
      * sight below the way up to what is new, which floats over their top, with room for the
      * latest message and the line under it of who has read it (as on the web and iOS: before,

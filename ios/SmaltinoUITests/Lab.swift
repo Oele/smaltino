@@ -195,6 +195,11 @@ struct Someone {
                        to: roomId)
     }
 
+    /// Deletes the event `eventId`.
+    func delete(_ eventId: String, in roomId: String) async throws {
+        _ = try await lab.call("PUT", "/_matrix/client/v3/rooms/\(escaped(roomId))/redact/\(escaped(eventId))/\(UUID().uuidString)", [:], token: token)
+    }
+
     @discardableResult
     private func send(_ type: String, _ content: [String: Any], to roomId: String) async throws -> String {
         let transaction = UUID().uuidString

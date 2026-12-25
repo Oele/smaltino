@@ -1073,7 +1073,12 @@ struct RoomView: View {
             words = messageText(message.body).text
         }
         draft = next
-        if !next.isNew { hand.focus() }
+        if next.isNew {
+            // A correction that could not be sent, and waited for the box to be free.
+            takeBack()
+        } else {
+            hand.focus()
+        }
     }
 
     private var sendableFiles: [Picked] { draft.isEdit ? [] : picked }
@@ -1088,9 +1093,12 @@ struct RoomView: View {
     private func takeBack() {
         for one in GivenBack.shared.take(from: draftPlace(roomId, thread: thread), for: session.userId) {
             if one.draft.isEdit {
-                // (The message corrected again, what was in the box put aside. Not where
-                // something else is answered or corrected by now.)
-                guard draft.isNew else { continue }
+                // (The message corrected again, what was in the box put aside. Where something
+                // else is answered or corrected by now, after that: `write`.)
+                guard draft.isNew else {
+                    GivenBack.shared.keep(one, for: draftPlace(roomId, thread: thread), of: session.userId)
+                    continue
+                }
                 write(one.draft)
                 words = one.text
                 continue

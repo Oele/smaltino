@@ -87,7 +87,8 @@ sealed interface Draft {
 
     data class Reply(val to: TimelineItem.Event) : Draft
 
-    data class Edit(val item: TimelineItem.Event) : Draft
+    /** `words`: those to begin with, of a correction that could not be sent; else the message's own. */
+    data class Edit(val item: TimelineItem.Event, val words: String? = null) : Draft
 }
 
 /**

@@ -2232,6 +2232,74 @@ test("reply attachments retain their target on cancel and retry, and share a sin
   await expect(page.getByRole("group", { name: "Editing your message" })).toBeVisible();
 });
 
+// The words a message is corrected to, where that cannot be done after all (it was deleted
+// meanwhile, on another device): neither they nor what was being written before are lost.
+test("a correction that cannot be sent is there to send again, and waits while something is answered", async ({ browser }) => {
+  const user = await register(`cleo${runId()}`);
+  const token = await apiToken(user);
+  const room = await createPlainRoom(token, "Firing log");
+  const first = await sendRaw(token, room, { msgtype: "m.text", body: "fire at 1180" });
+  const second = await sendRaw(token, room, { msgtype: "m.text", body: "the shelf is full" });
+  const page = await openPage(browser);
+  await signIn(page, user);
+  await openRow(page, "Firing log");
+  await conversationOpen(page);
+  const remove = async (event: string) => {
+    const answer = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/redact/${encodeURIComponent(event)}/${runId()}`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    expect(answer.ok).toBe(true);
+  };
+  const message = (words: string) => messages(page).getByRole("listitem").filter({ has: page.locator(".text", { hasText: words }) });
+  const editing = page.getByRole("group", { name: "Editing your message" });
+  const failure = page.locator(".composer").getByRole("alert");
+
+  await composer(page).fill("a line half written");
+  await message("fire at 1180").hover();
+  await message("fire at 1180").getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(composer(page)).toHaveValue("fire at 1180");
+  await composer(page).fill("fire at 1220");
+  await remove(first);
+  await expect(message("fire at 1180")).toHaveCount(0);
+  await composer(page).press("Enter");
+  // Said, and the message is corrected again, with the new words.
+  await expect(failure).toBeVisible();
+  await expect(editing).toBeVisible();
+  await expect(composer(page)).toHaveValue("fire at 1220");
+  // Given up, what was written before is back.
+  await page.locator(".drafting").getByRole("button", { name: "Cancel" }).click();
+  await expect(editing).toHaveCount(0);
+  await expect(composer(page)).toHaveValue("a line half written");
+
+  // Something else answered by the time it fails: the correction comes after that.
+  const third = await sendRaw(token, room, { msgtype: "m.text", body: "cones 5 and 6" });
+  await message("cones 5 and 6").hover();
+  await message("cones 5 and 6").getByRole("button", { name: "Edit", exact: true }).click();
+  await composer(page).fill("cones 6 and 7");
+  await remove(third);
+  await expect(message("cones 5 and 6")).toHaveCount(0);
+  await message("the shelf is full").hover();
+  const reply = await message("the shelf is full").getByRole("button", { name: "Reply", exact: true }).elementHandle();
+  const save = await page.getByRole("button", { name: "Save", exact: true }).elementHandle();
+  // (In one go: before the page hears that it could not be done.)
+  await page.evaluate(([send, answer]) => {
+    (send as HTMLElement).click();
+    (answer as HTMLElement).click();
+  }, [save, reply]);
+  await expect(failure).toBeVisible();
+  const answering = page.getByRole("group", { name: /^Replying to/ });
+  await expect(answering).toBeVisible();
+  await expect(composer(page)).toHaveValue("a line half written");
+  await composer(page).fill("not for long");
+  await composer(page).press("Enter");
+  await expect(message("not for long")).toBeVisible();
+  await expect(editing).toBeVisible();
+  await expect(composer(page)).toHaveValue("cones 6 and 7");
+  expect(second).toBeTruthy();
+});
+
 test("a poll and a static place reply to the chosen message, and files answer within a thread", async ({ browser }) => {
   const user = await register(`cora${runId()}`);
   const token = await apiToken(user);

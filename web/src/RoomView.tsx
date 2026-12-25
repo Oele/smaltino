@@ -27,6 +27,7 @@ import {
   mentionsOf,
   restoredIn,
   selectionOf,
+  takeCorrection,
   takesBack,
   toGiveBack,
   type Unsent,
@@ -97,7 +98,11 @@ function pickedForDisplay(picked: readonly Picked[]) {
 }
 
 /** What the composer is writing: a new message, an answer to one, or a change to one's own. */
-type Draft = { kind: "new" } | { kind: "reply"; to: EventItem } | { kind: "edit"; item: EventItem };
+type Draft =
+  | { kind: "new" }
+  | { kind: "reply"; to: EventItem }
+  /** `words`: those to begin with, of a correction that could not be sent; else the message's own. */
+  | { kind: "edit"; item: EventItem; words?: string };
 
 /** How many loads of older messages a search result is looked for before giving up. */
 const SEEK_LOADS = 40;
@@ -1467,6 +1472,7 @@ function Conversation({
         namer={namer}
         draft={draft}
         onDone={(sent) => setDraft((current) => current === sent ? { kind: "new" } : current)}
+        onAgain={(item, words) => setDraft({ kind: "edit", item, words })}
         onFilled={setFilled}
         onTyping={tellTyping}
         onWrite={() => unmark.current?.()}
@@ -4516,6 +4522,7 @@ function Composer({
   namer,
   draft,
   onDone,
+  onAgain,
   onFilled,
   onTyping,
   onWrite,
@@ -4534,6 +4541,8 @@ function Composer({
   namer?: { current: ((person: Member, among: Member[]) => void) | undefined };
   draft: Draft;
   onDone: (completed: Draft) => void;
+  /** Called with a correction that could not be sent, to go on with it: the box is free. */
+  onAgain: (item: EventItem, words: string) => void;
   /** Told whether the box holds something not sent: words, files laid ready, a recording. */
   onFilled?: (filled: boolean) => void;
   onTyping: (typing: boolean) => void;
@@ -4669,9 +4678,18 @@ function Composer({
   );
   // What was sent from here and could not go is in the box again, before what was written and
   // laid ready since (drafts.ts).
+  // A correction is made again, with the words it had, as soon as nothing else is answered or
+  // changed in the box; what was being written waits behind it, as behind any.
+  const again = useRef<() => void>(undefined);
+  again.current = () => {
+    const correction = draft.kind === "new" ? takeCorrection<EventItem>(client.userId, kept) : undefined;
+    if (correction) onAgain(correction.item, correction.words);
+  };
+  useEffect(() => again.current?.(), [client, kept, draft.kind]);
   useEffect(
     () =>
       takesBack(client.userId, kept, ({ words, mentions: pointedAt, things }) => {
+        again.current?.();
         setPicked((were) => [...things.filter((one) => !were.some((other) => other.key === one.key)), ...were]);
         // (While a message is changed the box has that one's words: what was written before is
         // kept, and back once the change is done.)
@@ -5028,7 +5046,7 @@ function Composer({
   // user wants to type next.
   const subject = draft.kind === "reply" ? draft.to : draft.kind === "edit" ? draft.item : undefined;
   useEffect(() => {
-    if (draft.kind === "edit") setText(messageText(draft.item.body).text);
+    if (draft.kind === "edit") setText(draft.words ?? messageText(draft.item.body).text);
     if (draft.kind !== "new") box.current?.focus();
     // Only when the message being answered or changed is another one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5186,9 +5204,7 @@ function Composer({
       if (writing.kind === "reply") onDone(writing);
     }, (e) => {
       setProblem(e instanceof Error ? e.message : String(e));
-      if (writing.kind !== "edit") return giveBack({ words: message, mentions: pointedAt });
-      setText(message);
-      setMentions(pointedAt);
+      giveBack(writing.kind === "edit" ? { correction: { item: writing.item, words: message } } : { words: message, mentions: pointedAt });
     });
   }
 

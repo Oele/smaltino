@@ -39,6 +39,12 @@ final class GivenBack {
         return waiting.removeValue(forKey: key(place, userId)) ?? []
     }
 
+    /// Keeps the new words of a message, taken a moment ago, until the box is free for them:
+    /// something else is answered or corrected in it. (Nothing new came: `given` stays.)
+    func keep(_ one: Unsent, for place: String, of userId: String) {
+        waiting[key(place, userId), default: []].append(one)
+    }
+
     /// Forgets all of it: nobody is signed in any more.
     func forget() { waiting = [:] }
 }
