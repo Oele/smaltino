@@ -1,5 +1,5 @@
 import { t } from "./i18n";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Client, Gif, ImagePack, PackImage } from "./core";
 import { EDGE, EmojiBody, placed, useEscape } from "./EmojiPicker";
@@ -18,6 +18,7 @@ import {
   UNDER_WAY_UP,
 } from "./pickerSize";
 import { Sticker } from "./PackPicture";
+import { SavePack } from "./SavePack";
 import { Icon, IconButton } from "./Icon";
 import { Button } from "./Button";
 import { ConfirmDialog } from "./Dialog";
@@ -344,6 +345,8 @@ export function Picker({
   };
   const adding = useRef<HTMLInputElement>(null);
   const addingTo = useRef<ImagePack | undefined>(undefined);
+  const pictureNotice = useId();
+  const canEdit = (pack: ImagePack) => pack.may_change && (pack.room_id === roomId || pack.room_id === null);
   const add = (files: File[]) => {
     const pack = addingTo.current;
     if (!pack || files.length === 0) return;
@@ -431,6 +434,10 @@ export function Picker({
         />}
       {tab === "stickers" && problem && <ErrorText text={problem} assertive />}
       <div className="emoji-list" hidden={tab !== "stickers"}>
+        {/* Once, before the packs that pictures can be added to: what is chosen goes up at once. */}
+        {packs?.some(canEdit) && (
+          <p className="muted small pack-notice" id={pictureNotice}>{t("Pack pictures are not encrypted. The server can see them.")}</p>
+        )}
         {!packs ? (
           <LoadingInline words={t("Fetching the stickers…")} />
         ) : packs.length === 0 ? (
@@ -442,10 +449,11 @@ export function Picker({
             // (A group under a third-level heading, as the emoji's are, EmojiPicker.tsx: a
             // room's pack has the room's name, which the room's landmark has already.)
             <section key={`${pack.room_id ?? ""} ${pack.key}`} role="group" aria-label={pack.name}>
-              <h3 className="sticker-pack">
-                <span>{pack.name}</span>
+              <div className="sticker-pack">
+                <h3>{pack.name}</h3>
+                {tab === "stickers" && pack.room_id === null && pack.images.length > 0 && <SavePack key={roomId} client={client} />}
                 {pack.room_id === null && !pack.images.some((i) => i.name.startsWith("openmoji_")) && (
-                  <button type="button" className="link" disabled={busy} title={t("36 stickers from OpenMoji, put into your own pack.")} onClick={addBundled}>
+                  <button type="button" className="link" disabled={busy} aria-describedby={pictureNotice} title={t("36 stickers from OpenMoji, put into your own pack.")} onClick={addBundled}>
                     {bundling ? t("Adding {bundling}…", { bundling }) : t("Add the OpenMoji stickers")}
                   </button>
                 )}
@@ -462,7 +470,7 @@ export function Picker({
                     {pack.everywhere ? t("In every room") : t("Use in every room")}
                   </Button>
                 )}
-              </h3>
+              </div>
               <div className="sticker-grid">
                 {pack.images.map((image) => (
                   <span key={image.name} className="sticker-cell">
@@ -477,7 +485,7 @@ export function Picker({
                     >
                       <Sticker client={client} image={image} />
                     </button>
-                    {pack.may_change && (pack.room_id === roomId || pack.room_id === null) && (
+                    {canEdit(pack) && (
                       <IconButton
                         icon="close"
                         label={t("Take out of the pack: {name}", { name: image.body })}
@@ -488,10 +496,11 @@ export function Picker({
                     )}
                   </span>
                 ))}
-                {pack.may_change && (pack.room_id === roomId || pack.room_id === null) && (
+                {canEdit(pack) && (
                   <button
                     type="button"
                     className="sticker-add"
+                    aria-describedby={pictureNotice}
                     disabled={busy}
                     title={
                       pack.room_id

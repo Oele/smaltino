@@ -18,7 +18,7 @@ use matrix_sdk::ruma::{
     events::{
         AnyMessageLikeEventContent, AnyStateEvent, GlobalAccountDataEventType, StateEventType,
         room::{
-            ImageInfo,
+            ImageInfo, MediaSource,
             create::RoomCreateEventContent,
             power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent, RoomPowerLevelsSource},
         },
@@ -33,7 +33,7 @@ use serde_json::{Map, Value, json};
 use crate::{App, Error, Result, timeline::TimelineHandle};
 
 mod emoji_zip;
-pub use emoji_zip::{EmojiZipImage, EmojiZipPreview};
+pub use emoji_zip::{EmojiFile, EmojiZipImage, EmojiZipPreview};
 
 const PACK: &str = "m.room.image_pack";
 const PACK_BEFORE: &str = "im.ponies.room_emotes";
@@ -533,6 +533,20 @@ impl Packs<'_> {
     }
 }
 
+/// Pack state comes from other people. In particular, the SDK resolves its
+/// own send-queue URLs to *this device's* outgoing attachments.
+fn pack_image_uri(image: &Value) -> Result<OwnedMxcUri> {
+    let url = image
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or(Error::BadMediaSource)?;
+    let uri = OwnedMxcUri::from(url);
+    if !uri.is_valid() || uri.server_name().is_ok_and(|s| s == "send-queue.localhost") {
+        return Err(Error::BadMediaSource);
+    }
+    Ok(uri)
+}
+
 impl App {
     fn packs(&self) -> Packs<'_> {
         Packs(&self.client)
@@ -553,6 +567,77 @@ impl App {
     /// [`Packs::held_by`].
     pub async fn room_packs(&self, room_id: &str) -> Result<Vec<ImagePack>> {
         self.packs().held_by(room_id).await
+    }
+
+    fn check_pack_export(&self, room: Option<&matrix_sdk::Room>) -> Result<()> {
+        self.parental.check()?;
+        if self.session_ended()
+            || matches!(self.account_state(), crate::AccountState::Locked { .. })
+        {
+            return Err(Error::NotSignedIn);
+        }
+        if let Some(room) = room {
+            self.parental.check_room(room)?;
+            if room.state() != matrix_sdk::RoomState::Joined {
+                return Err(Error::NotInRoom);
+            }
+        }
+        Ok(())
+    }
+
+    /// The original pictures of one pack, including stickers, for saving outside the app.
+    /// No room and an empty key select the user's own pack. Room members need no edit rights.
+    pub async fn export_emoji_zip(&self, room_id: Option<&str>, key: &str) -> Result<Vec<u8>> {
+        let room = room_id.map(|id| self.room(id)).transpose()?;
+        self.check_pack_export(room.as_ref())?;
+        let content = if let Some(room) = &room {
+            if !self.joined_on_server(room.room_id()).await {
+                return Err(Error::NotInRoom);
+            }
+            self.packs()
+                .held(room.room_id())
+                .await?
+                .0
+                .remove(key)
+                .ok_or(Error::NoSuchPack)?
+        } else {
+            if !key.is_empty() {
+                return Err(Error::NoSuchPack);
+            }
+            // The account may have changed since the last sync.
+            let raw = self
+                .client
+                .account()
+                .fetch_account_data(GlobalAccountDataEventType::from(OWN_BEFORE))
+                .await?
+                .ok_or(Error::NoSuchPack)?;
+            serde_json::from_str(raw.json().get()).map_err(|_| Error::NoSuchPack)?
+        };
+
+        // Validate every source before downloading the first. A bad picture must
+        // fail the whole export instead of silently disappearing from the archive.
+        let images = content
+            .get("images")
+            .and_then(Value::as_object)
+            .ok_or(Error::NoSuchPack)?;
+        let mut archive = emoji_zip::Export::new(images.len())?;
+        let sources = images
+            .iter()
+            .map(|(name, image)| Ok((name, pack_image_uri(image)?)))
+            .collect::<Result<Vec<_>>>()?;
+        for (name, uri) in sources {
+            self.check_pack_export(room.as_ref())?;
+            let bytes = self.media_file(MediaSource::Plain(uri), false).await?;
+            archive.push(name, &bytes)?;
+        }
+        if let Some(room) = &room
+            && !self.joined_on_server(room.room_id()).await
+        {
+            return Err(Error::NotInRoom);
+        }
+        let bytes = archive.finish()?;
+        self.check_pack_export(room.as_ref())?;
+        Ok(bytes)
     }
 
     /// What the user can add for everyone in this room, from the emoji picker.
@@ -1033,6 +1118,28 @@ mod tests {
         );
         assert_eq!(can_edit_packs(&[create("11")], owner), Some(true));
         assert_eq!(can_edit_packs(&[levels], member), None);
+    }
+
+    #[test]
+    fn only_uploaded_pictures_can_go_into_an_export() {
+        for image in [
+            json!({}),
+            json!({"url": "https://example.org/cat"}),
+            json!({"url": "mxc://bad host/cat"}),
+            json!({"url": "mxc://send-queue.localhost/draft"}),
+        ] {
+            assert!(matches!(
+                super::pack_image_uri(&image),
+                Err(crate::Error::BadMediaSource)
+            ));
+        }
+        let remote = "mxc://example.org/cat";
+        assert_eq!(
+            super::pack_image_uri(&json!({"url": remote}))
+                .unwrap()
+                .as_str(),
+            remote
+        );
     }
 
     #[test]

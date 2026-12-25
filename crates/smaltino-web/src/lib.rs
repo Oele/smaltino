@@ -14,8 +14,8 @@ use std::{cell::RefCell, rc::Rc};
 use js_sys::Function;
 use serde::Serialize;
 use smaltino_core::{
-    App, Attachment, CallHandle, Mention, OutgoingPreview, PackImage, Session, StoreConfig,
-    Thumbnail, TimelineHandle,
+    App, Attachment, CallHandle, EmojiFile, Mention, OutgoingPreview, PackImage, Session,
+    StoreConfig, Thumbnail, TimelineHandle,
 };
 use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
 use wasm_bindgen::prelude::*;
@@ -107,6 +107,11 @@ fn account_js_error(e: smaltino_core::Error) -> JsValue {
 #[allow(clippy::needless_pass_by_value)]
 fn shape_error(e: serde_wasm_bindgen::Error) -> JsError {
     JsError::new(&e.to_string())
+}
+
+/// A decoding error can include the value it rejected, such as a local file name.
+fn emoji_input<T: serde::de::DeserializeOwned>(value: JsValue) -> Result<T, JsError> {
+    serde_wasm_bindgen::from_value(value).map_err(|_| JsError::new("invalid emoji import data"))
 }
 
 /// Wraps a JavaScript function as a core callback that receives `T` as a plain object.
@@ -2051,6 +2056,34 @@ impl Client {
         )
     }
 
+    #[wasm_bindgen(js_name = previewEmojiFiles)]
+    pub async fn preview_emoji_files(
+        &self,
+        room_id: String,
+        files: JsValue,
+    ) -> Result<JsValue, JsError> {
+        let files: Vec<EmojiFile> = emoji_input(files)?;
+        to_js(
+            &self
+                .app
+                .preview_emoji_files(&room_id, files)
+                .await
+                .map_err(js_error)?,
+        )
+    }
+
+    #[wasm_bindgen(js_name = exportEmojiZip)]
+    pub async fn export_emoji_zip(
+        &self,
+        room_id: Option<String>,
+        key: String,
+    ) -> Result<Vec<u8>, JsError> {
+        self.app
+            .export_emoji_zip(room_id.as_deref(), &key)
+            .await
+            .map_err(js_error)
+    }
+
     #[wasm_bindgen(js_name = importEmojiZip)]
     pub async fn import_emoji_zip(
         &self,
@@ -2062,6 +2095,22 @@ impl Client {
         let names: Vec<String> = serde_wasm_bindgen::from_value(names).map_err(shape_error)?;
         self.app
             .import_emoji_zip(&room_id, &pack_name, &bytes, &names)
+            .await
+            .map_err(js_error)
+    }
+
+    #[wasm_bindgen(js_name = importEmojiFiles)]
+    pub async fn import_emoji_files(
+        &self,
+        room_id: String,
+        pack_name: String,
+        files: JsValue,
+        names: JsValue,
+    ) -> Result<u32, JsError> {
+        let files: Vec<EmojiFile> = emoji_input(files)?;
+        let names: Vec<String> = emoji_input(names)?;
+        self.app
+            .import_emoji_files(&room_id, &pack_name, files, &names)
             .await
             .map_err(js_error)
     }

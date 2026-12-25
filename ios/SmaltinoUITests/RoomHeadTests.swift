@@ -363,6 +363,8 @@ final class RoomHeadTests: RoomTest {
         try await eventually("its two pictures") { pictures.count == 2 }
         XCTAssertEqual(Set(pictures.allElementsBoundByIndex.map(\.label)), ["a glaze blob", "a cone"])
         shot("room-packs")
+        // Ida is a reader of Jon's pack. Saving it needs no permission to edit it.
+        cancelPackSave("pack-save", shot: "room-pack-zip")
         // Taken along to every room, and back: the account keeps it.
         XCTAssertFalse(isOn(toggle("pack-everywhere")), "not taken along yet")
         flip("pack-everywhere")

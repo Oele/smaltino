@@ -407,6 +407,12 @@ export interface Thumbnail {
   height: number;
 }
 
+/** A selected picture with its file name. Keep the same files in order through confirmation. */
+export interface EmojiFile {
+  name: string;
+  bytes: Uint8Array;
+}
+
 /** Someone a message points at: `text` is what stands for them in the message, "@Ann" say. */
 export interface Mention {
   user_id: string;
@@ -1467,8 +1473,26 @@ export class Client {
     return this.call("previewEmojiZip", [roomId, bytes]);
   }
 
+  previewEmojiFiles(roomId: string, files: EmojiFile[]): Promise<EmojiZipPreview> {
+    return this.call("previewEmojiFiles", [roomId, files]);
+  }
+
+  async exportEmojiZip(roomId: string | null, key: string): Promise<Uint8Array> {
+    // Another tab can sign out or change accounts while the pictures are loading.
+    const current = () => !adding() && !signInAgainOf(this.userId) && keptStoreOf(this.userId) === this.device.storeName
+      && accounts().some((account) => account.active && account.userId === this.userId);
+    if (!current()) throw new Error("Inactive account");
+    const bytes = await this.call<Uint8Array>("exportEmojiZip", [roomId, key]);
+    if (!current()) throw new Error("Inactive account");
+    return bytes;
+  }
+
   importEmojiZip(roomId: string, packName: string, bytes: Uint8Array, names: string[]): Promise<number> {
     return this.call("importEmojiZip", [roomId, packName, bytes, names]);
+  }
+
+  importEmojiFiles(roomId: string, packName: string, files: EmojiFile[], names: string[]): Promise<number> {
+    return this.call("importEmojiFiles", [roomId, packName, files, names]);
   }
 
   /** The packs a room holds itself, each with all its pictures (emoji and stickers alike), for its info. */

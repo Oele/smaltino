@@ -312,7 +312,7 @@ impl std::fmt::Display for Error {
             Self::Gifs(e) => t_with("GIFs: {problem}", &[("problem", e)]),
             Self::NoSuchPack => t("that pack of stickers is not there (any more)"),
             Self::StickerNeedsAName => t("a sticker needs a name of letters or digits"),
-            Self::BadEmojiZip => t("cannot read this emoji archive or it is too large"),
+            Self::BadEmojiZip => t("cannot read these emoji files or they are too large"),
             Self::EmojiPreviewChanged => t("check the emoji preview again before importing"),
             Self::CannotAddEmoji => t("you cannot add emoji to this room"),
             Self::NotSignedIn => t("not signed in"),

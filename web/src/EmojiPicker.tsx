@@ -1,11 +1,12 @@
 import { t } from "./i18n";
-import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ClipboardEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Client, EmojiPermissions, EmojiZipPreview, ImagePack, PackImage, PackUse } from "./core";
+import type { Client, EmojiFile, EmojiPermissions, EmojiZipPreview, ImagePack, PackImage, PackUse } from "./core";
 import type { EmojiGroup } from "./emoji-data";
 import { drawnOnly } from "./emojiDrawn";
 import { type EmojiWords, emojiWords, folded } from "./emojiNames";
 import { Sticker } from "./PackPicture";
+import { SavePack } from "./SavePack";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { IconButton } from "./Icon";
@@ -183,6 +184,11 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
   // Asked again once one was added.
   const [added, setAdded] = useState(0);
   const [adding, setAdding] = useState(false);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    // The import dialog replaces the one opened by this button.
+    if (!adding) opener.current?.focus();
+  }, [adding]);
   useEffect(() => {
     setPacks([]);
     if (!client || !roomId) return;
@@ -256,11 +262,12 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
       </div>
     );
   // Everything listed, in order: the room's own packs, then the emoji.
-  const sections: { key: string; title: string; sign: ReactNode; body: ReactNode }[] = [
+  const sections: { key: string; title: string; sign: ReactNode; action?: ReactNode; body: ReactNode }[] = [
     ...packs.map((pack) => ({
       key: `pack ${pack.room_id ?? ""} ${pack.key}`,
       title: pack.name,
       sign: client && pack.images[0] && <Sticker client={client} image={pack.images[0]} />,
+      action: client && pack.room_id === null && <SavePack key={roomId} client={client} />,
       body: ownGrid(pack.images),
     })),
     ...emojiSections.map((group) => ({
@@ -302,7 +309,16 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
         />
         {/* A picture made an emoji of one's own, where the room's own are offered: beside
             the search, taking nothing of the list's height. */}
-        {client && roomId && <IconButton icon="plus" label={t("Add emoji")} onClick={() => setAdding(true)} />}
+        {client && roomId && (
+          <IconButton
+            icon="plus"
+            label={t("Add emoji")}
+            onClick={(event) => {
+              opener.current = event.currentTarget;
+              setAdding(true);
+            }}
+          />
+        )}
       </div>
       {adding && client && roomId && (
         <AddEmoji
@@ -357,7 +373,9 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
           // sticker pack has the room's name, as the room's own landmark has (axe, screens.spec.ts).
           sections.map((section) => (
             <section key={section.key} role="group" aria-label={section.title}>
-              <h3>{section.title}</h3>
+              {section.action ? (
+                <div className="sticker-pack"><h3>{section.title}</h3>{section.action}</div>
+              ) : <h3>{section.title}</h3>}
               {section.body}
             </section>
           ))
@@ -378,6 +396,41 @@ function emojiName(said: string): string {
 }
 
 type EmojiRoom = { client: Client; roomId: string; onAdded: () => void; onClose: () => void };
+type ImportSource = "zip" | "pictures" | "folder";
+
+/** A directory input gives only files. Check the whole selection before opening even the
+ * first picture. Never use a basename as a fallback for a missing relative path. */
+function folderPictures(files: FileList) {
+  const encoder = new TextEncoder();
+  const pictures: { file: File; name: string; order: Uint8Array }[] = [];
+  let root: string | undefined;
+  const seen = new Set<string>();
+  for (const file of files) {
+    const path = file.webkitRelativePath;
+    const slash = path.indexOf("/");
+    if (slash < 1 || !file.name || path.slice(path.lastIndexOf("/") + 1) !== file.name) throw new Error("Missing file path");
+    const folder = path.slice(0, slash);
+    if (root !== undefined && root !== folder) throw new Error("Mixed folders");
+    root = folder;
+    if (/[\\:\0\ud800-\udfff]/u.test(path)) continue;
+    if (path.split("/").some((part) => !part || part.startsWith(".") || part === "__MACOSX")) continue;
+    if ("isSymbolicLink" in file && file.isSymbolicLink) continue;
+    if (!/\.(?:png|jpe?g|gif|webp)$/i.test(file.name)) continue;
+    const name = path.slice(slash + 1);
+    const order = encoder.encode(name);
+    if (order.length > 1024) continue;
+    if (seen.has(name)) throw new Error("Duplicate file path");
+    seen.add(name);
+    pictures.push({ file, name, order });
+  }
+  // The same names get the same suffixes on every device, independently of locale.
+  return pictures.sort(({ order: a }, { order: b }) => {
+    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+      if (a[i] !== b[i]) return a[i]! - b[i]!;
+    }
+    return a.length - b.length;
+  });
+}
 
 /**
  * A picture made an emoji of one's own: the user's own, with them in every room, or the
@@ -385,13 +438,14 @@ type EmojiRoom = { client: Client; roomId: string; onAdded: () => void; onClose:
  * sticker as well. Its name is what is written between colons.
  */
 function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
-  const [zip, setZip] = useState(false);
+  const [source, setSource] = useState<ImportSource>();
   const [picture, setPicture] = useState<{ mime: string; bytes: Uint8Array; width?: number; height?: number }>();
   const [name, setName] = useState("");
   const [forWhom, setForWhom] = useState<"mine" | "room">("mine");
   const [usage, setUsage] = useState<PackUse>("emoji");
   const forWhomHeader = useId();
   const asHeader = useId();
+  const pictureNotice = useId();
   // Undefined while checking, null if the check failed. Only a reply can deny access.
   const [permissions, setPermissions] = useState<EmojiPermissions | null>();
   const [attempt, setAttempt] = useState(0);
@@ -441,7 +495,7 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
     }
   };
   const mayImport = permissions?.may_import;
-  if (zip && mayImport) return <ImportEmojiZip client={client} roomId={roomId} onAdded={onAdded} onClose={onClose} />;
+  if (source && mayImport) return <ImportEmoji source={source} client={client} roomId={roomId} onAdded={onAdded} onClose={onClose} />;
   return (
     <Dialog title={t("Add emoji")} onClose={onClose}>
       <form
@@ -451,10 +505,14 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
           void add();
         }}
       >
-        <label>
-          {t("Picture")}
-          <input type="file" accept="image/*" onChange={(e) => void pick(e.target.files?.[0])} />
-        </label>
+        {/* Said before a picture is chosen, and to a screen reader at the button that sends it too. */}
+        <div>
+          <label>
+            {t("Picture")}
+            <input type="file" accept="image/*" aria-describedby={pictureNotice} onChange={(e) => void pick(e.target.files?.[0])} />
+          </label>
+          <p className="muted small pack-notice" id={pictureNotice}>{t("Pack pictures are not encrypted. The server can see them.")}</p>
+        </div>
         <TextInput label={t("Name")} value={name} onChange={setName} supporting={written ? t("Written as {name}", { name: `:${written}:` }) : undefined} />
         {/* Each choice a list row in line with the title, under its header, as on Android. */}
         <fieldset className="choices" aria-labelledby={forWhomHeader}>
@@ -494,18 +552,28 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
         </fieldset>
         {permissions === undefined && <LoadingInline words={t("Checking emoji permissions…")} />}
         {permissions === null && <ErrorText text={t("Could not check emoji permissions in this room.")} onRetry={() => setAttempt((n) => n + 1)} />}
-        {mayImport === false && <p role="status">{t("You need permission to manage this room’s emoji packs to import a ZIP.")}</p>}
+        {mayImport === false && <p role="status">{t("You need permission to manage this room’s emoji packs to import pictures or a ZIP.")}</p>}
         {problem && <ErrorText text={problem} assertive />}
-        <span className="dialog-actions">
-          {mayImport && (
-            <Button kind="text" disabled={busy} onClick={() => setZip(true)}>
+        {mayImport && (
+          <span className="dialog-actions">
+            <Button kind="text" disabled={busy} onClick={() => setSource("zip")}>
               {t("Import ZIP")}
             </Button>
-          )}
+            <Button kind="text" disabled={busy} onClick={() => setSource("pictures")}>
+              {t("Import pictures")}
+            </Button>
+            {"webkitdirectory" in HTMLInputElement.prototype && typeof File !== "undefined" && "webkitRelativePath" in File.prototype && (
+              <Button kind="text" disabled={busy} onClick={() => setSource("folder")}>
+                {t("Import folder")}
+              </Button>
+            )}
+          </span>
+        )}
+        <span className="dialog-actions">
           <Button kind="text" onClick={onClose}>
             {t("Cancel")}
           </Button>
-          <Button kind="text" type="submit" disabled={!picture || !written || busy}>
+          <Button kind="text" type="submit" aria-describedby={pictureNotice} disabled={!picture || !written || busy}>
             {t("Add")}
           </Button>
         </span>
@@ -514,84 +582,235 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
   );
 }
 
-/** Only the selected ZIP is read locally. Nothing goes to the room until the preview is accepted. */
-function ImportEmojiZip({ client, roomId, onAdded, onClose }: EmojiRoom) {
-  const [zip, setZip] = useState<{ bytes: Uint8Array; preview: EmojiZipPreview }>();
+const pictureTypes = new Map([
+  ["image/png", "png"], ["image/gif", "gif"], ["image/jpeg", "jpg"], ["image/webp", "webp"],
+]);
+
+/** Only files offered by a paste event, or one picture representation per clipboard item
+ * after pressing the button. Never request text, HTML or a URL. */
+async function clipboardPictures(paste: "event" | "read", files: FileList | null, current: () => boolean) {
+  const pictures: { name: string; file: Blob }[] = [];
+  let remaining = 16 * 1024 * 1024;
+  const include = (file: Blob, type: string) => {
+    remaining -= file.size;
+    if (remaining < 0 || file.type !== type) throw new Error("Invalid clipboard picture");
+    const name = file instanceof File ? file.name : "";
+    // The core takes up to 100 characters from the stem and needs a usable shortcode.
+    const safe = name.length <= 255 && !/^\.|[\\/:\x00-\x1f\x7f\ud800-\udfff]/u.test(name)
+      && name !== "__MACOSX" && /[a-zA-Z0-9-]/.test(name.replace(/\.[^.]*$/, "").trim().slice(0, 100));
+    pictures.push({ file, name: safe ? name : `emoji.${pictureTypes.get(type)}` });
+  };
+  if (paste === "event") {
+    if (!files) return [];
+    // A paste event's FileList is only available during the event itself.
+    if (files.length > 2048) throw new Error("Too many clipboard files");
+    for (const file of files) {
+      if (pictureTypes.has(file.type)) include(file, file.type);
+    }
+  } else {
+    const items = await navigator.clipboard.read();
+    if (items.length > 2048) throw new Error("Too many clipboard items");
+    for (const item of items) {
+      if (!current()) return [];
+      // A clipboard item may offer a still PNG of the same animated GIF.
+      const type = item.types.includes("image/gif") ? "image/gif" : item.types.find((type) => pictureTypes.has(type));
+      if (type) include(await item.getType(type), type);
+    }
+  }
+  return pictures;
+}
+
+/** Preview locally. Keep the bytes and order the user approved until the import finishes. */
+function ImportEmoji({ source, client, roomId, onAdded, onClose }: EmojiRoom & { source: ImportSource }) {
+  const zip = source === "zip";
+  const folder = source === "folder";
+  const [manualPaste, setManualPaste] = useState<number>();
+  const [selection, setSelection] = useState<{ data: Uint8Array | EmojiFile[]; preview: EmojiZipPreview }>();
+  const preview = selection?.preview;
   const [name, setName] = useState("");
   const [reading, setReading] = useState(false);
   const [sending, setSending] = useState(false);
+  const confirming = useRef(false);
   const [problem, setProblem] = useState<string>();
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLInputElement | null>(null);
+  const attach = useCallback((field: HTMLInputElement | null) => {
+    if (field && folder) field.webkitdirectory = true;
+    input.current = field;
+  }, [folder]);
+  const attempt = useRef(0);
+  const limits = useId();
+  const warning = useId();
+  useEffect(() => {
+    // Disabling the file field can drop focus. Leave it alone if the user moved on.
+    if (!reading && !sending && document.activeElement === document.body) input.current?.focus();
+  }, [reading, sending]);
   const title = name.trim();
   const tooLong = [...title].length > 80;
-  const ready = !!zip?.preview.images.length && !!title && !tooLong && !reading && !sending && !problem;
+  const ready = !!preview?.images.length && !!title && !tooLong && !reading && !sending && !problem;
   // Avoid rebuilding every data URL on each keystroke in the name field.
   const pictures = useMemo(
-    () => zip?.preview.images.map((image) => (
+    () => preview?.images.map((image) => (
       <li key={image.name}>
         <img alt="" loading="lazy" src={`data:${image.mime};base64,${image.base64}`} />
         <bdi>:{image.name}:</bdi>
       </li>
     )),
-    [zip],
+    [preview],
   );
-  const pick = async (file: File | undefined) => {
-    setZip(undefined);
+  const pick = async (choice: FileList | null, paste?: "event" | "read") => {
+    if (confirming.current) return;
+    const id = ++attempt.current;
+    const current = () => !!input.current && attempt.current === id;
+    setSelection(undefined);
     setProblem(undefined);
-    if (!file) return;
-    const unreadable = t("Could not read the ZIP. Check the format and size (up to 16 MiB).");
-    if (file.size > 16 * 1024 * 1024) return setProblem(unreadable);
-    setReading(true);
+    setManualPaste(undefined);
+    setReading(false);
+    const unreadable = paste
+      ? t("Could not paste pictures. Check access and copy up to 16 MiB of pictures.")
+      : zip
+        ? t("Could not read the ZIP. Check the format and size (up to 16 MiB).")
+        : folder
+          ? t("Could not read the folder. Check access and select up to 16 MiB of pictures.")
+          : t("Could not read the pictures. Check the format and size (up to 16 MiB in total).");
+    const empty = paste
+      ? t("No usable pictures on the clipboard.")
+      : zip
+        ? t("No usable pictures in this ZIP.")
+        : folder
+          ? t("No usable pictures in this folder.")
+          : t("No usable pictures selected.");
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      const preview = await client.previewEmojiZip(roomId, bytes);
-      setName(file.name.replace(/\.zip$/i, "").trim() || t("Emoji"));
-      setZip({ bytes, preview });
-      if (!preview.images.length) setProblem(t("No usable pictures in this ZIP."));
+      let files: { name: string; file: Blob }[];
+      if (paste) {
+        if (input.current) input.current.value = "";
+        if (paste === "read" && !navigator.clipboard?.read) return setManualPaste(id);
+        setReading(true);
+        files = await clipboardPictures(paste, choice, current);
+        if (!current()) return;
+        if (!files.length) setManualPaste(id);
+      } else {
+        if (!choice?.length) return setProblem(folder ? empty : undefined);
+        if (choice.length > (zip ? 1 : 2048)) return setProblem(unreadable);
+        files = folder ? folderPictures(choice) : Array.from(choice, (file) => ({ name: file.name, file }));
+      }
+      if (!files.length) return setProblem(empty);
+      // Count even files over 1 MiB against the total before reading any. The core reports skips.
+      let remaining = 16 * 1024 * 1024;
+      if (files.reduce((sum, { file }) => sum + file.size, 0) > remaining) return setProblem(unreadable);
+      setReading(true);
+      const read: EmojiFile[] = [];
+      for (const { file, name } of files) {
+        const size = file.size;
+        if (size > remaining) return setProblem(unreadable);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        if (!current()) return;
+        if (bytes.length !== size) return setProblem(unreadable);
+        remaining -= bytes.length;
+        read.push({ name, bytes });
+      }
+      const data = zip ? read[0]!.bytes : read;
+      const result = Array.isArray(data)
+        ? await client.previewEmojiFiles(roomId, data)
+        : await client.previewEmojiZip(roomId, data);
+      if (!current()) return;
+      setName(zip ? read[0]!.name.replace(/\.zip$/i, "").trim() || t("Emoji") : t("Emoji"));
+      setSelection({ data, preview: result });
+      if (!result.images.length) {
+        if (paste) setManualPaste(id);
+        setProblem(empty);
+      }
     } catch {
-      setProblem(unreadable);
+      if (current()) {
+        if (paste) setManualPaste(id);
+        setProblem(unreadable);
+      }
     } finally {
-      setReading(false);
+      if (current()) setReading(false);
     }
   };
+  const pasted = (event: ClipboardEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    // This path is confined to the files in the event, even when it supplies none.
+    void pick(event.clipboardData?.files ?? null, "event");
+  };
   const add = async () => {
-    if (!ready || !zip) return;
+    if (!ready || !selection || confirming.current) return;
+    confirming.current = true;
     setSending(true);
     try {
-      await client.importEmojiZip(roomId, title, zip.bytes, zip.preview.images.map((image) => image.name));
+      const { data, preview } = selection;
+      const names = preview.images.map((image) => image.name);
+      if (Array.isArray(data)) await client.importEmojiFiles(roomId, title, data, names);
+      else await client.importEmojiZip(roomId, title, data, names);
       // The room may have changed while importing. Never close another room's dialog.
       if (input.current) onAdded();
     } catch {
       // Some packs may already have reached the room. A retry needs a fresh preview.
-      setZip(undefined);
+      confirming.current = false;
+      setSelection(undefined);
       if (input.current) input.current.value = "";
       setProblem(t("Could not finish importing. Check the room’s emoji before trying again."));
       setSending(false);
     }
   };
   return (
-    <Dialog title={t("Import ZIP")} onClose={onClose} busy={sending}>
+    <Dialog title={zip ? t("Import ZIP") : folder ? t("Import folder") : t("Import pictures")} onClose={onClose} busy={sending}>
       <div className="stack add-emoji-form">
         <label>
-          {t("ZIP file")}
+          {zip ? t("ZIP file") : folder ? t("Choose a folder") : t("Picture files")}
           <input
-            ref={input}
+            ref={attach}
             type="file"
-            accept=".zip,application/zip,application/x-zip-compressed"
+            accept={zip ? ".zip,application/zip,application/x-zip-compressed" : folder ? undefined : "image/png,image/gif,image/jpeg,image/webp"}
+            multiple={source === "pictures"}
+            data-autofocus={zip ? undefined : true}
+            aria-describedby={limits}
             disabled={reading || sending}
-            onChange={(e) => void pick(e.target.files?.[0])}
+            onChange={(e) => void pick(e.target.files)}
           />
         </label>
-        <p>{t("PNG, GIF, JPEG or WebP up to 1 MiB each. ZIP up to 16 MiB.")}</p>
-        {reading && <LoadingInline words={t("Reading ZIP…")} />}
-        {zip && <p role="status">{t("Ready to import {count} emoji. Skipped {skipped}.", { count: zip.preview.images.length, skipped: zip.preview.skipped })}</p>}
-        {zip && zip.preview.images.length > 0 && (
+        <p id={limits}>
+          {folder && <>{t("Includes pictures in subfolders.")} </>}
+          {zip
+            ? t("PNG, GIF, JPEG or WebP up to 1 MiB each. ZIP up to 16 MiB.")
+            : t("PNG, GIF, JPEG or WebP up to 1 MiB each. Select up to 16 MiB in total.")}
+        </p>
+        {source === "pictures" && (
+          <Button
+            kind="outlined"
+            aria-description={t("Paste pictures from the clipboard.")}
+            aria-keyshortcuts="Control+V Meta+V"
+            disabled={sending || reading}
+            onClick={(event) => {
+              if (event.isTrusted) void pick(null, "read");
+            }}
+            onPaste={pasted}
+          >
+            {t("Paste pictures")}
+          </Button>
+        )}
+        {manualPaste && (
+          <TextInput
+            key={manualPaste}
+            autoFocus
+            autoComplete="off"
+            label={t("Paste pictures from the clipboard.")}
+            placeholder={/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘+V" : "Ctrl+V"}
+            value=""
+            onChange={() => {}}
+            onPaste={pasted}
+          />
+        )}
+        {reading && <LoadingInline words={zip ? t("Reading ZIP…") : t("Reading pictures…")} />}
+        {preview && <p role="status">{t("Ready to import {count} emoji. Skipped {skipped}.", { count: preview.images.length, skipped: preview.skipped })}</p>}
+        {preview && preview.images.length > 0 && (
           <>
             <ul className="emoji-zip-preview" aria-label={t("Emoji preview")}>
               {pictures}
             </ul>
             <TextInput label={t("Pack name")} value={name} onChange={setName} error={tooLong ? t("Use up to 80 characters.") : undefined} disabled={sending} />
-            <p>{t("These emoji are for everyone in this room. The pictures are not encrypted. The server can see them.")}</p>
+            <p id={warning}>{t("These emoji are for everyone in this room. The pictures are not encrypted. The server can see them.")}</p>
           </>
         )}
         {sending && <LoadingInline words={t("Importing emoji…")} />}
@@ -600,7 +819,7 @@ function ImportEmojiZip({ client, roomId, onAdded, onClose }: EmojiRoom) {
           <Button kind="text" onClick={onClose} disabled={sending}>
             {t("Cancel")}
           </Button>
-          <Button kind="text" onClick={() => void add()} disabled={!ready}>
+          <Button kind="text" onClick={() => void add()} aria-describedby={preview?.images.length ? warning : undefined} disabled={!ready}>
             {t("Import")}
           </Button>
         </span>

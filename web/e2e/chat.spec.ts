@@ -1,8 +1,8 @@
 import { execFile, spawnSync } from "node:child_process";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { basename, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { inflateSync } from "node:zlib";
 import { type Browser, type BrowserContext, type BrowserContextOptions, chromium, type ConsoleMessage, expect, type Locator, type Page, type Route, test } from "@playwright/test";
@@ -50,6 +50,8 @@ import {
 
 /** A small picture, 64 by 48 pixels; the tests run from web/. */
 const PICTURE = resolve("../tests/fixtures/picture.png");
+/** What stands before a picture is chosen for a pack. */
+const PACK_NOTICE = "Pack pictures are not encrypted. The server can see them.";
 /** A sticker, 96 by 96 pixels: clear, with an orange disc (230, 120, 20) 56 across in its middle. */
 const STICKER = resolve("../tests/fixtures/sticker.png");
 /** A big one, 1600 by 1200 pixels. */
@@ -9876,6 +9878,9 @@ test("a room's stickers are added, sent, taken along and taken out", async ({ br
   const ofRoom = picker.getByRole("group", { name: roomName });
   await expect(picker.getByRole("group").first()).toHaveAccessibleName("My stickers");
   await expect(ofRoom.getByRole("button", { name: "Add", exact: true })).toBeVisible();
+  // Said once for both packs, before a picture is chosen; to a screen reader at each button too.
+  await expect(picker.getByText(PACK_NOTICE, { exact: true })).toBeInViewport({ ratio: 0.95 });
+  await expect(ofRoom.getByRole("button", { name: "Add", exact: true })).toHaveAccessibleDescription(PACK_NOTICE);
   // (A plus drawn over the word: a character before it before.)
   await expect(ofRoom.getByRole("button", { name: "Add", exact: true }).locator("svg.icon")).toHaveCount(1);
   await expect(picker.getByRole("button", { name: /Send sticker/ })).toHaveCount(0);
@@ -9886,6 +9891,7 @@ test("a room's stickers are added, sent, taken along and taken out", async ({ br
   await (await chooser).setFiles(PICTURE);
   const sticker = ofRoom.getByRole("button", { name: "Send sticker: picture" });
   await expect(sticker).toBeVisible();
+  await expect(sticker).not.toHaveAccessibleDescription(PACK_NOTICE);
   await expect(sticker.locator("img")).toBeVisible();
 
   // With the user in every room, and kept to this one again.
@@ -11517,6 +11523,8 @@ test("an emoji of one's own is added from the emoji", async ({ browser }) => {
   await picker.getByRole("tab", { name: "Emoji" }).click();
   await picker.getByRole("button", { name: "Add emoji", exact: true }).click();
   const adding = a.getByRole("dialog", { name: "Add emoji" });
+  await expect(adding.getByText(PACK_NOTICE, { exact: true })).toBeInViewport({ ratio: 0.95 });
+  await expect(adding.getByLabel("Picture")).toHaveAccessibleDescription(PACK_NOTICE);
   await adding.getByLabel("Picture").setInputFiles(PICTURE);
   // Named after the file at first; what is typed is made into a name that can be written.
   await expect(adding.getByLabel("Name")).toHaveValue("picture");
@@ -11526,6 +11534,7 @@ test("an emoji of one's own is added from the emoji", async ({ browser }) => {
   await expect(adding.getByRole("radio", { name: "Everyone in this room" })).toBeEnabled();
   await adding.getByRole("radio", { name: "Me, in every room" }).check();
   await adding.getByRole("radio", { name: "An emoji", exact: true }).check();
+  await expect(adding.getByRole("button", { name: "Add" })).toHaveAccessibleDescription(PACK_NOTICE);
   await adding.getByRole("button", { name: "Add" }).click();
   await expect(adding).toHaveCount(0);
   await expect(picker.getByRole("button", { name: ":glaze_kiln:" }).locator("img")).toBeVisible();
@@ -11625,9 +11634,11 @@ test("a Slack emoji ZIP is previewed locally and imported once for everyone in t
   await other.picker.getByRole("button", { name: "Add emoji", exact: true }).click();
   const adding = other.page.getByRole("dialog", { name: "Add emoji" });
   // Wait for a real denial. The room controls also start out disabled while loading.
-  await expect(adding).toContainText("You need permission to manage this room’s emoji packs to import a ZIP.");
+  await expect(adding).toContainText("You need permission to manage this room’s emoji packs to import pictures or a ZIP.");
   await expect(adding.getByRole("radio", { name: /Everyone in this room/ })).toBeDisabled();
   await expect(adding.getByRole("button", { name: "Import ZIP" })).toHaveCount(0);
+  await expect(adding.getByRole("button", { name: "Import pictures" })).toHaveCount(0);
+  await expect(adding.getByRole("button", { name: "Import folder" })).toHaveCount(0);
 });
 
 test("a Slack emoji ZIP can be imported by another admin after retrying a failed permission check", async ({ browser }) => {
@@ -12509,6 +12520,8 @@ test("one's own stickers: a picture added anywhere, and the pack that comes with
   const picker = z.getByRole("dialog", { name: "Stickers" });
   const mine = picker.getByRole("group", { name: "My stickers" });
   await expect(picker.getByRole("group")).toHaveCount(1);
+  await expect(picker.getByText(PACK_NOTICE, { exact: true })).toBeInViewport({ ratio: 0.95 });
+  await expect(mine.getByRole("button", { name: "Add the OpenMoji stickers" })).toHaveAccessibleDescription(PACK_NOTICE);
   const chooser = z.waitForEvent("filechooser");
   await mine.getByRole("button", { name: "Add", exact: true }).click();
   await (await chooser).setFiles(PICTURE);
@@ -27263,6 +27276,139 @@ test("the room's emoji and stickers, from its info", async ({ browser }) => {
   await expect(j.getByRole("complementary", { name: "Room info" })).toBeVisible();
 });
 
+test("a joined member can save a room or personal emoji pack as a ZIP", async ({ browser }) => {
+  const run = runId();
+  const owner = await register(`zipowner${run}`);
+  const member = await register(`zipmember${run}`);
+  const token = await apiToken(owner);
+  const mine = await apiToken(member);
+  const roomName = `Kiln ${run}`;
+  const room = await createPlainRoom(token, roomName, [member]);
+  await joinRoom(mine, room);
+  const url = await uploadPng(token, readFileSync(PICTURE));
+  await sendState(token, room, "m.room.image_pack", "pottery", {
+    pack: { display_name: "Pottery" }, images: { glaze: { url, usage: ["emoticon"] }, kiln: { url, usage: ["sticker"] } },
+  });
+  await setAccountData(mine, member.userId, "im.ponies.user_emotes", {
+    pack: { display_name: "My tools" }, images: { wheel: { url } },
+  });
+  const page = await openPage(browser);
+  await signIn(page, member);
+  await openRow(page, roomName);
+  const saved: string[] = [];
+  page.on("download", (file) => saved.push(file.suggestedFilename()));
+  const check = async (button: Locator, names: string[]) => {
+    await expect(button).toBeEnabled();
+    const [download] = await Promise.all([page.waitForEvent("download"), button.press("Enter")]);
+    expect(download.suggestedFilename()).toBe("emoji.zip");
+    // Read the browser's real attachment locally without extracting any entries.
+    const result = spawnSync("python3", ["-c", `
+import json, pathlib, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    files = json.loads(z.read("pack.json"))["files"]
+    assert sorted(z.namelist()) == sorted(["pack.json", "meta.json", *files.values()])
+    assert all(z.read(path) == pathlib.Path(sys.argv[2]).read_bytes() for path in files.values())
+    assert {e["emoji"]["name"]: e["fileName"] for e in json.loads(z.read("meta.json"))["emojis"] if e["downloaded"]} == files
+    print(json.dumps(sorted(files)))
+`, await download.path(), PICTURE], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(names);
+  };
+  await (await roomInfo(page)).getByRole("button", { name: /^Emoji and stickers/ }).click();
+  const pack = page.getByRole("region", { name: "Pottery" });
+  const save = pack.getByRole("button", { name: "Save as ZIP" });
+  await expect(save).toBeVisible();
+  await expect(pack.getByRole("listitem").first().locator("img")).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/pack-zip-room.png" });
+  const state = /\/rooms\/[^/]+\/state(?:\?|$)/;
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  let requests = 0;
+  await page.context().route(state, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    if (++requests === 1) {
+      await held;
+      return route.continue();
+    }
+    return route.fulfill({ status: 403, headers: { "access-control-allow-origin": "*" }, json: { errcode: "M_FORBIDDEN", error: "Private details" } });
+  });
+  try {
+    await save.click();
+    await expect.poll(() => requests).toBe(1);
+    await expect(pack.getByRole("button", { name: "Preparing ZIP…" })).toBeDisabled();
+    await pack.getByRole("button", { name: "Cancel" }).click();
+    release();
+    await save.click();
+    await expect(pack.getByRole("alert")).toHaveText("Could not save this pack. Try again.");
+  } finally {
+    release();
+    await page.context().unroute(state);
+  }
+  await check(save, ["glaze", "kiln"]);
+  await expect(pack.getByRole("alert")).toHaveCount(0);
+  await page.getByRole("button", { name: "Back to the room info" }).click();
+  await page.getByRole("complementary", { name: "Room info" }).getByRole("button", { name: "Close" }).click();
+  await page.setViewportSize({ width: 360, height: 740 });
+  await openStickers(page);
+  const picker = page.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+  const personal = picker.getByRole("group", { name: "My tools" }).getByRole("button", { name: "Save as ZIP" });
+  await expect(personal).toBeInViewport();
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/pack-zip-mine.png" });
+  await check(personal, ["wheel"]);
+  await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+  await check(personal, ["wheel"]);
+  expect(saved).toEqual(["emoji.zip", "emoji.zip", "emoji.zip"]);
+});
+
+test("a ZIP preview and the imported room pack use the names from both manifests", async ({ browser }) => {
+  const run = runId();
+  const owner = await register(`zipnames${run}`);
+  const token = await apiToken(owner);
+  const roomName = `Pottery ${run}`;
+  const room = await createPlainRoom(token, roomName);
+  const roomPacks = async () => {
+    const response = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/state`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(response.ok).toBe(true);
+    const events = (await response.json()) as { type: string; content: { images: Record<string, { url: string }> } }[];
+    return events.filter((event) => event.type === "m.room.image_pack").map((event) => event.content.images);
+  };
+  const page = await openPage(browser);
+  await signIn(page, owner);
+  await openRow(page, roomName);
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+  await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+  await picker.getByRole("button", { name: "Add emoji", exact: true }).click();
+  await page.getByRole("dialog", { name: "Add emoji" }).getByRole("button", { name: "Import ZIP" }).click();
+  const dialog = page.getByRole("dialog", { name: "Import ZIP" });
+  await dialog.getByLabel("ZIP file").setInputFiles(resolve("../tests/fixtures/emoji-names.zip"));
+  await expect(dialog).toContainText("Ready to import 2 emoji. Skipped 0.");
+  // The ZIP stores images/79fe.png and 18bc.gif before pack.json and meta.json.
+  const rows = dialog.getByRole("list", { name: "Emoji preview" }).getByRole("listitem");
+  await expect(rows).toHaveText([":blue_cup:", ":clay-cat:"]);
+  const preview = rows.locator("img");
+  await expect(preview.nth(0)).toHaveAttribute("src", /^data:image\/png;base64,/);
+  await expect(preview.nth(1)).toHaveAttribute("src", /^data:image\/gif;base64,/);
+  await expect.poll(() => preview.evaluateAll((images) => images.map((image) => (image as HTMLImageElement).naturalWidth))).toEqual([64, 1]);
+  const pictures = await preview.evaluateAll((images) => images.map((image) => image.getAttribute("src")!.split(",")[1]));
+  await dialog.getByLabel("Pack name").fill("Clay tools");
+  expect(await roomPacks()).toHaveLength(0);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/emoji-names-preview.png" });
+  await dialog.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const pack = picker.getByRole("group", { name: "Clay tools" });
+  for (const name of [":blue_cup:", ":clay-cat:"]) await expect(pack.getByRole("button", { name, exact: true })).toBeVisible();
+  const stored = await roomPacks();
+  expect(stored).toHaveLength(1);
+  expect(Object.keys(stored[0]!).sort()).toEqual(["blue_cup", "clay-cat"]);
+  for (const [index, name] of ["blue_cup", "clay-cat"].entries()) {
+    const image = await downloadMedia(token, stored[0]![name]!.url);
+    expect(image.toString("base64")).toBe(pictures[index]);
+  }
+});
+
 // MSC4268, as Element X shows it: an encrypted room whose members read all of its history
 // says so under its name ("New members see history"); one asked in later reads what was said
 // before, and each such message is marked beside its time, by whom it was shared, which a
@@ -27314,4 +27460,390 @@ test("shared history: the room says so, and each message shared with a newcomer 
   // His info says the same of the room.
   const benInfo = await roomInfo(b);
   await expect(benInfo.locator(".room-info-head .mark")).toHaveText(["End-to-end encrypted", "New members see history"]);
+});
+
+test("selected pictures are previewed in order and imported once for everyone in the room", async ({ browser }) => {
+  const owner = await register(`potter${runId()}`);
+  const token = await apiToken(owner);
+  const room = await createPlainRoom(token, "Workshop");
+  const page = await openPage(browser, undefined, { viewport: { width: 320, height: 720 } });
+  await signIn(page, owner);
+  await openRow(page, "Workshop");
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+  await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+  const add = picker.getByRole("button", { name: "Add emoji", exact: true });
+  const adding = page.getByRole("dialog", { name: "Add emoji" });
+  const open = adding.getByRole("button", { name: "Import pictures" });
+  const dialog = page.getByRole("dialog", { name: "Import pictures" });
+  const files = dialog.getByLabel("Picture files");
+  const title = dialog.getByLabel("Pack name");
+  const confirm = dialog.getByRole("button", { name: "Import", exact: true });
+  const rows = dialog.getByRole("list", { name: "Emoji preview" }).getByRole("listitem");
+  let uploads = 0;
+  await page.context().route(/\/media\/v3\/upload(?:\?|$)/, (route) => {
+    if (route.request().method() === "POST") uploads++;
+    return route.continue();
+  });
+  await add.click();
+  await open.scrollIntoViewIfNeeded();
+  await expect(open).toBeInViewport({ ratio: 0.95 });
+  await expect(adding.getByRole("button", { name: "Import ZIP" })).toBeEnabled();
+  expect(await adding.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await open.press("Enter");
+  await expect(files).toBeFocused();
+  await expect(files).toHaveAccessibleDescription("PNG, GIF, JPEG or WebP up to 1 MiB each. Select up to 16 MiB in total.");
+  await files.setInputFiles(PICTURE);
+  await expect(rows).toHaveText([":picture:"]);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(add).toBeFocused();
+  await add.click();
+  await open.click();
+  await expect(confirm).toBeDisabled();
+  const broken = { name: "broken.png", mimeType: "image/png", buffer: Buffer.from("not an image") };
+  await files.setInputFiles(broken);
+  await expect(dialog.getByRole("alert")).toHaveText("No usable pictures selected.");
+  await expect(confirm).toBeDisabled();
+  // Neither file alone exceeds the selection limit. Together they do, even though both would be skipped.
+  await files.evaluate((el: HTMLInputElement) => {
+    const selection = new DataTransfer();
+    const block = new Blob([new Uint8Array(1024 * 1024)]);
+    selection.items.add(new File(Array(16).fill(block), "large.png"));
+    selection.items.add(new File(["x"], "small.png"));
+    el.files = selection.files;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await expect(dialog.getByRole("alert")).toContainText("Could not read the pictures.");
+  await expect(confirm).toBeDisabled();
+  const first = readFileSync(PICTURE);
+  const second = readFileSync(STICKER);
+  await files.setInputFiles([
+    { name: "Clay cup.png", mimeType: "image/png", buffer: first },
+    broken,
+    { name: "large.png", mimeType: "image/png", buffer: Buffer.concat([first, Buffer.alloc(1024 * 1024)]) },
+    { name: "clay_cup.png", mimeType: "image/png", buffer: second },
+  ]);
+  await expect(dialog).toContainText("Ready to import 2 emoji. Skipped 2.");
+  await expect(rows).toHaveText([":Clay_cup:", ":clay_cup_2:"]);
+  await expect.poll(() => rows.locator("img").evaluateAll((images) => images.map((image) => (image as HTMLImageElement).naturalWidth))).toEqual([64, 96]);
+  await expect(title).toHaveValue("Emoji");
+  await title.fill("Cups");
+  await expect(confirm).toHaveAccessibleDescription("These emoji are for everyone in this room. The pictures are not encrypted. The server can see them.");
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/emoji-files-preview.png" });
+  expect(uploads).toBe(0);
+  await confirm.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.getByRole("group", { name: "Cups" }).getByRole("button")).toHaveCount(2);
+  expect(uploads).toBe(2);
+  const state = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/state`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  expect(state.ok).toBe(true);
+  const events = (await state.json()) as { type: string; content: { images: Record<string, { url: string }> } }[];
+  const packs = events.filter((event) => event.type === "m.room.image_pack");
+  expect(packs).toHaveLength(1);
+  const images = packs[0]!.content.images;
+  expect(Object.keys(images).sort()).toEqual(["Clay_cup", "clay_cup_2"]);
+  expect(await downloadMedia(token, images.Clay_cup!.url)).toEqual(first);
+  expect(await downloadMedia(token, images.clay_cup_2!.url)).toEqual(second);
+});
+
+test("a folder of pictures imports visible emoji in relative path order without exposing its name", async ({ browser }, testInfo) => {
+  const owner = await register(`potter${runId()}`);
+  const token = await apiToken(owner);
+  const room = await createEncryptedRoom(token, "Workshop", []);
+  const page = await openPage(browser, undefined, { viewport: { width: 320, height: 720 } });
+  await signIn(page, owner);
+  await openRow(page, "Workshop");
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+  await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+  const add = picker.getByRole("button", { name: "Add emoji", exact: true });
+  const open = page.getByRole("dialog", { name: "Add emoji" }).getByRole("button", { name: "Import folder" });
+  const dialog = page.getByRole("dialog", { name: "Import folder" });
+  const field = dialog.getByLabel("Choose a folder");
+  const rows = dialog.getByRole("list", { name: "Emoji preview" }).getByRole("listitem");
+  const confirm = dialog.getByRole("button", { name: "Import", exact: true });
+  let uploads = 0;
+  await page.context().route(/\/media\/v3\/upload(?:\?|$)/, (route) => {
+    if (route.request().method() === "POST") uploads++;
+    return route.continue();
+  });
+  await add.click();
+  await open.scrollIntoViewIfNeeded();
+  await expect(open).toBeInViewport({ ratio: 0.95 });
+  await open.press("Enter");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveJSProperty("webkitdirectory", true);
+  await expect(field).toHaveAccessibleDescription(/^Includes pictures in subfolders\./);
+  await expect(dialog.getByText(/Includes pictures in subfolders\./)).toBeInViewport();
+
+  // Stand in for a provider, including cases a filesystem cannot reliably reproduce.
+  const simulate = (entries: [string, Buffer][], failAt = -1) =>
+    field.evaluate((el: HTMLInputElement, { files, failAt }) => {
+      const transfer = new DataTransfer();
+      for (const { path, bytes } of files) {
+        transfer.items.add(new File([Uint8Array.from(bytes)], path.split("/").at(-1) || "unknown.png"));
+      }
+      const list = transfer.files;
+      files.forEach(({ path }, i) => {
+        Object.defineProperty(list[i]!, "webkitRelativePath", { value: path });
+        if (i === failAt) Object.defineProperty(list[i]!, "arrayBuffer", {
+          value: async () => { throw new Error("private-folder"); },
+        });
+      });
+      Object.defineProperty(el, "files", { configurable: true, value: list });
+      try {
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      } finally {
+        Reflect.deleteProperty(el, "files");
+      }
+    }, { files: entries.map(([path, bytes]) => ({ path, bytes: [...bytes] })), failAt });
+  const first = readFileSync(PICTURE);
+  const second = readFileSync(STICKER);
+  const error = dialog.getByRole("alert");
+  const unreadable = "Could not read the folder. Check access and select up to 16 MiB of pictures.";
+  await simulate([["private-folder/.cache/cup.png", first], ["private-folder/../bad.gif", first], ["private-folder/notes.txt", first]]);
+  await expect(error).toHaveText("No usable pictures in this folder.");
+  await simulate([["private-folder/good.png", first], ["", second]]);
+  await expect(error).toHaveText(unreadable);
+  await expect(confirm).toBeDisabled();
+  await simulate([["private-folder/good.png", first]]);
+  await expect(rows).toHaveText([":good:"]);
+  // A read failure invalidates even a previous good preview and all the files read so far.
+  await simulate([["private-folder/a.png", first], ["private-folder/b.png", second]], 1);
+  await expect(error).toHaveText(unreadable);
+  await expect(rows).toHaveCount(0);
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(add).toBeFocused();
+  await add.click();
+  await open.click();
+
+  // U+FF21 precedes U+1F375 in UTF-8 order, the reverse of JavaScript's UTF-16 sort.
+  const pictures: [string, Buffer][] = [
+    ["🍵/nested/Cup.png", second],
+    [".hidden.png", first],
+    ["__MACOSX/extra.png", first],
+    ["notes.txt", first],
+    ["pack.json", Buffer.from('{"files":{"wrong":"Ａ/Cup.PNG"}}')],
+    ["broken.webp", Buffer.from("broken")],
+    ["Ａ/Cup.PNG", first],
+  ];
+  const ready = async () => {
+    await expect(dialog).toContainText("Ready to import 2 emoji. Skipped 1.");
+    await expect(rows).toHaveText([":Cup:", ":Cup_2:"]);
+    const preview = rows.locator("img");
+    await expect.poll(() => preview.evaluateAll((images) => images.map((image) => (image as HTMLImageElement).naturalWidth))).toEqual([64, 96]);
+    await expect(dialog.getByLabel("Pack name")).toHaveValue("Emoji");
+    await expect(dialog).not.toContainText("private-folder");
+    await expect(confirm).toHaveAccessibleDescription(/The pictures are not encrypted/);
+    await expect(confirm).toBeEnabled();
+    expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  };
+  if (browser.browserType().name() === "chromium") {
+    const folder = mkdtempSync(testInfo.outputPath("private-folder-"));
+    try {
+      for (const [path, bytes] of pictures) {
+        const file = resolve(folder, path);
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, bytes);
+      }
+      await field.setInputFiles(folder);
+      await ready();
+      const paths = await field.evaluate((el: HTMLInputElement) => Array.from(el.files!, (file) => file.webkitRelativePath));
+      expect(paths).toContain(`${basename(folder)}/🍵/nested/Cup.png`);
+      expect(paths).toContain(`${basename(folder)}/Ａ/Cup.PNG`);
+    } finally {
+      // Import must use precisely the cached preview bytes even when the folder is gone.
+      rmSync(folder, { recursive: true });
+    }
+  } else {
+    await simulate(pictures.map(([path, bytes]) => ["private-folder/" + path, bytes]));
+    await ready();
+  }
+  expect(uploads).toBe(0);
+  await confirm.click();
+  await expect(dialog).toHaveCount(0);
+  expect(uploads).toBe(2);
+  const state = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/state`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  expect(state.ok).toBe(true);
+  const events = (await state.json()) as { type: string; content: { images: Record<string, { url: string }> } }[];
+  const packs = events.filter((event) => event.type === "m.room.image_pack");
+  expect(packs).toHaveLength(1);
+  expect(JSON.stringify(packs)).not.toContain("private-folder");
+  const images = packs[0]!.content.images;
+  expect(Object.keys(images).sort()).toEqual(["Cup", "Cup_2"]);
+  expect(await downloadMedia(token, images.Cup!.url)).toEqual(first);
+  expect(await downloadMedia(token, images.Cup_2!.url)).toEqual(second);
+});
+
+test("pasted pictures stay local until the room pack is confirmed", async ({ browser }) => {
+  const owner = await register(`paste${runId()}`);
+  const token = await apiToken(owner);
+  const room = await createPlainRoom(token, "Workshop");
+  const page = await openPage(browser, undefined, { viewport: { width: 320, height: 720 } });
+  await signIn(page, owner);
+  await openRow(page, "Workshop");
+  const first = readFileSync(PICTURE);
+  const second = readFileSync(STICKER);
+  // The two-frame party-cat.gif from tests/fixtures/emoji.zip.
+  const gif = "R0lGODlhAQABAIAAAP8AAAAA/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAACAkQBACH5BAAKAAAALAAAAAABAAEAAAICTAEAOw==";
+  // Never read or modify the desktop clipboard. Reject any attempt to fetch nonpicture data.
+  await page.evaluate(({ bytes, gif }) => {
+    const png = new Blob([Uint8Array.from(bytes)], { type: "image/png" });
+    const data = { reads: 0, requests: [] as string[], release: () => {} };
+    const item = (broken = false) => ({
+      types: ["text/html", "image/png", "image/jpeg"],
+      getType: async (type: string) => {
+        data.requests.push(type);
+        if (type !== "image/png" || broken) throw new Error("Cannot read item");
+        return png;
+      },
+    });
+    const animated = {
+      types: ["image/png", "image/gif"],
+      getType: async (type: string) => {
+        data.requests.push(type);
+        if (type === "image/png") return png;
+        if (type !== "image/gif") throw new Error("Unexpected representation");
+        return new Blob([Uint8Array.from(atob(gif), (c) => c.charCodeAt(0))], { type });
+      },
+    };
+    Object.assign(window, { pasteFixture: data });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        read: async () => {
+          switch (++data.reads) {
+            case 1: return [item()];
+            case 2: return [item(), item(true)];
+            case 3: throw new DOMException("Denied", "NotAllowedError");
+            case 4: return [animated];
+            case 5:
+              await new Promise<void>((resolve) => { data.release = resolve; });
+              return [item()];
+            default: throw new Error("Unexpected read");
+          }
+        },
+      },
+    });
+  }, { bytes: [...first], gif });
+  type Fixture = { pasteFixture: { reads: number; requests: string[]; release: () => void } };
+  const reads = () => page.evaluate(() => (window as Window & typeof globalThis & Fixture).pasteFixture.reads);
+  let linkedPictures = 0;
+  await page.context().route("**/clipboard-picture.png", (route) => {
+    linkedPictures++;
+    return route.abort();
+  });
+  let uploads = 0;
+  await page.context().route(/\/media\/v3\/upload(?:\?|$)/, (route) => {
+    if (route.request().method() === "POST") uploads++;
+    return route.continue();
+  });
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+  await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+  const add = picker.getByRole("button", { name: "Add emoji", exact: true });
+  const open = page.getByRole("dialog", { name: "Add emoji" }).getByRole("button", { name: "Import pictures" });
+  const dialog = page.getByRole("dialog", { name: "Import pictures" });
+  const paste = dialog.getByRole("button", { name: "Paste pictures", exact: true });
+  const field = dialog.getByRole("textbox", { name: "Paste pictures from the clipboard." });
+  const confirm = dialog.getByRole("button", { name: "Import", exact: true });
+  const rows = dialog.getByRole("list", { name: "Emoji preview" }).getByRole("listitem");
+  const error = "Could not paste pictures. Check access and copy up to 16 MiB of pictures.";
+  await add.click();
+  await open.click();
+  await expect(dialog.getByLabel("Picture files")).toBeFocused();
+  await paste.dispatchEvent("click");
+  expect(await reads()).toBe(0);
+  await paste.press("Enter");
+  await expect(rows).toHaveText([":emoji:"]);
+  await expect(confirm).toBeEnabled();
+  // A partial read must discard the previous preview and the first, good item.
+  await paste.click();
+  await expect(dialog.getByRole("alert")).toHaveText(error);
+  await expect(rows).toHaveCount(0);
+  await expect(confirm).toBeDisabled();
+  await paste.click();
+  await expect.poll(reads).toBe(3);
+  await expect(dialog.getByRole("alert")).toHaveText(error);
+  await expect(field).toBeFocused();
+  // Prefer the original animation even when the clipboard lists its still preview first.
+  await paste.click();
+  await expect(rows).toHaveText([":emoji:"]);
+  await expect(rows.locator("img")).toHaveAttribute("src", `data:image/gif;base64,${gif}`);
+  expect(uploads).toBe(0);
+  await dialog.getByLabel("Picture files").setInputFiles(PICTURE);
+  await expect(rows).toHaveText([":picture:"]);
+  await paste.click();
+  await expect(dialog).toContainText("Reading pictures…");
+  await expect(rows).toHaveCount(0);
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(add).toBeFocused();
+  await add.click();
+  await open.click();
+  await page.evaluate(() => {
+    (window as Window & typeof globalThis & Fixture).pasteFixture.release();
+    Object.defineProperty(navigator, "clipboard", { value: undefined });
+  });
+  await paste.click();
+  await expect(field).toBeFocused();
+  expect(await page.evaluate(() => (window as Window & typeof globalThis & Fixture).pasteFixture.requests))
+    .toEqual(["image/png", "image/png", "image/png", "image/gif"]);
+  await expect(confirm).toBeDisabled();
+  // The keyboard fallback accepts event-supplied files only, without interpreting a URL or HTML.
+  const deliver = (which: "text" | "large" | "pictures") => field.evaluate((el, { which, one, two }) => {
+    const transfer = new DataTransfer();
+    const url = location.origin + "/clipboard-picture.png";
+    transfer.setData("text/plain", url);
+    transfer.setData("text/html", `<img src="${url}">`);
+    transfer.items.add(new File(["<svg/>"], "not-an-emoji.svg", { type: "image/svg+xml" }));
+    if (which === "large") {
+      const block = new Blob([new Uint8Array(1024 * 1024)]);
+      transfer.items.add(new File(Array(16).fill(block), "large.png", { type: "image/png" }));
+      transfer.items.add(new File(["x"], "extra.png", { type: "image/png" }));
+    }
+    if (which === "pictures") {
+      transfer.items.add(new File([Uint8Array.from(one)], "Clay cup.png", { type: "image/png" }));
+      transfer.items.add(new File([Uint8Array.from(two)], "🌱.png", { type: "image/png" }));
+    }
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: transfer });
+    return !el.dispatchEvent(event);
+  }, { which, one: [...first], two: [...second] });
+  expect(await deliver("text")).toBe(true);
+  await expect(dialog.getByRole("alert")).toHaveText("No usable pictures on the clipboard.");
+  await expect(field).toHaveValue("");
+  expect(await deliver("large")).toBe(true);
+  await expect(dialog.getByRole("alert")).toHaveText(error);
+  await expect(confirm).toBeDisabled();
+  expect(await deliver("pictures")).toBe(true);
+  await expect(dialog).toContainText("Ready to import 2 emoji. Skipped 0.");
+  await expect(rows).toHaveText([":Clay_cup:", ":emoji:"]);
+  await expect(dialog.getByLabel("Pack name")).toHaveValue("Emoji");
+  await dialog.getByLabel("Pack name").fill("Garden");
+  await expect(confirm).toHaveAccessibleDescription("These emoji are for everyone in this room. The pictures are not encrypted. The server can see them.");
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(uploads).toBe(0);
+  await confirm.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.getByRole("group", { name: "Garden" }).getByRole("button")).toHaveCount(2);
+  expect(uploads).toBe(2);
+  expect(linkedPictures).toBe(0);
+  const state = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/state`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  expect(state.ok).toBe(true);
+  const events = (await state.json()) as { type: string; content: { images: Record<string, { url: string }> } }[];
+  const packs = events.filter((event) => event.type === "m.room.image_pack");
+  expect(packs).toHaveLength(1);
+  const images = packs[0]!.content.images;
+  expect(Object.keys(images).sort()).toEqual(["Clay_cup", "emoji"]);
+  expect(await downloadMedia(token, images.Clay_cup!.url)).toEqual(first);
+  expect(await downloadMedia(token, images.emoji!.url)).toEqual(second);
 });
