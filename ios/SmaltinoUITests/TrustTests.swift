@@ -36,7 +36,9 @@ final class TrustTests: AppTest {
         let later = element("continue-unconfirmed")
         XCTAssertFalse(room.exists)
         XCTAssertTrue(showing("Confirm it is you to read your message history on this device.").exists)
-        XCTAssertTrue(element("verify-with-key").exists && element("verify-with-device").exists)
+        // The account has no recovery key, and is not asked for one.
+        XCTAssertTrue(element("no-recovery-key").exists && element("verify-with-device").exists)
+        XCTAssertFalse(element("recovery-key-entry").exists || element("verify-with-key").exists, "no field for a key there is not")
         XCTAssertTrue(element("device-check-sign-out").exists)
         XCTAssertEqual(help.label, "Can't confirm?")
         shot("confirm-device")
@@ -60,7 +62,8 @@ final class TrustTests: AppTest {
         app.launch()
         XCTAssertTrue(room.waitForExistence(timeout: 60), "a restored device is not asked again")
         XCTAssertFalse(element("device-check-title").exists)
-        tap(verify, until: element("recovery-key-entry"), "verification is still offered")
+        tap(verify, until: element("verify-with-device"), "verification is still offered")
+        XCTAssertFalse(element("recovery-key-entry").exists)
         XCTAssertTrue(element("security-close").exists)
     }
 
@@ -87,9 +90,33 @@ final class TrustTests: AppTest {
         XCTAssertTrue(element("verification-accept").waitForExistence(timeout: 60), "the incoming offer")
         XCTAssertFalse(app.buttons["account"].exists)
         shot("confirm-incoming")
-        tap(app.buttons["That is not me"], until: element("recovery-key-entry"), "declining keeps the step open")
+        tap(app.buttons["That is not me"], until: element("verify-with-device"), "declining keeps the step open")
         XCTAssertFalse(app.buttons["account"].exists || element("device-check-continue").exists)
         tap(element("device-check-sign-out"), until: app.textFields["server"], "sign out before opening the rooms")
+    }
+
+    /// Where no recovery key and no other device is left, the step says so and lets go on; the
+    /// account's Security page then has starting over, and nothing that cannot work.
+    func testWithNothingToConfirmWithTheStepSaysSo() async throws {
+        let lab = try Lab()
+        let name = "uno\(Lab.run)"
+        let first = try await firstDevice(lab, name, "uno-secret-1")
+        try await first.client.logout()
+        signIn(lab, name, "uno-secret-1", device: .alone)
+        let alone = element("nothing-confirms")
+        XCTAssertTrue(alone.waitForExistence(timeout: 60), "that nothing can confirm this device")
+        notNowToSavingThePassword()
+        XCTAssertFalse(app.buttons["account"].exists, "no room list before that")
+        let useless = ["recovery-key-entry", "verify-with-key", "verify-with-device", "cannot-confirm"]
+        XCTAssertFalse(useless.contains { element($0).exists }, "nothing that cannot work")
+        shot("confirm-nothing")
+        tap(element("continue-unconfirmed"), until: app.buttons["account"], "the room list")
+        let verify = element("notice Verify")
+        XCTAssertTrue(verify.waitForExistence(timeout: 60), "the warning remains")
+        tap(verify, until: alone, "the same on the security screen")
+        XCTAssertTrue(element("reset-identity").exists, "the way that is left")
+        XCTAssertFalse(useless.contains { element($0).exists }, "nothing that cannot work")
+        shot("security-nothing")
     }
 
     func testTheRecoveryKeyVerifiesANewSignIn() async throws {

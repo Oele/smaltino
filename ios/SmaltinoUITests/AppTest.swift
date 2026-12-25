@@ -69,7 +69,7 @@ class AppTest: XCTestCase {
     /// What the step after signing in (DeviceCheckView.swift) is to do: nothing, as for the
     /// account's first device, which goes straight to its rooms; show, for the test to go on
     /// with; or be passed without confirming the device, which the rooms go on saying.
-    enum DeviceStep { case first, confirm, later }
+    enum DeviceStep { case first, confirm, later, alone }
 
     /// Starts the app and signs in on its form; the room list is then on screen (iOS's offer
     /// to keep the password, kept away, answered should it come), but for `.confirm`. A picture
@@ -92,6 +92,8 @@ class AppTest: XCTestCase {
             waitForConfirmation()
             return
         case .later: postponeConfirmation()
+        // (Nothing can confirm it: the test says what then shows.)
+        case .alone: return
         }
         if Phone.here {
             XCTAssertTrue(Phone.signedIn(app), "the room list")
@@ -103,7 +105,7 @@ class AppTest: XCTestCase {
 
     /// Waits for the step after signing in, on a device that is not the account's first.
     func waitForConfirmation() {
-        XCTAssertTrue(element("recovery-key-entry").waitForExistence(timeout: 60), "the new device is to be confirmed")
+        XCTAssertTrue(element("cannot-confirm").waitForExistence(timeout: 60), "the new device is to be confirmed")
         notNowToSavingThePassword()
         XCTAssertTrue(element("device-check-title").exists)
         XCTAssertFalse(app.buttons["account"].exists || app.buttons["start"].exists, "no room list before that")

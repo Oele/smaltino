@@ -163,7 +163,7 @@ async function signInToConfirm(page: Page, user: User) {
   await openSignInForm(page);
   await submitSignIn(page, user);
   await expect(page.getByRole("heading", { name: "Verify this device" })).toBeVisible();
-  await expect(page.getByLabel("Recovery key")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Can't confirm?" })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Rooms" })).toHaveCount(0);
 }
 
@@ -2357,8 +2357,11 @@ test("a fresh device keeps rooms closed until an explicit choice and remembers t
   const rooms = page.getByRole("navigation", { name: "Rooms" });
   await expect(title).toBeVisible();
   await expect(page.getByText(user.userId, { exact: true })).toBeVisible();
-  await expect(page.getByLabel("Recovery key")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Verify with another device" })).toBeVisible();
+  // The account has no recovery key, and is not asked for one.
+  const other = page.getByRole("button", { name: "Verify with another device" });
+  await expect(page.getByText("This account has no recovery key. Confirm this device with another one you are signed in on.")).toBeVisible();
+  await expect(other).toBeVisible();
+  await expect(page.getByLabel("Recovery key")).toHaveCount(0);
   await expect(skip).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(title).toBeVisible();
@@ -2369,7 +2372,7 @@ test("a fresh device keeps rooms closed until an explicit choice and remembers t
   await expect(skip).toBeVisible();
   if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/confirm-help.png" });
   await page.getByRole("button", { name: "Back", exact: true }).click();
-  await expect(page.getByLabel("Recovery key")).toBeVisible();
+  await expect(other).toBeVisible();
   // Signing out from here asks what it asks from the account.
   await heard;
   await page.waitForTimeout(1000);
@@ -2460,8 +2463,34 @@ test("a trusted device can offer verification during sign-in and cancelling stay
   expect(await emoji(next).allInnerTexts()).toEqual(await emoji(first).allInnerTexts());
   if (process.env.SHOTS) await next.screenshot({ path: "../.lab/shots/confirm-comparison.png" });
   await next.getByRole("button", { name: "Cancel", exact: true }).click();
-  await expect(next.getByLabel("Recovery key")).toBeVisible();
+  await expect(next.getByRole("button", { name: "Verify with another device" })).toBeVisible();
   await expect(next.locator(".chat")).toHaveCount(0);
+});
+
+test("where no recovery key and no other device is left, the step says so and starting over is what remains", async ({ browser }) => {
+  const user = await register(`alone${runId()}`);
+  const first = await openPage(browser);
+  await signIn(first, user);
+  await signOut(first);
+  await openSignInForm(first);
+  await submitSignIn(first, user);
+  await expect(first.getByRole("heading", { name: "Verify this device" })).toBeVisible();
+  const alone = first.getByText("This account has no recovery key, and no other device that can confirm this one.");
+  const other = first.getByRole("button", { name: "Verify with another device" });
+  await expect(alone).toBeVisible();
+  await expect(first.getByLabel("Recovery key")).toHaveCount(0);
+  await expect(other).toHaveCount(0);
+  await expect(first.getByRole("button", { name: "Can't confirm?" })).toHaveCount(0);
+  if (process.env.SHOTS) await first.screenshot({ path: "../.lab/shots/confirm-nothing.png" });
+  await first.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(first.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  // And from there, the account's Security page has the one way that is left.
+  await first.getByRole("button", { name: "Verify", exact: true }).click();
+  await expect(alone).toBeVisible();
+  await expect(first.getByRole("button", { name: "Start over with a new identity" })).toBeVisible();
+  await expect(first.getByLabel("Recovery key")).toHaveCount(0);
+  await expect(other).toHaveCount(0);
+  if (process.env.SHOTS) await first.screenshot({ path: "../.lab/shots/security-nothing.png" });
 });
 
 test("the recovery key verifies a new device and brings back the history", async ({ browser }) => {
@@ -15988,7 +16017,7 @@ async function addAccount(page: Page, user: User, device: "first" | "further" = 
   await page.getByLabel("Password").fill(user.password);
   await page.getByRole("button", { name: "Sign in" }).click();
   if (device === "further") {
-    await expect(page.getByLabel("Recovery key")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Verify this device" })).toBeVisible();
     await expect(page.getByText(user.userId, { exact: true })).toBeVisible();
     await continueWithoutConfirming(page);
   }

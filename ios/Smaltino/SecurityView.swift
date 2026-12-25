@@ -132,10 +132,17 @@ struct Quiet: View {
     var body: some View { Text(text).font(.bodySmall).foregroundStyle(Theme.onSurfaceVariant) }
 }
 
+extension Security {
+    /// Whether nothing can confirm this device: no recovery key, and no other device that could.
+    var nothingConfirms: Bool { recovery == .disabled && otherDevice == false }
+}
+
 /// Verifying this device with the account's recovery key, or asking another device. In the step
 /// after signing in (`onTry`, told as the key is tried: DeviceCheckView.swift), without the way
 /// of starting over: that is not a way to sign in, and the account's own screen has it. With
 /// `startOver` that is asked about at once, for who comes from an identity that is not theirs.
+/// An account without a recovery key is not asked for one, and one without another device that
+/// could confirm this one is not sent to it.
 struct RecoverView: View {
     let session: Session
     let busy: Bool
@@ -154,6 +161,28 @@ struct RecoverView: View {
         Text(onTry != nil
              ? t("Confirm it is you to read your message history on this device.")
              : t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it."))
+        if noKey {
+            Text(nothing
+                 ? t("This account has no recovery key, and no other device that can confirm this one.")
+                 : t("This account has no recovery key. Confirm this device with another one you are signed in on."))
+                .accessibilityIdentifier(nothing ? "nothing-confirms" : "no-recovery-key")
+        } else {
+            withKey
+        }
+        if !nothing {
+            ListRow(t("Verify with another device"), leading: .icon("laptopcomputer.and.iphone"), density: .oneLine) {
+                attempt { try await session.client.requestVerification() }
+            }
+            .pageRow()
+            .accessibilityIdentifier("verify-with-device")
+        }
+        if onTry == nil { anotherIdentity }
+    }
+
+    private var noKey: Bool { session.security?.recovery == .disabled }
+    private var nothing: Bool { session.security?.nothingConfirms == true }
+
+    @ViewBuilder private var withKey: some View {
         // As a password is typed: no capitals, no corrections, hidden; readable over three lines
         // once its eye shows it.
         Field(t("Recovery key"), text: $key, prompt: "EsTc 5oNy …", id: "recovery-key-entry", kind: .key(lines: 3))
@@ -168,16 +197,10 @@ struct RecoverView: View {
         .disabled(busy || key.trimmed.isEmpty)
         .accessibilityIdentifier("verify-with-key")
         Quiet(t("No recovery key at hand, but signed in somewhere else?"))
-        ListRow(t("Verify with another device"), leading: .icon("laptopcomputer.and.iphone"), density: .oneLine) {
-            attempt { try await session.client.requestVerification() }
-        }
-        .pageRow()
-        .accessibilityIdentifier("verify-with-device")
-        if onTry == nil { anotherIdentity }
     }
 
     @ViewBuilder private var anotherIdentity: some View {
-        Quiet(t("Neither of those?"))
+        if !nothing { Quiet(noKey ? t("No other device left?") : t("Neither of those?")) }
         ListRow(t("Start over with a new identity"), leading: .icon("arrow.counterclockwise"), density: .oneLine, danger: true) {
             notTheirs = false
             asking = true

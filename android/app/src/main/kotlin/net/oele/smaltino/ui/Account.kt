@@ -374,7 +374,7 @@ fun AccountScreen(
                                 LoadingInline(Modifier.outset(), words = t("Checking this device…"))
                             state.device == DeviceTrust.UNVERIFIED || state.recovery == RecoveryStatus.INCOMPLETE -> {
                                 state.replaced?.let { ReplacedNote(it, onNotMe = { chosen = DEVICES }) }
-                                Recover(client, attempt, startOver = startingOver, onAsked = { startingOver = false })
+                                Recover(client, state, attempt, startOver = startingOver, onAsked = { startingOver = false })
                             }
                             state.recovery == RecoveryStatus.DISABLED -> {
                                 Text(
@@ -2201,15 +2201,29 @@ private fun AdultRoomsSetting(client: Client) {
     problem?.let { ErrorText(it) }
 }
 
+/** Whether nothing can confirm this device: no recovery key, and no other device that could. */
+internal fun nothingConfirms(security: Security): Boolean =
+    security.recovery == RecoveryStatus.DISABLED && security.otherDevice == false
+
 /**
  * Verifying this device with the account's recovery key, or asking another device. In the step
  * after signing in (`onTry`, told as the key is tried: DeviceCheck.kt), without the way of
  * starting over: that is not a way to sign in, and the account's own screen has it. With
  * [startOver] that is asked about at once, for who comes from an identity that is not theirs
- * (Replaced.kt), and [onAsked] told when that is over.
+ * (Replaced.kt), and [onAsked] told when that is over. An account without a recovery key is not
+ * asked for one, and one without another device that could confirm this one is not sent to it.
  */
 @Composable
-internal fun Recover(client: Client, attempt: Attempt, startOver: Boolean = false, onAsked: () -> Unit = {}, onTry: (() -> Unit)? = null) {
+internal fun Recover(
+    client: Client,
+    security: Security?,
+    attempt: Attempt,
+    startOver: Boolean = false,
+    onAsked: () -> Unit = {},
+    onTry: (() -> Unit)? = null,
+) {
+    val noKey = security?.recovery == RecoveryStatus.DISABLED
+    val nothing = security != null && nothingConfirms(security)
     var key by rememberSaveable { mutableStateOf("") }
     var resetting by rememberSaveable { mutableStateOf(startOver) }
     Text(
@@ -2219,42 +2233,52 @@ internal fun Recover(client: Client, attempt: Attempt, startOver: Boolean = fals
             t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it.")
         },
     )
-    TextInput(
-        key,
-        { key = it },
-        Modifier.fillMaxWidth().testTag("recovery-key-entry"),
-        label = t("Recovery key"),
-        placeholder = "EsTc 5oNy …",
-        supporting = t("You got it when you set up recovery, here or in another Matrix app such as Element. It may be called a security key there."),
-        // Hidden as a password is, until its eye shows it, over three lines as it was written down.
-        kind = FieldKind.Lines(3, monospaced = true, hidden = true),
-        reveal = t("Show recovery key") to t("Hide recovery key"),
-        // As a password is typed: no capitals, no corrections, nothing learnt.
-        keyboard = KeyboardOptions(
-            capitalization = KeyboardCapitalization.None,
-            autoCorrectEnabled = false,
-            keyboardType = KeyboardType.Password,
-        ),
-    )
-    // On success the security state changes and this screen shows the verified view.
-    Button(
-        enabled = !attempt.busy && key.isNotBlank(),
-        onClick = {
-            onTry?.invoke()
-            attempt { client.recover(key) }
-        },
-    ) {
-        Text(if (attempt.busy) t("Checking…") else t("Verify this device"))
+    if (!noKey) {
+        TextInput(
+            key,
+            { key = it },
+            Modifier.fillMaxWidth().testTag("recovery-key-entry"),
+            label = t("Recovery key"),
+            placeholder = "EsTc 5oNy …",
+            supporting = t("You got it when you set up recovery, here or in another Matrix app such as Element. It may be called a security key there."),
+            // Hidden as a password is, until its eye shows it, over three lines as it was written down.
+            kind = FieldKind.Lines(3, monospaced = true, hidden = true),
+            reveal = t("Show recovery key") to t("Hide recovery key"),
+            // As a password is typed: no capitals, no corrections, nothing learnt.
+            keyboard = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrectEnabled = false,
+                keyboardType = KeyboardType.Password,
+            ),
+        )
     }
-    Quiet(t("No recovery key at hand, but signed in somewhere else?"))
-    ListRow(
-        t("Verify with another device"),
-        Modifier.outset(),
-        leading = Leading.Icon(Drawing.Device),
-        onClick = { attempt { client.requestVerification() } },
-    )
+    // On success the security state changes and this screen shows the verified view.
+    if (!noKey) {
+        Button(
+            enabled = !attempt.busy && key.isNotBlank(),
+            onClick = {
+                onTry?.invoke()
+                attempt { client.recover(key) }
+            },
+        ) {
+            Text(if (attempt.busy) t("Checking…") else t("Verify this device"))
+        }
+    }
+    when {
+        nothing -> Text(t("This account has no recovery key, and no other device that can confirm this one."), Modifier.testTag("nothing-confirms"))
+        noKey -> Text(t("This account has no recovery key. Confirm this device with another one you are signed in on."), Modifier.testTag("no-recovery-key"))
+        else -> Quiet(t("No recovery key at hand, but signed in somewhere else?"))
+    }
+    if (!nothing) {
+        ListRow(
+            t("Verify with another device"),
+            Modifier.outset().testTag("verify-with-device"),
+            leading = Leading.Icon(Drawing.Device),
+            onClick = { attempt { client.requestVerification() } },
+        )
+    }
     if (onTry != null) return
-    Quiet(t("Neither of those?"))
+    if (!nothing) Quiet(if (noKey) t("No other device left?") else t("Neither of those?"))
     ListRow(
         t("Start over with a new identity"),
         Modifier.outset().testTag("reset-identity"),

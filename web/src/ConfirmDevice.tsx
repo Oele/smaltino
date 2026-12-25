@@ -4,7 +4,7 @@ import { Button } from "./Button";
 import type { Client, Security, SignOutRisk, Verification } from "./core";
 import { ErrorText, errorWords } from "./ErrorText";
 import { LoadingInline } from "./Loading";
-import { Comparison, Recover, SignOutQuestion } from "./Security";
+import { Comparison, nothingConfirms, Recover, SignOutQuestion } from "./Security";
 
 /** How long the device may be looked into before there is a way past it, in milliseconds. */
 const SLOW = 8000;
@@ -48,15 +48,19 @@ export function ConfirmDevice({
 
   // A server that takes long to answer, or that is out of reach, holds nobody here either.
   const [slow, setSlow] = useState(false);
+  // (Nor is the recovery key asked for before it is known whether there is one.)
+  const unsure = device === "unknown" || (device === "unverified" && security?.recovery === "unknown");
   useEffect(() => {
-    if (device !== "unknown") return;
+    if (!unsure) return;
     const timer = setTimeout(() => setSlow(true), SLOW);
     return () => clearTimeout(timer);
-  }, [device]);
+  }, [unsure]);
+  const looking = !comparing && (device === "unknown" || (unsure && !slow));
+  const nothing = security !== undefined && device === "unverified" && !comparing && !looking && nothingConfirms(security);
 
   // "Can't confirm?" was asked: what going on without it means.
   const [helping, setHelping] = useState(false);
-  const help = helping && device !== "verified" && !comparing;
+  const help = helping && device !== "verified" && !comparing && !nothing;
 
   const [problem, setProblem] = useState<string>();
   const [question, setQuestion] = useState<Exclude<SignOutRisk, "nothing_encrypted">>();
@@ -101,7 +105,7 @@ export function ConfirmDevice({
         )}
       </>
     );
-  } else if (through || device === "unknown") {
+  } else if (through || looking || !security) {
     body = <LoadingInline words={t("Checking this device…")} />;
   } else if (device === "verified") {
     body = (
@@ -114,8 +118,18 @@ export function ConfirmDevice({
         </Button>
       </>
     );
+  } else if (nothing) {
+    body = (
+      <>
+        <p>{t("This account has no recovery key, and no other device that can confirm this one.")}</p>
+        <p>{t("Messages from before cannot be read here. You can start over with a new identity later, in your account.")}</p>
+        <Button kind="filled" autoFocus onClick={onDone}>
+          {t("Continue")}
+        </Button>
+      </>
+    );
   } else {
-    body = <Recover client={client} onTry={() => setTried(true)} />;
+    body = <Recover client={client} security={security} onTry={() => setTried(true)} />;
   }
 
   return (
@@ -123,12 +137,12 @@ export function ConfirmDevice({
       <div className="login">
         <header className="stack">
           {/* (Nothing is asked yet while the device is looked into, and most often nothing will be.) */}
-          <h1>{help ? t("Can't confirm?") : through || (device === "unknown" && !comparing) ? "Smaltino" : t("Verify this device")}</h1>
+          <h1>{help ? t("Can't confirm?") : through || looking ? "Smaltino" : t("Verify this device")}</h1>
           <p className="muted">{client.userId}</p>
         </header>
         {problem && <ErrorText text={problem} assertive />}
         {body}
-        {!help && !comparing && (device === "unverified" || (device === "unknown" && slow)) && (
+        {!help && !comparing && !nothing && device !== "verified" && (!looking || slow) && (
           <Button kind="text" onClick={() => setHelping(true)}>
             {t("Can't confirm?")}
           </Button>

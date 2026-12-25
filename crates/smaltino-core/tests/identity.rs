@@ -476,3 +476,47 @@ async fn a_first_device_whose_identity_did_not_get_there_tries_again() {
     first.start_sync().await;
     until(&mut states, "the first device confirmed", is_verified).await;
 }
+
+/// A new device is told what could confirm it: another device of the account, a recovery key,
+/// or nothing, where the account's only confirmed device was signed out without such a key.
+/// Another device that is not confirmed itself is no help.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_hears_what_could_confirm_it() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("noor{}", common::run());
+    register(&lab, &name, PASSWORD).await;
+    let asked = |s: &Security| {
+        (s.device == DeviceTrust::Unverified && s.recovery != RecoveryStatus::Unknown)
+            .then_some((s.recovery, s.other_device))
+    };
+
+    let (laptop, _laptop_rooms, _) = syncing(&store, &lab, &name, PASSWORD).await;
+    let (laptop_sub, mut on_laptop) = all_states(&laptop);
+    let known = until(&mut on_laptop, "the laptop confirmed", |s| {
+        is_verified(s).map(|()| s.other_device)
+    })
+    .await;
+    assert_eq!(known, None, "nothing to say for a confirmed device");
+
+    let (browser, _browser_rooms, _) = syncing(&store, &lab, &name, PASSWORD).await;
+    let (_browser_sub, mut on_browser) = all_states(&browser);
+    let now = until(&mut on_browser, "the browser asked", asked).await;
+    assert_eq!(now, (RecoveryStatus::Disabled, Some(true)));
+
+    // The laptop is signed out: the next device has only the browser beside it.
+    drop(laptop_sub);
+    laptop.logout().await.unwrap();
+    let (tablet, _tablet_rooms, _) = syncing(&store, &lab, &name, PASSWORD).await;
+    let (_tablet_sub, mut on_tablet) = all_states(&tablet);
+    let now = until(&mut on_tablet, "the tablet asked", asked).await;
+    assert_eq!(now, (RecoveryStatus::Disabled, Some(false)));
+
+    // Started over there, with a recovery key: the browser hears of both.
+    start_over(&tablet).await;
+    until(&mut on_browser, "the browser told", |s| {
+        (asked(s)? == (RecoveryStatus::Incomplete, Some(true))).then_some(())
+    })
+    .await;
+}

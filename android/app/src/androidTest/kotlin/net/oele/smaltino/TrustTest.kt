@@ -188,6 +188,11 @@ class TrustTest : AppTest() {
             watching.cancel()
         }
         app.onAllNodesWithText("Glazes").assertCountEquals(0)
+        // The account has no recovery key, and is not asked for one.
+        waitFor("that there is no recovery key", hasTestTag("no-recovery-key"))
+        app.onNodeWithTag("verify-with-device").assertExists()
+        app.onNodeWithTag("recovery-key-entry").assertDoesNotExist()
+        shotInEach("signin-device-no-key")
         // Signing out from here asks what it asks from the account.
         app.onNodeWithTag("device-check-sign-out").performScrollTo().performClick()
         waitFor("the question", hasTestTag("sign-out-question"))
@@ -209,6 +214,29 @@ class TrustTest : AppTest() {
         app.onNodeWithTag("me").performClick()
         accountTab("devices")
         waitFor("this device not verified yet") { inGroup("current", hasText(t("Not verified"))) }
+    }
+
+    /**
+     * Where no recovery key and no other device is left, the step says so and lets go on; the
+     * account's Security page then has starting over, and nothing that cannot work.
+     */
+    @Test
+    fun withNothingToConfirmWithTheStepSaysSo() {
+        val first = firstDevice("uno$run", "uno-secret-1")
+        runBlocking { first.client.logout() }
+        val useless = listOf("recovery-key-entry", "verify-with-device", "cannot-confirm")
+        fun nothingUseless() = useless.forEach { app.onNodeWithTag(it).assertDoesNotExist() }
+        signIn("uno$run", "uno-secret-1")
+        waitFor("that nothing can confirm this device", hasTestTag("nothing-confirms"))
+        nothingUseless()
+        shotInEach("signin-device-nothing")
+        app.onNodeWithTag("continue-unconfirmed").performScrollTo().performClick()
+        waitFor("what is left to do", hasText(t("Confirm it is you to read your message history on this device.")))
+        app.onNodeWithText(t("Verify")).performClick()
+        waitFor("the same in the account", hasTestTag("nothing-confirms"))
+        app.onNodeWithTag("reset-identity").assertExists()
+        nothingUseless()
+        shotInEach("security-nothing")
     }
 
     @Test

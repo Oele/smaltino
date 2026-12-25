@@ -24,8 +24,11 @@ struct DeviceCheckView: View {
     // (With another person, it waits for the conversations.)
     private var comparing: Bool { session.verification != .idle && session.party == nil }
     private var through: Bool { device == .verified && !comparing && !tried }
-    private var looking: Bool { through || (device == .unknown && !comparing) }
-    private var help: Bool { helping && device != .verified && !comparing }
+    // (Nor is the recovery key asked for before it is known whether there is one.)
+    private var unsure: Bool { device == .unknown || (device == .unverified && session.security?.recovery == .unknown) }
+    private var looking: Bool { through || (!comparing && (device == .unknown || (unsure && !slow))) }
+    private var nothing: Bool { device == .unverified && !comparing && !looking && session.security?.nothingConfirms == true }
+    private var help: Bool { helping && device != .verified && !comparing && !nothing }
 
     var body: some View {
         ScrollView {
@@ -43,7 +46,7 @@ struct DeviceCheckView: View {
                     ErrorText(problem, id: "security-problem")
                 }
                 step
-                if !help && !comparing && (device == .unverified || (device == .unknown && slow)) {
+                if !help && !comparing && !nothing && device != .verified && (!looking || slow) {
                     Button(t("Can't confirm?")) { helping = true }
                         .frame(maxWidth: .infinity)
                         .accessibilityIdentifier("cannot-confirm")
@@ -58,8 +61,8 @@ struct DeviceCheckView: View {
         .surfaces()
         .accessibilityIdentifier("device-check")
         .onChange(of: through, initial: true) { _, through in if through { session.confirming = false } }
-        .task(id: device) {
-            guard device == .unknown else { return }
+        .task(id: unsure) {
+            guard unsure else { return }
             try? await Task.sleep(for: .seconds(8))
             if !Task.isCancelled { slow = true }
         }
@@ -91,6 +94,13 @@ struct DeviceCheckView: View {
             Button { session.confirming = false } label: { wide(t("Continue")) }
                 .buttonStyle(.filledPrimary)
                 .accessibilityIdentifier("device-check-continue")
+        } else if nothing {
+            Text(t("This account has no recovery key, and no other device that can confirm this one."))
+                .accessibilityIdentifier("nothing-confirms")
+            Text(t("Messages from before cannot be read here. You can start over with a new identity later, in your account."))
+            Button { session.confirming = false } label: { wide(t("Continue")) }
+                .buttonStyle(.filledPrimary)
+                .accessibilityIdentifier("continue-unconfirmed")
         } else {
             RecoverView(session: session, busy: busy, attempt: attempt) { tried = true }
         }

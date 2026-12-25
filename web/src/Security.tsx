@@ -829,7 +829,7 @@ export function SecurityDialog({
     body = (
       <>
         {security.replaced && <ReplacedNote replaced={security.replaced} onNotMe={() => setTab("devices")} />}
-        <Recover client={client} startOver={startingOver} onAsked={() => setStartingOver(false)} />
+        <Recover client={client} security={security} startOver={startingOver} onAsked={() => setStartingOver(false)} />
       </>
     );
   } else if (security.recovery === "disabled") {
@@ -1968,15 +1968,35 @@ function SettingSwitch({
   return <ListRow className={`outset ${className}`} headline={title} supporting={means} wrap disabled={disabled} trailing={{ switch: { on, onChange } }} />;
 }
 
+/** Whether nothing can confirm this device: no recovery key, and no other device that could. */
+export function nothingConfirms(security: Security): boolean {
+  return security.recovery === "disabled" && security.other_device === false;
+}
+
 /**
  * The ways to verify this device: the account's recovery key, or another device of it. With
  * `onTry`, as the step after signing in has it (ConfirmDevice.tsx), told when the key is tried;
  * starting over with a new identity is left to the account's dialog there. `startOver`: asks
  * about that at once, for who comes from an identity that is not theirs (Replaced.tsx), and
- * tells `onAsked` when that is over.
+ * tells `onAsked` when that is over. An account without a recovery key is not asked for one,
+ * and one without another device that could confirm this one is not sent to it.
  */
-export function Recover({ client, onTry, startOver = false, onAsked }: { client: Client; onTry?: () => void; startOver?: boolean; onAsked?: () => void }) {
+export function Recover({
+  client,
+  security,
+  onTry,
+  startOver = false,
+  onAsked,
+}: {
+  client: Client;
+  security: Security;
+  onTry?: () => void;
+  startOver?: boolean;
+  onAsked?: () => void;
+}) {
   const signingIn = onTry !== undefined;
+  const noKey = security.recovery === "disabled";
+  const nothing = nothingConfirms(security);
   const [key, setKey] = useState("");
   const [resetting, setResetting] = useState(startOver);
   const [busy, setBusy] = useState(false);
@@ -2008,37 +2028,49 @@ export function Recover({ client, onTry, startOver = false, onAsked }: { client:
           : t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it.")}
       </p>
       {/* Hidden as a password is, until its eye shows it, over three lines as it was written down. */}
-      <TextInput
-        kind="password"
-        shownLines={3}
-        reveal={{ show: t("Show recovery key"), hide: t("Hide recovery key") }}
-        monospace
-        label={t("Recovery key")}
-        value={key}
-        onChange={setKey}
-        placeholder="EsTc 5oNy …"
-        autoCapitalize="none"
-        autoCorrect="off"
-        autoComplete="off"
-        spellCheck={false}
-        autoFocus
-        supporting={t("You got it when you set up recovery, here or in another Matrix app such as Element. It may be called a security key there.")}
-      />
+      {!noKey && (
+        <TextInput
+          kind="password"
+          shownLines={3}
+          reveal={{ show: t("Show recovery key"), hide: t("Hide recovery key") }}
+          monospace
+          label={t("Recovery key")}
+          value={key}
+          onChange={setKey}
+          placeholder="EsTc 5oNy …"
+          autoCapitalize="none"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          autoFocus
+          supporting={t("You got it when you set up recovery, here or in another Matrix app such as Element. It may be called a security key there.")}
+        />
+      )}
       {problem && <ErrorText text={problem} assertive />}
-      <button className="filled" type="submit" disabled={busy || key.trim() === ""}>
-        {busy ? t("Checking…") : t("Verify this device")}
-      </button>
+      {!noKey && (
+        <button className="filled" type="submit" disabled={busy || key.trim() === ""}>
+          {busy ? t("Checking…") : t("Verify this device")}
+        </button>
+      )}
       {/* The other ways, each a row that does something, as on Android. */}
-      <p className="muted small">{t("No recovery key at hand, but signed in somewhere else?")}</p>
-      <ListRow
-        className="outset"
-        leading={{ icon: "device" }}
-        headline={t("Verify with another device")}
-        onClick={() => client.requestVerification().catch((e) => setProblem(errorWords(e)))}
-      />
+      <p className={noKey ? undefined : "muted small"}>
+        {nothing
+          ? t("This account has no recovery key, and no other device that can confirm this one.")
+          : noKey
+            ? t("This account has no recovery key. Confirm this device with another one you are signed in on.")
+            : t("No recovery key at hand, but signed in somewhere else?")}
+      </p>
+      {!nothing && (
+        <ListRow
+          className="outset"
+          leading={{ icon: "device" }}
+          headline={t("Verify with another device")}
+          onClick={() => client.requestVerification().catch((e) => setProblem(errorWords(e)))}
+        />
+      )}
       {!signingIn && (
         <>
-          <p className="muted small">{t("Neither of those?")}</p>
+          {!nothing && <p className="muted small">{noKey ? t("No other device left?") : t("Neither of those?")}</p>}
           <ListRow className="outset" leading={{ icon: "again" }} headline={t("Start over with a new identity")} danger onClick={() => setResetting(true)} />
         </>
       )}
