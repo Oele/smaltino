@@ -287,9 +287,7 @@ async fn taken_in(room: &Room, id: &EventId, change: &EventId) {
             .load_or_fetch_event_with_relations(id, Some(vec![RelationType::Replacement]), None)
             .await;
         if let Ok((event, corrections)) = found
-            && (corrections
-                .iter()
-                .any(|one| one.event_id().as_deref() == Some(change))
+            && (corrections.iter().any(|one| one.event_id() == Some(change))
                 || (event.raw().deserialize())
                     .is_ok_and(|event: AnySyncTimelineEvent| event.is_redacted()))
         {
