@@ -5,6 +5,6 @@
  */
 export type NotLeft = { id: string, name: string, 
 /**
- * Why not.
+ * Why not, in words for the user.
  */
 problem: string, };

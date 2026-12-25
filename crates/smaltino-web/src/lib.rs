@@ -2089,9 +2089,9 @@ impl Client {
         &self,
         space_id: String,
         more: Option<String>,
-    ) -> Result<JsValue, JsError> {
+    ) -> Result<JsValue, JsValue> {
         let home = self.app.space_home(&space_id, more.as_deref()).await;
-        to_js(&home.map_err(js_error)?)
+        Ok(to_js(&home.map_err(account_js_error)?)?)
     }
 
     /// Lists a room the user is in already in a space, where they may.
@@ -2100,11 +2100,11 @@ impl Client {
         &self,
         space_id: String,
         room_id: String,
-    ) -> Result<(), JsError> {
+    ) -> Result<(), JsValue> {
         self.app
             .add_room_to_space(&space_id, &room_id)
             .await
-            .map_err(js_error)
+            .map_err(account_js_error)
     }
 
     /// Takes a room or a space out of a space, where the user may; it stays as it is.
@@ -2113,18 +2113,19 @@ impl Client {
         &self,
         space_id: String,
         room_id: String,
-    ) -> Result<(), JsError> {
+    ) -> Result<(), JsValue> {
         self.app
             .remove_room_from_space(&space_id, &room_id)
             .await
-            .map_err(js_error)
+            .map_err(account_js_error)
     }
 
     /// Resolves to a `SpaceLeaving`: what leaving a space would mean, and what can be left
     /// along with it.
     #[wasm_bindgen(js_name = spaceLeaving)]
-    pub async fn space_leaving(&self, space_id: String) -> Result<JsValue, JsError> {
-        to_js(&self.app.space_leaving(&space_id).await.map_err(js_error)?)
+    pub async fn space_leaving(&self, space_id: String) -> Result<JsValue, JsValue> {
+        let leaving = self.app.space_leaving(&space_id).await;
+        Ok(to_js(&leaving.map_err(account_js_error)?)?)
     }
 
     /// Leaves a space, and with it exactly the rooms given. Resolves to a `SpaceDeparture`:
@@ -2134,9 +2135,9 @@ impl Client {
         &self,
         space_id: String,
         room_ids: Vec<String>,
-    ) -> Result<JsValue, JsError> {
+    ) -> Result<JsValue, JsValue> {
         let gone = self.app.leave_space(&space_id, &room_ids).await;
-        to_js(&gone.map_err(js_error)?)
+        Ok(to_js(&gone.map_err(account_js_error)?)?)
     }
 
     /// Joins a room by its address or ID, and resolves to its ID.

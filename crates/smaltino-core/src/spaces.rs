@@ -44,7 +44,11 @@ use matrix_sdk::{
 };
 use serde::Serialize;
 
-use crate::{App, Error, PublicRoom, Result, rooms::note_gone};
+use crate::{
+    App, Error, Failure, PublicRoom, Result,
+    rooms::note_gone,
+    words::{t, t_with},
+};
 
 /// How many rooms of a space are asked for at a time (a server may give fewer: Synapse
 /// gives fifty).
@@ -138,7 +142,7 @@ pub struct SpaceLeaving {
 pub struct NotLeft {
     pub id: String,
     pub name: String,
-    /// Why not.
+    /// Why not, in words for the user.
     pub problem: String,
 }
 
@@ -727,7 +731,7 @@ impl App {
                 .map(|(id, error)| NotLeft {
                     name: self.room(&id).map_or_default(|room| name_of(&room)),
                     id,
-                    problem: error.message(),
+                    problem: why_not(&error),
                 })
                 .collect(),
             space_left,
@@ -759,6 +763,24 @@ async fn children_of(space: &Room) -> Vec<OwnedRoomId> {
             _ => None,
         })
         .collect()
+}
+
+/// Why a room was not left, in the words the apps have for a failed action (`errorWords`): what
+/// the core says of it, with the request's address or the server's codes, is for the log.
+fn why_not(error: &Error) -> String {
+    let failure = error.failure();
+    if failure != Failure::Other {
+        tracing::warn!("a room was not left: {}", error.message());
+    }
+    match failure {
+        Failure::NoConnection => t("Smaltino could not reach your server. Try again."),
+        Failure::Refused(None) => t("Your server refused this."),
+        Failure::Refused(Some(words)) => t_with(
+            "Your server refused this. It said: {words}",
+            &[("words", &words)],
+        ),
+        Failure::Other => error.message(),
+    }
 }
 
 /// What a room the user is in is called, as the room list has it.

@@ -2665,7 +2665,13 @@ impl Client {
         space_id: String,
         more: Option<String>,
     ) -> Result<SpaceHome, ClientError> {
-        in_runtime(async move { Ok(self.app.space_home(&space_id, more.as_deref()).await?) }).await
+        in_runtime(async move {
+            self.app
+                .space_home(&space_id, more.as_deref())
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     /// Lists a room the user is in already in a space: see `App::add_room_to_space`.
@@ -2674,7 +2680,13 @@ impl Client {
         space_id: String,
         room_id: String,
     ) -> Result<(), ClientError> {
-        in_runtime(async move { Ok(self.app.add_room_to_space(&space_id, &room_id).await?) }).await
+        in_runtime(async move {
+            self.app
+                .add_room_to_space(&space_id, &room_id)
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     /// Takes a room or a space out of a space: see `App::remove_room_from_space`.
@@ -2683,8 +2695,13 @@ impl Client {
         space_id: String,
         room_id: String,
     ) -> Result<(), ClientError> {
-        in_runtime(async move { Ok(self.app.remove_room_from_space(&space_id, &room_id).await?) })
-            .await
+        in_runtime(async move {
+            self.app
+                .remove_room_from_space(&space_id, &room_id)
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     /// What leaving a space would mean, and what can be left along with it.
@@ -2692,7 +2709,13 @@ impl Client {
         self: Arc<Self>,
         space_id: String,
     ) -> Result<SpaceLeaving, ClientError> {
-        in_runtime(async move { Ok(self.app.space_leaving(&space_id).await?) }).await
+        in_runtime(async move {
+            self.app
+                .space_leaving(&space_id)
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     /// Leaves a space, and with it exactly the rooms given: see `App::leave_space`.
@@ -2701,7 +2724,13 @@ impl Client {
         space_id: String,
         room_ids: Vec<String>,
     ) -> Result<SpaceDeparture, ClientError> {
-        in_runtime(async move { Ok(self.app.leave_space(&space_id, &room_ids).await?) }).await
+        in_runtime(async move {
+            self.app
+                .leave_space(&space_id, &room_ids)
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     /// Joins a room by its address or ID, and returns its ID.

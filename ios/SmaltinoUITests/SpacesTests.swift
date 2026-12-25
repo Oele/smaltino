@@ -7,23 +7,10 @@ import XCTest
 ///
 /// Pictures: `space-page`, `space-inside`, `leave-space-rooms`, `leave-space-asked`,
 /// `leave-space-stuck`, `space-settings`, `space-security`, `space-roles`, `space-people`,
-/// `space-add-room`, `space-rooms`, some also `-dark` or `-large`.
+/// `space-add-room`, `space-rooms`, and of a space with more rooms, some in light and in dark,
+/// `space-page-many`, `space-settings-many`, `leave-space-many`, `leave-space-asked-many`,
+/// `leave-space-answer-many`; and with the largest text `-large`.
 final class SpacesTests: RoomTest {
-    override func setUp() async throws {
-        try await super.setUp()
-        addTeardownBlock { @MainActor in XCUIDevice.shared.appearance = .light }
-    }
-
-    /// A picture in light and one in dark.
-    private func shotInEach(_ name: String) {
-        shot(name)
-        XCUIDevice.shared.appearance = .dark
-        Thread.sleep(forTimeInterval: 1.5)
-        shot("\(name)-dark")
-        XCUIDevice.shared.appearance = .light
-        Thread.sleep(forTimeInterval: 1)
-    }
-
     /// Back on the sheet, whose bar is the last one: the list's is behind it.
     private func backInSheet(to target: XCUIElement, _ what: String) {
         let bars = app.navigationBars
@@ -61,7 +48,7 @@ final class SpacesTests: RoomTest {
         openSpace("Studio")
         XCTAssertTrue(element("space-holds Wheel").waitForExistence(timeout: 30), "its room")
         XCTAssertFalse(element("space-holds Glaze").exists, "not the room of the space inside it")
-        shotInEach("space-page")
+        shot("space-page")
         let inside = element("space-inside Kiln")
         reach(inside, "the space inside it")
         let joinIt = app.buttons["join-space"]
@@ -70,7 +57,7 @@ final class SpacesTests: RoomTest {
         XCTAssertTrue(element("space-holds Glaze").waitForExistence(timeout: 30), "its room")
         XCTAssertFalse(element("space-inside Studio").exists, "not the way round")
         for id in ["space-settings", "leave-space", "people-row"] { XCTAssertFalse(element(id).exists, "nothing of how it is run: \(id)") }
-        shotInEach("space-inside")
+        shot("space-inside")
         tap(joinIt, until: element("leave-space"), "the way out of it, once joined")
         let joined = try await mine.joinedRooms()
         XCTAssertTrue(joined.contains(kiln), "in it, as the server has it")
@@ -122,14 +109,14 @@ final class SpacesTests: RoomTest {
         XCTAssertEqual(question.label, "Leave Studio?")
         for name in ["Clay", "Glaze", "Kiln"] { XCTAssertFalse(ticked(name), "\(name), not ticked") }
         XCTAssertFalse(element("leave-too Invited").exists || element("leave-too Elsewhere").exists, "no invitation, nor a room elsewhere")
-        shotInEach("leave-space-rooms")
+        shot("leave-space-rooms")
         element("leave-too Clay").tap()
         element("leave-too Kiln").tap()
         try await eventually("two ticked") { self.ticked("Clay") && self.ticked("Kiln") && !self.ticked("Glaze") }
         tap(next, until: element("leave-named Clay"), "the last question")
         XCTAssertTrue(showing("Leave Studio and 2 rooms?").exists)
         XCTAssertTrue(showing("Only an invitation brings you back").exists, "what cannot be undone")
-        shotInEach("leave-space-asked")
+        shot("leave-space-asked")
         // The way back, and out: nothing was left.
         backInSheet(to: next, "the rooms again")
         XCTAssertTrue(ticked("Clay"), "still ticked")
@@ -154,7 +141,7 @@ final class SpacesTests: RoomTest {
         XCTAssertTrue(stuck.label.contains("Stay here."), "why: \(stuck.label)")
         XCTAssertEqual(question.label, "You are still in Studio")
         XCTAssertEqual(element("leave-space-left").label, "You left 1 room.")
-        shotInEach("leave-space-stuck")
+        shot("leave-space-stuck")
         let halfway = try await mine.joinedRooms()
         XCTAssertEqual(Set(halfway), all.subtracting([kiln]))
 
@@ -216,7 +203,7 @@ final class SpacesTests: RoomTest {
         }
         XCTAssertTrue(element("space-security").waitForExistence(timeout: 30))
         settle()
-        shotInEach("space-settings")
+        shot("space-settings")
 
         let anyone = element("joining-anyone")
         tap(element("space-security"), until: anyone, "who may join")
@@ -367,39 +354,52 @@ final class SpacesTests: RoomTest {
         let studio = try await ben.createSpace(named: "Studio for hand-built pottery", invite: [mine.userId], children: rooms)
         for id in rooms + [studio] { try await mine.join(id) }
 
-        // At the usual size first, the last question about all of them.
+        // At the usual size first, in light and in dark, the last question about all of them.
         signIn(lab, me, "ira-secret-1")
-        openSpace("Studio for hand-built pottery")
         let leave = element("leave-space")
         let all = element("leave-all")
         let next = app.buttons["leave-space-next"]
         let confirm = element("leave-space-confirm")
-        reach(leave, "leaving it")
-        tap(leave, until: all, "the rooms to tick")
-        shot("leave-space-many")
-        all.tap()
-        tap(next, until: element("leave-named Bookings"), "the last question")
-        settle()
-        shotInEach("leave-space-asked-many")
-        reach(confirm, "the answer, after all it is about")
-        shot("leave-space-answer-many")
+        for look in ["light", "dark"] {
+            if look == "dark" { startAgain(in: look) }
+            openSpace("Studio for hand-built pottery")
+            settle()
+            shot("space-page-many-\(look)")
+            let settings = element("space-settings")
+            reach(settings, "how it is run")
+            tap(settings, until: element("space-security"), "its settings")
+            settle()
+            shot("space-settings-many-\(look)")
+            backInSheet(to: settings, "its page again")
+            reach(leave, "leaving it")
+            tap(leave, until: all, "the rooms to tick")
+            settle()
+            shot("leave-space-many-\(look)")
+            all.tap()
+            tap(next, until: element("leave-named Bookings"), "the last question")
+            settle()
+            shot("leave-space-asked-many-\(look)")
+            reach(confirm, "the answer, after all it is about")
+            settle()
+            shot("leave-space-answer-many-\(look)")
+        }
 
         app.terminate()
-        app.launchArguments = ["--mute", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launchArguments = ["--mute", "-brightness", "light", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         app.launch()
         openSpace("Studio for hand-built pottery")
         settle()
-        shotInEach("space-page-large")
+        shot("space-page-large")
         reach(leave, "leaving it")
         shot("space-ways-large")
         tap(leave, until: element("leave-space-question"), "the question")
         reach(all, "all of its rooms")
-        shotInEach("leave-space-large")
+        shot("leave-space-large")
         all.tap()
         next.tap()
         XCTAssertTrue(next.waitForNonExistence(timeout: 30), "the last question")
         settle()
-        shotInEach("leave-space-asked-large")
+        shot("leave-space-asked-large")
         reach(confirm, "the answer, after all it is about")
         XCTAssertTrue(confirm.isEnabled)
         settle()

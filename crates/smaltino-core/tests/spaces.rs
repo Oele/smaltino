@@ -355,7 +355,10 @@ async fn a_room_that_cannot_be_left_is_named_and_the_others_go_on() {
     assert_eq!(tried.left, [rooms[0].clone(), rooms[2].clone()]);
     assert_eq!(tried.not_left.len(), 1);
     assert_eq!(tried.not_left[0].name, "Second");
-    assert!(tried.not_left[0].problem.contains("Not this one"));
+    assert_eq!(
+        tried.not_left[0].problem,
+        "Your server refused this. It said: Not this one"
+    );
     assert!(!tried.space_left);
     kim.is_out_of(&[&rooms[0], &rooms[2]]).await;
     kim.is_in(&[&space, &rooms[1]]).await;
