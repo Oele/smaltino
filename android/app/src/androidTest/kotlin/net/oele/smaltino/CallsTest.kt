@@ -833,6 +833,9 @@ class CallsTest : AppTest() {
         app.mainClock.autoAdvance = false
         try {
             action()
+            // (What changed while the app was behind the others is composed with the first frame
+            // of its window: before that, what was there last can be read, and nobody sees it.)
+            app.mainClock.advanceTimeByFrame()
             while (true) {
                 // (Nothing to see while the window is in the small one, or between two.)
                 seen += runCatching(look).getOrDefault(emptyList())
