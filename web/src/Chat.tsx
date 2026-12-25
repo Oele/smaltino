@@ -649,7 +649,7 @@ function Conversations({
   }, [client, showingSecurity, renamed]);
 
   useEffect(() => {
-    const follow = takenElsewhere();
+    const follow = takenElsewhere(() => onScreen.current);
     const watching = client.watchRooms((list) => {
       setList(list);
       follow(list);
