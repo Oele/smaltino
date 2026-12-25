@@ -86,6 +86,7 @@ import type { EmailAddresses } from "./generated/EmailAddresses";
 import type { LeftRoom } from "./generated/LeftRoom";
 import type { PictureRules } from "./generated/PictureRules";
 import type { ThemeChoice } from "./generated/ThemeChoice";
+import type { OwnList } from "./generated/OwnList";
 import type { ShowMedia } from "./generated/ShowMedia";
 import type { ExportedEvent } from "./generated/ExportedEvent";
 import type { ExportPeriod } from "./generated/ExportPeriod";
@@ -125,6 +126,7 @@ export type { LeftRoom } from "./generated/LeftRoom";
 export type { PictureRules } from "./generated/PictureRules";
 export type { Posting } from "./generated/Posting";
 export type { ThemeChoice } from "./generated/ThemeChoice";
+export type { OwnList } from "./generated/OwnList";
 export type { ShowMedia } from "./generated/ShowMedia";
 export type { ExportedEvent } from "./generated/ExportedEvent";
 export type { ExportPeriod } from "./generated/ExportPeriod";
@@ -1700,6 +1702,36 @@ export class Client {
   /** How the user wants pictures, now and on every change. */
   onPictureRules(listener: (rules: PictureRules) => void): () => void {
     return listen("subscribePictureRules", listener);
+  }
+
+  /** The user's own lists of conversations, now and on every change, also of what is unread in them. */
+  onOwnLists(listener: (lists: OwnList[]) => void): () => void {
+    return listen("subscribeOwnLists", listener);
+  }
+
+  /** Makes a list with nothing in it yet; its name comes back as it is kept. */
+  makeOwnList(name: string): Promise<string> {
+    return this.call("makeOwnList", [name]);
+  }
+
+  /** Gives a list another name; it comes back as it is kept. */
+  renameOwnList(name: string, to: string): Promise<string> {
+    return this.call("renameOwnList", [name, to]);
+  }
+
+  /** Deletes a list; its conversations stay as they are. */
+  deleteOwnList(name: string): Promise<void> {
+    return this.call("deleteOwnList", [name]);
+  }
+
+  /** Puts the lists in this order. */
+  orderOwnLists(names: string[]): Promise<void> {
+    return this.call("orderOwnLists", [names]);
+  }
+
+  /** Has a list hold `chosen` of the conversations that were `shown` to choose from; the others stay as they are. */
+  chooseInOwnList(name: string, shown: string[], chosen: string[]): Promise<void> {
+    return this.call("chooseInOwnList", [name, shown, chosen]);
   }
 
   /** The theme chosen for the account, as this device knows it. */

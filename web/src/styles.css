@@ -1756,6 +1756,10 @@ input::placeholder, textarea::placeholder { color: var(--md-sys-color-on-surface
 .chip-set:not(.scroll) .chip { flex: 0 1 auto; }
 .chip > .chip-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chip .icon { flex: none; width: 1.125rem; height: 1.125rem; }
+/* A list of the user's own: its name, cut short where it is long, and always what is unread in it. */
+.chip.own-list > .chip-words { display: flex; align-items: center; gap: var(--space-xs); }
+.chip.own-list bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chip.own-list .badge { flex: none; }
 .chip.filter { padding-inline-end: var(--space-s); }
 .chip.input { padding-inline-end: var(--space-xs); gap: var(--space-xxs); color: var(--md-sys-color-on-surface); }
 .chip.chosen { border-color: transparent; background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
@@ -1960,7 +1964,7 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .room-marks { display: flex; align-items: center; gap: var(--space-xs); }
 /* Unread counts turned off, or a room marked as unread with nothing new in it.
    A dot in the badge's colour, 10 px as on iOS. */
-.room-marks .badge.dot, .section-header .badge.dot { min-width: 0; width: 0.625rem; height: 0.625rem; padding: 0; }
+.room-marks .badge.dot, .section-header .badge.dot, .chip .badge.dot { min-width: 0; width: 0.625rem; height: 0.625rem; padding: 0; }
 .list-row-control, .list-row-chevron { flex: none; display: flex; align-items: center; }
 /* A setting's switch (Material's), drawn at the end of its row, which is the switch: a track of
    52 by 32 with a handle that grows when on. */

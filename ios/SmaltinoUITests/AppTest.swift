@@ -140,16 +140,27 @@ class AppTest: XCTestCase {
         app.buttons["conversation-filter-\(name)"]
     }
 
+    /// Whether a chip of the filters' row can be touched where it is. (One wholly past the row's
+    /// edge is not asked for a point to touch: XCTest fails the test for want of one.)
+    private func chipInReach(_ chip: XCUIElement, in strip: XCUIElement) -> Bool {
+        chip.exists && strip.frame.intersection(app.windows.firstMatch.frame).intersects(chip.frame) && chip.isHittable
+    }
+
+    /// Draws the row of the filters and the user's own lists sideways until `chip` can be
+    /// touched; `earlier`: which way it is, while it is not there at all.
+    func reachChip(_ chip: XCUIElement, earlier: Bool = false, _ what: String) {
+        let strip = element("conversation-filters")
+        XCTAssertTrue(strip.waitForExistence(timeout: 30), "the row of filters")
+        for _ in 0..<8 where !chipInReach(chip, in: strip) {
+            if chip.exists ? chip.frame.midX < strip.frame.midX : earlier { strip.swipeRight() } else { strip.swipeLeft() }
+        }
+        XCTAssertTrue(chipInReach(chip, in: strip), what)
+    }
+
     /// The choices are in a horizontal row. At larger sizes only a few fit at once.
     func chooseRoomFilter(_ name: String, selected: Bool = true) {
-        let strip = element("conversation-filters")
-        XCTAssertTrue(strip.waitForExistence(timeout: 30))
         let choice = roomFilter(name)
-        for _ in 0..<4 where !choice.exists || !choice.isHittable {
-            let earlier = choice.exists ? choice.frame.midX < strip.frame.midX : ["Unread", "DMs", "Rooms"].contains(name)
-            if earlier { strip.swipeRight() } else { strip.swipeLeft() }
-        }
-        XCTAssertTrue(choice.isHittable, name)
+        reachChip(choice, earlier: ["Unread", "DMs", "Rooms"].contains(name), name)
         XCTAssertEqual(choice.label, name)
         choice.tap()
         let changed = NSPredicate(format: selected ? "isSelected == true" : "isSelected == false")

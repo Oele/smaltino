@@ -128,6 +128,8 @@ pub struct App {
     pub(crate) presenting: crate::privacy::Presenting,
     /// The theme chosen here, until sync brings it back (`theme_choice.rs`).
     pub(crate) theme_here: Arc<crate::theme_choice::ChosenHere>,
+    /// The user's own lists of conversations (`own_lists.rs`).
+    pub(crate) own_lists: Arc<crate::own_lists::OwnLists>,
     /// Held while something the user set is read from the account's data, changed and written
     /// back, so that two changes made in a row neither undo one another nor arrive in the
     /// other order: how pictures show, rooms for adults, and sticker packs.
@@ -670,6 +672,8 @@ impl App {
         let (ignored, ignored_task) = Ignored::watch(&client).await;
         let presence = crate::privacy::watch(&client, &sync).await;
         let ringer = Ringer::new(&client, parental.rules(), full_rooms.clone());
+        let own_lists = Arc::new(crate::own_lists::OwnLists::default());
+        own_lists.follow(&client);
         let account_data_seen = crate::sources::note_account_data(&client);
         let (statuses_unset, statuses_unset_task) = crate::status::Unset::watch(&client);
         let (restrictions, restrictions_task) =
@@ -687,6 +691,7 @@ impl App {
             _ignored: ignored_task,
             presenting: presence,
             theme_here: Arc::default(),
+            own_lists,
             setting: tokio::sync::Mutex::default(),
             verifier,
             _key_queries: key_queries,

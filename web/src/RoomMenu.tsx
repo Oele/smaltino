@@ -6,6 +6,7 @@ import type { Client, Notifying, RoomSummary, Tending } from "./core";
 import { ConfirmDialog } from "./Dialog";
 import { IconButton } from "./Icon";
 import { ListRow } from "./ListRow";
+import { RoomLists } from "./OwnLists";
 import { SectionHeader } from "./SectionHeader";
 import { ErrorText } from "./ErrorText";
 import { TextInput } from "./TextInput";
@@ -142,7 +143,7 @@ export function RoomMenu({
   }, [at]);
   const [tending, setTending] = useState<Tending>();
   const [problem, setProblem] = useState<string>();
-  const [asking, setAsking] = useState<"report" | "leave">();
+  const [asking, setAsking] = useState<"lists" | "report" | "leave">();
   const name = room.name || t("Unnamed room");
   // Asked as it opens, and again whenever what holds may have changed while it is open: a
   // choice made in the room's info beside it, the account's rules as sync brings them (a
@@ -260,6 +261,19 @@ export function RoomMenu({
                 {...item}
                 onClick={() => act(client.setLowPriority(room.id, !low))}
               />
+              {/* Which of the user's own lists it is in (OwnLists.tsx). */}
+              {room.membership === "joined" && (
+                <ListRow
+                  role="menuitem"
+                  headline={t("Lists…")}
+                  leading={{ icon: "bullets" }}
+                  {...item}
+                  onClick={() => {
+                    setAt(undefined);
+                    setAsking("lists");
+                  }}
+                />
+              )}
               <ListRow
                 role="menuitem"
                 headline={unread ? t("Mark as read") : t("Mark as unread")}
@@ -317,6 +331,7 @@ export function RoomMenu({
           </div>,
           overPage(),
         )}
+      {asking === "lists" && <RoomLists client={client} room={room} onClose={() => setAsking(undefined)} />}
       {asking === "report" && (
         <ReportRoomDialog client={client} room={room} onClose={() => setAsking(undefined)} onSaid={onSaid} />
       )}

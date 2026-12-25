@@ -232,12 +232,14 @@ async function expandSection(page: Page, name: string) {
 
 const conversationFilters = ["Unread", "DMs", "Rooms", "Favourites", "Mentions", "Invitations"] as const;
 type ConversationFilter = typeof conversationFilters[number];
+/** What the row of filters holds for someone without lists of their own. */
+const filterChips = [...conversationFilters, "New list"] as const;
 
 function roomFilters(page: Page) {
   return page.getByRole("group", { name: "Conversation filters", exact: true });
 }
 
-function filterChip(page: Page, name: ConversationFilter | "Clear") {
+function filterChip(page: Page, name: typeof filterChips[number] | "Clear") {
   return roomFilters(page).getByRole("button", { name, exact: true });
 }
 
@@ -249,7 +251,7 @@ async function chooseFilter(page: Page, name: ConversationFilter) {
 
 async function clearFilters(page: Page) {
   await filterChip(page, "Clear").click();
-  await expect(roomFilters(page).getByRole("button", { pressed: false })).toHaveCount(conversationFilters.length);
+  await expect(roomFilters(page).getByRole("button", { pressed: false })).toHaveCount(filterChips.length);
   await expect(filterChip(page, "Clear")).toHaveCount(0);
 }
 
@@ -15875,7 +15877,7 @@ test("conversation filters keep recent chats together and respect the selected s
   await signIn(page, ada);
   const quick = (name: ConversationFilter) => chooseFilter(page, name);
   const nav = page.getByRole("navigation", { name: "Rooms" });
-  await expect(roomFilters(page).getByRole("button", { pressed: false })).toHaveText([...conversationFilters]);
+  await expect(roomFilters(page).getByRole("button", { pressed: false })).toHaveText([...filterChips]);
   await expect(nav.locator(".room-row .list-row-headline")).toHaveText(["Kiln", "Direct line"]);
   await expect(nav.getByTitle("Show Invites")).toContainText("Invites (1)");
   await expandSection(page, "Invites");
@@ -16001,7 +16003,7 @@ test("room list: invitations answered in their row and opened with what the room
   await expect(nav.locator(".empty-state.page .empty-state-icon")).toBeVisible();
   await expect(row(b, wheelName)).toHaveCount(0);
   await nav.getByRole("button", { name: "Show all", exact: true }).click();
-  await expect(roomFilters(b).getByRole("button", { pressed: false })).toHaveText([...conversationFilters]);
+  await expect(roomFilters(b).getByRole("button", { pressed: false })).toHaveText([...filterChips]);
   await expect(row(b, wheelName)).toBeVisible();
   await expect(row(b, kilnName)).toBeVisible();
   await expect(nav.getByText("No conversations match this filter.")).toHaveCount(0);
@@ -16026,7 +16028,7 @@ test("all six room filters are reachable by pointer and keyboard in a narrow sid
   await expect(row(page, "Design studio")).toBeVisible();
   await expect(sidebar.getByRole("region", { name: "Conversations" }).locator(".room-row")).toHaveCount(2);
   await expect(sidebar.getByRole("button", { name: "List layout" })).toHaveCount(0);
-  await expect(filters.getByRole("button", { pressed: false })).toHaveText([...conversationFilters]);
+  await expect(filters.getByRole("button", { pressed: false })).toHaveText([...filterChips]);
   if (process.env.SMALTINO_FILTER_SCREENSHOTS) await page.screenshot({ path: `${process.env.SMALTINO_FILTER_SCREENSHOTS}/desktop-list.png` });
 
   await edge.press("Home");
@@ -16035,17 +16037,20 @@ test("all six room filters are reachable by pointer and keyboard in a narrow sid
   await first.focus();
   const top = (await first.boundingBox())!.y;
   // Tab reaches every choice on the same line, scrolling sideways as necessary.
-  for (const name of conversationFilters) {
+  for (const name of filterChips) {
     if (name !== "Unread") await page.keyboard.press("Tab");
     const chip = filterChip(page, name);
     await expect(chip).toBeFocused();
     await expect(chip).toBeInViewport({ ratio: 1 });
     expect((await chip.boundingBox())!.y).toBeCloseTo(top);
   }
+  await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Space");
   await expect(filterChip(page, "Invitations")).toHaveAttribute("aria-pressed", "true");
-  await page.keyboard.press("Tab");
-  await expect(filterChip(page, "Clear")).toBeFocused();
+  for (const name of ["New list", "Clear"] as const) {
+    await page.keyboard.press("Tab");
+    await expect(filterChip(page, name)).toBeFocused();
+  }
   if (process.env.SMALTINO_FILTER_SCREENSHOTS) await page.screenshot({ path: `${process.env.SMALTINO_FILTER_SCREENSHOTS}/narrow-chips.png` });
   await page.keyboard.press("Enter");
   await expect(first).toBeFocused();
@@ -16054,7 +16059,7 @@ test("all six room filters are reachable by pointer and keyboard in a narrow sid
 
   await page.evaluate(() => { document.documentElement.style.fontSize = "150%"; });
   await expect(page.locator("html")).toHaveAttribute("data-large-text");
-  for (const name of conversationFilters) {
+  for (const name of filterChips) {
     const chip = filterChip(page, name);
     await chip.scrollIntoViewIfNeeded();
     await expect(chip).toBeInViewport({ ratio: 1 });
@@ -21657,10 +21662,11 @@ test("the app speaks the browser's language, or the one chosen in the settings",
   await expect(a.getByText(`${ann.name} heeft de kamer aangemaakt`)).toBeVisible();
   await expect(a.getByText("Vandaag")).toBeVisible();
   // Nothing of the list sticks out over its edge into the conversation, in a language
-  // whose words are longer either. (But for the edge itself, which is there to be taken hold of.)
+  // whose words are longer either. (But for the edge itself, which is there to be taken hold of; and
+  // for the filters and lists in their row, which scrolls sideways within it.)
   const over = await a.evaluate(() => {
     const side = document.querySelector(".sidebar")!.getBoundingClientRect();
-    return [...document.querySelectorAll(".sidebar *:not(.list-edge)")]
+    return [...document.querySelectorAll(".sidebar *:not(.list-edge, .chip-set.scroll > *, .chip-set.scroll > * *)")]
       .filter((el) => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().right > side.right + 1)
       .map((el) => `${el.tagName} ${el.className}`);
   });
@@ -23646,7 +23652,7 @@ for (const [code, locale] of [
     const edge = sidebar.getByRole("separator", { name: L("Width of the list") });
     await edge.press("Home");
     const choices = sidebar.getByRole("group", { name: L("Conversation filters"), exact: true });
-    await expect(choices.getByRole("button", { pressed: false })).toHaveText(conversationFilters.map(L));
+    await expect(choices.getByRole("button", { pressed: false })).toHaveText(filterChips.map(L));
     for (const chip of await choices.getByRole("button").all()) {
       await chip.scrollIntoViewIfNeeded();
       await expect(chip).toBeInViewport({ ratio: 1 });
@@ -23657,7 +23663,7 @@ for (const [code, locale] of [
     await expect(choices.getByRole("button", { pressed: true })).toHaveText(L("Rooms"));
     await expect(a.getByRole("region", { name: L("Conversations") })).toBeVisible();
     await choices.getByRole("button", { name: L("Clear"), exact: true }).click();
-    await expect(choices.getByRole("button", { pressed: false })).toHaveCount(6);
+    await expect(choices.getByRole("button", { pressed: false })).toHaveCount(filterChips.length);
     await edge.press("Enter");
 
     // The account: its four tabs, each with what belongs to it.

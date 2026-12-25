@@ -979,6 +979,11 @@ extension Someone {
         return Array((answer["tags"] as? [String: Any] ?? [:]).keys).sorted()
     }
 
+    /// Keeps a room under a tag, as another app of this account would: "m.favourite", "u.Work".
+    func tag(_ roomId: String, _ name: String) async throws {
+        _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(part(userId))/rooms/\(part(roomId))/tags/\(part(name))", [:], token: token)
+    }
+
     /// Whether this account has the room marked as unread.
     func markedUnread(_ roomId: String) async throws -> Bool {
         for type in ["m.marked_unread", "com.famedly.marked_unread"] {

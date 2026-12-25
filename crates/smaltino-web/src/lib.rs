@@ -696,6 +696,53 @@ impl Client {
         self.app.set_theme_choice(choice).await.map_err(js_error)
     }
 
+    /// `on_change` receives the user's own lists of conversations (`OwnList[]`), now and on
+    /// every change, also of what is unread in them.
+    #[wasm_bindgen(js_name = subscribeOwnLists)]
+    pub async fn subscribe_own_lists(&self, on_change: Function) -> Subscription {
+        Subscription::new(self.app.subscribe_own_lists(callback(on_change)).await)
+    }
+
+    /// Makes a list of the user's own with nothing in it yet. Resolves to its name as it is
+    /// kept.
+    #[wasm_bindgen(js_name = makeOwnList)]
+    pub async fn make_own_list(&self, name: String) -> Result<String, JsError> {
+        self.app.make_own_list(&name).await.map_err(js_error)
+    }
+
+    /// Gives a list another name. Resolves to it as it is kept.
+    #[wasm_bindgen(js_name = renameOwnList)]
+    pub async fn rename_own_list(&self, name: String, to: String) -> Result<String, JsError> {
+        self.app.rename_own_list(&name, &to).await.map_err(js_error)
+    }
+
+    /// Deletes a list; its conversations stay as they are.
+    #[wasm_bindgen(js_name = deleteOwnList)]
+    pub async fn delete_own_list(&self, name: String) -> Result<(), JsError> {
+        self.app.delete_own_list(&name).await.map_err(js_error)
+    }
+
+    /// Puts the lists in this order.
+    #[wasm_bindgen(js_name = orderOwnLists)]
+    pub async fn order_own_lists(&self, names: Vec<String>) -> Result<(), JsError> {
+        self.app.order_own_lists(names).await.map_err(js_error)
+    }
+
+    /// Has a list hold `chosen` of the conversations that were `shown` to choose from; the
+    /// others are left as they are.
+    #[wasm_bindgen(js_name = chooseInOwnList)]
+    pub async fn choose_in_own_list(
+        &self,
+        name: String,
+        shown: Vec<String>,
+        chosen: Vec<String>,
+    ) -> Result<(), JsError> {
+        self.app
+            .choose_in_own_list(&name, shown, chosen)
+            .await
+            .map_err(js_error)
+    }
+
     /// `on_change` receives the theme chosen for the account (`ThemeChoice`), now and on
     /// every change.
     #[wasm_bindgen(js_name = subscribeThemeChoice)]

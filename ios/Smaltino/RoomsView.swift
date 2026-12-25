@@ -201,7 +201,7 @@ struct RoomsView: View {
             securing = false
             accounting = false
             starting = nil
-            session.listState.looking = nil
+            session.listState.uncover()
             searching = false
             path.wrappedValue = [roomId]
         }
@@ -212,7 +212,7 @@ struct RoomsView: View {
             securing = false
             accounting = false
             starting = nil
-            session.listState.looking = nil
+            session.listState.uncover()
             searching = false
             path.wrappedValue = []
         }
@@ -239,7 +239,7 @@ struct RoomsView: View {
         // Parental control holds (again): back to the list of what it allows.
         .onChange(of: ParentalControl.shared.locked) { _, locked in
             if locked {
-                session.listState.looking = nil
+                session.listState.uncover()
                 path.wrappedValue = []
             }
         }
@@ -278,11 +278,11 @@ struct RoomsView: View {
     /// first: the account's screen, the security, a form for something new.
     private func followOutside(_ link: String) async {
         let target = try? await session.client.linkTarget(link: link)
-        let covered = securing || accounting || starting != nil || session.listState.looking != nil || linkJoining != nil || linkedPerson != nil || nowhere
+        let covered = securing || accounting || starting != nil || session.listState.covered || linkJoining != nil || linkedPerson != nil || nowhere
         securing = false
         accounting = false
         starting = nil
-        session.listState.looking = nil
+        session.listState.uncover()
         linkJoining = nil
         linkedPerson = nil
         nowhere = false

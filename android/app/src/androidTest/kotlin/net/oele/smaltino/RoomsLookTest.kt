@@ -352,9 +352,9 @@ class RoomsLookTest : AppTest() {
         val choices = listOf("Unread", "DMs", "Rooms", "Favourites", "Mentions", "Invitations")
         val options = hasAnyAncestor(hasTestTag("conversation-filter"))
         fun checkFilters(vararg active: String) {
-            val names = if (active.isEmpty()) choices else choices + "Clear"
+            val names = choices + "New list" + if (active.isEmpty()) emptyList() else listOf("Clear")
             val items = app.onAllNodes(options and hasClickAction()).fetchSemanticsNodes()
-            assertTrue("just the filter chips and Clear when needed", items.size == names.size)
+            assertTrue("just the filter chips, a new list and Clear when needed", items.size == names.size)
             val bounds = choices.map { choice ->
                 val item = app.onNode(options and hasText(t(choice)))
                 if (choice in active) item.assertIsSelected() else item.assertIsNotSelected()

@@ -1,4 +1,4 @@
-import type { FocusEvent } from "react";
+import type { FocusEvent, ReactNode } from "react";
 import { Chip, ChipSet } from "./Choices";
 import type { RoomListFilter } from "./core";
 import { t } from "./i18n";
@@ -28,35 +28,50 @@ function showFocused({ currentTarget }: FocusEvent<HTMLButtonElement>) {
 
 // Attach only when the latest choice changes or the row returns after search.
 // Toggling a chip off by keyboard must leave that focused button in view.
-function showLatest(button: HTMLButtonElement | null) {
+export function showLatest(button: HTMLButtonElement | null) {
   if (!button) return;
   const focused = button.parentElement?.querySelector("button:focus-visible");
   if (!focused || focused === button) button.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
-export function ConversationFilters({ value, onChange }: { value: RoomListFilter[]; onChange: (value: RoomListFilter[]) => void }) {
+/** What a chip in this row has besides, `latest` being whether it was chosen last: it comes into view with the focus, and as it is chosen. */
+export const inTheRow = (latest: boolean) => ({ ref: latest ? showLatest : undefined, onFocus: showFocused });
+
+/**
+ * The filters, and after them the user's own lists (`lists`: their chips, `listMore`: the way to
+ * what can be done with the chosen one). `narrowed`: whether there is something to clear.
+ */
+export function ConversationFilters({ value, onChange, lists, listMore, narrowed, onClear }: {
+  value: RoomListFilter[];
+  onChange: (value: RoomListFilter[]) => void;
+  lists?: ReactNode;
+  listMore?: ReactNode;
+  narrowed: boolean;
+  onClear: () => void;
+}) {
   return (
     <div className="conversation-filters" role="group" aria-label={t("Conversation filters")}>
       <ChipSet scroll>
         {choices.map(([filter, label]) => (
           <Chip
             key={filter}
-            ref={value.at(-1) === filter ? showLatest : undefined}
             kind="choice"
             chosen={value.includes(filter)}
-            onFocus={showFocused}
+            {...inTheRow(value.at(-1) === filter)}
             onClick={() => onChange(toggle(value, filter))}
           >
             {label}
           </Chip>
         ))}
+        {lists}
       </ChipSet>
+      {listMore}
       {/* Beside the choices, not among them: in reach also where they have scrolled, as on Android and iOS. */}
-      {value.length > 0 && (
+      {narrowed && (
         <Chip kind="suggestion" onClick={(event) => {
           // Clear disappears. Leave the focus at the start of the choices.
           event.currentTarget.parentElement?.querySelector("button")?.focus();
-          onChange([]);
+          onClear();
         }}>
           {t("Clear")}
         </Chip>

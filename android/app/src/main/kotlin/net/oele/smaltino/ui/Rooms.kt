@@ -149,6 +149,9 @@ class Rooms(client: Client, filters: List<RoomListFilter>? = null, roomIds: List
     var selectedFilters by mutableStateOf(emptyList<RoomListFilter>())
         private set
 
+    /** The user's own lists, and which of them is shown (OwnLists.kt): kept as the filters are. */
+    val ownLists = OwnLists()
+
     fun clearFilters() {
         selectedFilters = emptyList()
     }
@@ -203,10 +206,16 @@ private val conversationFilters = listOf(
     RoomListFilter.INVITATIONS to "Invitations",
 )
 
+/** The filters, and after them the user's own lists. */
 @Composable
 private fun ConversationFilters(rooms: Rooms) {
     val selected = rooms.selectedFilters
-    val latest = selected.lastOrNull()
+    val own = rooms.ownLists
+    val list = own.key
+    // What was chosen last comes into view: a filter, or a list of the user's own (by its choice's number).
+    var last by remember { mutableStateOf<Any?>(null) }
+    LaunchedEffect(list) { if (list != null) last = list }
+    val latest = last?.takeIf { it == list || it in selected } ?: selected.lastOrNull() ?: list
     // (No invitations are shown while parental control holds, and so none are to be looked for.)
     val locked = LocalParentalLock.current
     LaunchedEffect(locked) {
@@ -218,9 +227,10 @@ private fun ConversationFilters(rooms: Rooms) {
     val density = LocalDensity.current
     // At large text sizes a long label may need to wrap beside Clear.
     val fit = if (width > 0) Modifier.widthIn(max = with(density) { width.toDp() }) else Modifier
+    val inView = fit.onSizeChanged { latestWidth = it.width }.bringIntoViewRequester(reveal)
     // Clear shrinks the strip once. The tick can keep widening the chip over
     // several frames. Observe both sizes, so scrolling by hand stays put.
-    LaunchedEffect(selected, width, latestWidth, density) {
+    LaunchedEffect(selected, list, width, latestWidth, density) {
         if (latest != null && width > 0 && latestWidth > 0) {
             withFrameNanos {}
             reveal.bringIntoView()
@@ -236,18 +246,27 @@ private fun ConversationFilters(rooms: Rooms) {
             for ((choice, label) in conversationFilters) {
                 if (choice == RoomListFilter.INVITATIONS && locked) continue
                 Chip(
-                    t(label), onClick = { rooms.toggleFilter(choice) },
-                    modifier = if (choice == latest) {
-                        fit.onSizeChanged { latestWidth = it.width }.bringIntoViewRequester(reveal)
-                    } else fit,
+                    t(label),
+                    onClick = {
+                        rooms.toggleFilter(choice)
+                        last = choice
+                    },
+                    modifier = if (choice == latest) inView else fit,
                     chosen = choice in selected, ticked = true,
                 )
             }
+            OwnListChips(own) { chosen -> if (chosen && list == latest) inView else fit }
         }
+        OwnListMore(own)
         // Keep Clear within reach even if a selected chip has scrolled out of sight.
-        if (selected.isNotEmpty()) {
+        if (selected.isNotEmpty() || list != null) {
             Chip(
-                t("Clear"), onClick = rooms::clearFilters, kind = ChipKind.Suggestion,
+                t("Clear"),
+                onClick = {
+                    rooms.clearFilters()
+                    own.choose(null)
+                },
+                kind = ChipKind.Suggestion,
                 modifier = Modifier.padding(start = Space.s, end = Space.m).testTag("conversation-filter-clear"),
             )
         }
@@ -286,6 +305,17 @@ fun RoomsScreen(
     val settings = remember(context) { context.getSharedPreferences("smaltino", Context.MODE_PRIVATE) }
     val filters = rooms.selectedFilters
     val told = remember(client) { mutableStateOf<Told?>(null) }
+    // One of the user's own lists, chosen beside the filters: its conversations, whatever space is chosen.
+    val own = rooms.ownLists
+    val ownList = own.shown
+    // The space whose rooms the list holds: none while a list of the user's own is shown.
+    val shownSpace = space.takeIf { ownList == null }
+    fun showSpace(id: String?) {
+        own.choose(null)
+        onSpace(id)
+    }
+    FollowOwnLists(client, own)
+    OwnListsAsked(client, own) { told.value = Told(it) }
 
     // Beside the conversation on a wide window, as chosen over the list (Panes.kt): compact, a
     // rail of the rooms' pictures, as Material's navigation rail; else the list in full.
@@ -421,33 +451,37 @@ fun RoomsScreen(
                 askingAgain = false
             }
             // Whether the chosen space's rooms are being asked for, with the list as it was meanwhile.
-            val askingSpace = space != null && (inSpace?.space != space || askingAgain)
+            val askingSpace = shownSpace != null && (inSpace?.space != shownSpace || askingAgain)
             // (The rail shows the rooms of the space and the filter chosen here, in full.)
             if (spaces.isNotEmpty() && !compact) {
                 // (Parental control: a space is not looked at more closely while it holds.)
                 val locked = LocalParentalLock.current
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ChipSet(Modifier.weight(1f).semantics { contentDescription = t("Spaces") }, scroll = true, inset = Space.m) {
-                        Chip(t("All spaces"), onClick = { onSpace(null) }, chosen = space == null)
+                        Chip(t("All spaces"), onClick = { showSpace(null) }, chosen = shownSpace == null && ownList == null)
                         for (one in spaces) {
                             // (The one that is chosen: a second touch shows it closely.)
-                            val again = space == one.id && !locked
-                            Chip(one.name.ifEmpty { t("Unnamed space") }, onClick = { if (again) onSpaceInfo(one.id) else onSpace(one.id) }, chosen = space == one.id)
+                            val again = shownSpace == one.id && !locked
+                            Chip(one.name.ifEmpty { t("Unnamed space") }, onClick = { if (again) onSpaceInfo(one.id) else showSpace(one.id) }, chosen = shownSpace == one.id)
                         }
                     }
-                    if (space != null && !locked && spaces.any { it.id == space }) {
-                        DrawnButton(Drawing.Info, t("Space info"), onClick = { onSpaceInfo(space) }, modifier = Modifier.testTag("space-info"))
+                    if (shownSpace != null && !locked && spaces.any { it.id == shownSpace }) {
+                        DrawnButton(Drawing.Info, t("Space info"), onClick = { onSpaceInfo(shownSpace) }, modifier = Modifier.testTag("space-info"))
                     }
                 }
             }
             if (!compact) key(client) { ConversationFilters(rooms) }
             // Keep the preceding scope visible while the next Space's hierarchy is fetched.
             // Apply the resolved scope in the core so it searches beyond the first page.
-            val within = remember(inSpace, space == null) {
-                inSpace?.takeIf { space != null }?.rooms?.map { it.id }
+            val within = remember(inSpace, shownSpace == null) {
+                inSpace?.takeIf { shownSpace != null }?.rooms?.map { it.id }
             }
-            val visible = rememberRooms(client, filters, within)
-            val shown = key(visible) { visible.list.collectAsStateWithLifecycle().value }
+            val visible = rememberRooms(client, filters, ownList?.roomIds ?: within)
+            val latest = key(visible) { visible.list.collectAsStateWithLifecycle().value }
+            // Where only what a list of the user's own holds has changed, the rooms shown stay until those it holds now are there.
+            val before = remember(client, filters, own.key) { arrayOfNulls<RoomList>(1) }
+            if (latest != null) before[0] = latest
+            val shown = latest ?: before[0].takeIf { ownList != null }
             val listed = shown?.rooms.orEmpty()
             tended?.let { room ->
                 // A filter or a new message can move this room off the page. Check by ID
@@ -463,18 +497,19 @@ fun RoomsScreen(
                     RoomMenu(
                         client,
                         current ?: room,
+                        own,
                         joined = current?.membership == Membership.JOINED,
                         onDismiss = { tended = null },
                         onReported = { told.value = Told(t("Reported.")) },
                     )
                 }
             }
-            val moreOnBasePage = space == null && filters.isEmpty() && list?.hasMore == true
-            val more = if (filters.isEmpty() && space != null) {
+            val moreOnBasePage = shownSpace == null && ownList == null && filters.isEmpty() && list?.hasMore == true
+            val more = if (filters.isEmpty() && shownSpace != null) {
                 inSpace?.rooms.orEmpty().filter { !it.joined }
             } else emptyList()
             // Whether what the chosen space holds is not known: asked for, or not to be had.
-            val spaceUnknown = space != null && (askingSpace || spaceFailed)
+            val spaceUnknown = shownSpace != null && (askingSpace || spaceFailed)
             val scope = rememberCoroutineScope()
             // The rooms the user has left, asked again as the list changes; and whether they
             // are shown.
@@ -492,7 +527,7 @@ fun RoomsScreen(
             }
             val leftButton: @Composable () -> Unit = {
                 // The rooms left, apart from the list, as Element keeps them.
-                if (left.isNotEmpty() && sought.isBlank() && space == null && filters.isEmpty()) {
+                if (left.isNotEmpty() && sought.isBlank() && space == null && ownList == null && filters.isEmpty()) {
                     TextButton(onClick = { showingLeft = true }, modifier = Modifier.padding(horizontal = Space.m).testTag("rooms-left")) {
                         Text(t("Rooms you left ({n})", "n" to left.size))
                     }
@@ -563,12 +598,19 @@ fun RoomsScreen(
                         action = t("Show all") to rooms::clearFilters,
                     )
                     listed.isEmpty() && sought.isNotBlank() && !spaceUnknown -> EmptyState(t("No room with that name."))
-                    listed.isEmpty() && more.isEmpty() && space != null && !spaceUnknown -> Column {
+                    // A list of the user's own with nothing in it: said, with the way to put something in it.
+                    listed.isEmpty() && ownList != null -> EmptyState(
+                        t("Nothing in this list yet."),
+                        size = EmptySize.Page,
+                        icon = Drawing.Bullets,
+                        action = if (LocalParentalLock.current) null else t("Choose conversations") to { own.asked = ListAsked.Edit(ownList) },
+                    )
+                    listed.isEmpty() && more.isEmpty() && shownSpace != null && !spaceUnknown -> Column {
                         EmptyState(t("You are in none of this space's rooms yet."))
                         leftButton()
                     }
                     // A new account's list: a page of its own; the way to begin is the "+" below.
-                    listed.isEmpty() && more.isEmpty() && space == null && !moreOnBasePage -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    listed.isEmpty() && more.isEmpty() && shownSpace == null && !moreOnBasePage -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         EmptyState(t("No conversations yet."), size = EmptySize.Page, icon = Drawing.Chat)
                         leftButton()
                     }
@@ -638,7 +680,7 @@ fun RoomsScreen(
                                                                 now?.rooms.orEmpty().any { it.id == room.id && it.membership == Membership.JOINED }
                                                             }
                                                         }
-                                                        onSpace(room.id)
+                                                        showSpace(room.id)
                                                     }
                                                 } else {
                                                     onOpen(room.id)
@@ -659,7 +701,7 @@ fun RoomsScreen(
                                 }
                             }
                         }
-                        spaceProblem?.let { said ->
+                        spaceProblem?.takeIf { shownSpace != null }?.let { said ->
                             item(key = "space problem") {
                                 // (The space's rooms that could not be had are asked for again; a
                                 // room of it that could not be joined is joined again by its own button.)
@@ -1460,13 +1502,13 @@ internal fun RoomHearingChoices(now: RoomNotifications?, inSheet: Boolean = fals
 
 /**
  * What the user can do about a room from the list, after a long press on its row: keep it
- * among the favourites, mark it as unread or read, choose how much to hear of it, and report
+ * among the favourites, put it in lists of the user's own, mark it as unread or read, choose how much to hear of it, and report
  * or leave it after confirming. How the room is kept now is asked
  * when this opens, and followed while it is open.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RoomMenu(client: Client, room: RoomSummary, joined: Boolean, onDismiss: () -> Unit, onReported: () -> Unit) {
+private fun RoomMenu(client: Client, room: RoomSummary, own: OwnLists, joined: Boolean, onDismiss: () -> Unit, onReported: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var problem by remember { mutableStateOf<String?>(null) }
@@ -1555,6 +1597,11 @@ private fun RoomMenu(client: Client, room: RoomSummary, joined: Boolean, onDismi
     // A second window over the sheet leaves an 8 dp "Close sheet" target
     // behind the keyboard. Keep the menu's place, but show one window at a time.
     val scroll = rememberScrollState()
+    var listing by remember(client, room.id, mayReport) { mutableStateOf(false) }
+    if (mayReport && listing) {
+        RoomLists(client, room, own, onDismiss)
+        return
+    }
     if (mayReport && reporting) {
         ReportRoomDialog(room, onDismiss = { reporting = false }) { reason ->
             act(then = onReported) { client.reportRoom(room.id, reason) }
@@ -1589,6 +1636,8 @@ private fun RoomMenu(client: Client, room: RoomSummary, joined: Boolean, onDismi
             SheetAction(Drawing.LowPriority, if (low) t("Remove from low priority") else t("Mark as low priority")) {
                 act { client.setLowPriority(room.id, !low) }
             }
+            // The user's own lists it is in (OwnLists.kt). (They stay as they are while parental control holds.)
+            if (mayReport) SheetAction(Drawing.Bullets, t("Lists…"), modifier = Modifier.testTag("room-lists-open")) { listing = true }
             SheetAction(if (unread) Drawing.Read else Drawing.Unread, if (unread) t("Mark as read") else t("Mark as unread")) {
                 act { client.markRoomUnread(room.id, !unread) }
             }

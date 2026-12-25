@@ -585,6 +585,41 @@ async function screens(browser: Browser, large: boolean) {
   await g.getByRole("button", { name: "Back to rooms" }).click();
   await g.screenshot({ path: `${SHOTS}/list-phone-dark.png` });
 
+  // Lists of the user's own conversations, one with a long name: a new one, the chips with it
+  // shown and nothing in it, what can be done with it, its page, and a conversation's lists.
+  // Gone again at the end.
+  const lists = g.getByRole("group", { name: "Conversation filters", exact: true });
+  await lists.getByRole("button", { name: "New list", exact: true }).click();
+  const list = g.getByRole("dialog", { name: "New list" });
+  await list.getByLabel("Name of the list").fill("Wheel throwing on Thursday evenings");
+  await list.getByRole("checkbox", { name: "Mosaic workshop" }).waitFor();
+  await g.screenshot({ path: `${SHOTS}/new-list-phone-dark.png` });
+  await list.getByRole("button", { name: "Make list" }).click();
+  await g.getByText("Nothing in this list yet.").waitFor();
+  await g.screenshot({ path: `${SHOTS}/empty-list-phone-dark.png` });
+  await g.getByRole("button", { name: "Choose conversations" }).click();
+  const filling = g.getByRole("dialog", { name: "Edit list" });
+  await filling.getByRole("checkbox", { name: "Mosaic workshop" }).check();
+  await g.screenshot({ path: `${SHOTS}/edit-list-phone-dark.png` });
+  await filling.getByRole("button", { name: "Save" }).click();
+  const inList = g.getByRole("navigation", { name: "Rooms" }).getByRole("button", { name: /^Mosaic workshop/ });
+  await inList.waitFor();
+  await g.screenshot({ path: `${SHOTS}/own-list-phone-dark.png` });
+  await inList.click({ button: "right" });
+  await g.getByRole("menuitem", { name: "Lists…" }).click();
+  await g.getByRole("dialog", { name: "Lists with Mosaic workshop" }).getByText("1 conversation", { exact: true }).waitFor();
+  await g.screenshot({ path: `${SHOTS}/room-lists-phone-dark.png` });
+  await g.getByRole("dialog", { name: "Lists with Mosaic workshop" }).getByRole("button", { name: "Done" }).click();
+  await g.getByRole("button", { name: /^More about the list/ }).click();
+  await g.getByRole("menuitem", { name: "Move right" }).waitFor();
+  await g.screenshot({ path: `${SHOTS}/list-menu-phone-dark.png` });
+  await g.getByRole("menuitem", { name: "Delete list" }).click();
+  const goodbye = g.getByRole("alertdialog", { name: /^Delete the list/ }).or(g.getByRole("dialog", { name: /^Delete the list/ }));
+  await goodbye.getByRole("button", { name: "Delete", exact: true }).waitFor();
+  await g.screenshot({ path: `${SHOTS}/delete-list-phone-dark.png` });
+  await goodbye.getByRole("button", { name: "Delete", exact: true }).click();
+  await lists.getByRole("button", { name: /^Wheel throwing/ }).waitFor({ state: "detached" });
+
   // At an accessibility size of text (textSize.ts: the page's text at 1.45 times the usual or
   // more; here twice, as the browser's own size of text would have it): what the design holds
   // to a line or two wraps rather than being cut short, a room's last message keeps three lines,

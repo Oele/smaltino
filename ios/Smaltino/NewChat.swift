@@ -411,7 +411,7 @@ private struct NewRoom: View {
             offered = session.rooms.filter { $0.isSpace && $0.membership == .joined && addable.contains($0.id) }
             if !form.begun {
                 form.begun = true
-                if let chosen = session.listState.space, offered.contains(where: { $0.id == chosen }) { form.space = chosen }
+                if let chosen = session.listState.shownSpace, offered.contains(where: { $0.id == chosen }) { form.space = chosen }
             }
         }
     }

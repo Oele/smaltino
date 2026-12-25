@@ -237,7 +237,8 @@ private val CHIP_DRAWING = 18.dp
  *   tick ([ticked]: with Material's tick before its words, as a segmented choice's chips have
  *   it at an accessibility size of text). One of a group of which one is chosen ([radio]: the
  *   language, what is heard) is a radio button to a screen reader; otherwise it is ticked or
- *   not, as Material's filter chip.
+ *   not, as Material's filter chip. [badge] stands at its end (what is unread in a list of
+ *   the user's own).
  * - Filter: as a choice, with a Down of 18 at its end (tag `opens`).
  * - Input: outlined, never chosen, its words and a × of 18 at its end; a touch anywhere on it
  *   takes it out. A button named [removeLabel] ("Remove kiln").
@@ -254,6 +255,7 @@ fun Chip(
     ticked: Boolean = false,
     enabled: Boolean = true,
     removeLabel: String? = null,
+    badge: (@Composable () -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
     val words: @Composable () -> Unit = { Text(label, maxLines = lines(1), overflow = TextOverflow.Ellipsis) }
@@ -272,7 +274,7 @@ fun Chip(
             trailingIcon = if (kind == ChipKind.Filter) {
                 { Icon(Drawing.Down.image, contentDescription = null, modifier = Modifier.size(CHIP_DRAWING).testTag("opens")) }
             } else {
-                null
+                badge
             },
             shape = ChipShape,
             colors = FilterChipDefaults.filterChipColors(

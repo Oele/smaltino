@@ -22,6 +22,12 @@ final class RoomListHeard: RoomListListener, @unchecked Sendable {
     func onUpdate(list: RoomList) { heard(list) }
 }
 
+final class OwnListsHeard: OwnListsListener, @unchecked Sendable {
+    private let heard: @Sendable ([OwnList]) -> Void
+    init(_ heard: @escaping @Sendable ([OwnList]) -> Void) { self.heard = heard }
+    func onChange(lists: [OwnList]) { heard(lists) }
+}
+
 #if DEBUG
 /// For the tests that stand in for Apple: what the core announces (`Push.arrived`).
 final class AnnouncementHeard: AnnouncementListener, @unchecked Sendable {

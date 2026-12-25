@@ -45,26 +45,43 @@ enum ChipKind: Equatable {
 /// cross-fade at `short`. Kinds (`ChipKind`): a choice; a filter, with a Down of 18 at its end;
 /// an input, with a cross of 18 at its end, the whole of it a button that takes it out, named
 /// "Remove …"; a suggestion. A chip does what it says when touched, or opens a menu of its
-/// choices (a filter, as the search's when and what kind). Rows of chips are `Space.s` apart:
+/// choices (a filter, as the search's when and what kind); one of the user's own lists does the
+/// one when touched and the other when held. Rows of chips are `Space.s` apart:
 /// a `Flow` that wraps, or a `SidewaysRow` (the spaces above the list, the search's filters).
 struct Chip<Choices: View>: View {
     private let text: String
     private let leading: AnyView?
+    private let badge: AnyView?
     private let kind: ChipKind
     private let chosen: Bool
     private let action: (() -> Void)?
     private let choices: Choices
 
     /// A chip that does what it says when touched; with `leading`, a drawing at its start,
-    /// as large as a chip's drawing is (a reaction, on its tab in who reacted).
-    init(_ text: String, leading: AnyView? = nil, kind: ChipKind = .choice, chosen: Bool = false,
+    /// as large as a chip's drawing is (a reaction, on its tab in who reacted); with `badge`, a
+    /// count at its end (what is unread in a list of the user's own).
+    init(_ text: String, leading: AnyView? = nil, badge: AnyView? = nil, kind: ChipKind = .choice, chosen: Bool = false,
          action: @escaping () -> Void) where Choices == EmptyView {
         self.text = text
         self.leading = leading
+        self.badge = badge
         self.kind = kind
         self.chosen = chosen
         self.action = action
         choices = EmptyView()
+    }
+
+    /// A chip that does what it says when touched, and opens `held` when a finger stays on it.
+    /// (Its own menu, and no `contextMenu`: in a list's row that is the whole row's, which
+    /// lifts with every chip in it.)
+    init(_ text: String, badge: AnyView? = nil, chosen: Bool, action: @escaping () -> Void, @ViewBuilder held: () -> Choices) {
+        self.text = text
+        leading = nil
+        self.badge = badge
+        kind = .choice
+        self.chosen = chosen
+        self.action = action
+        choices = held()
     }
 
     /// A filter that opens `menu`, its choices. (Named `filter:`, so that a chip that does
@@ -73,26 +90,29 @@ struct Chip<Choices: View>: View {
     init(filter text: String, chosen: Bool, @ViewBuilder menu: () -> Choices) {
         self.text = text
         leading = nil
+        badge = nil
         kind = .filter
         self.chosen = chosen
         action = nil
         choices = menu()
     }
 
-    private var held: Bool { chosen && (kind == .choice || kind == .filter) }
+    private var lit: Bool { chosen && (kind == .choice || kind == .filter) }
 
     var body: some View {
         Group {
-            if let action {
+            if let action, Choices.self != EmptyView.self {
+                Menu { choices } label: { ChipLook(text: text, badge: badge, kind: kind, chosen: lit) } primaryAction: { action() }
+            } else if let action {
                 // (A style of its own: in a row of a form, each chip a button of its own,
                 // which does not take the touches of the whole row.)
-                Button(action: action) { ChipLook(text: text, leading: leading, kind: kind, chosen: held) }
+                Button(action: action) { ChipLook(text: text, leading: leading, badge: badge, kind: kind, chosen: lit) }
                     .buttonStyle(.pressed)
             } else {
-                Menu { choices } label: { ChipLook(text: text, leading: leading, kind: kind, chosen: held) }
+                Menu { choices } label: { ChipLook(text: text, leading: leading, kind: kind, chosen: lit) }
             }
         }
-        .accessibilityAddTraits(held ? .isSelected : [])
+        .accessibilityAddTraits(lit ? .isSelected : [])
         .modifier(Removing(text: text, kind: kind))
     }
 }
@@ -115,6 +135,7 @@ private struct Removing: ViewModifier {
 private struct ChipLook: View {
     let text: String
     var leading: AnyView?
+    var badge: AnyView?
     let kind: ChipKind
     let chosen: Bool
 
@@ -144,6 +165,7 @@ private struct ChipLook: View {
             Text(text)
                 .lineLimit(1)
                 .foregroundStyle(chosen ? Theme.onSecondaryContainer : kind == .input ? Theme.onSurface : Theme.onSurfaceVariant)
+            if let badge { badge }
             if let mark {
                 // (The mark of what a touch does; the chip's name says it to those who hear it.)
                 // (A drawing, not words: kept outside the type roles, two thirds of its frame.)
@@ -156,7 +178,7 @@ private struct ChipLook: View {
         }
         .font(.labelLarge)
         .padding(.leading, leading == nil ? Space.l : Space.s)
-        .padding(.trailing, mark == nil ? Space.l : Space.s)
+        .padding(.trailing, mark == nil && badge == nil ? Space.l : Space.s)
         .frame(minHeight: high)
         .background { shape.fill(chosen ? Theme.secondaryContainer : .clear) }
         .overlay { shape.strokeBorder(chosen ? .clear : Theme.outlineVariant) }

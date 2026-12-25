@@ -66,6 +66,10 @@ pub enum Error {
     WrongCode,
     TooManyTries(u64),
     ParentalControl,
+    /// A name that a list of the user's own cannot have, or that another has (`own_lists.rs`).
+    ListName,
+    ListNameTaken,
+    NoSuchList,
     NoCode,
     UnknownDevice(String),
     UnknownMessage,
@@ -232,6 +236,9 @@ impl std::fmt::Display for Error {
                 &[("seconds", seconds)],
             ),
             Self::ParentalControl => t("parental control does not allow that"),
+            Self::ListName => t("a list needs a name of at most 60 characters"),
+            Self::ListNameTaken => t("there is already a list with that name"),
+            Self::NoSuchList => t("that list is no longer there"),
             Self::NoCode => t("set a code first"),
             Self::UnknownDevice(device) => t_with(
                 "this account has no device {device} with keys",
