@@ -1576,7 +1576,7 @@ test("a confirmed device says that the account's identity was replaced, and is c
   await expect(banner).toHaveCount(0);
 });
 
-test("where the account's identity was replaced by somebody else, their device is signed out first and then the password changed", async ({ browser }) => {
+test("where the account's identity was replaced by somebody else: their device signed out, the password changed, and only then another identity", async ({ browser }) => {
   const otto = await register(`otto${runId()}`);
   const { first, second } = await identityReplacedElsewhere(browser, otto);
   const banner = first.locator(".security-advice");
@@ -1587,9 +1587,9 @@ test("where the account's identity was replaced by somebody else, their device i
   await expect(devices.locator(".steps li")).toHaveText([
     "Select “Smaltino web” below and sign it out, with every other device that is not yours.",
     "Then change your password.",
+    "Then start over with a new identity.",
   ]);
-  // Never the way of starting over once more, and no letting in of another device.
-  await expect(devices).not.toContainText("Start over");
+  // No letting in of another device meanwhile.
   await expect(devices).not.toContainText("Link a new device");
   // That device stands first, by itself, and nothing is chosen for the user.
   const groups = devices.locator(".device-group");
@@ -1618,6 +1618,16 @@ test("where the account's identity was replaced by somebody else, their device i
   await changing.getByLabel("New password again").fill(`${otto.password}-anew`);
   await changing.getByRole("button", { name: "Change password" }).click();
   await expect(devices.getByRole("status")).toContainText("Password changed.");
+  // Last the way to an identity of their own: the Security page, which asks first, in words
+  // that fit; "Cancel" leaves all as it was.
+  await devices.getByRole("button", { name: "Start over with a new identity" }).click();
+  const again = first.getByRole("alertdialog", { name: "Start over with a new identity?" });
+  await expect(again).toContainText("Do this once nobody else is signed in to your account.");
+  await expect(first.getByRole("tab", { name: "Security" })).toHaveAttribute("aria-selected", "true");
+  await themedShots(first, "identity-replaced-start-over");
+  await again.getByRole("button", { name: "Cancel" }).click();
+  await expect(again).toHaveCount(0);
+  await expect(first.getByRole("tabpanel", { name: "Security" })).toContainText("Your account's identity was replaced on another device");
   // The question stands until this device is confirmed: nothing was settled by itself.
   await first.getByRole("button", { name: "Close" }).click();
   await expect(banner).toContainText("Your account's identity was replaced");
