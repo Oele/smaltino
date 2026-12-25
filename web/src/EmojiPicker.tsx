@@ -84,7 +84,7 @@ export function picked(client: Client | undefined, emoji: string, userId = clien
     .catch(() => undefined)
     .then(() => client.recentEmoji())
     .then((kept) => {
-      if (kept.length > 0 && ownList(userId).length > 0) keepOwnList(userId, kept);
+      if (kept !== null && ownList(userId).length > 0) keepOwnList(userId, kept);
     })
     .catch(() => undefined);
 }
@@ -101,9 +101,10 @@ export function usePickedMostOften(client: Client | undefined, userId = client?.
     let current = true;
     client?.recentEmoji().then(
       (kept) => {
-        if (kept.length === 0) return;
+        // An explicit clear on another device also clears this browser's list.
+        if (!current || kept === null) return;
         keepOwnList(userId, kept);
-        if (current) setOften(kept);
+        setOften(kept);
       },
       () => undefined,
     );

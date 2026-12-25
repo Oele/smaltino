@@ -1746,8 +1746,8 @@ export class Client {
     return listen("subscribeThemeChoice", listener);
   }
 
-  /** The emoji picked, the most often picked first, kept with the account. */
-  recentEmoji(): Promise<string[]> {
+  /** The account's picks in order of frequency. Only null permits a local fallback. */
+  recentEmoji(): Promise<string[] | null> {
     return this.call("recentEmoji", []);
   }
 

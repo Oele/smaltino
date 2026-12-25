@@ -269,7 +269,7 @@ object Emojis {
         account?.let { client ->
             telling.launch {
                 runCatching { client.emojiPicked(emoji) }
-                runCatching { client.recentEmoji() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
+                runCatching { client.recentEmoji() }.getOrNull()?.let {
                     if (ownList(app, user).isNotEmpty()) keep(app, user, it)
                 }
             }
@@ -330,7 +330,8 @@ fun rememberPickedMostOften(account: Client?, user: String? = account?.userId())
     var often by remember(user) { mutableStateOf(Emojis.ownList(context, user)) }
     LaunchedEffect(account, user) {
         val kept = account?.let { runCatching { it.recentEmoji() }.getOrNull() }
-        if (!kept.isNullOrEmpty()) {
+        // An explicit clear on another device also clears this device's list.
+        if (kept != null) {
             Emojis.keep(context, user, kept)
             often = kept
         }

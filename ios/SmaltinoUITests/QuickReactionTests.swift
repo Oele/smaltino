@@ -21,8 +21,9 @@ final class QuickReactionTests: RoomTest {
         let said = message("the celadon came out well")
 
         // Nothing picked yet: the usual six, as they always were.
+        let usual = ["👍", "❤️", "😂", "🎉", "😮", "😢"]
         press(said, until: element("react 👍"), "the reactions one touch away")
-        try await offering(["👍", "❤️", "😂", "🎉", "😮", "😢"], "the usual ones")
+        try await offering(usual, "the usual ones")
         shot("quick-reactions-usual")
         putAway(element("react 👍"))
 
@@ -60,11 +61,25 @@ final class QuickReactionTests: RoomTest {
         press(said, until: element("react ❤️"), "the reactions one touch away")
         try await offering(["❤️", "🦊", "🚀", "👍", "😂", "🎉"], "the heart picked twice, and last, first")
         putAway(element("react ❤️"))
-        // Kept with the account, for every device, as Element keeps them: the latest first,
-        // each with how often it was picked.
+        // The Element list carries over to Matrix. Both copies keep the latest first
+        // and count each pick once.
+        try await eventually("all three kept as Matrix emoji and totals, latest first") {
+            let kept = await mine.accountData("m.recent_emoji")?["recent_emoji"] as? [[String: Any]] ?? []
+            return kept.map { $0["emoji"] as? String } == ["❤️", "🚀", "🦊"]
+                && kept.map { $0["total"] as? Int } == [2, 1, 2]
+        }
         try await eventually("all three kept with the account, the latest first, counted") {
             let kept = await mine.accountData("io.element.recent_emoji")?["recent_emoji"] as? [[Any]] ?? []
             return kept.map { "\($0.first ?? "") \($0.last ?? "")" } == ["❤️ 2", "🚀 1", "🦊 2"]
+        }
+
+        // Another device cleared just the Matrix list. Neither the local list nor
+        // Element's copy should bring the old reactions back.
+        try await mine.setAccountData("m.recent_emoji", ["recent_emoji": [Any]()])
+        try await eventually("the usual six again after the Matrix list was cleared", seconds: 60) {
+            press(said, until: element("react-more"), "what can be done with the message")
+            defer { putAway(element("react-more")) }
+            return offered() == usual
         }
     }
 

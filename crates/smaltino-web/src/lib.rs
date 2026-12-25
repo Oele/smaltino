@@ -1537,11 +1537,10 @@ impl Client {
             .map_err(js_error)
     }
 
-    /// Resolves to the emoji picked (`string[]`), the most often picked first, kept with
-    /// the account.
+    /// Resolves to the account's picks, or `null` until an account list exists.
     #[wasm_bindgen(js_name = recentEmoji)]
     pub async fn recent_emoji(&self) -> Result<JsValue, JsError> {
-        to_js(&self.app.recent_emoji().await.map_err(js_error)?)
+        to_js(&self.app.recent_emoji_if_set().await.map_err(js_error)?)
     }
 
     /// Tells the account that an emoji was picked: it counts once more, on every device.

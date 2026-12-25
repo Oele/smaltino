@@ -218,7 +218,7 @@ enum Emojis {
         // signed out meanwhile, and its list went with it.
         Task {
             try? await account.emojiPicked(emoji: emoji)
-            if let kept = try? await account.recentEmoji(), !kept.isEmpty,
+            if let kept = try? await account.recentEmoji(),
                defaults().stringArray(forKey: key(userId))?.isEmpty == false {
                 keep(kept, for: userId)
             }
@@ -231,7 +231,8 @@ enum Emojis {
     /// device's own list (`ownList(of:)`) stands in for them: read once, when what offers them
     /// opens, so that they do not shift while one picks.
     @MainActor static func kept(by session: Session?) async -> [String]? {
-        guard let session, let kept = try? await session.client.recentEmoji(), !kept.isEmpty else { return nil }
+        // An explicit clear on another device also clears this device's list.
+        guard let session, let kept = try? await session.client.recentEmoji(), !Task.isCancelled else { return nil }
         keep(kept, for: session.userId)
         return kept
     }

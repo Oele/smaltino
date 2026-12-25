@@ -4116,6 +4116,10 @@ test("the reactions one touch away are those picked most often, then the usual o
   await expect(said.getByRole("button", { name: "🚀, 1" })).toBeVisible();
   await open();
   await offering(["🦊", "🚀", "👍", "❤️", "😂", "🎉"]);
+  // The very first pick carries the Element history over to Matrix.
+  await expect
+    .poll(async () => (await accountData(elsewhere, ria.userId, "m.recent_emoji"))?.recent_emoji)
+    .toEqual([{ emoji: "🚀", total: 1 }, { emoji: "🦊", total: 2 }]);
   // One of the usual ones, picked once: as often as the rocket and later, so before it; and
   // not twice.
   await pick("red heart");
@@ -4129,11 +4133,37 @@ test("the reactions one touch away are those picked most often, then the usual o
   await expect(said.getByRole("button", { name: "❤️, 1" })).toHaveCount(0);
   await open();
   await offering(["❤️", "🦊", "🚀", "👍", "😂", "🎉"]);
-  // Kept with the account, for every device, as Element keeps them: the latest first, each
-  // with how often it was picked.
+  // Both copies keep the latest first and count each pick once.
+  await expect
+    .poll(async () => (await accountData(elsewhere, ria.userId, "m.recent_emoji"))?.recent_emoji)
+    .toEqual([
+      { emoji: "❤️", total: 2 },
+      { emoji: "🚀", total: 1 },
+      { emoji: "🦊", total: 2 },
+    ]);
   await expect
     .poll(async () => (await accountData(elsewhere, ria.userId, "io.element.recent_emoji"))?.recent_emoji)
     .toEqual([
+      ["❤️", 2],
+      ["🚀", 1],
+      ["🦊", 2],
+    ]);
+
+  // Another device cleared just the Matrix list. Smaltino starts afresh and
+  // the same pick updates Element's separate history.
+  await setAccountData(elsewhere, ria.userId, "m.recent_emoji", { recent_emoji: [] });
+  await expect(async () => {
+    await open();
+    await offering(["👍", "❤️", "😂", "🎉", "😮", "😢"], { timeout: 1000 });
+  }).toPass({ timeout: 30_000 });
+  await quick.getByRole("button", { name: "React with 👍" }).click();
+  await expect
+    .poll(async () => (await accountData(elsewhere, ria.userId, "m.recent_emoji"))?.recent_emoji)
+    .toEqual([{ emoji: "👍", total: 1 }]);
+  await expect
+    .poll(async () => (await accountData(elsewhere, ria.userId, "io.element.recent_emoji"))?.recent_emoji)
+    .toEqual([
+      ["👍", 1],
       ["❤️", 2],
       ["🚀", 1],
       ["🦊", 2],
@@ -21941,6 +21971,7 @@ test("each account in one browser has its own emoji picked, and takes them along
   const run = runId();
   const ann = await register(`ann${run}`);
   const ben = await register(`ben${run}`);
+  const benToken = await apiToken(ben);
   const sol = await register(`sol${run}`);
   const solToken = await apiToken(sol);
   const roomId = await createPlainRoom(solToken, `Glazes ${run}`, [ann, ben]);
@@ -21966,7 +21997,7 @@ test("each account in one browser has its own emoji picked, and takes them along
     await said.getByRole("button", { name: "React", exact: true }).click();
     await expect(quick).toBeVisible();
   };
-  const offering = (keys: string[]) => expect(quick.getByRole("button")).toHaveText([...keys, ""]);
+  const offering = (keys: string[], options?: { timeout: number }) => expect(quick.getByRole("button")).toHaveText([...keys, ""], options);
   const shown = (user: User) => expect(a.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(user.name, { timeout: 30_000 });
 
   // Ann, the first here, with the one list a build before kept for the whole browser: the
@@ -22008,6 +22039,18 @@ test("each account in one browser has its own emoji picked, and takes them along
   await a.keyboard.press("Escape");
   await expect(emoji).toHaveCount(0);
   expect(await ownList(ben.userId)).toBeNull();
+
+  // A Matrix-only list from Ben's other device, most recent first on the wire and
+  // most often first on screen.
+  await setAccountData(benToken, ben.userId, "m.recent_emoji", {
+    recent_emoji: [{ emoji: "🐶", total: 1 }, { emoji: "🐱", total: 3 }],
+  });
+  await expect(async () => {
+    await open();
+    await offering(["🐱", "🐶", "👍", "❤️", "😂", "🎉"], { timeout: 1000 });
+  }).toPass({ timeout: 30_000 });
+  await said.getByRole("button", { name: "React", exact: true }).click();
+  await expect(quick).toHaveCount(0);
 
   // Ann signed out: her list goes with her; Ben is on screen, and his stays as it was.
   await a.getByTitle("Account", { exact: true }).click();

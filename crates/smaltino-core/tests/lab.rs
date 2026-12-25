@@ -9375,12 +9375,48 @@ async fn invited_back_moments_after_leaving_is_an_invitation() {
     }
 }
 
+const MATRIX_EMOJI: &str = "m.recent_emoji";
+const ELEMENT_EMOJI: &str = "io.element.recent_emoji";
+
+/// A client writing just one of the two formats, without the app's mirroring.
+async fn put_emoji_list(app: &App, kind: &str, content: &serde_json::Value) {
+    app.client()
+        .account()
+        .set_account_data_raw(kind.into(), Raw::new(content).unwrap().cast_unchecked())
+        .await
+        .unwrap();
+}
+
+/// Wait for the exact event on the receiving device. The displayed order alone cannot
+/// tell two counts apart, or an explicit clear from an account that has yet to sync.
+async fn wait_for_emoji_list(app: &App, kind: &str, expected: &serde_json::Value) {
+    let started = std::time::Instant::now();
+    loop {
+        let held = app
+            .client()
+            .account()
+            .account_data_raw(kind.into())
+            .await
+            .unwrap()
+            .map(|raw| serde_json::from_str::<serde_json::Value>(raw.json().get()).unwrap());
+        if held.as_ref() == Some(expected) {
+            return;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "expected {kind} {expected}, last received {held:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// The emoji picked are the account's: picked on one device, offered on the other, the most
 /// often picked first and of those picked as often the latest; on the device that picked,
-/// counted at once. The account keeps them as Element writes them: in the order they were
-/// last picked, each with how often.
+/// counted at once. Both account formats keep the order they were last picked in.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_emoji_picked_most_often_are_shared_between_devices() {
+    use serde_json::json;
+
     let Some(lab) = lab_url() else { return };
     let dir = tempfile::tempdir().unwrap();
     let store = StoreConfig {
@@ -9391,67 +9427,200 @@ async fn the_emoji_picked_most_often_are_shared_between_devices() {
     let zora = register(&lab, &name, "zora-secret-1").await;
     let (phone, _phone_sub, _phone_rooms) = syncing(&store, &lab, &name, "zora-secret-1").await;
     let (laptop, _laptop_sub, _laptop_rooms) = syncing(&store, &lab, &name, "zora-secret-1").await;
-    assert_eq!(laptop.recent_emoji().await.unwrap(), Vec::<String>::new());
+    assert_eq!(laptop.recent_emoji_if_set().await.unwrap(), None);
+    assert!(laptop.recent_emoji().await.unwrap().is_empty());
 
     phone.emoji_picked("🎉").await.unwrap();
     phone.emoji_picked("👍").await.unwrap();
     phone.emoji_picked("🎉").await.unwrap();
-    let mut seen = Vec::new();
-    for _ in 0..150 {
-        seen = laptop.recent_emoji().await.unwrap();
-        if seen == ["🎉", "👍"] {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(seen, ["🎉", "👍"]);
+    let first = json!({"recent_emoji": [
+        {"emoji": "🎉", "total": 2}, {"emoji": "👍", "total": 1}
+    ]});
+    wait_for_emoji_list(&laptop, MATRIX_EMOJI, &first).await;
+    assert_eq!(laptop.recent_emoji().await.unwrap(), ["🎉", "👍"]);
 
     // Picked once, just now: behind the one picked twice before it, and ahead of the one
     // picked once before it. On the device that picked it at once, before sync brings the
     // account's list back.
     laptop.emoji_picked("🚀").await.unwrap();
     assert_eq!(laptop.recent_emoji().await.unwrap(), ["🎉", "🚀", "👍"]);
-    for _ in 0..150 {
-        seen = phone.recent_emoji().await.unwrap();
-        if seen == ["🎉", "🚀", "👍"] {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(seen, ["🎉", "🚀", "👍"]);
+    let next = json!({"recent_emoji": [
+        {"emoji": "🚀", "total": 1}, {"emoji": "🎉", "total": 2}, {"emoji": "👍", "total": 1}
+    ]});
+    wait_for_emoji_list(&phone, MATRIX_EMOJI, &next).await;
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["🎉", "🚀", "👍"]);
+
     // Picked a second time: as often as the first, and later, so ahead of it; counted at
     // once on the device that picked, and so it stays once the account's list comes back.
     phone.emoji_picked("👍").await.unwrap();
     assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🎉", "🚀"]);
-    for _ in 0..150 {
-        seen = laptop.recent_emoji().await.unwrap();
-        if seen == ["👍", "🎉", "🚀"] {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(seen, ["👍", "🎉", "🚀"]);
+    let stable = json!({"recent_emoji": [
+        {"emoji": "👍", "total": 2}, {"emoji": "🚀", "total": 1}, {"emoji": "🎉", "total": 2}
+    ]});
+    wait_for_emoji_list(&laptop, MATRIX_EMOJI, &stable).await;
+    assert_eq!(laptop.recent_emoji().await.unwrap(), ["👍", "🎉", "🚀"]);
+    wait_for_emoji_list(&phone, MATRIX_EMOJI, &stable).await;
     assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🎉", "🚀"]);
 
-    // At the server, the list is as Element keeps it and reads it: the latest first, each
-    // with how often it was picked.
-    let kept: serde_json::Value = reqwest::Client::new()
-        .get(format!(
-            "{lab}/_matrix/client/v3/user/{zora}/account_data/io.element.recent_emoji"
-        ))
-        .bearer_auth(common::token(&phone))
-        .send()
-        .await
-        .expect("lab server reachable")
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    // At the server, the same picks as Matrix objects and Element tuples.
+    let kept = async |kind: &str| {
+        reqwest::Client::new()
+            .get(format!(
+                "{lab}/_matrix/client/v3/user/{zora}/account_data/{kind}"
+            ))
+            .bearer_auth(token(&phone))
+            .send()
+            .await
+            .expect("lab server reachable")
+            .error_for_status()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(kept(MATRIX_EMOJI).await, stable);
     assert_eq!(
-        kept,
-        serde_json::json!({ "recent_emoji": [["👍", 2], ["🚀", 1], ["🎉", 2]] })
+        kept(ELEMENT_EMOJI).await,
+        json!({ "recent_emoji": [["👍", 2], ["🚀", 1], ["🎉", 2]] })
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recent_emoji_migrates_on_the_next_pick_and_honours_a_stable_clear() {
+    use serde_json::json;
+
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("picksmigrate{}", common::run());
+    register(&lab, &name, "picksmigrate-secret-1").await;
+    let (phone, _phone_sub, _phone_rooms) =
+        syncing(&store, &lab, &name, "picksmigrate-secret-1").await;
+    let (laptop, _laptop_sub, _laptop_rooms) =
+        syncing(&store, &lab, &name, "picksmigrate-secret-1").await;
+
+    let old = json!({"recent_emoji": [["👍", 1], ["🦊", 2]]});
+    put_emoji_list(&laptop, ELEMENT_EMOJI, &old).await;
+    wait_for_emoji_list(&phone, ELEMENT_EMOJI, &old).await;
+    assert_eq!(
+        phone.recent_emoji_if_set().await.unwrap().unwrap(),
+        ["🦊", "👍"]
+    );
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["🦊", "👍"]);
+    assert!(
+        phone
+            .client()
+            .account()
+            .fetch_account_data(MATRIX_EMOJI.into())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The first pick counts once, including when it brings two totals level.
+    phone.emoji_picked("👍").await.unwrap();
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🦊"]);
+    let migrated = json!({"recent_emoji": [
+        {"emoji": "👍", "total": 2}, {"emoji": "🦊", "total": 2}
+    ]});
+    wait_for_emoji_list(&laptop, MATRIX_EMOJI, &migrated).await;
+    wait_for_emoji_list(
+        &laptop,
+        ELEMENT_EMOJI,
+        &json!({"recent_emoji": [["👍", 2], ["🦊", 2]]}),
+    )
+    .await;
+    assert_eq!(laptop.recent_emoji().await.unwrap(), ["👍", "🦊"]);
+
+    // A Matrix client clears its list. The still populated Element list must neither
+    // reappear in the picker nor be copied back on the next pick.
+    let empty = json!({"recent_emoji": []});
+    put_emoji_list(&phone, MATRIX_EMOJI, &empty).await;
+    wait_for_emoji_list(&laptop, MATRIX_EMOJI, &empty).await;
+    assert_eq!(laptop.recent_emoji_if_set().await.unwrap(), Some(vec![]));
+    assert!(laptop.recent_emoji().await.unwrap().is_empty());
+    laptop.emoji_picked("🚀").await.unwrap();
+    assert_eq!(laptop.recent_emoji().await.unwrap(), ["🚀"]);
+    wait_for_emoji_list(
+        &phone,
+        MATRIX_EMOJI,
+        &json!({"recent_emoji": [{"emoji": "🚀", "total": 1}]}),
+    )
+    .await;
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["🚀"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recent_emoji_syncs_stable_only_changes_and_keeps_each_history() {
+    use serde_json::json;
+
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("pickssync{}", common::run());
+    register(&lab, &name, "pickssync-secret-1").await;
+    let (phone, _phone_sub, _phone_rooms) =
+        syncing(&store, &lab, &name, "pickssync-secret-1").await;
+    let (laptop, _laptop_sub, _laptop_rooms) =
+        syncing(&store, &lab, &name, "pickssync-secret-1").await;
+
+    // Only the stable event exists. Its totals seed the first Element write.
+    let stable = json!({"recent_emoji": [
+        {"emoji": "🚀", "total": 1}, {"emoji": "👍", "total": 2}
+    ]});
+    put_emoji_list(&laptop, MATRIX_EMOJI, &stable).await;
+    wait_for_emoji_list(&phone, MATRIX_EMOJI, &stable).await;
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🚀"]);
+    phone.emoji_picked("🚀").await.unwrap();
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["🚀", "👍"]);
+    wait_for_emoji_list(
+        &laptop,
+        ELEMENT_EMOJI,
+        &json!({"recent_emoji": [["🚀", 2], ["👍", 2]]}),
+    )
+    .await;
+    wait_for_emoji_list(
+        &laptop,
+        MATRIX_EMOJI,
+        &json!({"recent_emoji": [
+            {"emoji": "🚀", "total": 2}, {"emoji": "👍", "total": 2}
+        ]}),
+    )
+    .await;
+
+    // Other clients have since written their own lists. Preserve an unknown emoji
+    // even though it cannot be offered, and extensions on the event and the pick.
+    let unknown = json!({"emoji": "future-emoji", "total": 42, "org.example.tag": "keep"});
+    let extended = json!({"org.example.version": 3, "recent_emoji": [
+        unknown, {"emoji": "👍", "total": 3}, {"emoji": "🚀", "total": 2, "org.example.tag": "rocket"}
+    ]});
+    put_emoji_list(&laptop, MATRIX_EMOJI, &extended).await;
+    wait_for_emoji_list(&phone, MATRIX_EMOJI, &extended).await;
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🚀"]);
+    let divergent = json!({"recent_emoji": [["🦊", 50], ["🚀", 9]]});
+    put_emoji_list(&laptop, ELEMENT_EMOJI, &divergent).await;
+    wait_for_emoji_list(&phone, ELEMENT_EMOJI, &divergent).await;
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🚀"]);
+
+    phone.emoji_picked("🚀").await.unwrap();
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["🚀", "👍"]);
+    let updated = json!({"org.example.version": 3, "recent_emoji": [
+        {"emoji": "🚀", "total": 3, "org.example.tag": "rocket"}, unknown, {"emoji": "👍", "total": 3}
+    ]});
+    wait_for_emoji_list(&laptop, MATRIX_EMOJI, &updated).await;
+    wait_for_emoji_list(
+        &laptop,
+        ELEMENT_EMOJI,
+        &json!({"recent_emoji": [["🚀", 10], ["🦊", 50]]}),
+    )
+    .await;
+    assert_eq!(laptop.recent_emoji().await.unwrap(), ["🚀", "👍"]);
 }
 
 /// Hiding pictures from strangers: when pictures show by themselves, and whether

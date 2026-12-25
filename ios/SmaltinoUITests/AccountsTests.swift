@@ -283,6 +283,16 @@ final class AccountsTests: AppTest {
         XCTAssertEqual(quickOffered(), usual, "Bea's reactions one touch away")
         shot("accounts-own-emoji")
         putActionsAway(element("react 👍"))
+
+        // A Matrix-only list from Bea's other device, most recent first on the wire
+        // and most often first on screen.
+        let picked: [[String: Any]] = [["emoji": "🐶", "total": 1], ["emoji": "🐱", "total": 3]]
+        try await bea.setAccountData("m.recent_emoji", ["recent_emoji": picked])
+        try await eventually("Bea's most frequent reactions from Matrix", seconds: 60) {
+            press(wet, until: element("react-more"), "Bea's reactions one touch away")
+            defer { putActionsAway(element("react-more")) }
+            return quickOffered() == ["🐱", "🐶", "👍", "❤️", "😂", "🎉"]
+        }
         app.navigationBars.buttons.element(boundBy: 0).tap()
 
         // Ada signed out: Bea on screen in her place.
@@ -292,6 +302,7 @@ final class AccountsTests: AppTest {
         XCTAssertTrue(beaRow.waitForExistence(timeout: 60), "Bea's room, once Ada has signed out")
         // Her account keeps none any more (another device of hers emptied the list), and she
         // signs in again: the usual six, not what this device kept for her before.
+        try await ada.setAccountData("m.recent_emoji", ["recent_emoji": [Any]()])
         try await ada.setAccountData("io.element.recent_emoji", ["recent_emoji": [Any]()])
         addAccount(lab, "ada\(run)", "ada-secret-1")
         postponeConfirmation()

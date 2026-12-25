@@ -2275,9 +2275,11 @@ impl Client {
         in_runtime(async move { Ok(self.app.set_favourite(&room_id, favourite).await?) }).await
     }
 
-    /// The emoji picked, the most often picked first, kept with the account.
-    pub async fn recent_emoji(self: Arc<Self>) -> Result<Vec<String>, ClientError> {
-        in_runtime(async move { Ok(self.app.recent_emoji().await?) }).await
+    /// The emoji picked, the most often picked first, kept with the account. None where
+    /// neither the account nor a pick here supplies a list; an empty list clears what the
+    /// device kept of earlier picks.
+    pub async fn recent_emoji(self: Arc<Self>) -> Result<Option<Vec<String>>, ClientError> {
+        in_runtime(async move { Ok(self.app.recent_emoji_if_set().await?) }).await
     }
 
     /// Tells the account that an emoji was picked: it counts once more, on every device.
