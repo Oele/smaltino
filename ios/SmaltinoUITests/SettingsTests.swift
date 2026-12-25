@@ -239,6 +239,8 @@ final class SettingsTests: AppTest {
         let studioRow = app.buttons["room \(studio)"]
         XCTAssertTrue(studioRow.waitForExistence(timeout: 60), "the room, in the list")
         tap(studioRow, until: element("media"), "Vera's picture, shown by itself")
+        // (It has no caption: who cannot see it hears its file's name.)
+        XCTAssertEqual(element("media").label, "picture: bowl.png")
         XCTAssertFalse(element("media-hidden").exists, "nothing waits")
         app.navigationBars.buttons.firstMatch.tap()
 

@@ -2465,7 +2465,7 @@ struct Attached: View {
             // A sound is played where it is; a voice message is drawn as its loudness.
             SoundView(session: session, source: source, filename: filename, duration: duration,
                       voice: voice, waveform: waveform, held: held)
-        } else if case let .media(kind, _, _, filename, source, thumbnail, mime, size, width, height, duration, _, _) = of {
+        } else if case let .media(kind, caption, _, filename, source, thumbnail, mime, size, width, height, duration, _, _) = of {
             // (An SVG drawing without a small version is drawn here; one that could not be is a
             // file, offered to be saved or shared: Svg.swift.)
             let undrawn = kind == .image && !Svg.shown(mime: mime, thumbnail: thumbnail, source: source)
@@ -2490,7 +2490,9 @@ struct Attached: View {
                             Picture(session: session, source: still, width: width, height: height,
                                     moving: kind == .image && mayMove(mime) ? source : nil,
                                     drawn: kind == .image && thumbnail == nil && Svg.isSvg(mime), widest: widest,
-                                    corner: corner, dark: kind == .video, attempt: attempt, load: $load, shape: $came)
+                                    corner: corner, dark: kind == .video,
+                                    called: pictureCalled(kind, filename: filename, caption: caption),
+                                    attempt: attempt, load: $load, shape: $came)
                                 .overlay {
                                     if kind == .video {
                                         // (A drawing, not words: kept outside the type roles, over the
@@ -2585,6 +2587,15 @@ struct Attached: View {
     }
 }
 
+/// What a picture or a video in a conversation is called to who cannot see it: with its file's
+/// name where it has no caption, which is read after it as the message's words are. (The web
+/// and Android say the caption or the name too.)
+private func pictureCalled(_ kind: MediaKind, filename: String, caption: String) -> String {
+    let named = caption.isEmpty && !filename.isEmpty
+    if kind == .video { return named ? t("Video: {name}", ["name": filename]) : t("Video") }
+    return named ? "\(t("picture")): \(filename)" : t("picture")
+}
+
 /// A picture in a message, at the size its sender gave, within the screen. Where it stands
 /// while it is fetched is told to who shows it (`load`), which says what to do where it is
 /// taking longer or could not be loaded, and asks for it again (`attempt`): as on the web
@@ -2607,6 +2618,9 @@ struct Picture: View {
     var corner: CGFloat = 8
     /// Whether it stands for a video, whose ground is dark.
     var dark = false
+    /// What it is to who cannot see it: that it is a picture or a video, and its file's name
+    /// where no caption is read with it.
+    var called = t("picture")
     /// How many times the user asked for it again ("Try again"): each asks for a new download.
     var attempt = 0
     /// Where its download stands.
@@ -2657,7 +2671,7 @@ struct Picture: View {
         // (One thing to who cannot see it, whatever draws it: a picture that moves is drawn
         // by a view of UIKit's, which says nothing of itself.)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(t("picture"))
+        .accessibilityLabel(called)
         .accessibilityValue(image == nil && playing == nil && load == .loading ? t("Loading picture…") : "")
         .task(id: Asked(source: source, attempt: attempt)) { await fetch() }
         .task(id: moving) {

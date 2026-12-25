@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "VoiceOver says the file name of a picture or video that was sent without a caption."
+nl = "VoiceOver noemt de bestandsnaam van een foto of video die zonder bijschrift is gestuurd."
+es = "VoiceOver dice el nombre del archivo de una foto o un vídeo enviado sin descripción."
