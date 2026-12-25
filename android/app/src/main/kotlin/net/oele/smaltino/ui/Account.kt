@@ -1419,7 +1419,6 @@ private fun NotificationSounds() {
             Modifier.testTag("call-ringtone"),
             label = t("Call ringtone"),
             tag = { if (it) "call-ringtone-silent" else "call-ringtone-default" },
-            wrapLabels = true,
         )
     }
 }

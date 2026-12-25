@@ -126,6 +126,8 @@ import androidx.compose.material3.ripple
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 
 /** The room list as the core keeps it up to date, with what narrows it down and asks for more. */
 class Rooms(client: Client, filters: List<RoomListFilter>? = null, roomIds: List<String>? = null) {
@@ -516,7 +518,7 @@ fun RoomsScreen(
                     // the other, folded or not), what waits in each on it.
                     compact -> {
                         val settled = filled(true)
-                        val sections = if (filter == RoomListFilter.ALL) conversationSections
+                        val sections = if (filters.isEmpty()) conversationSections
                             else listOf(CONVERSATIONS to { _: RoomSummary -> true })
                         val railed = sections.flatMap { (_, holds) -> listed.filter(holds) }
                         LazyColumn(

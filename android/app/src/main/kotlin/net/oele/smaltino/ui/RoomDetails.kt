@@ -61,6 +61,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -88,13 +89,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import net.oele.smaltino.AppLock
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.HearingListener
 import net.oele.smaltino.InternalException
 import net.oele.smaltino.JoinRequestsListener
+import net.oele.smaltino.SmaltinoApplication
+import net.oele.smaltino.Stage
 import net.oele.smaltino.Subscription
 import net.oele.smaltino.backOnMain
+import net.oele.smaltino.core.AccountState
 import net.oele.smaltino.core.Hearing
 import net.oele.smaltino.core.History
 import net.oele.smaltino.core.Notifying
@@ -106,6 +111,7 @@ import net.oele.smaltino.core.Role
 import net.oele.smaltino.core.Joining
 import net.oele.smaltino.core.JoinRequest
 import net.oele.smaltino.core.RoomDetails
+import net.oele.smaltino.core.RoomListFilter
 import net.oele.smaltino.core.RoomPoll
 import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.Standing
@@ -1555,7 +1561,7 @@ private fun rememberHeardOfRoom(client: Client, room: RoomSummary): HeardOfRoom 
 @Composable
 private fun RoomHearing(heard: HeardOfRoom) {
     SectionHeader(t("Notifications"), Modifier.testTag("notifications-head"))
-    RoomHearingChoices(heard.choice, heard.choose)
+    RoomHearingChoices(heard.choice, choose = heard.choose)
     heard.problem?.let {
         ErrorText(
             it,
