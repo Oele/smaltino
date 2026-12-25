@@ -1,9 +1,12 @@
-import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
+import { type Browser, expect, type Locator, type Page, type Route, test } from "@playwright/test";
+import type { TimelineItem } from "../src/core";
+import { foldRoomChanges } from "../src/room-changes";
 import {
-  apiToken, createPlainRoom, joinRoom, LAB, redact, register, runId, sendRaw, sendState, setAccountData, type User,
+  apiToken, banFromRoom, createPlainRoom, joinRoom, LAB, redact, register, runId, sendRaw, sendState, setAccountData, type User,
 } from "./lab";
 
-// What a conversation keeps and shows of itself: the messages pinned over it (PinnedBar.tsx).
+// What a conversation keeps and shows of itself: the messages pinned over it (PinnedBar.tsx), and
+// the changes of its room, in one line where there are many (room-changes.ts).
 // With SMALTINO_MEDIA_SHOTS, pictures of it go to that folder.
 
 const errors: string[] = [];
@@ -159,7 +162,8 @@ test("the pin bar passes over whoever is ignored, and hides what a spoiler hides
   await openRow(page, name);
   await expect(preview(page)).toHaveAccessibleName(/^Pinned message 1 of 2 .*Mine is the best shelf$/);
   await setAccountData(token, ida.userId, "m.ignored_user_list", { ignored_users: { [ben.userId]: {} } });
-  await expect(preview(page)).toHaveAccessibleName(/^Pinned message 2 of 2 .*The winner is/);
+  // (Nothing of such a message is told, as in a room's row and a notification.)
+  await expect(preview(page)).toHaveAccessibleName(/^Pinned message 2 of 2 .*New message$/);
   await expect(pinBar(page)).not.toContainText("blue vase");
   await expect(pinBar(page)).not.toContainText("best shelf");
   // Round again it stays with what is shown.
@@ -246,4 +250,195 @@ test("what is being read stays where it is as the pin bar comes and goes", async
   await text(token, room, "pinned once more");
   await expect(preview(page)).toBeVisible();
   await expect(messages(page).getByText("pinned once more")).toBeInViewport();
+});
+
+const topic = (token: string, room: string, words: string) => sendState(token, room, "m.room.topic", "", { topic: words });
+const changed = (page: Page, event: string) => messages(page).locator(`li.narration[data-event-id="${event}"]`);
+const foldLine = (page: Page) => messages(page).getByRole("button", { name: /^\d+ room changes$/ });
+
+test("only small changes of the room that follow each other make one line", () => {
+  const event = (id: string, type: string, folds = false) => ({ kind: "event", id, event_id: `$${id}`, folds, body: { type } }) as TimelineItem;
+  const run = [event("a", "membership", true), event("b", "profile_change", true), event("c", "state", true)];
+  const more = [event("d", "state", true), event("e", "membership", true), event("f", "membership", true)];
+  const none = new Set<string>();
+  // (What does not fold is the core's to say: someone removed or banned, the room encrypted.)
+  const between: TimelineItem[] = [
+    event("removed", "membership"), event("sealed", "state"), event("call", "call"), event("message", "text"), event("deleted", "redacted"),
+    { kind: "date_divider", id: "day", timestamp: 0 }, { kind: "read_marker", id: "new" }, { kind: "timeline_start", id: "start" },
+  ];
+  for (const other of between) {
+    const short = [...run.slice(0, 2), other, more[0]!];
+    expect(foldRoomChanges(short, none)).toEqual(short);
+    const rows = foldRoomChanges([...run, other, ...more], none);
+    expect(rows).toMatchObject([{ kind: "room_changes", changes: run, expanded: false }, other, { kind: "room_changes", changes: more, expanded: false }]);
+    // Open for the one that is gone to, and for those that were opened; the other run stays as it is.
+    expect(foldRoomChanges([...run, other, ...more], none, "$b").slice(1)).toEqual([...run, other, rows[2]]);
+    expect(foldRoomChanges([...run, other, ...more], new Set(["$c"])).slice(1)).toEqual([...run, other, rows[2]]);
+  }
+  // A run that grows at its start keeps its line, and one that grows at either end stays open.
+  const drawn = new Set(foldRoomChanges(run, none).map((row) => row.id));
+  const grown = [event("earlier", "state", true), ...run, event("later", "state", true)];
+  expect(foldRoomChanges(grown, none, undefined, drawn)).toMatchObject([{ id: "changes:$a", changes: grown }]);
+  expect(foldRoomChanges(grown, new Set(["$a", "$b", "$c"]), undefined, drawn).slice(1)).toEqual(grown);
+});
+
+test("three changes of the room fold into a line that opens, and what matters stays in sight", async ({ browser }) => {
+  const run = runId();
+  const [vera, ben] = [await register(`fold${run}`), await register(`folded${run}`)];
+  const [token, other] = [await apiToken(vera), await apiToken(ben)];
+  const name = `Pottery ${run}`;
+  const room = await createPlainRoom(token, name, [ben]);
+  await joinRoom(other, room);
+  await createPlainRoom(token, `Gallery ${run}`);
+  await text(token, room, "Before the changes");
+  const page = await openPage(browser);
+  await signIn(page, vera);
+  await openRow(page, name);
+  await expect(messages(page).getByText("Before the changes")).toBeVisible();
+  // (The room's own beginning, folded already.)
+  const before = 1;
+  await expect(foldLine(page)).toHaveCount(before);
+
+  // Two stand by themselves; the third makes one line of them.
+  const first = await topic(token, room, "Wheels");
+  const second = await topic(token, room, "Glazes");
+  await expect(changed(page, first)).toContainText("changed the topic");
+  await expect(changed(page, second)).toBeVisible();
+  const third = await topic(token, room, "Kilns");
+  await expect(foldLine(page)).toHaveCount(before + 1);
+  const line = foldLine(page).last();
+  await expect(line).toHaveText("3 room changes");
+  await expect(line).toHaveAttribute("aria-expanded", "false");
+  for (const event of [first, second, third]) await expect(changed(page, event)).toHaveCount(0);
+  await expect(messages(page).getByText("Before the changes")).toBeVisible();
+  await shot(page, "changes-folded");
+
+  // Opened by the keys, it keeps the focus, and stays open as one more comes.
+  await line.press("Enter");
+  await expect(line).toHaveAttribute("aria-expanded", "true");
+  await expect(line).toBeFocused();
+  const fourth = await topic(token, room, "Firing");
+  await expect(line).toHaveText("4 room changes");
+  for (const event of [first, second, third, fourth]) await expect(changed(page, event)).toContainText("changed the topic");
+  await shot(page, "changes-open");
+
+  // Whoever is removed or banned stays in sight, between other changes too.
+  await banFromRoom(token, room, ben, "glaze in the sink");
+  for (const words of ["Shelves", "Tools", "Aprons"]) await topic(token, room, words);
+  await expect(foldLine(page)).toHaveCount(before + 2);
+  await expect(messages(page).getByText("banned").filter({ hasText: "glaze in the sink" })).toBeVisible();
+  await expect(foldLine(page).last()).toHaveText("3 room changes");
+  await expect(foldLine(page).last()).toHaveAttribute("aria-expanded", "false");
+
+  // Closed; a link to one of them opens its line, and marks it until one moves on.
+  const lineOf = foldLine(page).nth(before);
+  await lineOf.press("Space");
+  await expect(lineOf).toHaveAttribute("aria-expanded", "false");
+  await expect(lineOf).toBeFocused();
+  await expect(changed(page, second)).toHaveCount(0);
+  const link = `https://matrix.to/#/${room}/${second}`;
+  await text(token, room, `The earlier topic: ${link}`);
+  await messages(page).getByRole("link", { name: link }).click();
+  await expect(changed(page, second)).toBeInViewport();
+  await expect(changed(page, second)).toHaveClass(/found/);
+  await expect(lineOf).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByText("Looking for the message…")).toHaveCount(0);
+  await shot(page, "changes-linked");
+  await page.getByRole("textbox", { name: "Message" }).fill("moving on");
+  await expect(changed(page, second)).not.toHaveClass(/found/);
+  await page.getByRole("textbox", { name: "Message" }).clear();
+
+  // Closed again for whoever comes back to the room; and legible, all of it, at twice the size of text.
+  await openRow(page, `Gallery ${run}`);
+  await openRow(page, name);
+  await expect(lineOf).toHaveText("4 room changes");
+  await expect(lineOf).toHaveAttribute("aria-expanded", "false");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+  await lineOf.scrollIntoViewIfNeeded();
+  expect(await lineOf.evaluate((button) => button.scrollWidth <= button.clientWidth)).toBe(true);
+  await shot(page, "changes-large");
+  await lineOf.click();
+  await expect(lineOf).toBeInViewport();
+  await expect(changed(page, first)).toBeVisible();
+});
+
+test("a line of changes stays where it is as it opens and closes, and so does what is read as older ones come", async ({ browser }) => {
+  test.setTimeout(150_000);
+  const run = runId();
+  const vera = await register(`foldstill${run}`);
+  const token = await apiToken(vera);
+  const name = `Long pottery ${run}`;
+  const room = await createPlainRoom(token, name);
+  for (let n = 1; n <= 30; n++) await text(token, room, `early ${n}`);
+  for (let n = 1; n <= 45; n++) await topic(token, room, `Topic ${n}`);
+  for (let n = 1; n <= 45; n++) await text(token, room, `late ${n}`);
+  for (let n = 1; n <= 12; n++) await topic(token, room, `Last topic ${n}`);
+  const page = await openPage(browser, { width: 1000, height: 640 });
+  await signIn(page, vera);
+  await openRow(page, name);
+  const line = foldLine(page).last();
+  await expect(line).toHaveText("12 room changes");
+  await expect(line).toBeInViewport();
+  await expect(messages(page).getByText("late 45", { exact: true })).toBeInViewport();
+
+  // At the end, opened: the changes in sight with their line, and the end followed on. Closed, all as it was.
+  const stood = await standsAt(line);
+  await line.click();
+  await expect(line).toHaveAttribute("aria-expanded", "true");
+  const said = messages(page).getByText("changed the topic");
+  await expect(said).toHaveCount(12);
+  await expect(said.last()).toBeInViewport({ ratio: 1 });
+  await expect(line).toBeInViewport({ ratio: 1 });
+  await topic(token, room, "Last topic 13");
+  await expect(said).toHaveCount(13);
+  await expect(said.last()).toBeInViewport({ ratio: 1 });
+  await expect(line).toHaveText("13 room changes");
+  await line.click();
+  await expect(line).toHaveAttribute("aria-expanded", "false");
+  expect(Math.abs((await standsAt(line)) - stood), "as it closed at the end").toBeLessThan(1.5);
+  await expect(messages(page).getByText("late 45", { exact: true })).toBeInViewport();
+  await text(token, room, "late 46");
+  await expect(messages(page).getByText("late 46", { exact: true })).toBeInViewport();
+
+  // Up to what is loaded, with the next load held: what is read there stays, as the long run above it comes in pages.
+  let held: Route[] | undefined = [];
+  await page.context().route(/\/rooms\/[^/]+\/messages\?/, async (route) => {
+    if (held) held.push(route);
+    else await route.continue();
+  });
+  const view = page.locator(".messages");
+  await messages(page).getByText("late 46", { exact: true }).hover();
+  await expect(async () => {
+    await page.mouse.wheel(0, -1200);
+    expect(await view.evaluate((el) => el.scrollTop)).toBeLessThan(5);
+  }).toPass();
+  const inSight = async () => {
+    const box = (await view.boundingBox())!;
+    for (let n = 1; n <= 45; n++) {
+      const it = messages(page).getByText(`late ${n}`, { exact: true });
+      const at = (await it.count()) ? await it.boundingBox() : null;
+      if (at && at.y > box.y + 120 && at.y + at.height < box.y + box.height - 60) return it;
+    }
+    throw new Error("nothing in sight");
+  };
+  const read = await inSight();
+  const before = await standsAt(read);
+  const loads = held;
+  held = undefined;
+  for (const route of loads) await route.continue();
+  await expect(messages(page).getByText("early 30", { exact: true })).toBeAttached({ timeout: 30_000 });
+  await expect(foldLine(page).filter({ hasText: "45 room changes" })).toBeAttached();
+  expect(Math.abs((await standsAt(read)) - before), "as older ones came above it").toBeLessThan(1.5);
+
+  // And in the middle: the line of the long run where it is, opened and closed.
+  const long = foldLine(page).filter({ hasText: "45 room changes" });
+  await long.scrollIntoViewIfNeeded();
+  const there = await standsAt(long);
+  await long.click();
+  await expect(long).toHaveAttribute("aria-expanded", "true");
+  expect(Math.abs((await standsAt(long)) - there), "as it opened further up").toBeLessThan(1.5);
+  await long.click();
+  await expect(long).toHaveAttribute("aria-expanded", "false");
+  expect(Math.abs((await standsAt(long)) - there), "as it closed further up").toBeLessThan(1.5);
 });

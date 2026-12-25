@@ -94,7 +94,7 @@ final class SweepTests: RoomTest {
         signIn(lab, "ada\(run)", "ada-secret-1")
         accept(room, saying: "the kiln is warm")
         let line = showing("invited cy\(run)")
-        XCTAssertTrue(line.waitForExistence(timeout: 30), "the line of Cy's invitation")
+        reveal(line, "the line of Cy's invitation")
         shot("sweep-name-isolated")
         XCTAssertEqual(line.label, "\u{2068}בו {who}\u{2069} invited cy\(run)", "the name in an isolate, as it is")
     }
@@ -626,7 +626,7 @@ private final class DrawingsHeard: TimelineListener, @unchecked Sendable {
     func smallOfTheUsersDrawing() -> String? {
         lock.withLock {
             for item in items {
-                guard case let .event(_, _, _, _, _, _, _, own, body, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = item, !own,
+                guard case let .event(_, _, _, _, _, _, _, own, body, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = item, !own,
                       case let .media(_, _, _, _, _, thumbnail, mime, _, _, _, _, _, _) = body, mime == "image/svg+xml",
                       let thumbnail else { continue }
                 return thumbnail

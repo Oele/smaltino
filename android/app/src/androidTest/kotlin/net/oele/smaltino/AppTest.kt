@@ -73,6 +73,16 @@ abstract class AppTest {
     protected open val lab = InstrumentationRegistry.getArguments().getString("smaltinoLab") ?: "http://localhost:38008"
     protected val account get() = (instrumentation.targetContext.applicationContext as SmaltinoApplication).account
 
+    /** Opens the lines that stand for several changes of the room, until [line], one of those, is there. */
+    protected fun revealRoomChange(line: SemanticsMatcher) {
+        val folded = hasTestTag("room-changes") and SemanticsMatcher.keyIsDefined(SemanticsActions.Expand)
+        waitUntil("the change, or the line it is in") {
+            if (app.onAllNodes(line).fetchSemanticsNodes().isNotEmpty()) return@waitUntil true
+            if (app.onAllNodes(folded).fetchSemanticsNodes().isNotEmpty()) app.onAllNodes(folded).onFirst().performClick()
+            false
+        }
+    }
+
     protected fun toggleConversationFilter(label: String) {
         val filter = hasText(t(label)) and hasAnyAncestor(hasTestTag("conversation-filter"))
         val chip = app.onNode(filter).performScrollTo()

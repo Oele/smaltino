@@ -112,4 +112,9 @@ words: string | null,
  * then, not from its `text`, which says what is hidden too. `None` for a message that
  * hides nothing.
  */
-links: Array<MessageLink> | null, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };
+links: Array<MessageLink> | null, 
+/**
+ * A change of the room that says little by itself (`folds`): where three or more of
+ * them follow each other, an app shows them as one line that opens.
+ */
+folds: boolean, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };

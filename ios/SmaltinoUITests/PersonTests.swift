@@ -101,7 +101,7 @@ final class PersonTests: RoomTest {
                              ("You removed dot\(run)", "Dot taken out"),
                              ("You removed and banned cy\(run): glaze thief", "Cy banned, and why"),
                              ("You unbanned cy\(run)", "the ban lifted")] {
-            XCTAssertTrue(showing(line).waitForExistence(timeout: 30), "\(what): \(line)")
+            reveal(showing(line), "\(what): \(line)")
         }
         try await bea.ban(dot.userId, saying: "fired the kiln\nempty", in: roomId)
         let byBea = "bea\(run) banned dot\(run): fired the kiln empty"

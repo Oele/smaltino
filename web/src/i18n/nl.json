@@ -464,6 +464,7 @@
   "This device searched the 1 encrypted conversation, which the server cannot search: the {messages} messages it holds of them, back to {since}.": "Dit apparaat heeft het ene versleutelde gesprek doorzocht, waarin de server niet kan zoeken: de {messages} berichten die het ervan heeft, terug tot {since}.",
   "This device searched the {n} encrypted conversations, which the server cannot search: the {messages} messages it holds of them, back to {since}.": "Dit apparaat heeft de {n} versleutelde gesprekken doorzocht, waarin de server niet kan zoeken: de {messages} berichten die het ervan heeft, terug tot {since}.",
   "Today": "Vandaag",
+  "{count} room changes": "{count} kamerwijzigingen",
   "Yesterday": "Gisteren",
   "Confirm it is you to read your message history on this device.": "Bevestig dat jij het bent om je berichtgeschiedenis op dit apparaat te lezen.",
   "If you lose this device now, your message history is lost with it.": "Als je dit apparaat nu kwijtraakt, ben je ook je berichtgeschiedenis kwijt.",

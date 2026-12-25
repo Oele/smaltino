@@ -464,6 +464,7 @@
   "This device searched the 1 encrypted conversation, which the server cannot search: the {messages} messages it holds of them, back to {since}.": "Este dispositivo buscó en la única conversación cifrada, en la que el servidor no puede buscar: los {messages} mensajes que tiene de ella, hasta {since}.",
   "This device searched the {n} encrypted conversations, which the server cannot search: the {messages} messages it holds of them, back to {since}.": "Este dispositivo buscó en las {n} conversaciones cifradas, en las que el servidor no puede buscar: los {messages} mensajes que tiene de ellas, hasta {since}.",
   "Today": "Hoy",
+  "{count} room changes": "{count} cambios en la sala",
   "Yesterday": "Ayer",
   "Confirm it is you to read your message history on this device.": "Confirma que eres tú para leer tu historial de mensajes en este dispositivo.",
   "If you lose this device now, your message history is lost with it.": "Si pierdes este dispositivo ahora, tu historial de mensajes se pierde con él.",

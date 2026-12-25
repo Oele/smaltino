@@ -882,7 +882,7 @@ final class LookAlikeTests: FurnitureTest {
 
     /// A conversation opened again, after the app started anew, has every row in its
     /// accessibility tree once it has settled, where VoiceOver reaches it: up to its top,
-    /// cy's joining and Bo's two messages too. In about one opening in six its first layout
+    /// the line of who came and Bo's two messages too. In about one opening in six its first layout
     /// was cut short, and the rest of it came only as the tree was read, 1.6 seconds later:
     /// the conversation went past its end and back in that one pass, and the rows at the top
     /// of what was laid out, gone and back in it, were missing from the tree from then on,
@@ -903,7 +903,8 @@ final class LookAlikeTests: FurnitureTest {
         // (Bo's first message by its own row, which begins with his name: its words are in
         // Ada's answer to it as well.)
         let top: [(String, XCUIElement)] = [
-            ("cy's joining", app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "cy\(run) joined")).firstMatch),
+            // (Who was invited and who joined, cy the last of them, stand in one line.)
+            ("the line of who came", app.buttons["room-changes"].firstMatch),
             ("Bo's first message", app.descendants(matching: .any)
                 .matching(NSPredicate(format: "identifier == 'message' AND label BEGINSWITH %@", "bo\(run), Hello from Bo")).firstMatch),
             ("Bo's second message", second),

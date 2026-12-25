@@ -40,6 +40,7 @@ import { marked } from "./formatting";
 import { MediaAskedContext, PictureRulesContext, useMediaHidden, waitsInMessage } from "./pictures";
 import { MediaOffer, useMediaOffered } from "./MediaOffer";
 import { presenceLine, statusLine, usePresence, useStatus } from "./presence";
+import { changeId, folds, foldRoomChanges, type RoomChanges } from "./room-changes";
 import { AskedToJoin, JoinRequests } from "./Knocking";
 import { Invitation } from "./Invitation";
 import { Continues, Replaced } from "./Upgrades";
@@ -2146,7 +2147,34 @@ function Messages({
     return { row, foot: row ? row.getBoundingClientRect().bottom - view : 0, fromEnd: el.scrollHeight - el.scrollTop };
   };
   const atStart = items.some((i) => i.kind === "timeline_start");
-  const visible = withoutEmptyDays(items.filter((i) => i.kind !== "event" || isVisible(i.body)));
+  // Going to a message that was asked for: older messages are loaded until it is among
+  // them, then it is brought to the middle and marked (a place, as a day, only brought
+  // there). A conversation that goes back further than that many loads does not show it.
+  // (From the start: a part of the room opened at the message goes on looking for it,
+  // and says so, without a moment between.)
+  const [seeking, setSeeking] = useState<{ eventId: string; loads: number; place?: boolean } | undefined>(
+    () => sought && { eventId: sought.eventId, loads: 0, place: sought.place },
+  );
+  // What there is to show, and the rows it is drawn in: changes of the room that follow each
+  // other fold into one line (room-changes.ts), open for the one that is gone to. What is
+  // counted, and what came last, goes by `events`; places among the rows by `visible`.
+  const events = withoutEmptyDays(items.filter((i) => i.kind !== "event" || isVisible(i.body)));
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  const drawn = useRef<Set<string>>(new Set());
+  const visible = foldRoomChanges(events, opened, seeking?.eventId, drawn.current);
+  // The line that was just opened or closed, and how far down the page it stood: it stays there.
+  const toggled = useRef<{ line: HTMLElement; top: number }>(undefined);
+  const toggle = (run: RoomChanges, line: HTMLElement) => {
+    toggled.current = { line, top: line.getBoundingClientRect().top };
+    setOpened((was) => {
+      const now = new Set(was);
+      for (const change of run.changes) {
+        if (run.expanded) now.delete(changeId(change));
+        else now.add(changeId(change));
+      }
+      return now;
+    });
+  };
 
   /**
    * Where the window would begin for its first item to be the one at `index`: the nearest
@@ -2155,7 +2183,8 @@ function Messages({
    */
   const startAt = (index: number) => {
     for (let at = Math.min(index, visible.length - 1); at > 0; at--) {
-      if (visible[at]!.kind === "event") return visible[at]!.id;
+      const { kind, id } = visible[at]!;
+      if (kind === "event" || kind === "room_changes") return id;
     }
     return undefined;
   };
@@ -2168,7 +2197,6 @@ function Messages({
   // (A conversation that opens with many items, as one this device holds much of may, opens
   // with the last WINDOW of them drawn, not all of them for a moment.)
   const [from, setFrom] = useState<string | undefined>(() => (around || visible.length <= 2 * WINDOW ? undefined : startAt(visible.length - WINDOW)));
-  const drawn = useRef<Set<string>>(new Set());
   let first = 0;
   if (from !== undefined && !around) {
     first = visible.findIndex((i) => i.id === from);
@@ -2382,7 +2410,21 @@ function Messages({
       growing.current = undefined;
       el.style.setProperty("overflow-anchor", anchoring.current ? "auto" : "none");
     }
-    if (atEnd) el.scrollTop = el.scrollHeight;
+    // A run of changes that was opened or closed: its line stays where it was. At the end, what
+    // opens is brought into sight, as whatever comes there, and the end is followed on; but the
+    // line itself never goes out above the view.
+    const turned = toggled.current;
+    toggled.current = undefined;
+    if (turned?.line.isConnected) {
+      const top = () => turned.line.getBoundingClientRect().top;
+      if (atEnd) {
+        el.scrollTop = el.scrollHeight;
+        el.scrollTop -= Math.max(0, el.getBoundingClientRect().top - top());
+      } else el.scrollTop += top() - turned.top;
+      follow(!shortOfEnd(el));
+      setAway(el.scrollHeight - el.scrollTop - el.clientHeight > AWAY_FROM_END);
+      if (anchor.current) anchor.current = placeHeld(el);
+    } else if (atEnd) el.scrollTop = el.scrollHeight;
     else if (grown) {
       if (grown.row.isConnected) el.scrollTop += downTo(grown.row, el) - grown.top;
     }
@@ -2416,7 +2458,7 @@ function Messages({
     fits.current = el.clientHeight;
     // At the end, what is drawn above the window goes (before what has just come rises into
     // place, below).
-    if (atEnd) trimWindow();
+    if (atEnd && !turned) trimWindow();
     // A short room does not fill the screen: fetch history until it does. Not while a
     // message is looked for, which loads what it needs itself and counts it: asked for
     // here at every turn, a load would always be on its way when the looking took its next
@@ -2476,14 +2518,6 @@ function Messages({
     else if (shortOfEnd(el)) el.scrollTop = el.scrollHeight;
   });
 
-  // Going to a message that was asked for: older messages are loaded until it is among
-  // them, then it is brought to the middle and marked (a place, as a day, only brought
-  // there). A conversation that goes back further than that many loads does not show it.
-  // (From the start: a part of the room opened at the message goes on looking for it,
-  // and says so, without a moment between.)
-  const [seeking, setSeeking] = useState<{ eventId: string; loads: number; place?: boolean } | undefined>(
-    () => sought && { eventId: sought.eventId, loads: 0, place: sought.place },
-  );
   // The message gone to, marked on the tertiary container until the reader moves away from
   // it: scrolls until no part of it is in sight, or begins to write (as on Android and
   // iOS, for every way to a message: a link, a search, what is pinned).
@@ -2510,6 +2544,9 @@ function Messages({
       // where it was when they were asked for.
       const el = scroller.current;
       if (el && anchor.current) anchor.current = placeHeld(el);
+      // (A change of the room: its run stays open once it is found.)
+      const change = events.find((i) => folds(i) && i.event_id === seeking.eventId);
+      if (change) setOpened((was) => new Set(was).add(seeking.eventId));
       setShown(seeking.place ? undefined : seeking.eventId);
       setSeeking(undefined);
       onSought(true);
@@ -2555,7 +2592,7 @@ function Messages({
   const [away, setAway] = useState(false);
   // The last message that was there while the reader was at the end: what others have
   // said after it has come in below the edge, and is counted on that button.
-  const lastEvent = visible.findLast((i) => i.kind === "event")?.id;
+  const lastEvent = events.findLast((i) => i.kind === "event")?.id;
   const lastAtEnd = useRef<string>(undefined);
   useLayoutEffect(() => {
     if (pinned.current) lastAtEnd.current = lastEvent;
@@ -2569,7 +2606,7 @@ function Messages({
   const shownItems = useRef<Set<string>>(undefined);
   const shownSince = useRef(0);
   useLayoutEffect(() => {
-    const ids = visible.map((i) => i.id);
+    const ids = events.map((i) => i.id);
     const before = shownItems.current;
     shownItems.current = new Set(ids);
     if (!before || before.size === 0) {
@@ -2626,8 +2663,8 @@ function Messages({
   useLayoutEffect(() => {
     roomBefore.current = scroller.current?.clientHeight ?? 0;
   });
-  const leftAtIndex = away ? visible.findIndex((i) => i.id === lastAtEnd.current) : -1;
-  const newBelow = leftAtIndex < 0 ? 0 : visible.slice(leftAtIndex + 1).filter((i) => i.kind === "event" && !i.is_own).length;
+  const leftAtIndex = away ? events.findIndex((i) => i.id === lastAtEnd.current) : -1;
+  const newBelow = leftAtIndex < 0 ? 0 : events.slice(leftAtIndex + 1).filter((i) => i.kind === "event" && !i.is_own).length;
   // Whether the line above what is new lies further up than what is on screen: then a
   // button leads to it.
   const [unreadAbove, setUnreadAbove] = useState(false);
@@ -2723,7 +2760,7 @@ function Messages({
   };
   // The latest message that the server has: if it is the user's own, it carries the mark
   // that says so, as in Element.
-  const latestWithServer = visible.findLast(
+  const latestWithServer = events.findLast(
     (i) => i.kind === "event" && i.event_id !== null && i.send_state?.state !== "sending" && i.send_state?.state !== "failed",
   )?.id;
   // What every row is given stays the same from one drawing to the next while its message
@@ -3003,7 +3040,17 @@ function Messages({
                   {t("This is the beginning of the conversation.")}
                 </li>
               );
+            case "room_changes":
+              return (
+                <li key={item.id} className="narration changes" data-at={item.changes[0]!.timestamp} data-item={item.id}>
+                  <button type="button" aria-expanded={item.expanded} onClick={(e) => toggle(item, e.currentTarget)}>
+                    <Icon name={item.expanded ? "down" : "onward"} />
+                    {t("{count} room changes", { count: item.changes.length })}
+                  </button>
+                </li>
+              );
             case "event": {
+              const before = visible[index - 1];
               const offer = item.id === offerBy && (
                 <li key={`${item.id}-offer`} className="media-offer-row">
                   <MediaOffer client={client} focusAfter={() => list.current?.querySelector<HTMLElement>(`:scope > [data-item="${CSS.escape(item.id)}"]`)} />
@@ -3015,7 +3062,7 @@ function Messages({
                     client={client}
                     timeline={timeline}
                     item={item}
-                    previous={visible[index - 1]}
+                    previous={before?.kind === "room_changes" ? undefined : before}
                     latest={item.id === latestWithServer}
                     found={item.event_id !== null && item.event_id === shown}
                     onReply={rowWays.reply}
@@ -3220,7 +3267,7 @@ const EventRow = memo(function EventRow({
     // A call that goes on, by its latest word: the way into it, as the bar over the
     // conversation has it, where the page is not in it already.
     return (
-      <li className="narration" data-at={item.timestamp} data-event-id={item.event_id ?? undefined} data-item={item.id}>
+      <li className={found ? "narration found" : "narration"} data-at={item.timestamp} data-event-id={item.event_id ?? undefined} data-item={item.id}>
         <button type="button" title={t("About this person")} onClick={() => onPerson(about)}>
           <Avatar client={client} id={item.sender} url={item.sender_avatar} name={sender} tiny />
           {line}

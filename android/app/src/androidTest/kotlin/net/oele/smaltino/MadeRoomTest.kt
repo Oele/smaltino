@@ -42,8 +42,12 @@ abstract class MadeRoomTest : AppTest() {
 
         fun say(words: String, by: String = token): String = send(JSONObject().put("msgtype", "m.text").put("body", words), by)
 
+        /** Changes the room's state, and returns the event ID of the change. */
+        fun change(type: String, content: JSONObject, key: String = "", by: String = token): String =
+            JSONObject(send("PUT", "$base/state/$type/${path(key)}", content, by)).getString("event_id")
+
         fun state(type: String, content: JSONObject, key: String = "", by: String = token) {
-            send("PUT", "$base/state/$type/${path(key)}", content, by)
+            change(type, content, key, by)
         }
 
         fun pin(vararg events: String) = state("m.room.pinned_events", JSONObject().put("pinned", JSONArray(events.toList())))

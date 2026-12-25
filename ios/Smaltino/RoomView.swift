@@ -56,7 +56,7 @@ extension Message: Equatable {}
 extension TimelineItem: Identifiable {
     public var id: String {
         switch self {
-        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
+        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
         case let .dateDivider(id, _): id
         case let .readMarker(id): id
         case let .timelineStart(id): id
@@ -66,7 +66,7 @@ extension TimelineItem: Identifiable {
     var message: Message? {
         guard case let .event(id, eventId, sender, senderName, senderNameAmbiguous, senderAvatar, timestamp, isOwn, body, edited,
                               sendState, reactions, replyTo, forwardedFrom, _, editable, actionable, _, highlighted, _, emojiOnly,
-                              _, _, linkPreview, words, links) = self else { return nil }
+                              _, _, linkPreview, words, links, _) = self else { return nil }
         return Message(id: id, eventId: eventId, sender: sender, senderName: senderName,
                        senderNameAmbiguous: senderNameAmbiguous, senderAvatar: senderAvatar,
                        timestamp: timestamp, isOwn: isOwn, body: body, edited: edited, sendState: sendState,
@@ -98,6 +98,8 @@ final class Conversation {
     /// What is shown, in order. Read by the rows alone (`ConversationRows`): what the page
     /// around them needs of it is kept apart, below, and changes only when that does.
     private(set) var items: [TimelineItem] = []
+    /// Which changes of the room, told in one line where there are several in a row, are open.
+    let changes = RoomChanges()
     /// Whether nothing is shown; how many items are; the last of them, by ID; the newest
     /// message, by its ID in the conversation; and the line above what is new, by its ID
     /// (there only with something under it: `shown` in Words.swift). Each set only when it
@@ -415,7 +417,9 @@ final class Conversation {
            let moved = items.firstIndex(where: { $0.id == self.items[first].id }), moved > first {
             grewAbove = Date()
             // (Not the first message itself: it may lose its day and its sender to what comes.)
-            standing.older(but: self.items[...first].map(\.id))
+            // (Nor a line of changes that is open: what comes may stand under it, `RoomChanges`.)
+            let lines = self.changes.rows(self.items).filter { $0.line?.open == true }
+            standing.older(but: self.items[...first].map(\.id) + lines.map(\.id))
         }
         self.items = items
         if isEmpty != items.isEmpty { isEmpty = items.isEmpty }
@@ -911,7 +915,7 @@ struct RoomView: View {
                         .modifier(AsksForOlder(conversation: conversation, inThread: thread != nil, looking: looking))
                 }
                 ConversationRows(session: session, conversation: conversation, suspended: suspended,
-                                 work: work, marked: $marked) { acting = $0 }
+                                 work: work, scroller: scroller, marked: $marked) { acting = $0 }
                 // In a part of the room around an older message, newer ones are fetched as
                 // the reader moves down; at the latest, the room as it goes on takes over.
                 if at != nil {
@@ -1915,6 +1919,7 @@ private struct ConversationRows: View {
     /// Whether the account is suspended: a reaction is said not to work.
     let suspended: Bool
     let work: MessageWork
+    let scroller: ScrollViewProxy
     /// The message gone to, while it is marked (Found.swift).
     @Binding var marked: String?
     /// Offers what can be done with a message. (A closure, new at every evaluation of the
@@ -1924,13 +1929,19 @@ private struct ConversationRows: View {
     /// reached: MessageActionTests' links, 10 times in 12, 3 December 2026.)
     let act: (Message) -> Void
     @Environment(\.roomIsPublic) private var roomIsPublic
+    @Environment(Furniture.self) private var furniture: Furniture?
 
     var body: some View {
         let items = conversation.items
         let latestSent = latestWithServer(items)
         let offerBy = offerBy(items)
-        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-            Group {
+        ForEach(conversation.changes.rows(items)) { row in
+            let index = row.index
+            let item = items[index]
+            if let line = row.line {
+                RoomChangesLine(line: line) { turn(line) }
+                    .modifier(StandsAt(id: row.id, standing: conversation.standing))
+            } else { Group {
                 ItemView(session: session, item: item,
                          before: index > 0 ? items[index - 1].message : nil,
                          act: act,
@@ -1959,6 +1970,7 @@ private struct ConversationRows: View {
             }
             .modifier(Arrives(now: conversation.justCame(item.id)))
             .modifier(StandsAt(id: item.id, standing: conversation.standing))
+            }
         }
         // Who sent a message is in doubt, or someone's identity changed (Shields.swift).
         .environment(\.messageShields, shields(in: items))
@@ -1967,6 +1979,22 @@ private struct ConversationRows: View {
         // The conversation or thread these rows belong to. Read its items only when
         // opening a picture, so receipts do not make every thumbnail render again.
         .environment(\.mediaConversation, conversation)
+    }
+
+    /// Opens changes of the room that stand in one line, or closes them. Further up in the
+    /// conversation the line stays where it is, with what is over it; at the end iOS keeps to the
+    /// end, as for whatever comes there, and where that takes the line itself out of sight, it is
+    /// brought back to the top.
+    private func turn(_ line: RoomChanges.Line) {
+        if line.open, let marked, line.changes.contains(marked) { self.marked = nil }
+        conversation.changes.turn(line)
+        guard !line.open, let furniture, #available(iOS 18.0, *) else { return }
+        Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            let inSight = furniture.inSight
+            guard !inSight.isEmpty, !inSight.contains(line.id) else { return }
+            scroller.scrollTo(line.id, anchor: .top)
+        }
     }
 
     /// The item the choice of when pictures show is offered by, while it is offered: the
@@ -1983,7 +2011,7 @@ private struct ConversationRows: View {
     /// that says so (MessageLook.swift, `SentMark`), as on Android.
     private func latestWithServer(_ items: [TimelineItem]) -> String? {
         items.last {
-            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
+            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
             switch sendState {
             case .sending, .failed: return false
             default: return true

@@ -317,7 +317,7 @@ final class ActionsLookTests: RoomTest {
         let short = lineOfWhoCame("You invited Ann")
         let long = lineOfWhoCame("You invited carlxip9afi")
         tap(room, until: message(said), "the conversation")
-        XCTAssertTrue(long.waitForExistence(timeout: 30), "the line of who came")
+        reveal(long, "the line of who came")
         settle()
         shot("who-came-usual")
         note("usual: the lines \(short.frame) and \(long.frame), the name \(nameOver(bart).frame)")
@@ -330,7 +330,12 @@ final class ActionsLookTests: RoomTest {
         app.launchArguments = app.launchArguments.filter { $0 != "--forget-everything" } + largest
         app.launch()
         XCTAssertTrue(message(said).waitForExistence(timeout: 60), "the conversation, at AX5")
-        XCTAssertTrue(long.waitForExistence(timeout: 30), "the line of who came, at AX5")
+        reveal(long, "the line of who came, at AX5")
+        settle()
+        // (The line opened stands at the top, with as much of what it stands for as fits: on
+        // down to the last of it.)
+        let down = app.buttons["jump-latest"]
+        if down.exists { down.tap() }
         settle()
         shot("who-came-largest")
         let window = app.windows.firstMatch.frame

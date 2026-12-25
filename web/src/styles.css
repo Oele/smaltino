@@ -2379,6 +2379,14 @@ body { font: var(--md-sys-typescale-body-large); }
    off ("You invited", "bartholomewvermeerm" at 200 %), as on Android and iOS. */
 .narration button { padding: 0; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; }
 .narration button:hover { text-decoration: underline; }
+/* A change of the room that was gone to, marked as a message is. */
+.narration.found { background: var(--md-sys-color-tertiary-container); color: var(--md-sys-color-on-tertiary-container); border-radius: var(--radius-xs); }
+/* Changes of the room in one line, which opens: its arrow where the others have a picture. */
+.narration.changes button { font-weight: 600; }
+.narration.changes svg {
+  position: absolute; top: calc(var(--space-xxs) + (1.25rem - var(--narration-picture)) / 2); left: var(--gutter);
+  width: var(--narration-picture); height: var(--narration-picture);
+}
 /* The way into a call that goes on, after its word: a small action, in the accent, beside the
    line rather than under it. */
 .narration button.call-join { margin-left: var(--space-s); color: var(--accent); font-weight: 600; }
