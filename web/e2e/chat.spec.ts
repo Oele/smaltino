@@ -22406,8 +22406,8 @@ test("a raised hand and an emoji are seen by everybody in the call", async ({ br
       const bar = document.querySelector(".call-screen .in-call-bar")!.getBoundingClientRect();
       const over = document.querySelector(".call-over")!.getBoundingClientRect();
       const pill = document.querySelector(".call-gestures li")!.getBoundingClientRect();
-      return { inside: pill.left >= 0 && pill.right <= innerWidth, clear: over.bottom <= bar.top + 1 };
-    })).toEqual({ inside: true, clear: true });
+      return { inside: pill.left >= 0 && pill.right <= innerWidth, bar: bar.right <= innerWidth, clear: over.bottom <= bar.top + 1 };
+    })).toEqual({ inside: true, bar: true, clear: true });
     await b.evaluate(() => { document.documentElement.style.fontSize = ""; });
     await b.setViewportSize({ width: 1280, height: 720 });
 

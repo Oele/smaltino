@@ -2644,7 +2644,7 @@ body { letter-spacing: var(--interface-spacing, normal); }
    measured on the stage, cqw and cqh); our own camera is small in a corner over them. While
    nobody shows anything, who is called stands in the middle. The call's bar is below. */
 .call-screen {
-  position: fixed; inset: 0; z-index: 30; display: grid; grid-template-rows: 1fr auto;
+  position: fixed; inset: 0; z-index: 30; display: grid; grid-template: 1fr auto / minmax(0, 1fr);
   background: #16120e; color: #f1e8de;
 }
 .call-view { position: relative; min-height: 0; overflow: hidden; /* (a long name in large text stays out of the bar) */ }
@@ -2692,7 +2692,7 @@ body { letter-spacing: var(--interface-spacing, normal); }
 /* On the call's screen, as on Android: what it is above, the buttons in a row under it, in the middle. */
 .call-screen .in-call-bar { justify-content: center; flex-wrap: wrap; }
 .call-screen .in-call-bar > .icon:first-child { display: none; }
-.call-screen .in-call-bar .call-told { flex-basis: 100%; text-align: center; }
+.call-screen .in-call-bar .call-told { flex-basis: 100%; text-align: center; overflow-wrap: anywhere; }
 
 /* The conversation and the box it is written in, in the theme's colours for it (theme.css,
    --in-chat-*, made by scripts/make-theme.sh): in smaltino's own black on white, and white on
