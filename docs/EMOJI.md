@@ -106,7 +106,9 @@ outside the space as well, for as long as you are in the space.
 
 Which space a room belongs to is what the room itself says, as Matrix has it
 (MSC2545, in Matrix since 1.19). A room made in a space says so. A room that
-was added to a space later does not, and doesn't offer the space's packs.
+was added to a space later often names none: it then offers the packs of a
+space you are in that lists it. If several do, it is the one with the lowest
+ID. Other apps may show the packs of the named space only.
 
 The pickers show the emoji and stickers you have in every room first, then the
 room's, then those of its spaces. If two have the same name, writing `:name:`
@@ -192,7 +194,8 @@ names unique and usable on different systems.
 
 A pack is saved whole or not at all. If a picture is missing, unreadable or
 larger than 1 MiB or 1024 pixels on a side, or if the pack holds more than
-1,000 pictures or 16 MiB, saving it fails.
+1,000 pictures or 16 MiB, saving it fails. Smaltino says so if the pack is too
+large.
 
 ## Preparing the archive
 
@@ -202,7 +205,8 @@ larger than 1 MiB or 1024 pixels on a side, or if the pack holds more than
 - Use pictures up to 1 MiB and 1024 pixels on each side. The ZIP can be up to
   16 MiB and contain up to 1,000 emoji in at most 2,048 entries. If you hit the
   size limits, split the collection into smaller ZIPs. The reader also bounds
-  decompressed data and total pixels.
+  decompressed data and total pixels: 1,000 stickers of 512 pixels on each
+  side fit.
 - If the ZIP has a `pack.json` (Pleroma, Akkoma) or `meta.json` (Misskey) at
   its top level, Smaltino can use a name from that file. For example,
   `images/79fe.png` can appear as `:blue_cup:`. The path must match exactly,

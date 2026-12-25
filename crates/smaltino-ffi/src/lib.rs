@@ -246,6 +246,10 @@ pub enum ClientError {
     /// this beside it, the core's words for who and why, until they leave or can be reached.
     #[error("{0}")]
     MemberNotSecure(String),
+    /// A pack has more, or larger, pictures than a ZIP of it holds: saving it again would end
+    /// the same way.
+    #[error("{0}")]
+    PackTooLarge(String),
 }
 
 impl From<smaltino_core::Error> for ClientError {
@@ -255,6 +259,7 @@ impl From<smaltino_core::Error> for ClientError {
             smaltino_core::Error::RoomAddressTaken(_) => return Self::AddressTaken(message),
             smaltino_core::Error::RoomAddressInvalid(_) => return Self::AddressInvalid(message),
             smaltino_core::Error::MemberCallNotSecure(_) => return Self::MemberNotSecure(message),
+            smaltino_core::Error::PackTooLarge => return Self::PackTooLarge(message),
             _ => {}
         }
         // A refused certificate comes with one word for a reason. What Android itself

@@ -30,6 +30,7 @@ struct PackExport: ViewModifier {
     @State private var archive: PackArchive?
     @State private var saving = false
     @State private var failed = false
+    @State private var tooLarge: String?
 
     private var allowed: Bool {
         guard let session, case let .signedIn(current) = account.stage, current === session,
@@ -52,15 +53,18 @@ struct PackExport: ViewModifier {
                 } catch {
                     guard !Task.isCancelled, key == selected else { return }
                     key = nil
+                    // (Trying again would end the same way: the core says so.)
+                    if case let ClientError.PackTooLarge(message) = error { tooLarge = message } else { tooLarge = nil }
                     failed = allowed && !(error is CancellationError)
                 }
             }
             .fileExporter(isPresented: $saving, document: archive, contentType: .zip, defaultFilename: "emoji.zip") { result in
                 if case let .failure(error) = result, allowed, (error as? CocoaError)?.code != .userCancelled {
+                    tooLarge = nil
                     failed = true
                 }
             }
-            .alert(t("Could not save this pack. Try again."), isPresented: $failed) {
+            .alert(tooLarge ?? t("Could not save this pack. Try again."), isPresented: $failed) {
                 Button(t("OK"), role: .cancel) {}
             }
             // Files also dismisses without a completion when the user cancels.
