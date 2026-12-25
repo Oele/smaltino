@@ -863,13 +863,23 @@ final class CallTests: RoomTest {
             // Each round, as large as the others, and on the screen.
             let microphone = element("call-microphone")
             let window = app.windows.firstMatch.frame
-            for id in ["call-microphone", "call-camera", "call-speaker", "call-share-screen", "call-back", "call-leave"] {
+            let reactions = element("call-reactions")
+            XCTAssertTrue(reactions.waitForExistence(timeout: 30), "in the call, with the way to a hand and the emoji")
+            for id in ["call-microphone", "call-camera", "call-speaker", "call-share-screen", "call-reactions", "call-back", "call-leave"] {
                 let button = element(id).frame
                 XCTAssertEqual(button.width, button.height, accuracy: 1, "\(id), round: \(button)")
                 XCTAssertEqual(button.height, microphone.frame.height, accuracy: 1, "\(id), as large as the others")
                 XCTAssertTrue(button.minX >= window.minX && button.maxX <= window.maxX, "\(id), on the screen: \(button)")
             }
             shot("call-way-out-\(language)-largest")
+            let hand = app.buttons["call-hand"]
+            tap(reactions, until: hand, "the hand and the emoji")
+            for one in [hand, app.buttons["call-react 👍"], app.buttons["call-react 👎"]] {
+                XCTAssertTrue(one.isHittable && window.contains(one.frame), "on the screen: \(one.frame)")
+            }
+            shot("call-reactions-\(language)-largest")
+            hand.tap()
+            try await eventually("our hand over the call", seconds: 30) { self.element("call-gesture").exists }
 
             // In the bar over the conversation, where the others are bare drawings: a red
             // circle, smaller, on the screen.
@@ -976,6 +986,84 @@ final class CallTests: RoomTest {
         bobs.leave()
         try await eventually("the ring gone, given up", seconds: 60) { !ring.exists }
         XCTAssertFalse(element("in-call-bar").exists, "in no call")
+    }
+
+    /// A raised hand and an emoji, both ways: ours by the button of the call's screen, Bob's at
+    /// his end; a hand until it is lowered or its owner leaves, an emoji for a moment. As
+    /// Android's `handsAndEmojiAreSeenByEverybodyInTheCall`.
+    func testHandsAndEmojiAreSeenByEverybodyInTheCall() async throws {
+        try needsAnSfu()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ann\(run)"
+        let mine = try await lab.register(me, "ann-secret-1")
+        try await lab.register("bob\(run)", "bob-secret-1")
+        let bob = try await Peer.signIn(lab, "bob\(run)", "bob-secret-1")
+        let room = "Applause \(run)"
+        let roomId = try await bob.client.createRoom(name: room, invite: [mine.userId], encrypted: true, space: nil)
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(lab, me, "ann-secret-1")
+        let start = element("call-start")
+        expandSection("Invites")
+        let accept = app.buttons["accept \(room)"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation")
+        tap(accept, until: start, "the conversation")
+        let reactions = app.buttons["call-reactions"]
+        tap(start, until: element("call-screen"), "the call's own screen")
+        let atBob = CallSeen()
+        let bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atBob.state = $0 }
+        bobs.start()
+        defer { bobs.leave() }
+        try await says(element("call-told"), "In the call with bob\(run).", "in the call with bob")
+        try await atBob.eventually("both in the call, at bob", seconds: 60, in: self) { atBob.state?.members.count == 2 && atBob.state?.status == .joined }
+        /// Whether each hand that is up at Bob is his own.
+        func up() -> [Bool] { atBob.state?.hands.map { of in atBob.state?.members.first { $0.memberId == of }?.own == true } ?? [] }
+        func seen(_ words: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'call-gesture' AND label == %@", words)).firstMatch
+        }
+
+        XCTAssertTrue(reactions.waitForExistence(timeout: 30), "the way to them")
+        XCTAssertEqual(reactions.label, "Reactions")
+        let hand = app.buttons["call-hand"]
+        tap(reactions, until: hand, "the hand and the emoji")
+        XCTAssertEqual(hand.label, "Raise hand")
+        let window = app.windows.firstMatch.frame
+        for (emoji, name) in [("👍", "Thumbs up"), ("🎉", "Party"), ("👏", "Clapping"), ("🥰", "Love"), ("😄", "Laugh"), ("👎", "Thumbs down")] {
+            let one = app.buttons["call-react \(emoji)"]
+            XCTAssertTrue(one.isHittable && window.contains(one.frame), emoji)
+            XCTAssertEqual(one.label, name)
+        }
+        shot("call-reactions")
+        hand.tap()
+        let ours = seen("You raised a hand")
+        XCTAssertTrue(ours.waitForExistence(timeout: 30), "our hand over the call")
+        XCTAssertEqual(reactions.label, "Reactions, your hand is up")
+        try await atBob.eventually("ann's hand at bob", in: self) { up() == [false] }
+
+        tap(reactions, until: hand, "the emoji")
+        app.buttons["call-react 👏"].tap()
+        try await atBob.eventually("ann's applause at bob", in: self) { atBob.state?.emoji.map(\.emoji) == ["👏"] }
+        try await atBob.eventually("over, and the hand still up", in: self) { atBob.state?.emoji.isEmpty == true && up() == [false] }
+
+        bobs.gesture { try await $0.setHand(raised: true) }
+        let his = seen("bob\(run) raised a hand")
+        XCTAssertTrue(his.waitForExistence(timeout: 30), "bob's hand")
+        bobs.gesture { try await $0.react(emoji: "🎉") }
+        let party = seen("bob\(run) reacted with 🎉")
+        XCTAssertTrue(party.waitForExistence(timeout: 30), "bob's emoji")
+        shot("call-gestures")
+        XCTAssertTrue(party.waitForNonExistence(timeout: 10), "for a moment")
+        XCTAssertTrue(ours.exists && his.exists)
+
+        tap(reactions, until: hand, "the hand to lower")
+        XCTAssertEqual(hand.label, "Lower hand")
+        hand.tap()
+        XCTAssertTrue(ours.waitForNonExistence(timeout: 30), "our hand down")
+        try await atBob.eventually("ann's hand down at bob", in: self) { up() == [true] }
+        // He leaves with his hand up: it goes with him.
+        bobs.leave()
+        XCTAssertTrue(his.waitForNonExistence(timeout: 30), "bob's hand gone with him")
     }
 
     /// Rung on a device that has just signed in and is still to be confirmed (DeviceCheckView.swift):

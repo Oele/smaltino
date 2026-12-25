@@ -170,6 +170,16 @@ final class Calls {
         session.share(going)
     }
 
+    /// Shows an emoji in the call for a moment.
+    func react(_ emoji: String) {
+        session?.gesture { try await $0.react(emoji: emoji) }
+    }
+
+    /// Raises our hand, or lowers it.
+    func raiseHand(_ up: Bool) {
+        session?.gesture { try await $0.setHand(raised: up) }
+    }
+
     func leave() {
         NSLog("smaltino-call: leaving the call, as asked")
         session?.leave()
@@ -260,6 +270,7 @@ struct CallBar: View {
         var said = elsewhere ? "\(state.roomName): " : ""
         said += callStanding(state, people: people, ownId: ownId)
         if !state.over, let problem = state.problem { said += " " + callProblemWords(problem) }
+        if !state.over, state.unsaid { said += " " + t("Could not send the reaction.") }
         return said
     }
 
@@ -357,6 +368,7 @@ struct CallBar: View {
                                label: state.screen ? t("Stop showing your screen") : t("Show your screen"),
                                id: "call-share-screen", large: true, lit: state.screen) { Calls.shared.shareScreen(!state.screen) }
                 }
+                if let up = state.ownHand { CallReactionsButton(up: up) }
                 CallButton(symbol: "text.bubble.fill", label: t("Back to the conversation"), id: "call-back", large: true, act: onBack)
             } else if !elsewhere {
                 CallButton(symbol: "arrow.up.left.and.arrow.down.right", label: t("Show the call"), id: "call-show", large: false) {
@@ -379,7 +391,7 @@ struct CallBar: View {
 /// of anything to be touched (and Android's are over 48), also where its circle is drawn
 /// smaller: in the bar over a conversation. `lit`, it is drawn on white: what it switches on
 /// is on (the screen that is shown).
-private struct CallButton: View {
+struct CallButton: View {
     let symbol: String
     let label: String
     let id: String

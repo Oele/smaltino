@@ -37,6 +37,12 @@ struct CallState {
     /// Who left it last, of those who were in it with us, if anyone has: with nobody else in
     /// it, that they left is said, not that they are being called (`callLeft`).
     var left: CallLeaver?
+    /// Who has a hand up, longest up first, and the emoji shown for a moment: by the ids the
+    /// members go by.
+    var hands: [String] = []
+    var emoji: [CallEmoji] = []
+    /// An emoji of ours, or our hand, that could not be sent: said until the next one.
+    var unsaid = false
     /// Whether the SFU our own sound goes to has been reached.
     var connected = false
     /// Whether our microphone is kept silent.
@@ -70,6 +76,12 @@ struct CallState {
     var unreachable: [String: String] = [:]
     /// The call is over; nothing more will come of it.
     var over = false
+
+    /// Whether our hand is up; nil while an emoji or a hand of ours could reach nobody.
+    var ownHand: Bool? {
+        guard !over, status == .joined, let own = members.first(where: \.own) else { return nil }
+        return hands.contains(own.memberId)
+    }
 }
 
 /// Something to see in a call: someone's camera or screen, to be drawn by a view of LiveKit's.
@@ -420,6 +432,11 @@ final class CallSession {
                 } catch {
                     NSLog("smaltino-call: could not reach the SFU of %@: %@", member.userId, callSaid(error))
                 }
+            }
+        case let .gestures(hands, emoji):
+            change {
+                $0.hands = hands
+                $0.emoji = emoji
             }
         case .key(let key):
             keys.append(key)
@@ -960,6 +977,20 @@ final class CallSession {
         screenFrames?.end()
         screenFrames = nil
         if state.screen && ScreenBroadcast.here && ScreenBroadcast.going { ScreenBroadcast.stop() }
+    }
+
+    /// An emoji or a hand of ours. (What is seen of it, the core tells.)
+    func gesture(_ send: @escaping (Call) async throws -> Void) {
+        guard let call = joined, !ended, !leaving else { return }
+        change { $0.unsaid = false }
+        Task {
+            do {
+                try await send(call)
+            } catch {
+                NSLog("smaltino-call: a gesture was not sent: %@", callSaid(error))
+                if !ended && !leaving { change { $0.unsaid = true } }
+            }
+        }
     }
 
     /// Leaves the call.
