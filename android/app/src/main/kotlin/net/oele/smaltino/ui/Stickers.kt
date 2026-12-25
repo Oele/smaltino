@@ -118,10 +118,10 @@ internal fun PackPictureNotice() {
 private fun ImagePack.editableIn(room: String) = mayChange && (roomId == room || roomId == null)
 
 /**
- * The stickers that can be sent here: the packs of this room and those the user has with
- * them everywhere. A touch on one sends it. Who may change the room adds pictures to its
- * pack, and takes one out after a long press on it; anyone has a pack of a room with them
- * in every room, or not.
+ * The stickers that can be sent here: the packs of this room, those of the space it belongs
+ * to and those the user has with them everywhere. A touch on one sends it. Who may change
+ * the room adds pictures to its pack, and takes one out after a long press on it; anyone has
+ * a pack of a room with them in every room, or not.
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -347,6 +347,7 @@ fun Picker(
                                 }
                             }
                         }
+                        PackOrigin(pack)
                         // In columns that share the whole width, each picture as large as its place.
                         val cells: List<PackImage?> = pack.images + if (here) listOf(null) else emptyList()
                         for (line in cells.chunked(STICKER_COLUMNS)) {

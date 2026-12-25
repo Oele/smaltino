@@ -17,7 +17,7 @@ import {
   type PickerStops,
   UNDER_WAY_UP,
 } from "./pickerSize";
-import { Sticker } from "./PackPicture";
+import { packOrigin, Sticker } from "./PackPicture";
 import { SavePack } from "./SavePack";
 import { Icon, IconButton } from "./Icon";
 import { Button } from "./Button";
@@ -228,12 +228,13 @@ function PickerHandle({
 /**
  * What goes into a message besides its words, in one picker with a tab for each: emoji,
  * which go where the caret stands and for which the picker stays; GIFs from Giphy, where
- * this build may ask it; and stickers, from the packs of this room and those the user has
- * with them everywhere. Who may change the room adds pictures to its pack and takes them
- * out; anyone has a pack of a room with them in every room, or not. It stands by the
- * button that opened it and goes with a click beside it or Escape; on a narrow window it
- * stands under the box instead, in the keyboard's place, as in the apps, and goes with
- * Escape or the button. Its handle makes it taller or lower (pickerSize.ts).
+ * this build may ask it; and stickers, from the packs of this room, those of the space it
+ * belongs to and those the user has with them everywhere. Who may change the room adds
+ * pictures to its pack and takes them out; anyone has a pack of a room with them in every
+ * room, or not. It stands by the button that opened it and goes with a click beside it or
+ * Escape; on a narrow window it stands under the box instead, in the keyboard's place, as in
+ * the apps, and goes with Escape or the button. Its handle makes it taller or lower
+ * (pickerSize.ts).
  */
 export function Picker({
   client,
@@ -471,6 +472,7 @@ export function Picker({
                   </Button>
                 )}
               </div>
+              {packOrigin(pack) && <p className="muted small pack-origin">{packOrigin(pack)}</p>}
               <div className="sticker-grid">
                 {pack.images.map((image) => (
                   <span key={image.name} className="sticker-cell">

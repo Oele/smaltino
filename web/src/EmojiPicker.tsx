@@ -5,7 +5,7 @@ import type { Client, EmojiFile, EmojiPermissions, EmojiZipPreview, ImagePack, P
 import type { EmojiGroup } from "./emoji-data";
 import { drawnOnly } from "./emojiDrawn";
 import { type EmojiWords, emojiWords, folded } from "./emojiNames";
-import { Sticker } from "./PackPicture";
+import { packOrigin, Sticker, watchPictures, WhenNear } from "./PackPicture";
 import { SavePack } from "./SavePack";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
@@ -133,39 +133,10 @@ const HEIGHT = 400;
 export const EDGE = 8;
 
 /**
- * The emoji of the room's own (custom emoji, from its packs and those the user takes
- * along), where a picker offers them: what is picked of them goes to `onPick`.
+ * The emoji of the room's own (custom emoji, from its packs, its space's and those the user
+ * takes along), where a picker offers them: what is picked of them goes to `onPick`.
  */
 export type CustomEmoji = { client: Client; roomId: string; onPick: (image: PackImage) => void };
-
-/** One observer for a picker's whole list. A large pack should not start hundreds of
- * downloads when the picker opens. Fetch the visible rows and a couple on either side. */
-function watchEmoji() {
-  const waiting = new WeakMap<Element, () => void>();
-  let observer: IntersectionObserver | undefined;
-  return (node: Element, show: () => void) => {
-    observer ??= new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) if (entry.isIntersecting) waiting.get(entry.target)?.();
-      },
-      { root: node.closest(".emoji-list"), rootMargin: "80px 0px" },
-    );
-    waiting.set(node, show);
-    observer.observe(node);
-    return () => {
-      observer?.unobserve(node);
-      waiting.delete(node);
-    };
-  };
-}
-
-function EmojiPicture({ client, image, watch }: { client: Client; image: PackImage; watch: ReturnType<typeof watchEmoji> }) {
-  const [shown, setShown] = useState(typeof IntersectionObserver === "undefined");
-  const wait = useCallback((node: HTMLSpanElement | null) => {
-    if (node) return watch(node, () => setShown(true));
-  }, [watch]);
-  return shown ? <Sticker client={client} image={image} /> : <span ref={wait} className="sticker-waiting" aria-hidden="true" />;
-}
 
 /**
  * Every emoji there is, to pick one from: all of them in one list that scrolls, group after
@@ -224,7 +195,12 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
     return groups.flatMap((g) => g.emoji).filter(([emoji]) => known.found(emoji, words));
   }, [groups, known, words]);
   const foundOwn = useMemo(
-    () => (words.length === 0 ? [] : packs.flatMap((pack) => pack.images).filter((image) => words.every((word) => folded(image.name).includes(word)))),
+    () => {
+      if (words.length === 0) return [];
+      const all = packs.flatMap((pack) => pack.images).filter((image) => words.every((word) => folded(image.name).includes(word)));
+      // (Each once: a space's pack can hold the picture that the room's holds.)
+      return [...new Map(all.map((image) => [`${image.name} ${image.url}`, image])).values()];
+    },
     [packs, words],
   );
   // The groups in the order they are listed.
@@ -252,24 +228,27 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
     </div>
   );
   // The room's own, by their names as they are written.
-  const watch = useMemo(watchEmoji, []);
+  const watch = useMemo(watchPictures, []);
   const ownGrid = (images: PackImage[]) =>
     client && (
       <div className="emoji-grid">
         {images.map((image) => (
           <button key={`${image.name} ${image.url}`} type="button" className="custom-emoji" title={`:${image.name}:`} aria-label={`:${image.name}:`} onClick={() => custom?.onPick(image)}>
-            <EmojiPicture client={client} image={image} watch={watch} />
+            <WhenNear watch={watch}>
+              <Sticker client={client} image={image} />
+            </WhenNear>
           </button>
         ))}
       </div>
     );
   // Everything listed, in order: the room's own packs, then the emoji.
-  const sections: { key: string; title: string; sign: ReactNode; action?: ReactNode; body: ReactNode }[] = [
+  const sections: { key: string; title: string; sign: ReactNode; action?: ReactNode; from?: string; body: ReactNode }[] = [
     ...packs.map((pack) => ({
       key: `pack ${pack.room_id ?? ""} ${pack.key}`,
       title: pack.name,
       sign: client && pack.images[0] && <Sticker client={client} image={pack.images[0]} />,
       action: client && pack.room_id === null && <SavePack key={roomId} client={client} />,
+      from: packOrigin(pack),
       body: ownGrid(pack.images),
     })),
     ...emojiSections.map((group) => ({
@@ -378,6 +357,7 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
               {section.action ? (
                 <div className="sticker-pack"><h3>{section.title}</h3>{section.action}</div>
               ) : <h3>{section.title}</h3>}
+              {section.from && <p className="muted small pack-origin">{section.from}</p>}
               {section.body}
             </section>
           ))

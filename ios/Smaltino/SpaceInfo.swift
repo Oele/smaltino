@@ -20,12 +20,12 @@ struct LookedAtSpace: Identifiable {
 private enum SpacePage: Hashable {
     /// The info of a space inside the one before it.
     case home(String)
-    case people(String), settings(String), security(String), roles(String), rooms(String), add(String)
+    case people(String), settings(String), security(String), roles(String), rooms(String), packs(String), add(String)
     case person(String, userId: String)
 
     var space: String {
         switch self {
-        case .home(let id), .people(let id), .settings(let id), .security(let id), .roles(let id), .rooms(let id), .add(let id), .person(let id, _): id
+        case .home(let id), .people(let id), .settings(let id), .security(let id), .roles(let id), .rooms(let id), .packs(let id), .add(let id), .person(let id, _): id
         }
     }
 
@@ -234,6 +234,7 @@ struct SpaceInfoSheet: View {
                     case .security(let id): RoomSettingsPage(session: session, roomId: id, isSpace: true)
                     case .roles(let id): RoomSettingsPage(session: session, roomId: id, part: .roles, isSpace: true)
                     case .rooms(let id): SpaceRoomsPage(way: way, id: id)
+                    case .packs(let id): RoomPacksPage(session: session, roomId: id, isSpace: true)
                     case .add(let id): AddRoomPage(way: way, id: id)
                     }
                 }
@@ -331,6 +332,8 @@ private struct SpaceHomePage: View {
     @State private var link: URL?
     @State private var problem: String?
     @State private var mayAdd = false
+    /// Its emoji and stickers, for the row that leads to them.
+    @State private var packs: HeldPacks?
     /// The joins of its rooms from this page, by room, and of the space itself.
     @State private var joins = ListState()
     /// Which of its rooms the user is in, as it is now.
@@ -373,6 +376,11 @@ private struct SpaceHomePage: View {
         }
         // Whether the user may list rooms in it and take them out: asked again as it changes.
         .task(id: details) { mayAdd = await mayList(way, id) }
+        // (Again as this page is come back to: some may have been made or deleted.)
+        .task(id: [joined?.id, "\(way.path.count)"]) {
+            guard joined != nil, let held = try? await client.roomPacks(roomId: id) else { return }
+            packs = held
+        }
         .onChange(of: reading.home?.rooms.map(\.id), initial: true) { _, ids in
             if let ids, !ids.isEmpty { standing.follow(client, ids: ids) }
         }
@@ -472,6 +480,11 @@ private struct SpaceHomePage: View {
                 cardRow(t("Requests to join"), "person.badge.plus", trailing: .chevron(aside: count > 0 ? "\(count)" : nil)) { requestsOpen = true }
                     .accessibilityHint(t("Show who asks to join"))
                     .accessibilityIdentifier("join-requests-row")
+            }
+            if let packs, packs.mayChange || !packs.packs.isEmpty {
+                cardRow(t("Emoji and stickers"), "face.smiling", trailing: .chevron(aside: "\(packs.packs.count)")) { way.path.append(.packs(id)) }
+                    .accessibilityHint(t("Show the emoji and stickers"))
+                    .accessibilityIdentifier("space-packs")
             }
             cardRow(t("Space settings"), "gearshape", trailing: .chevron()) { way.path.append(.settings(id)) }
                 .accessibilityIdentifier("space-settings")

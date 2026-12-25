@@ -83,16 +83,29 @@ internal fun packAbout(pack: ImagePack): String = listOfNotNull(
     pack.attribution,
 ).joinToString(" · ")
 
+/** Where a pack comes from, in words, where that is a space of the room's and not the room or its reader. */
+internal fun packOrigin(pack: ImagePack): String? = pack.space?.let { t("From the space {name}", "name" to it) }
+
+/** [packOrigin] as it stands under a pack's name, or nothing. */
+@Composable
+internal fun PackOrigin(pack: ImagePack, modifier: Modifier = Modifier) {
+    packOrigin(pack)?.let {
+        Text(it, modifier.testTag("pack-origin"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
 /**
  * The room's packs, on a page of its info, as on the web: each under its name, with how many
  * pictures it holds (and whom they are owed to, if the pack says), the switch that takes it
  * along to every room of the user's, as the sticker sheet has it, and its pictures, each over
  * its name as it is written (`:name:`). Whoever may change the room's packs makes a new one
  * here, puts pictures in, says what a pack is, and deletes it; taking a picture out stays in
- * the sticker sheet. The link to the room is how its packs are given to others ([onShare]).
+ * the sticker sheet. The link to the room is how its packs are given to others ([onShare]). A
+ * space's are the same ([isSpace]): they are offered in its rooms as well, and its link is
+ * shared from its info.
  */
 @Composable
-internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare: () -> Unit, modifier: Modifier) {
+internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare: () -> Unit, modifier: Modifier, isSpace: Boolean = false) {
     val context = LocalContext.current
     var problem by remember { mutableStateOf<String?>(null) }
     var asked by remember { mutableStateOf(0) }
@@ -159,12 +172,22 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
         contentPadding = PaddingValues(vertical = Space.s),
     ) {
         problem?.let { item { ErrorText(it, Modifier.padding(start = Space.l, end = Space.s), onRetry = { problem = null; asked += 1 }) } }
+        if (isSpace) {
+            item {
+                Text(
+                    t("The rooms made in this space offer its packs too, to those who are in the space."),
+                    Modifier.padding(horizontal = Space.l, vertical = Space.xs),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         if (mayChange) {
             item {
                 ListRow(t("New pack"), Modifier.testTag("pack-new"), leading = Leading.Icon(Drawing.Plus), onClick = { making = true })
             }
         }
-        if (joined && shown?.any { it.images.isNotEmpty() } == true) {
+        if (joined && !isSpace && shown?.any { it.images.isNotEmpty() } == true) {
             item {
                 ListRow(
                     t("Share these packs"),
@@ -179,7 +202,8 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
         when {
             shown == null -> item { LoadingRows(RowShape.OneLine, 2, t("Loading the emoji and stickers…")) }
             shown.isEmpty() && problem == null -> item {
-                EmptyState(t("This room has no emoji or stickers of its own."), size = EmptySize.Page, icon = Drawing.Sticker)
+                val none = if (isSpace) t("This space has no emoji or stickers of its own.") else t("This room has no emoji or stickers of its own.")
+                EmptyState(none, size = EmptySize.Page, icon = Drawing.Sticker)
             }
             else -> {
                 if (mayChange && shown.isNotEmpty()) item { Column(Modifier.padding(horizontal = Space.l, vertical = Space.xs)) { PackPictureNotice() } }
@@ -262,7 +286,15 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text(t("Delete {name}?", "name" to pack.name)) },
-            text = { Text(t("The pack goes for everyone in this room. Messages sent with its pictures keep them.")) },
+            text = {
+                Text(
+                    if (isSpace) {
+                        t("The pack goes for everyone in this space and its rooms. Messages sent with its pictures keep them.")
+                    } else {
+                        t("The pack goes for everyone in this room. Messages sent with its pictures keep them.")
+                    },
+                )
+            },
             confirmButton = {
                 DangerTextButton(
                     onClick = {

@@ -1,5 +1,6 @@
+import { type ReactNode, useCallback, useState } from "react";
 import { t } from "./i18n";
-import type { Client, PackImage } from "./core";
+import type { Client, ImagePack, PackImage } from "./core";
 import { type Held, holdMedia, useMediaUrl } from "./media";
 
 /**
@@ -23,6 +24,41 @@ export function holdPackPicture(client: Client, url: string, mime?: string | nul
 export function Sticker({ client, image }: { client: Client; image: PackImage }) {
   const url = usePackPicture(client, image.url, image.mime);
   return url ? <img src={url} alt="" /> : <span className="sticker-waiting" aria-hidden="true" />;
+}
+
+/** One observer for a whole list of pictures. A large pack should not start hundreds of
+ * downloads when the list opens. Fetch the visible rows and a couple on either side. */
+export function watchPictures() {
+  const waiting = new WeakMap<Element, () => void>();
+  let observer: IntersectionObserver | undefined;
+  return (node: Element, show: () => void) => {
+    observer ??= new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) if (entry.isIntersecting) waiting.get(entry.target)?.();
+      },
+      { root: node.closest(".emoji-list"), rootMargin: "80px 0px" },
+    );
+    waiting.set(node, show);
+    observer.observe(node);
+    return () => {
+      observer?.unobserve(node);
+      waiting.delete(node);
+    };
+  };
+}
+
+/** A picture of such a list, once its place is near what is seen of the list. */
+export function WhenNear({ watch, children }: { watch: ReturnType<typeof watchPictures>; children: ReactNode }) {
+  const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
+  const wait = useCallback((node: HTMLSpanElement | null) => {
+    if (node) return watch(node, () => setNear(true));
+  }, [watch]);
+  return near ? children : <span ref={wait} className="sticker-waiting" aria-hidden="true" />;
+}
+
+/** Where a pack comes from, in words, where that is a space of the room's and not the room or its reader. */
+export function packOrigin(pack: ImagePack): string | undefined {
+  return pack.space === null ? undefined : t("From the space {name}", { name: pack.space });
 }
 
 /** What a reaction is: an emoji, or the picture of an emoji of someone's own. */

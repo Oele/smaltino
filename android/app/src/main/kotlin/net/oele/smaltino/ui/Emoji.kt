@@ -402,7 +402,8 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
         if (words.isEmpty() || all == null) null else all.flatMap { it.emoji }.filter { emoji -> words.all { it in emoji.sought } }
     }
     val foundOwn = remember(packs, sought) {
-        if (words.isEmpty()) emptyList() else packs.flatMap { it.images }.filter { image -> words.all { it in Emojis.folded(image.name) } }
+        // (Each once: a space's pack can hold the picture that the room's holds.)
+        if (words.isEmpty()) emptyList() else packs.flatMap { it.images }.filter { image -> words.all { it in Emojis.folded(image.name) } }.distinctBy { it.name to it.url }
     }
     // The groups in the order they are listed, and where in the list each begins (its name).
     val sections = remember(all, often) {
@@ -550,14 +551,18 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
         else -> LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.fillMaxWidth().weight(1f).padding(top = Space.xs), state = grid) {
             packs.forEachIndexed { index, pack ->
                 item(key = "pack:$index", span = { GridItemSpan(maxLineSpan) }) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            pack.name,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f).padding(top = Space.s, bottom = Space.xxs, start = Space.xs).semantics { heading() },
-                        )
-                        if (pack.roomId == null) save?.Personal()
+                    // (One item with where it comes from: `starts` counts one before the pictures.)
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                pack.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f).padding(top = Space.s, bottom = Space.xxs, start = Space.xs).semantics { heading() },
+                            )
+                            if (pack.roomId == null) save?.Personal()
+                        }
+                        PackOrigin(pack, Modifier.padding(start = Space.xs, bottom = Space.xxs))
                     }
                 }
                 items(pack.images, key = { "pack:$index:${it.name}" }) { ownTile(it) }

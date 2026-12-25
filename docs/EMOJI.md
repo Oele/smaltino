@@ -92,6 +92,26 @@ A pack's own picture is not encrypted, like the pictures in it. It can be a
 PNG, GIF, JPEG or WebP. One larger than 1 MiB or 1,024 pixels on a side is made
 smaller before it is uploaded, and no longer moves if it did.
 
+## Packs of a space
+
+A space can hold packs too, and they are offered in its rooms. Open **Space
+info → Emoji and stickers** to see them, and to make, change and delete them if
+you may change the space.
+
+In a room, the packs of its space stand after the room's own, with **From the
+space …** under their names. If that space is in a space itself, the packs of
+that one follow, and so on, up to five spaces. You get the packs only of spaces
+you are in. **Use in every room** works as for a room's pack: you then have it
+outside the space as well, for as long as you are in the space.
+
+Which space a room belongs to is what the room itself says, as Matrix has it
+(MSC2545, in Matrix since 1.19). A room made in a space says so. A room that
+was added to a space later does not, and doesn't offer the space's packs.
+
+The pickers show the emoji and stickers you have in every room first, then the
+room's, then those of its spaces. If two have the same name, writing `:name:`
+gives the first.
+
 ## Share packs, and add packs from a link
 
 A pack belongs to its room, so you share it with the link to that room. On the

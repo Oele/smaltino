@@ -1331,6 +1331,7 @@ button.icon-button.back { display: none; }
 .sticker-cell > button:first-child:hover, .sticker-cell > button:first-child:focus-visible, .sticker-add:hover { background: var(--hover); }
 .sticker-cell img { max-width: 100%; max-height: 4rem; object-fit: contain; }
 .sticker-waiting { width: 3rem; height: 3rem; border-radius: var(--radius-s); background: var(--hover); }
+.pack-origin { margin: 0 0 var(--space-xxs); overflow-wrap: anywhere; }
 .sticker-owed { margin: var(--space-xs) 0 0; font-size: 0.6875rem; }
 /* (What becomes of a picture put into a pack, said before one is chosen.) */
 .pack-notice { margin: var(--space-xs) 0 0; }

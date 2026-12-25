@@ -275,6 +275,7 @@ struct StickerBody: View {
                 .accessibilityIdentifier("pack-everywhere")
             }
         }
+        if let origin = packOrigin(pack) { PackOrigin(words: origin, colour: InChat.onSurfaceVariant) }
         // In columns that share the whole width, each picture as large as its place.
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.xs), count: stickerColumns), spacing: Space.xs) {
             ForEach(pack.images, id: \.name) { image in

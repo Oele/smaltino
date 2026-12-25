@@ -95,6 +95,7 @@ private enum class SpacePage(val title: String) {
     SECURITY(t("Security & privacy")),
     ROLES(t("Roles & permissions")),
     ROOMS(t("Rooms in this space")),
+    PACKS(t("Emoji and stickers")),
     ADD(t("Add a room")),
 }
 
@@ -338,6 +339,7 @@ private fun SpacePages(
             SpacePage.PEOPLE -> PeoplePage(client, joined, details, problem, onOpenRoom, onVerifying, onSaid, modifier)
             SpacePage.SETTINGS -> SettingsPage(client, joined, details, mayAdd, onGo, modifier)
             SpacePage.ROOMS -> RoomsPage(client, joined, reading, mayAdd, onGo, onChanged, onSaid, modifier)
+            SpacePage.PACKS -> RoomPacks(client, id, joined = true, onShare = {}, modifier, isSpace = true)
             else -> AddRoomPage(
                 client,
                 joined,
@@ -399,6 +401,8 @@ private fun HomePage(
         }
         onDispose { listening?.cancel() }
     }
+    // Its emoji and stickers, for the row that leads to them: asked again each time this page shows.
+    val packs = if (isIn) rememberRoomPacks(client, id) else null
     val home = reading.home
     val seen = home?.space ?: known
     val name = joined?.name?.ifEmpty { null } ?: seen?.name ?: seen?.alias ?: t("Unnamed space")
@@ -501,6 +505,11 @@ private fun HomePage(
             if (mayLetIn) {
                 PageRow(Drawing.Invite, t("Requests to join"), t("Show who asks to join"), "join-requests-row", aside = requests.size.takeIf { it > 0 }?.toString()) {
                     requestsOpen = true
+                }
+            }
+            if (packs != null && (packs.packs.isNotEmpty() || packs.mayChange)) {
+                PageRow(Drawing.Sticker, t("Emoji and stickers"), t("Show the emoji and stickers"), "space-packs", aside = packs.packs.size.toString()) {
+                    onGo(SpacePage.PACKS)
                 }
             }
             PageRow(Drawing.Settings, t("Space settings"), null, "space-settings") { onGo(SpacePage.SETTINGS) }

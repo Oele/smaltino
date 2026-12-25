@@ -8,15 +8,15 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use smaltino_core::{
-    App, Error, Joining, LeavingRoom, Membership, Role, RoomListHandle, RoomSummary, StoreConfig,
-    WayBack,
+    App, Error, EventBody, Joining, LeavingRoom, Membership, Role, RoomListHandle, RoomSummary,
+    StoreConfig, TimelineItem, WayBack,
 };
 use tokio::sync::watch;
 
 mod common;
 use common::{
-    Proxy, api_create_public_room, api_create_space, api_login, find, lab_url, register, syncing,
-    token, wait_for,
+    Proxy, api_create_public_room, api_create_space, api_login, channel, find, lab_url, register,
+    syncing, token, wait_for,
 };
 
 const PASSWORD: &str = "spaces-secret-1";
@@ -949,4 +949,152 @@ async fn setting_one_role_leaves_the_other_levels_alone() {
     assert_eq!(after["events"]["m.room.topic"], 60);
     assert_eq!(after["events"]["m.room.name"], 50);
     assert_eq!(app.room_settings(&room).await.unwrap().levels, wanted);
+}
+
+const PICTURE: &[u8] = include_bytes!("../../../tests/fixtures/picture.png");
+
+/// The packs offered in `room` for a message, those that rooms hold: each by the picture in
+/// it, and the space it comes through.
+async fn offered(app: &App, room: &str) -> Vec<(String, Option<String>)> {
+    let packs = app.emoticon_packs(room).await.unwrap();
+    packs
+        .into_iter()
+        .filter(|pack| pack.room_id.is_some())
+        .map(|pack| (pack.images[0].name.clone(), pack.space))
+        .collect()
+}
+
+/// The packs of a room's space, and of that space's space, are offered in the room to who is
+/// in those too: after the room's own, saying where they come from, and nowhere else.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn the_packs_of_a_rooms_spaces_are_offered_in_it() {
+    let Some(lab) = lab_url() else { return };
+    let run = common::run();
+    let mut ada = someone(&lab, &lab, &format!("packada{run}")).await;
+    let mut ben = someone(&lab, &lab, &format!("packben{run}")).await;
+    let guild = ada.app.create_space("Guild", &[]).await.unwrap();
+    let kiln = ada.app.create_space("Kiln", &[]).await.unwrap();
+    ada.is_in(&[&guild, &kiln]).await;
+    let shelf = ada
+        .app
+        .create_room(Some("Shelf"), &[], false, Some(&kiln))
+        .await
+        .unwrap();
+    // One that the space lists, but that says nothing of a space itself.
+    let attic = ada.app.create_room(Some("Attic"), &[], false, None);
+    let attic = attic.await.unwrap();
+    ada.is_in(&[&shelf, &attic]).await;
+    ada.app.add_room_to_space(&kiln, &attic).await.unwrap();
+
+    let at = token(&ada.app);
+    let put = async |room: &str, kind: &str, key: &str, content: Value| {
+        let put = reqwest::Client::new()
+            .put(format!(
+                "{lab}/_matrix/client/v3/rooms/{room}/state/{kind}/{key}"
+            ))
+            .bearer_auth(&at)
+            .json(&content)
+            .send()
+            .await
+            .unwrap();
+        assert!(put.status().is_success(), "{kind}: {}", put.status());
+    };
+    let picture = ada
+        .app
+        .upload_for_pack("image/png", PICTURE.to_vec())
+        .await
+        .unwrap();
+    let pack = |name: &str| json!({ "images": { name: { "url": picture } } });
+    put(&shelf, "m.room.image_pack", "", pack("bowl")).await;
+    put(&kiln, "m.room.image_pack", "clay", pack("flame")).await;
+    // As packs were called before Matrix had them.
+    put(&guild, "im.ponies.room_emotes", "old", pack("seal")).await;
+    // The kiln says it is in the guild, which does not list it: ada runs both.
+    let via = json!({ "via": [server_of(&ada.id)], "canonical": true });
+    put(&kiln, "m.space.parent", &guild, via).await;
+
+    let own = ("bowl".to_owned(), None);
+    let of = |name: &str, space: &str| (name.to_owned(), Some(space.to_owned()));
+    let all = [own.clone(), of("flame", "Kiln"), of("seal", "Guild")];
+    let until = async |app: &App, room: &str, expected: &[(String, Option<String>)]| {
+        for _ in 0..100 {
+            if offered(app, room).await == expected {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(offered(app, room).await, expected);
+    };
+    until(&ada.app, &shelf, &all).await;
+    assert_eq!(offered(&ada.app, &attic).await, []);
+
+    // Ben is in the room alone; then in its space; then in the space above it as well.
+    ben.invited_by(&ada, &shelf).await;
+    until(&ben.app, &shelf, &all[..1]).await;
+    ben.invited_by(&ada, &kiln).await;
+    until(&ben.app, &shelf, &all[..2]).await;
+    ben.invited_by(&ada, &guild).await;
+    until(&ben.app, &shelf, &all).await;
+    let packs = ben.app.image_packs(&shelf).await.unwrap();
+    assert!(
+        packs[1..]
+            .iter()
+            .all(|pack| !pack.may_change && !pack.everywhere)
+    );
+    assert_eq!(packs[2].room_id.as_deref(), Some(kiln.as_str()));
+
+    // One is written by its name, as the room's own.
+    let (tell, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = ben.app.open_timeline(&shelf, tell).await.unwrap();
+    timeline
+        .send_message("so hot :flame: :bowl:", &[])
+        .await
+        .unwrap();
+    wait_for(&mut items, "the message with both pictures", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                body: EventBody::Text { html, .. },
+                ..
+            } => (html.as_deref()?.matches("data-mx-emoticon").count() == 2).then_some(()),
+            _ => None,
+        })
+    })
+    .await;
+
+    // What is allowed under the parental lock is this room, not its spaces.
+    ben.app.set_parental_code("24680").await.unwrap();
+    ben.app
+        .set_parental(true, vec![shelf.clone()], vec![])
+        .await
+        .unwrap();
+    assert!(ben.app.lock_parental().locked);
+    assert_eq!(offered(&ben.app, &shelf).await, all[..1]);
+    ben.app.unlock_parental("24680").unwrap();
+    ben.app.set_parental(false, vec![], vec![]).await.unwrap();
+
+    // Taken along, a pack is no longer there because of the space: first, once, everywhere.
+    let elsewhere = ben.app.create_room(Some("Notes"), &[], false, None);
+    let elsewhere = elsewhere.await.unwrap();
+    assert_eq!(offered(&ben.app, &elsewhere).await, []);
+    ben.app
+        .set_pack_everywhere(&kiln, "clay", true)
+        .await
+        .unwrap();
+    let along = ("flame".to_owned(), None);
+    assert_eq!(
+        offered(&ben.app, &shelf).await,
+        [along.clone(), own.clone(), of("seal", "Guild")]
+    );
+    assert_eq!(offered(&ben.app, &elsewhere).await, [along]);
+    ben.app
+        .set_pack_everywhere(&kiln, "clay", false)
+        .await
+        .unwrap();
+    assert_eq!(offered(&ben.app, &shelf).await, all);
+
+    // Out of the space, its packs are gone, and with it the way to the one above.
+    assert!(ben.app.leave_space(&kiln, &[]).await.unwrap().space_left);
+    ben.is_out_of(&[&kiln]).await;
+    until(&ben.app, &shelf, &all[..1]).await;
 }

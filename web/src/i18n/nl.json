@@ -1849,5 +1849,9 @@
   "Lists…": "Lijsten…",
   "a list needs a name of at most 60 characters": "een lijst heeft een naam nodig van hoogstens 60 tekens",
   "there is already a list with that name": "er is al een lijst met die naam",
-  "that list is no longer there": "die lijst is er niet meer"
+  "that list is no longer there": "die lijst is er niet meer",
+  "From the space {name}": "Van de space {name}",
+  "This space has no emoji or stickers of its own.": "Deze space heeft geen eigen emoji of stickers.",
+  "The rooms made in this space offer its packs too, to those who are in the space.": "Ook de kamers die in deze space zijn gemaakt, bieden deze pakketten aan, aan wie lid is van de space.",
+  "The pack goes for everyone in this space and its rooms. Messages sent with its pictures keep them.": "Het pakket verdwijnt voor iedereen in deze space en de kamers ervan. Berichten die met de afbeeldingen zijn verstuurd, houden ze."
 }

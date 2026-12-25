@@ -1849,5 +1849,9 @@
   "Lists…": "Listas…",
   "a list needs a name of at most 60 characters": "una lista necesita un nombre de 60 caracteres como máximo",
   "there is already a list with that name": "ya hay una lista con ese nombre",
-  "that list is no longer there": "esa lista ya no está"
+  "that list is no longer there": "esa lista ya no está",
+  "From the space {name}": "Del espacio {name}",
+  "This space has no emoji or stickers of its own.": "Este espacio no tiene emoji ni stickers propios.",
+  "The rooms made in this space offer its packs too, to those who are in the space.": "Las salas creadas en este espacio también ofrecen sus paquetes, a quienes están en el espacio.",
+  "The pack goes for everyone in this space and its rooms. Messages sent with its pictures keep them.": "El paquete desaparece para todas las personas de este espacio y sus salas. Los mensajes enviados con sus imágenes las conservan."
 }
