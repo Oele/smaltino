@@ -45,6 +45,7 @@ import livekit.org.webrtc.FrameCryptorKeyDerivationAlgorithm
 import livekit.org.webrtc.FrameCryptorKeyProvider
 import net.oele.smaltino.core.CallKey
 import net.oele.smaltino.core.CallLeaver
+import net.oele.smaltino.core.CallEmoji
 import net.oele.smaltino.core.CallMember
 import net.oele.smaltino.core.CallSfu
 import net.oele.smaltino.core.CallStatus
@@ -67,6 +68,11 @@ data class CallState(
      * it, that they left is said, not that they are being called.
      */
     val left: CallLeaver? = null,
+    /** Who has a hand up, longest up first, and the emoji shown for a moment: by the ids the members go by. */
+    val hands: List<String> = emptyList(),
+    val emoji: List<CallEmoji> = emptyList(),
+    /** An emoji of ours, or our hand, that could not be sent: said until the next one. */
+    val unsaid: Boolean = false,
     /** Whether the SFU our own sound goes to has been reached. */
     val connected: Boolean = false,
     /** Whether our microphone is kept silent. */
@@ -106,7 +112,11 @@ data class CallState(
     val unreachable: Map<String, String> = emptyMap(),
     /** The call is over; nothing more will come of it. */
     val over: Boolean = false,
-)
+) {
+    /** Whether our hand is up; none while an emoji or a hand of ours could reach nobody. */
+    val ownHand: Boolean?
+        get() = if (over || status != CallStatus.JOINED) null else members.firstOrNull { it.own }?.let { it.memberId in hands }
+}
 
 /** Something to see in a call: someone's camera or screen, to be drawn by a view of the room it came through. */
 class CallPicture(
@@ -237,6 +247,12 @@ object Calls {
      * asked (MediaProjection), good for this once. Or stops showing it.
      */
     fun share(on: Boolean, consent: Intent? = null) = session?.share(on, consent)
+
+    /** Shows an emoji in the call for a moment. */
+    fun react(emoji: String) = session?.gesture { it.react(emoji) }
+
+    /** Raises our hand, or lowers it. */
+    fun raiseHand(up: Boolean) = session?.gesture { it.setHand(up) }
 
     fun leave() = session?.leave()
 
@@ -502,6 +518,7 @@ internal class CallSession(
                     }
                 }
             }
+            is CallUpdate.Gestures -> change { copy(hands = update.hands, emoji = update.emoji) }
             is CallUpdate.Key -> {
                 keys += update.key
                 for (connection in connections) connection.keys?.set(update.key)
@@ -919,6 +936,21 @@ internal class CallSession(
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             change { copy(screen = false, problem = t("The screen could not be shown: {problem}", "problem" to (e.message ?: e.toString()))) }
+        }
+    }
+
+    /** An emoji or a hand of ours. (What is seen of it, the core tells.) */
+    fun gesture(send: suspend (Call) -> Unit) {
+        val call = joined ?: return
+        if (ended || leaving) return
+        change { copy(unsaid = false) }
+        scope.launch {
+            try {
+                send(call)
+            } catch (e: ClientException) {
+                Log.w(TAG, "a gesture was not sent: $e")
+                if (!ended && !leaving) change { copy(unsaid = true) }
+            }
         }
     }
 

@@ -1192,7 +1192,7 @@ class CallsTest : AppTest() {
      * tests of the call in Android's small window. Gives bob's side of the call, and his name as
      * the call's screen says it.
      */
-    private fun inACallWithBobLark(room: String): Pair<CallSession, String> {
+    private fun inACallWithBobLark(room: String, tell: (CallState) -> Unit = {}): Pair<CallSession, String> {
         val context = instrumentation.targetContext
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
         // The call's notification is what the user goes back and leaves by.
@@ -1213,12 +1213,75 @@ class CallsTest : AppTest() {
         app.onNodeWithTag("call-start").performClick()
         waitUntil("the SFU reached") { Calls.state.value?.connected == true }
         val atBob = AtomicReference<CallState?>(null)
-        val bobs = CallSession(context, bob, roomId, room, true) { atBob.set(it) }
+        val bobs = CallSession(context, bob, roomId, room, true) {
+            atBob.set(it)
+            tell(it)
+        }
         instrumentation.runOnMainSync { bobs.start() }
         val named = t("In the call with {name}.", "name" to "Bob Lark")
         waitFor("the call, with bob in it by his name", hasTestTag("call-told") and hasText(named))
         waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 && atBob.get()?.connected == true }
         return bobs to named
+    }
+
+    /**
+     * A raised hand and an emoji, both ways: ours by the button of the call's screen, bob's at
+     * his end; a hand until it is lowered, an emoji for a moment.
+     */
+    @Test
+    fun handsAndEmojiAreSeenByEverybodyInTheCall() {
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        val atBob = AtomicReference<CallState?>(null)
+        val (bobs, _) = inACallWithBobLark("Applause", atBob::set)
+        fun seen(words: String) = hasContentDescription(words) and hasAnyAncestor(hasTestTag("call-gestures"))
+        fun gone(words: String) = app.onAllNodes(seen(words)).fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+        fun raisedAtBob() = atBob.get()!!.let { bob -> bob.hands.map { of -> bob.members.single { it.memberId == of }.own } }
+        val mine = hasTestTag("call-reactions") and hasContentDescription(t("Reactions"))
+        val raised = hasTestTag("call-reactions") and hasContentDescription(t("Reactions, your hand is up"))
+        try {
+            waitFor("the way to them", mine)
+            app.onNode(mine).performClick()
+            waitFor("the hand to raise", hasTestTag("call-hand") and hasText(t("Raise hand")))
+            for ((emoji, label) in listOf(
+                "👍" to "Thumbs up", "🎉" to "Party", "👏" to "Clapping", "🥰" to "Love", "😄" to "Laugh", "👎" to "Thumbs down",
+            )) {
+                app.onNode(hasTestTag("call-react-$emoji") and hasContentDescription(t(label))).assertIsDisplayed()
+            }
+            shot("call-reactions")
+            app.onNodeWithTag("call-hand").performClick()
+            waitFor("our hand up", raised)
+            waitFor("our hand over the call", seen(t("{name} raised a hand", "name" to t("You"))))
+            waitUntil("ann's hand at bob") { raisedAtBob() == listOf(false) }
+
+            app.onNode(raised).performClick()
+            waitFor("the emoji", hasTestTag("call-react-👏"))
+            app.onNodeWithTag("call-react-👏").performClick()
+            waitUntil("ann's applause at bob") { atBob.get()!!.emoji.any { it.emoji == "👏" } }
+            waitUntil("it is over at both ends, and the hand is still up") {
+                atBob.get()!!.emoji.isEmpty() && Calls.state.value!!.emoji.isEmpty() && raisedAtBob() == listOf(false)
+            }
+
+            instrumentation.runOnMainSync { bobs.gesture { it.setHand(true) } }
+            val his = t("{name} raised a hand", "name" to "Bob Lark")
+            waitFor("bob's hand", seen(his))
+            instrumentation.runOnMainSync { bobs.gesture { it.react("🎉") } }
+            waitFor("bob's emoji", seen(t("{name} reacted with {emoji}", "name" to "Bob Lark", "emoji" to "🎉")))
+            shotNow("call-gestures")
+
+            app.onNode(raised).performClick()
+            waitFor("the hand to lower", hasTestTag("call-hand") and hasText(t("Lower hand")))
+            app.onNodeWithTag("call-hand").performClick()
+            waitFor("our hand down", mine)
+            waitUntil("ann's hand down at bob") { raisedAtBob() == listOf(true) }
+            // He leaves with his hand up: it goes with him.
+            instrumentation.runOnMainSync { bobs.leave() }
+            waitUntil("bob's hand gone with him") { gone(his) }
+        } finally {
+            instrumentation.runOnMainSync {
+                Calls.leave()
+                bobs.leave()
+            }
+        }
     }
 
     /** What the nodes [matcher] finds say, now. */

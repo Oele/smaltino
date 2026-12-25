@@ -1,6 +1,10 @@
 package net.oele.smaltino.ui
 
 import android.Manifest
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.runtime.DisposableEffect
@@ -315,6 +319,7 @@ fun CallBar(
         if (elsewhere) append(state.roomName).append(": ")
         append(standing(state, people, client.userId()))
         if (!state.over) state.problem?.let { append(' ').append(it) }
+        if (!state.over && state.unsaid) append(' ').append(t("Could not send the reaction."))
     }
     val bar = Modifier
         .fillMaxWidth()
@@ -413,6 +418,18 @@ fun CallBar(
                     selected = state.screen,
                     modifier = Modifier.testTag("call-share-screen"),
                 )
+                state.ownHand?.let { up ->
+                    var choosing by remember(state.account, state.roomId) { mutableStateOf(false) }
+                    // Lit while our hand is up, as on the web.
+                    DrawnButton(
+                        if (up) Drawing.Hand else Drawing.Emoji,
+                        if (up) t("Reactions, your hand is up") else t("Reactions"),
+                        onClick = { choosing = true },
+                        selected = up,
+                        modifier = Modifier.testTag("call-reactions"),
+                    )
+                    if (choosing) CallReactions(up, onDismiss = { choosing = false })
+                }
                 DrawnButton(Drawing.Chat, t("Back to the conversation"), onClick = onBack!!, modifier = Modifier.testTag("call-back"))
             } else if (!elsewhere) {
                 DrawnButton(Drawing.Open, t("Show the call"), onClick = { Calls.showScreen(true) }, modifier = Modifier.testTag("call-show"))
@@ -452,6 +469,101 @@ fun CallBar(
             Icon(Drawing.Call.image, contentDescription = null, tint = ink, modifier = Modifier.size(18.dp))
             saying(Modifier.weight(1f).padding(horizontal = Space.s))
             buttons()
+        }
+    }
+}
+
+/**
+ * What can be said in a call without a sound, as on the web and iOS: an emoji for a moment, and
+ * a raised hand, which stays up until it is lowered.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CallReactions(up: Boolean, onDismiss: () -> Unit) {
+    val title = t("Reactions")
+    // The sheet has its own window, which otherwise loses the app's text size.
+    val density = LocalDensity.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        modifier = Modifier.semantics { paneTitle = title },
+    ) {
+        CompositionLocalProvider(LocalDensity provides density) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = Space.l)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = Space.l).semantics { heading() },
+                )
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.s),
+                    horizontalArrangement = Arrangement.spacedBy(Space.xs, Alignment.CenterHorizontally),
+                ) {
+                    for ((emoji, label) in listOf(
+                        "👍" to t("Thumbs up"), "🎉" to t("Party"), "👏" to t("Clapping"),
+                        "🥰" to t("Love"), "😄" to t("Laugh"), "👎" to t("Thumbs down"),
+                    )) {
+                        TextButton(
+                            onClick = {
+                                Calls.react(emoji)
+                                onDismiss()
+                            },
+                            contentPadding = PaddingValues(Space.xs),
+                            modifier = Modifier.testTag("call-react-$emoji").semantics { contentDescription = label },
+                        ) {
+                            Text(emoji, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.clearAndSetSemantics {})
+                        }
+                    }
+                }
+                ListRow(
+                    if (up) t("Lower hand") else t("Raise hand"),
+                    Modifier.testTag("call-hand"),
+                    leading = Leading.Icon(Drawing.Hand),
+                    onClick = {
+                        Calls.raiseHand(!up)
+                        onDismiss()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Who has a hand up, and the emoji shown just now, each with whose it is: over the top of the call. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CallGestures(state: CallState, nameOf: (String) -> String) {
+    // (Whether it is a hand, by itself: a ✋ can also be sent as an emoji.)
+    val said = state.hands.map { Triple(it, "✋", true) } + state.emoji.map { Triple(it.memberId, it.emoji, false) }
+    if (state.over || said.isEmpty()) return
+    FlowRow(
+        Modifier.testTag("call-gestures"),
+        horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(Space.s),
+    ) {
+        for ((of, emoji, hand) in said) {
+            key(of, emoji, hand) {
+                val name = if (state.members.any { it.own && it.memberId == of }) t("You") else nameOf(of)
+                val words = if (hand) t("{name} raised a hand", "name" to name) else t("{name} reacted with {emoji}", "name" to name, "emoji" to emoji)
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = CircleShape,
+                    modifier = Modifier.clearAndSetSemantics {
+                        contentDescription = words
+                        liveRegion = LiveRegionMode.Polite
+                    },
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = Space.m, vertical = Space.xs),
+                        horizontalArrangement = Arrangement.spacedBy(Space.s),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(emoji, style = MaterialTheme.typography.titleLarge)
+                        Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
         }
     }
 }
@@ -708,31 +820,34 @@ fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Bool
             // core's words: over the top of the call, as on the web and iOS, in the order they
             // are in it, a person's devices once.
             val unreachable = if (state.over) emptyList() else state.members.mapNotNull { state.unreachable[it.memberId] }.distinct()
-            if (unreachable.isNotEmpty()) {
-                Column(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .testTag("call-unreachable")
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(Space.xs),
-                ) {
-                    for (why in unreachable) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            shape = RoundedCornerShape(Radius.l),
-                        ) {
-                            Text(
-                                why,
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = Space.m, vertical = Space.xs),
-                            )
+            Column(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Space.m),
+            ) {
+                if (unreachable.isNotEmpty()) {
+                    Column(
+                        Modifier.testTag("call-unreachable").semantics { liveRegion = LiveRegionMode.Polite },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(Space.xs),
+                    ) {
+                        for (why in unreachable) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                shape = RoundedCornerShape(Radius.l),
+                            ) {
+                                Text(
+                                    why,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = Space.m, vertical = Space.xs),
+                                )
+                            }
                         }
                     }
                 }
+                CallGestures(state, ::nameOf)
             }
         }
         CallBar(client, state, people, onBack = onBack)
