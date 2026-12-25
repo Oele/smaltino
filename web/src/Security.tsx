@@ -2421,8 +2421,8 @@ export function Comparison({
               ? t("The verification was called off here.")
               : person
                 ? t("The verification was called off by {name}.", { name: person.name })
-                : t("The verification was called off on the other device.")}{" "}
-            {verification.reason}.
+                : t("The verification was called off on the other device.")}
+            {verification.reason && ` ${verification.reason}.`}
           </p>
           <button className="filled" onClick={run(() => client.endVerification())}>{t("Close")}</button>
         </>

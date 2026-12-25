@@ -1921,5 +1921,9 @@
   "My emoji": "Mijn emoji",
   "My stickers": "Mijn stickers",
   "My emoji and stickers": "Mijn emoji en stickers",
-  "Smaltino keeps your own emoji and stickers in this room, so that other apps can show them too. If you leave it, they are gone.": "Smaltino bewaart je eigen emoji en stickers in deze kamer, zodat andere apps ze ook kunnen tonen. Verlaat je de kamer, dan zijn ze weg."
+  "Smaltino keeps your own emoji and stickers in this room, so that other apps can show them too. If you leave it, they are gone.": "Smaltino bewaart je eigen emoji en stickers in deze kamer, zodat andere apps ze ook kunnen tonen. Verlaat je de kamer, dan zijn ze weg.",
+  "It took too long. Ask again": "Het duurde te lang. Vraag het opnieuw",
+  "Another device has answered": "Een ander apparaat heeft geantwoord",
+  "The two devices know no way to verify in common": "De twee apparaten kennen geen gemeenschappelijke manier om te verifiëren",
+  "Something went wrong between the two devices. Ask again": "Er ging iets mis tussen de twee apparaten. Vraag het opnieuw"
 }

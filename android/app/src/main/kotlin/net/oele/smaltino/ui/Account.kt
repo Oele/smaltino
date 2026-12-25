@@ -2707,7 +2707,7 @@ internal fun Comparison(
                 party != null -> t("The verification was called off by {name}.", "name" to party.name)
                 else -> t("The verification was called off on the other device.")
             }
-            Text("$calledOff ${verification.reason}.")
+            Text(if (verification.reason.isEmpty()) calledOff else "$calledOff ${verification.reason}.")
             Button(onClick = { attempt { client.endVerification() } }) { Text(t("Close")) }
         }
         is Verification.Idle -> Unit
