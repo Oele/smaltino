@@ -94,6 +94,7 @@ import net.oele.smaltino.core.AccountState
 import net.oele.smaltino.core.Membership
 import net.oele.smaltino.SmaltinoApplication
 import net.oele.smaltino.core.CallLeaver
+import net.oele.smaltino.core.CallMember
 import net.oele.smaltino.core.CallStatus
 import net.oele.smaltino.core.Person
 import net.oele.smaltino.core.RoomSummary
@@ -259,6 +260,22 @@ fun rememberCallJoining(client: Client, room: RoomSummary, answerHere: Boolean =
 private fun leftWords(left: CallLeaver): String = t("{who} left", "who" to (left.name ?: localpart(left.userId)))
 
 /**
+ * That someone is waited for, if anyone is: the homeserver has not heard from them for a while,
+ * and they are in the call still (as on iOS and the web).
+ */
+private fun waitWords(state: CallState): String? {
+    val names = state.away.map { it.name ?: localpart(it.userId) }.distinct()
+    return if (names.isEmpty()) null else t("Waiting for {name}…", "name" to names.joinToString(", "))
+}
+
+/** Whether nobody else is in the call but people who are waited for. */
+private fun onlyWaiting(state: CallState, others: List<CallMember>) = others.isNotEmpty() && others.all { other -> state.away.any { it.memberId == other.memberId } }
+
+/** What a member goes by: as the room has them in its call ([people]), or, waited for, as the call has them. */
+private fun memberName(state: CallState, people: List<Person>, userId: String) =
+    people.firstOrNull { it.userId == userId }?.displayName ?: state.away.firstOrNull { it.userId == userId }?.name ?: localpart(userId)
+
+/**
  * What the bar says of where the call stands. [people] are the room's people in the call, for
  * their names; none while they are not known yet (see [CallScreen]).
  */
@@ -270,17 +287,21 @@ private fun standing(state: CallState, people: List<Person>?, ownId: String): St
         CallStatus.LEAVING, CallStatus.LEFT -> t("Leaving the call…")
         else -> {
             val others = state.members.filter { !it.own && it.userId != ownId }
+            val waiting = waitWords(state)
+            // Nobody else is there to talk to for sure: that is all there is to say.
+            if (waiting != null && onlyWaiting(state, others)) return waiting
             // Nobody named while their names are not known: not by a user ID that gives way
             // to their name a moment later.
             if (people == null && others.isNotEmpty()) return t("You are in the call.")
             val names = others
-                .map { member -> people.orEmpty().firstOrNull { it.userId == member.userId }?.displayName ?: localpart(member.userId) }
+                .map { member -> memberName(state, people.orEmpty(), member.userId) }
                 .distinct()
-            when (names.size) {
+            val inIt = when (names.size) {
                 0 -> state.left?.let(::leftWords) ?: t("You are in the call. Nobody else is yet.")
                 1 -> t("In the call with {name}.", "name" to names[0])
                 else -> t("In the call with {names}.", "names" to names.joinToString(", "))
             }
+            if (waiting == null) inIt else "$inIt $waiting"
         }
     }
 }
@@ -648,7 +669,7 @@ fun CallStage(state: CallState, people: List<Person>) {
     fun nameOf(of: String): String {
         if (of == CallPicture.OWN) return t("You")
         val member = state.members.firstOrNull { it.memberId == of } ?: return t("Someone")
-        return people.firstOrNull { it.userId == member.userId }?.displayName ?: localpart(member.userId)
+        return memberName(state, people, member.userId)
     }
     Row(
         Modifier
@@ -741,7 +762,7 @@ fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Bool
     fun nameOf(of: String): String {
         val member = state.members.firstOrNull { it.memberId == of } ?: return t("Someone")
         if (people == null) return t("Someone")
-        return people.firstOrNull { it.userId == member.userId }?.displayName ?: localpart(member.userId)
+        return memberName(state, people, member.userId)
     }
     val theirs = state.pictures.filter { it.of != CallPicture.OWN }.sortedByDescending { it.screen }
     val ours = state.pictures.firstOrNull { it.of == CallPicture.OWN }
@@ -789,6 +810,17 @@ fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Bool
                             color = CallInk.copy(alpha = 0.8f),
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.testTag(if (left != null) "call-left" else "call-calling"),
+                        )
+                    }
+                    // Or the other is waited for, who may be back any moment.
+                    val waiting = if (!state.over && onlyWaiting(state, others)) waitWords(state) else null
+                    if (waiting != null) {
+                        Text(
+                            waiting,
+                            color = CallInk.copy(alpha = 0.8f),
+                            style = MaterialTheme.typography.bodyLarge,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.testTag("call-waiting"),
                         )
                     }
                 }

@@ -250,9 +250,9 @@ abstract class AppTest {
     }
 
     /** A device of `name`, signed in and syncing, that is the core alone: no screen. */
-    protected fun peer(name: String, password: String): Client = runBlocking {
+    protected fun peer(name: String, password: String, server: String = lab): Client = runBlocking {
         val store = File(instrumentation.targetContext.cacheDir, "peer-$run-${peers.size}").path
-        Client.login(store, null, lab, name, password, "test peer").also {
+        Client.login(store, null, server, name, password, "test peer").also {
             it.startSync()
             peers += it
         }
