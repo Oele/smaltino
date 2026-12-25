@@ -454,6 +454,7 @@ class FilesTest : AppTest() {
         app.onNodeWithTag("pack-use-BOTH").performScrollTo().performClick()
         shot("pack-edit")
         app.onNodeWithTag("pack-save").performClick()
+        waitUntil("the form gone again") { app.onAllNodes(hasTestTag("pack-name")).fetchSemanticsNodes().isEmpty() }
         waitFor("the new name", hasText("Glazes and slips"))
         with(held().single()) {
             assertEquals("Glazes and slips", name)
@@ -2209,7 +2210,9 @@ class FilesTest : AppTest() {
             app.onNode(microphone).performClick()
             waitFor("word that it is recording", hasText(t("Recording {time}").substringBefore("{time}").trim(), substring = true))
             app.onNodeWithContentDescription(t("Send recording")).assertDoesNotExist()
-            Thread.sleep(1500)
+            // (Not asleep: the screen's clock stands still then, and no loudness is noted.)
+            val until = SystemClock.elapsedRealtime() + 1500
+            app.waitUntil(10_000) { SystemClock.elapsedRealtime() >= until }
         }
         fun delete() {
             app.onNodeWithContentDescription(t("Delete recording")).performClick()

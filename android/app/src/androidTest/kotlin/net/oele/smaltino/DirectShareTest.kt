@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ShortcutManager
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -134,7 +135,8 @@ class DirectShareTest : AppTest() {
             send()
             waitUntil("the files at the other end") { seen.get().filterIsInstance<TimelineItem.Event>().count { it.body is EventBody.Media } == 2 }
 
-            back()
+            // (By the bar's button: the back key would first put the keyboard away.)
+            app.onNodeWithContentDescription(t("Back to rooms")).performClick()
             waitFor("the list", hasTestTag("me"))
             context.startActivity(checkNotNull(shortcut.intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             waitFor("the conversation touched under the app's icon", hasTestTag("composer"))
