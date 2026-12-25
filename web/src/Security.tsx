@@ -1046,11 +1046,11 @@ const TRUST = { verified: t("Verified"), unverified: t("Not verified"), unknown:
 /** Letting a new device in by a QR code shown here, which it scans. */
 function LinkDevice({ client }: { client: Client }) {
   const [linking, setLinking] = useState(false);
-  // In development builds only, a code "scanned" from a new device can be handed in, as a
-  // phone would scan it: the tests let one browser let another in that way.
+  // In development builds and those built for the tests only, a code "scanned" from a new device
+  // can be handed in, as a phone would scan it: the tests let one browser let another in that way.
   const [scanned, setScanned] = useState<Uint8Array>();
   useEffect(() => {
-    if (!import.meta.env.DEV) return;
+    if (!(import.meta.env.DEV || import.meta.env.VITE_SMALTINO_VERSION === "test-built")) return;
     const hook = window as unknown as { smaltinoScanQr?: (code: number[]) => void };
     hook.smaltinoScanQr = (code) => {
       setScanned(Uint8Array.from(code));
@@ -2174,12 +2174,13 @@ function ResetIdentity({ client, notTheirs, onDone }: { client: Client; notTheir
 }
 
 /**
- * In development builds only: a verification code "scanned" by this browser can be handed in,
- * as a camera would read it, while there is one to scan. As `LinkDevice` does.
+ * In development builds and those built for the tests only: a verification code "scanned" by
+ * this browser can be handed in, as a camera would read it, while there is one to scan. As
+ * `LinkDevice` does.
  */
 function useScanned(client: Client, wanted: boolean) {
   useEffect(() => {
-    if (!import.meta.env.DEV || !wanted) return;
+    if (!(import.meta.env.DEV || import.meta.env.VITE_SMALTINO_VERSION === "test-built") || !wanted) return;
     const hook = window as unknown as { smaltinoScanQr?: (code: number[]) => void };
     const before = hook.smaltinoScanQr;
     hook.smaltinoScanQr = (code) => void client.scanVerificationCode(Uint8Array.from(code));

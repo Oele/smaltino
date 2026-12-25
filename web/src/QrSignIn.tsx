@@ -98,7 +98,7 @@ export function QrCode({ code, label }: { code: number[]; label: string }) {
       current = false;
     };
   }, [code]);
-  return picture ? <img className="qr-code" src={picture} alt={label} data-code={import.meta.env.DEV ? code.join(",") : undefined} width={288} height={288} /> : null;
+  return picture ? <img className="qr-code" src={picture} alt={label} data-code={import.meta.env.DEV || import.meta.env.VITE_SMALTINO_VERSION === "test-built" ? code.join(",") : undefined} width={288} height={288} /> : null;
 }
 
 /** What one step of a QR sign-in asks of the user, on this device. */

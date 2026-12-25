@@ -17,4 +17,11 @@ backing_up: boolean,
  * unverified then, whatever the new identity vouches for. Gone once this device is
  * confirmed again.
  */
-replaced: IdentityReplaced | null, };
+replaced: IdentityReplaced | null, 
+/**
+ * For a device that is not verified: whether the account has another one that could confirm
+ * it, which is one its identity vouches for. `None` where that is not known (yet), and for
+ * a device that needs no confirming. With `recovery` disabled and none of these, nothing
+ * can confirm this device.
+ */
+other_device: boolean | null, };

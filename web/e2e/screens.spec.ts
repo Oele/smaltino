@@ -158,6 +158,7 @@ const WAITING: string[] = [];
  *   ellipsis (told of as words cut short).
  * - Words cut short, with an ellipsis or without, or lines held to a number of them (a clamp),
  *   where wrapped they would be whole: but for what is cut short on purpose (`onPurpose`).
+ * - A row's words that lie under what stands at the row's end, or right up against it.
  *
  * What is in `waiting` is passed over.
  */
@@ -301,6 +302,27 @@ function largeTextFaults({ onPurpose, waiting }: { onPurpose: string; waiting: s
         faults.push(`${named(e)} "${said(e)}" cut short${style.textOverflow === "ellipsis" ? " (…)" : ""}`);
         break;
       }
+    }
+  }
+
+  // A row's words beside what stands at its end, not under it.
+  for (const row of document.body.querySelectorAll(".list-row")) {
+    const at = row.querySelector(":scope > :is(.list-row-chevron, .list-row-control, .list-row-switch, .list-row-meta)");
+    if (!at || !looked(row) || !shown(at)) continue;
+    const end = at.getBoundingClientRect();
+    if (end.width < 2) continue;
+    for (const words of row.querySelectorAll(":is(.list-row-headline, .list-row-supporting)")) {
+      if (at.contains(words) || !shown(words)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      const under = [...range.getClientRects()].find(
+        (line) => line.width > 0 && line.bottom > end.top + 1 && line.top < end.bottom - 1 && line.right > end.left + 1 && line.left < end.right - 1,
+      );
+      // (Touching it is one with it to the eye: 4 px at least.)
+      const near = [...range.getClientRects()].find(
+        (line) => line.width > 0 && line.bottom > end.top + 1 && line.top < end.bottom - 1 && line.left < end.left && line.right > end.left - 4,
+      );
+      if (under ?? near) faults.push(`${named(words)} "${said(words)}" ${under ? "under" : "against"} the ${named(at)} at its row's end`);
     }
   }
   return faults;

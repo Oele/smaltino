@@ -2997,6 +2997,9 @@ body { letter-spacing: var(--interface-spacing, normal); }
 }
 :root[data-large-text] .list-row > :is(.list-row-control, .list-row-switch, .list-row-meta) { margin-inline-start: var(--lead-room); }
 :root[data-large-text] .list-row > .list-row-chevron { margin-inline-start: auto; }
+/* (It keeps its own place, not the room of what is at the start: the words give nothing back
+   beside it, or they ran on under it, "Space settings" up against its chevron.) */
+:root[data-large-text] .list-row:has(> .list-row-chevron) > :is(.list-row-text, .list-row-hit) { margin-inline-end: 0; }
 /* (A setting's switch stands under its words always, where they begin, its words the whole width,
    whether or not their longest word would fit beside it (the owner's choice, 2026-12-11; as
    Android and iOS have it): beside it, words that did fit stood in a narrow column ("Link",
