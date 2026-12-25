@@ -18879,7 +18879,7 @@ test("a video played at the end leaves the view at the end, and what comes next 
   const spareId = await createPlainRoom(token, spare, [bo]);
   await joinRoom(boToken, spareId);
   await sendRaw(token, spareId, { msgtype: "m.text", body: "the spare reel is empty" });
-  for (let n = 1; n <= 16; n++) await sendRaw(token, reelId, { msgtype: "m.text", body: `reel note ${n}` });
+  for (let n = 1; n <= 19; n++) await sendRaw(token, reelId, { msgtype: "m.text", body: `reel note ${n}` });
   const clip = readFileSync(CLIP);
   const uploaded = await fetch(`${LAB}/_matrix/media/v3/upload?filename=clip.webm`, {
     method: "POST",
