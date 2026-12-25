@@ -103,6 +103,7 @@ export function ConfirmDialog({
   busyAction,
   danger = true,
   ready = true,
+  lockWhileBusy = false,
   onConfirm,
   onCancel,
   children,
@@ -115,6 +116,8 @@ export function ConfirmDialog({
   danger?: boolean;
   /** Whether the answer can be given yet (what it needs is filled in). */
   ready?: boolean;
+  /** Whether the question stays, and cannot be left, until what was asked for is answered. */
+  lockWhileBusy?: boolean;
   onConfirm: () => Promise<unknown>;
   onCancel: () => void;
   /** Anything to fill in first, under the text (a reason). */
@@ -140,7 +143,7 @@ export function ConfirmDialog({
     });
   };
   return (
-    <Dialog title={title} onClose={onCancel} role="alertdialog">
+    <Dialog title={title} onClose={onCancel} role="alertdialog" busy={lockWhileBusy && busy}>
       {/* (Not a form: the dialog may stand inside one, as the devices' question does.) */}
       <div
         ref={fields}
@@ -148,6 +151,9 @@ export function ConfirmDialog({
         onKeyDown={(e) => {
           const field = e.target;
           if (e.key !== "Enter" || !(field instanceof HTMLInputElement) || field.type === "checkbox" || field.type === "radio") return;
+          // Enter may still be the input method's, to take a word it offers. (Some have ended
+          // the composing by then and say so with 229 alone.)
+          if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
           e.preventDefault();
           confirm();
         }}
@@ -156,7 +162,7 @@ export function ConfirmDialog({
         {children}
         {problem && <ErrorText text={problem} assertive />}
         <span className="dialog-actions">
-          <Button kind="text" onClick={onCancel}>
+          <Button kind="text" onClick={onCancel} disabled={lockWhileBusy && busy}>
             {t("Cancel")}
           </Button>
           <Button kind="text" danger={danger} disabled={busy || !ready} onClick={confirm}>

@@ -363,6 +363,8 @@
   "the room": "la sala",
   "Report this message?": "¿Denunciar este mensaje?",
   "Reported.": "Denunciado.",
+  "Also ignore this person": "Ignorar también a esta persona",
+  "Reported, but this person could not be ignored.": "Se ha enviado la denuncia, pero no se ha podido ignorar a esta persona.",
   "Report": "Denunciar",
   "Delete this message?": "¿Borrar este mensaje?",
   "1 reply": "1 respuesta",

@@ -621,6 +621,7 @@ export function RoomView({
       )}
       <OpenRoomMessage.Provider value={goToMessage}>
       <Pinning.Provider value={pinning}>
+      <JoinedRoom.Provider value={joined}>
       <div className={side ? "room-body with-side" : "room-body"}>
         <div className="room-main">
           {room.membership === "knocked" ? (
@@ -768,6 +769,7 @@ export function RoomView({
         )}
         {side && <Toast shown={overSide.shown} />}
       </div>
+      </JoinedRoom.Provider>
       </Pinning.Provider>
       </OpenRoomMessage.Provider>
       {asking === "invite" && (
@@ -1672,6 +1674,9 @@ const BY_HAND = 600;
 const LEAVING_END = 300;
 
 const OpenRoomMessage = createContext<(eventId: string) => void>(() => {});
+
+/** Whether the user is in the room that is open, its threads included. */
+const JoinedRoom = createContext(false);
 
 /** Whether the user may delete what others wrote in the conversation that is open. */
 const Moderating = createContext(false);
@@ -3097,7 +3102,8 @@ const EventRow = memo(function EventRow({
   const adding = useContext(MayAdd);
   const answers = !suspended && adding.may_post;
   const reacts = !suspended && adding.may_react;
-  const [reason, setReason] = useState("");
+  // The server takes a report only of a message it has, from someone in the room.
+  const reports = useContext(JoinedRoom) && !!timeline && !!item.event_id && !item.is_own;
   // What was done with it ("Link copied."), said for a moment at the foot of the conversation.
   const say = useContext(Toasts);
   const roomsNow = useContext(RoomsNow);
@@ -3333,7 +3339,7 @@ const EventRow = memo(function EventRow({
     // With developer mode on: the event as the server sent it, and decrypted (Sources.tsx). Once
     // it has reached the server, which is where its source comes from.
     if (developerMode() && item.event_id) items.push({ label: t("View source"), icon: "code", onSelect: () => setAsking("source") });
-    if (!item.is_own) items.push({ label: t("Report"), icon: "report", danger: true, apart: true, onSelect: () => setAsking("report") });
+    if (reports) items.push({ label: t("Report"), icon: "report", danger: true, apart: true, onSelect: () => setAsking("report") });
     // One's own, and anyone's for those who keep order in the room.
     if (item.is_own || mayDeleteOthers) items.push({ label: t("Delete"), icon: "delete", danger: true, apart: item.is_own, onSelect: () => setAsking("delete") });
     return items;
@@ -3676,21 +3682,8 @@ const EventRow = memo(function EventRow({
           </span>
         </Dialog>
       )}
-      {asking === "report" && (
-        <ConfirmDialog
-          title={t("Report this message?")}
-          text={t("It is reported to those who run your server. Nobody in the conversation is told.")}
-          action={t("Report")}
-          onConfirm={async () => {
-            await timeline?.report(item.id, reason.trim() || undefined);
-            setAsking(undefined);
-            setReason("");
-            say(t("Reported."));
-          }}
-          onCancel={() => setAsking(undefined)}
-        >
-          <TextInput label={t("Reason (optional)")} value={reason} onChange={setReason} limit={300} />
-        </ConfirmDialog>
+      {asking === "report" && reports && timeline && (
+        <ReportMessageDialog client={client} timeline={timeline} item={item} onClose={() => setAsking(undefined)} />
       )}
       {asking === "delete" && (
         <ConfirmDialog
@@ -3720,6 +3713,60 @@ const EventRow = memo(function EventRow({
     </li>
   );
 });
+
+/**
+ * Reports a message to those who run the server, and, only where that is ticked, ignores who
+ * wrote it, in every room. Two requests: the second only once the server took the first, and a
+ * refusal of the second never offers the first again. It begins with no reason and unticked
+ * each time. The message corrected or deleted meanwhile leaves the question standing: it is
+ * the event that is reported, and its writer must not be able to take the question away.
+ */
+function ReportMessageDialog({ client, timeline, item, onClose }: {
+  client: Client;
+  timeline: Timeline;
+  item: EventItem;
+  onClose: () => void;
+}) {
+  const say = useContext(Toasts);
+  const [reason, setReason] = useState("");
+  const [ignore, setIgnore] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const label = t("Also ignore this person");
+  return (
+    <ConfirmDialog
+      title={t("Report this message?")}
+      text={t("It is reported to those who run your server. Nobody in the conversation is told.")}
+      action={t("Report")}
+      lockWhileBusy
+      onConfirm={async () => {
+        setBusy(true);
+        try {
+          await timeline.report(item.id, reason.trim() || undefined);
+        } catch (error) {
+          setBusy(false);
+          throw error;
+        }
+        // (Ignoring takes this row out of the conversation, maybe before the answer is here:
+        // the toast is the conversation's, and goes on.)
+        const ignored = !ignore || (await client.setIgnored(item.sender, true).then(() => true, () => false));
+        onClose();
+        say(ignored ? t("Reported.") : t("Reported, but this person could not be ignored."));
+      }}
+      onCancel={onClose}
+    >
+      <TextInput label={t("Reason (optional)")} value={reason} onChange={setReason} limit={300} autoComplete="off" disabled={busy} />
+      <ListRow
+        className="outset"
+        density="compact"
+        wrap
+        disabled={busy}
+        leading={{ check: { checked: ignore, onChange: setIgnore, label } }}
+        headline={label}
+        supporting={<bdi>{item.sender}</bdi>}
+      />
+    </ConfirmDialog>
+  );
+}
 
 /**
  * Why a message was not sent, in the same words on all three apps: the app's own for the

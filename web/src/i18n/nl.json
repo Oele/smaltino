@@ -363,6 +363,8 @@
   "the room": "de kamer",
   "Report this message?": "Dit bericht melden?",
   "Reported.": "Gemeld.",
+  "Also ignore this person": "Deze persoon ook negeren",
+  "Reported, but this person could not be ignored.": "Gemeld, maar het negeren van deze persoon is niet gelukt.",
   "Report": "Melden",
   "Delete this message?": "Dit bericht verwijderen?",
   "1 reply": "1 antwoord",

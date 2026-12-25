@@ -7534,6 +7534,151 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
   await expect(messages(u).getByText(new RegExp(`slaps .*${uma.name}.* around a bit`))).toBeVisible();
 });
 
+/** Asks to report a message, from its menu: each time anew, with no reason and nobody to be ignored. */
+async function askToReport(page: Page, text: string, sender: string) {
+  await messages(page).locator(".text", { hasText: text }).click({ button: "right" });
+  await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Report", exact: true }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Report this message?" });
+  const reason = dialog.getByLabel("Reason (optional)");
+  const ignore = dialog.getByRole("checkbox", { name: "Also ignore this person", exact: true });
+  await expect(reason).toBeFocused();
+  await expect(reason).toHaveValue("");
+  await expect(ignore).not.toBeChecked();
+  await expect(dialog.getByText(sender, { exact: true })).toBeVisible();
+  return { dialog, reason, ignore, report: dialog.getByRole("button", { name: "Report", exact: true }) };
+}
+
+test("reporting a message can also ignore its sender, only when chosen", async ({ browser }) => {
+  const run = runId();
+  const { ann, annToken, ben, benToken, kiln, shed, b } = await twoRooms(browser, run);
+  const first = await sendRaw(annToken, kiln, { msgtype: "m.text", body: "first remark" });
+  const second = await sendRaw(annToken, kiln, { msgtype: "m.text", body: "second remark" });
+  await sayRaw(benToken, kiln, "my reply");
+  await sayRaw(annToken, shed, "in another room");
+  await sayRaw(benToken, shed, "my other reply");
+  await openRow(b, `Kiln ${run}`);
+  const reports: { room: string; event: string; reason?: string }[] = [];
+  let ignores = 0;
+  b.context().on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (request.method() === "PUT" && pathname.endsWith("/account_data/m.ignored_user_list")) ignores++;
+    const path = pathname.match(/\/rooms\/([^/]+)\/report\/([^/]+)$/);
+    if (path && request.method() === "POST") {
+      reports.push({ room: decodeURIComponent(path[1]!), event: decodeURIComponent(path[2]!), reason: request.postDataJSON().reason });
+    }
+  });
+  const ignored = async () => (await accountData(benToken, ben.userId, "m.ignored_user_list"))?.ignored_users ?? {};
+  const chat = messages(b);
+
+  // Cancelled: nothing is sent, and the next question begins anew (askToReport looks).
+  const cancelled = await askToReport(b, "first remark", ann.userId);
+  await cancelled.reason.fill("changed my mind");
+  await cancelled.ignore.check();
+  await cancelled.dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(cancelled.dialog).toHaveCount(0);
+  expect(reports).toEqual([]);
+  expect(ignores).toBe(0);
+
+  const plain = await askToReport(b, "first remark", ann.userId);
+  await plain.reason.fill("  just report  ");
+  await plain.reason.press("Enter");
+  await expect(plain.dialog).toHaveCount(0);
+  await expect(toast(b)).toHaveText("Reported.");
+  expect(reports).toEqual([{ room: kiln, event: first, reason: "just report" }]);
+  expect(ignores).toBe(0);
+  expect(await ignored()).toEqual({});
+  await expect(chat.getByText("first remark")).toBeVisible();
+
+  // Ticked with the space bar, as a keyboard does it.
+  const both = await askToReport(b, "second remark", ann.userId);
+  await both.reason.fill("repeated");
+  await b.keyboard.press("Tab");
+  await expect(both.ignore).toBeFocused();
+  await b.keyboard.press("Space");
+  await expect(both.ignore).toBeChecked();
+  await themedShots(b, "report-ignore");
+  await both.report.click();
+  await expect(both.dialog).toHaveCount(0);
+  await expect(toast(b)).toHaveText("Reported.");
+  expect(reports).toEqual([{ room: kiln, event: first, reason: "just report" }, { room: kiln, event: second, reason: "repeated" }]);
+  await expect.poll(ignored).toEqual({ [ann.userId]: {} });
+  expect(ignores).toBe(1);
+  // It holds for the account, in every room; one's own messages are back once the timeline is filled anew.
+  await expect(chat.getByText("first remark")).toHaveCount(0);
+  await expect(chat.getByText("my reply")).toBeVisible();
+  await expect(chat.getByText(/first remark|second remark/)).toHaveCount(0);
+  await openRow(b, `Shed ${run}`);
+  await expect(chat.getByText("my other reply")).toBeVisible();
+  await expect(chat.getByText("in another room")).toHaveCount(0);
+});
+
+test("a refused report ignores nobody, and a refused ignoring never reports twice", async ({ browser }) => {
+  const run = runId();
+  const { ann, annToken, ben, benToken, kiln, b } = await twoRooms(browser, run);
+  const before = await sendRaw(annToken, kiln, { msgtype: "m.text", body: "before correction" });
+  await sayRaw(annToken, kiln, "still here");
+  await openRow(b, `Kiln ${run}`);
+  let release!: () => void;
+  const waiting = new Promise<void>((done) => { release = done; });
+  const writes: string[] = [];
+  const refused = { status: 403, headers: { "access-control-allow-origin": "*" }, json: { errcode: "M_FORBIDDEN", error: "Not now." } };
+  await b.context().route((url) => url.pathname.includes("/report/"), async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    writes.push(`report ${decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-1)!) === before ? "corrected" : "other"}`);
+    if (writes.length === 1) return route.fulfill(refused);
+    await waiting;
+    await route.continue();
+  });
+  await b.context().route((url) => url.pathname.endsWith("/account_data/m.ignored_user_list"), async (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    writes.push("ignore");
+    await route.fulfill(refused);
+  });
+
+  // Who wrote it cannot take the question away by correcting it: the same event is reported.
+  const { dialog, reason, ignore, report } = await askToReport(b, "before correction", ann.userId);
+  await reason.fill("private reason");
+  await ignore.check();
+  await sendRaw(annToken, kiln, {
+    msgtype: "m.text", body: "* after correction",
+    "m.relates_to": { rel_type: "m.replace", event_id: before },
+    "m.new_content": { msgtype: "m.text", body: "after correction" },
+  });
+  await expect(messages(b).getByText("after correction", { exact: true })).toBeVisible();
+  await expect(reason).toHaveValue("private reason");
+
+  await report.click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(reason).toHaveValue("private reason");
+  await expect(ignore).toBeChecked();
+  expect(writes).toEqual(["report corrected"]);
+  try {
+    // The second goes to the server. While it is not answered it is not sent again, nor left.
+    await report.click();
+    await expect.poll(() => writes).toEqual(["report corrected", "report corrected"]);
+    await expect(report).toBeDisabled();
+    await expect(ignore).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await b.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+  } finally {
+    release();
+  }
+  await expect(dialog).toHaveCount(0);
+  await expect(toast(b)).toHaveText("Reported, but this person could not be ignored.");
+  await expect(messages(b).getByText("still here")).toBeVisible();
+  expect((await accountData(benToken, ben.userId, "m.ignored_user_list"))?.ignored_users ?? {}).toEqual({});
+  expect(writes).toEqual(["report corrected", "report corrected", "ignore"]);
+
+  // Taken out of the room while asked: the question goes with it.
+  const stale = await askToReport(b, "still here", ann.userId);
+  await stale.ignore.check();
+  await banFromRoom(annToken, kiln, ben);
+  await expect(stale.dialog).toHaveCount(0);
+  await expect(row(b, `Kiln ${run}`)).toHaveCount(0);
+  expect(writes).toEqual(["report corrected", "report corrected", "ignore"]);
+});
+
 // How much to hear of a room is chosen in its info as well as from its menu in the list, as
 // iOS has it in its info: three rows under "Notifications", the one that holds chosen. The
 // server keeps what is chosen in either, and the other shows the same: the menu as it opens,
