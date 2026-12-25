@@ -989,6 +989,9 @@ function forwardable(item: EventItem): boolean {
   return item.actionable && item.body.type !== "redacted";
 }
 
+/** The conversation's timeline once it is open, for what is done with a message before that. */
+const Opening = createContext<() => Promise<Timeline>>(() => Promise.reject(new Error("no conversation is being opened")));
+
 function Conversation({
   client,
   roomId,
@@ -1037,6 +1040,9 @@ function Conversation({
   // The opening of each: the core shows what the room holds before it hands the timeline over,
   // up to seconds before on a slow connection, and what is sent meanwhile waits for it (Composer).
   const openings = useRef<{ live?: Promise<Timeline>; around?: Promise<Timeline> }>({});
+  const whichOpens = useRef<"live" | "around">("live");
+  whichOpens.current = at === undefined ? "live" : "around";
+  const [whenOpen] = useState(() => () => openings.current[whichOpens.current] ?? Promise.reject<Timeline>(new Error("the conversation is not being opened")));
   // The room that replaced this one, if one did.
   const replacedBy = useContext(KnownRooms).find((r) => r.id === roomId)?.replaced_by ?? undefined;
   const [problem, setProblem] = useState<string>();
@@ -1347,6 +1353,7 @@ function Conversation({
       {/* The messages, and what is said for a moment over their foot. */}
       <div className="conversation-frame">
       <RoomContext.Provider value={roomId}>
+      <Opening.Provider value={whenOpen}>
        <PersonWays.Provider value={ways}>
        <People.Provider value={people}>
         <Moderating.Provider value={moderating}>
@@ -1391,6 +1398,7 @@ function Conversation({
         </Moderating.Provider>
        </People.Provider>
        </PersonWays.Provider>
+      </Opening.Provider>
       </RoomContext.Provider>
       {/* Who is typing is told of the room, not of one thread in it: over the foot of the
           messages, in the place they keep for it under the latest. */}
@@ -1455,7 +1463,7 @@ function Conversation({
         roomId={roomId}
         thread={thread}
         timeline={timeline}
-        whenOpen={() => (at === undefined ? openings.current.live : openings.current.around) ?? Promise.reject(new Error("the conversation is not being opened"))}
+        whenOpen={whenOpen}
         namer={namer}
         draft={draft}
         onDone={(sent) => setDraft((current) => current === sent ? { kind: "new" } : current)}
@@ -3103,11 +3111,14 @@ const EventRow = memo(function EventRow({
   const setProblem = (problem?: string) => {
     if (problem) say(problem);
   };
-  const act = (action: Promise<void> | undefined) => {
+  const act = (action: Promise<void>) => {
     setAsking(undefined);
     setProblem(undefined);
-    action?.catch((e) => setProblem(e instanceof Error ? e.message : String(e)));
+    action.catch((e) => setProblem(e instanceof Error ? e.message : String(e)));
   };
+  // Done with the open timeline: at once where it is there, else as soon as it is.
+  const whenOpen = useContext(Opening);
+  const inOpen = (action: (open: Timeline) => Promise<void>) => act(timeline ? action(timeline) : whenOpen().then(action));
   // The menu a right click on the message brings up, or "More" beside it: where, and on what
   // in it (a link), which the menu then has something to offer for.
   const [menu, setMenu] = useState<{ at: MenuPoint; link?: string }>();
@@ -3449,8 +3460,8 @@ const EventRow = memo(function EventRow({
             body={item.body}
             me={client.userId}
             mayVote={Boolean(timeline) && item.actionable}
-            onVote={(answers) => act(timeline?.vote(item.id, answers))}
-            onEnd={item.is_own ? () => act(timeline?.endPoll(item.id)) : undefined}
+            onVote={(answers) => inOpen((open) => open.vote(item.id, answers))}
+            onEnd={item.is_own ? () => inOpen((open) => open.endPoll(item.id)) : undefined}
           />
         )}
         {text &&
@@ -3479,10 +3490,10 @@ const EventRow = memo(function EventRow({
           // and need not keep what they no longer want sent.
           <span className="state failed" role="group" aria-label={t("This message was not sent")}>
             {t("Not sent")}
-            <button className="link" onClick={() => act(timeline?.retry(item.id))}>
+            <button className="link" onClick={() => inOpen((open) => open.retry(item.id))}>
               {t("Try again")}
             </button>
-            <Button kind="text" danger onClick={() => act(timeline?.deleteMessage(item.id))}>
+            <Button kind="text" danger onClick={() => inOpen((open) => open.deleteMessage(item.id))}>
               {t("Delete")}
             </Button>
           </span>
@@ -3556,7 +3567,7 @@ const EventRow = memo(function EventRow({
                   ? say(suspendedWords())
                   : !adding.may_react
                     ? say(t("Only some members can react in this conversation."))
-                    : act(timeline?.toggleReaction(item.id, r.key))
+                    : inOpen((open) => open.toggleReaction(item.id, r.key))
               }
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -3594,7 +3605,7 @@ const EventRow = memo(function EventRow({
           onReact={(key) => {
             // Picked, as one from all of them is: counted once more.
             picked(client, key);
-            act(timeline?.toggleReaction(item.id, key));
+            inOpen((open) => open.toggleReaction(item.id, key));
           }}
           onMore={setPickingAt}
         />
@@ -3605,7 +3616,7 @@ const EventRow = memo(function EventRow({
           userId={client.userId}
           onPick={(key) => {
             setPickingAt(undefined);
-            act(timeline?.toggleReaction(item.id, key));
+            inOpen((open) => open.toggleReaction(item.id, key));
           }}
           custom={
             here
@@ -3614,7 +3625,7 @@ const EventRow = memo(function EventRow({
                   roomId: here,
                   onPick: (image) => {
                     setPickingAt(undefined);
-                    act(timeline?.toggleReaction(item.id, image.url));
+                    inOpen((open) => open.toggleReaction(item.id, image.url));
                   },
                 }
               : undefined

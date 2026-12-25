@@ -21369,6 +21369,25 @@ async function holdOpening(page: Page) {
     };
   });
 }
+/** The same, but the messages are there: only the answer that the conversation is open is held. */
+async function holdOpened(page: Page) {
+  await page.addInitScript(() => {
+    const opening = new Set<number>();
+    const decided = new Promise((done) => window.addEventListener("decide-opening", done, { once: true }));
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (message.op === "openTimeline") opening.add(message.id);
+      return post.call(this, message, transfer as StructuredSerializeOptions);
+    };
+    const heard = Object.getOwnPropertyDescriptor(Worker.prototype, "onmessage")!;
+    Object.defineProperty(Worker.prototype, "onmessage", {
+      ...heard,
+      set(this: Worker, hear: (event: MessageEvent) => void) {
+        heard.set!.call(this, (event: MessageEvent) => (opening.has(event.data.id) ? void decided.then(() => hear(event)) : hear(event)));
+      },
+    });
+  });
+}
 const decideOpening = (page: Page, how: "open" | "refuse") =>
   page.evaluate((how) => window.dispatchEvent(new CustomEvent("decide-opening", { detail: how })), how);
 
@@ -21442,6 +21461,34 @@ test("what a conversation is given while it opens is kept, and goes in order onc
   await decideOpening(a, "open");
   await expect.poll(sent).toContain("said in passing");
   await expect(composer(a)).toHaveValue("");
+});
+
+test("a reaction pressed while a conversation opens is given once it is open", async ({ browser }) => {
+  const ann = await register(`ann${runId()}`);
+  const bob = await register(`bob${runId()}`);
+  const [annToken, bobToken] = [await apiToken(ann), await apiToken(bob)];
+  const room = await createPlainRoom(bobToken, "Kiln", [ann]);
+  await joinRoom(annToken, room);
+  const said = await sendRaw(bobToken, room, { msgtype: "m.text", body: "the celadon came out well" });
+  const reacted = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/m.reaction/r-${runId()}`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${bobToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ "m.relates_to": { rel_type: "m.annotation", event_id: said, key: "\u{1F389}" } }),
+  });
+  expect(reacted.ok).toBe(true);
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  await openRow(a, "Kiln");
+  const chip = messages(a).locator(".reactions.given button");
+  await expect(chip).toHaveText(/1/);
+  await holdOpened(a);
+  await a.reload();
+  await expect(chip).toHaveText(/1/);
+  await expect(a.getByRole("button", { name: "Attach" })).toBeDisabled();
+  await chip.click();
+  await decideOpening(a, "open");
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
+  await expect(chip).toHaveText(/2/);
 });
 
 test("a conversation that cannot be opened gives back what it was given meanwhile", async ({ browser }) => {
