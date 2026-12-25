@@ -18,6 +18,7 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasTestTag
@@ -29,6 +30,7 @@ import net.oele.smaltino.ui.Brightness
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -1290,6 +1292,9 @@ class NotifyTest : AppTest() {
             waitFor("the choice", hasTestTag("notification-shows"))
             waitFor("what it means as it comes", hasText(t("Notifications on this device say who wrote, where, and what.")))
             app.onNodeWithTag("notification-shows-all").performScrollTo().assertIsSelected()
+            // Said there, for the names stand outside the app then: from Android 10 on, the share sheet has them too.
+            val shared = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) 1 else 0
+            app.onAllNodesWithTag("notification-shows-sharing").assertCountEquals(shared)
 
             // Names only.
             app.onNodeWithTag("notification-shows-names").performScrollTo().performClick()
@@ -1309,6 +1314,7 @@ class NotifyTest : AppTest() {
             app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
             app.onNodeWithTag("notification-shows-nothing").performScrollTo().performClick()
             waitFor("what nothing means", hasText(t("Notifications on this device say only “New message” or “Incoming call”.")))
+            app.onAllNodesWithTag("notification-shows-sharing").assertCountEquals(0)
             app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             runBlocking { inWheel.sendText("cone six") }
             waitUntil("announced with nothing") {

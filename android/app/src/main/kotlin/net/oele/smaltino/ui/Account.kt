@@ -1447,6 +1447,10 @@ private fun NotificationShowsChoice() {
                 NotificationShows.NOTHING -> t("Notifications on this device say only “New message” or “Incoming call”.")
             },
         )
+        // What else follows this choice (ShareShortcuts.kt).
+        if (shows != NotificationShows.NOTHING && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !AppLock.on) {
+            Quiet(t("When you share something from another app, your latest conversations are offered there too, by name and picture."), Modifier.testTag("notification-shows-sharing"))
+        }
         Segmented(
             shows,
             choices,
