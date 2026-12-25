@@ -1244,7 +1244,7 @@ private fun Notifications() {
     val tokenless by Push.tokenless.collectAsStateWithLifecycle()
     fun turnOn() {
         notifier.want(true)
-        if (Push.needsConnection()) Built.staying?.want(context, true)
+        if (Push.needsConnection(context)) Built.staying?.want(context, true)
     }
     fun openAndroidSettings() {
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

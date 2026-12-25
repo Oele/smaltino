@@ -23,6 +23,8 @@ class RestingTest : AppTest() {
     @Test
     fun syncingRestsOutOfSightAndRunsAgainOnScreen() {
         Resting.after = 1_000
+        // (Staying connected keeps it going: not chosen here, whatever a test before left.)
+        Built.staying?.want(instrumentation.targetContext, false)
         register("rho$run", "rho-secret-1")
         signIn("rho$run", "rho-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))

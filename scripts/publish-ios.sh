@@ -135,7 +135,13 @@ ssh -o BatchMode=yes "$mac" "set -e; cd $copy
         ios/ExportOptions.plist > ios/build/ExportOptions.plist
     xcodebuild -exportArchive -archivePath ios/build/Smaltino.xcarchive \\
         -exportOptionsPlist ios/build/ExportOptions.plist -exportPath ios/build/export \\
-        \"\${auth[@]}\" -quiet"
+        \"\${auth[@]}\" -quiet
+    # Xcode leaves what it worked on in the Mac's temp folder, nearly half a GB at every upload
+    #: what this one left goes, and what one before it that
+    # failed left a day ago or more. Only the app's own, and never a reason to fail.
+    find \"\$(getconf DARWIN_USER_TEMP_DIR)\" -maxdepth 1 -type d -name 'XcodeDistPipeline.*' \\
+        \\( -newer ios/build/ExportOptions.plist -o -mtime +1 \\) \\
+        -exec test -d {}/Root/Payload/Smaltino.app \\; -exec rm -rf {} + || true"
 if [ -n "$only_export" ]; then
     # What came out, taken apart: what each part is signed for, and by which of Apple's
     # profiles.
