@@ -1,0 +1,4 @@
+platforms = ["web", "android"]
+en = "An account that signed in at its server's own page is no longer signed out now and then when the app starts."
+nl = "Een account dat is ingelogd op de pagina van de server zelf, wordt niet meer af en toe uitgelogd als de app start."
+es = "Una cuenta que inició sesión en la página de su propio servidor ya no se cierra de vez en cuando al iniciar la app."

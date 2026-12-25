@@ -229,6 +229,11 @@ impl App {
     /// Hands every renewal of the session to `on_change`, as the JSON to keep in place of
     /// what was kept before: with it, and not with the old one, the app can be resumed.
     ///
+    /// A renewal made before this was called is handed over first: resumed with an access
+    /// token that ran out, the app renews it with its first request, and an app that listens
+    /// a moment later never heard of that one. It went on with the refresh token that renewal
+    /// had spent, and, ended before the next renewal, was signed out at its next start.
+    ///
     /// Not where renewals are shared with another process ([`App::restore_shared`]): there
     /// the keeper keeps each one from inside the renewal, and nothing comes here. A renewal
     /// heard of a moment after it was made could put this process's tokens over newer ones
@@ -239,8 +244,14 @@ impl App {
         }
         let client = self.client().clone();
         let kept = self.session().clone();
+        // (Listened for first: a renewal made between the two is told of twice, not missed.)
         let mut changes = client.subscribe_to_session_changes();
         Subscription::spawn(async move {
+            if let Some(now) = current(&client, &kept)
+                && now.matrix.tokens != kept.matrix.tokens
+            {
+                on_change(now.to_json());
+            }
             loop {
                 match changes.recv().await {
                     Ok(SessionChange::TokensRefreshed) => {
