@@ -7,9 +7,9 @@
 export type IdentityReplaced = { 
 /**
  * The device it was probably done on: the only one that had signed the new identity when
- * it was first seen here, which the device that makes one does, and every device that is
- * confirmed with it after that. `None` where that says nothing: no device signed it, or
- * more than one had by then.
+ * it was first seen here, which the device that makes one does. (Being confirmed with it
+ * by a recovery key or by comparing leaves no such mark; another app may leave one then.)
+ * `None` where that says nothing: no device signed it, or more than one had by then.
  */
 device_id: string | null, 
 /**

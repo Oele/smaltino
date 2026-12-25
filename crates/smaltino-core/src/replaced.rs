@@ -35,9 +35,9 @@ const NAME_AT_MOST: usize = 40;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct IdentityReplaced {
     /// The device it was probably done on: the only one that had signed the new identity when
-    /// it was first seen here, which the device that makes one does, and every device that is
-    /// confirmed with it after that. `None` where that says nothing: no device signed it, or
-    /// more than one had by then.
+    /// it was first seen here, which the device that makes one does. (Being confirmed with it
+    /// by a recovery key or by comparing leaves no such mark; another app may leave one then.)
+    /// `None` where that says nothing: no device signed it, or more than one had by then.
     pub device_id: Option<String>,
     /// What that device calls itself, cut to a length. Whoever signed in there chose it: it
     /// helps to recognise the device, and proves nothing of who that was.

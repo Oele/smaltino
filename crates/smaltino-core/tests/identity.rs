@@ -85,6 +85,15 @@ async fn start_over(app: &App) -> String {
     app.new_recovery_key().await.unwrap()
 }
 
+/// Puts the signature of `app`'s device on the account's identity, as the device that makes one
+/// does, and as an app may where it is confirmed with it (this one does not).
+async fn signs_the_identity(app: &App) {
+    let encryption = app.client().encryption();
+    let own = app.client().user_id().unwrap().to_owned();
+    let identity = encryption.get_user_identity(&own).await.unwrap().unwrap();
+    identity.verify().await.unwrap();
+}
+
 fn now_ms() -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     now.as_millis().try_into().unwrap()
@@ -173,14 +182,15 @@ async fn a_confirmed_device_is_told_that_the_identity_was_replaced_and_where() {
     assert_eq!(again, told);
     laptop.start_sync().await;
 
-    // A device signed in after it, and confirmed there with the new key: it signs the identity
-    // as the browser did, and is not named for it.
+    // A device signed in after it, and confirmed there with the new key, puts no name on the
+    // identity; one that does, as another app may, is not taken for the one that made it.
     let (tablet, _tablet_rooms, _) = syncing(&store, &lab, &name, PASSWORD).await;
     let (_tablet_sub, mut on_tablet) = all_states(&tablet);
     unconfirmed(&mut on_tablet, "the tablet not confirmed").await;
     tablet.recover(&key).await.unwrap();
     until(&mut on_tablet, "the tablet confirmed", is_verified).await;
     let own = laptop.client().user_id().unwrap().to_owned();
+    // (Beside the devices, the identity itself.)
     let signers = async || {
         let identity = laptop
             .client()
@@ -194,6 +204,8 @@ async fn a_confirmed_device_is_told_that_the_identity_was_replaced_and_where() {
             .get(&own)
             .map_or(0, std::collections::BTreeMap::len)
     };
+    assert_eq!(signers().await, 2, "the browser alone signed it");
+    signs_the_identity(&tablet).await;
     let started = std::time::Instant::now();
     while signers().await < 3 {
         assert!(
@@ -253,6 +265,7 @@ async fn no_device_is_named_for_a_new_identity_that_two_had_signed() {
     unconfirmed(&mut on_tablet, "the tablet not confirmed").await;
     tablet.recover(&key).await.unwrap();
     until(&mut on_tablet, "the tablet confirmed", is_verified).await;
+    signs_the_identity(&tablet).await;
 
     let (laptop, _laptop_rooms) = started_again(session).await;
     let (_laptop_sub, mut on_laptop) = all_states(&laptop);
