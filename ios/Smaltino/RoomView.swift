@@ -175,6 +175,9 @@ final class Conversation {
     /// And with `SMALTINO_OLDER_LATE`, each page of older messages comes that many seconds late.
     private static let olderLate: Duration? =
         ProcessInfo.processInfo.environment["SMALTINO_OLDER_LATE"].flatMap(Double.init).map { .seconds($0) }
+    /// And with `SMALTINO_OLDER_TWICE`, two pages for each one asked, 0.3 seconds apart: as where
+    /// one that this device has already is followed by the next from the server.
+    private static let olderTwice = ProcessInfo.processInfo.environment["SMALTINO_OLDER_TWICE"] != nil
     #endif
 
     /// Opens the room as it goes on; or, with `at`, a part of it around that message
@@ -431,6 +434,10 @@ final class Conversation {
             loading = true
             #if DEBUG
             if let late = Self.olderLate { try? await Task.sleep(for: late) }
+            if Self.olderTwice {
+                _ = try? await timeline.paginateBackwards(count: 30)
+                try? await Task.sleep(for: .milliseconds(300))
+            }
             #endif
             let start = try? await timeline.paginateBackwards(count: 30)
             loading = false

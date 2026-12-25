@@ -600,11 +600,13 @@ final class ConversationTests: FurnitureTest {
         let room = "Log \(run)"
         let roomId = try await rob.createRoom(named: room, invite: ["@\(me):\(rob.server)"])
         func line(_ n: Int) -> String { String(format: "line %03d of the log", n) }
-        let said = 180
+        let said = 300
         for n in 1...said { try await rob.send(line(n), to: roomId) }
 
-        // Each page is on its way for longer than the reader stands still between two.
+        // Each page is on its way for longer than the reader stands still between two, and
+        // another comes right behind it, while the place read is still being held for the first.
         app.launchEnvironment["SMALTINO_OLDER_LATE"] = "3"
+        app.launchEnvironment["SMALTINO_OLDER_TWICE"] = "1"
         signIn(lab, me, "ada-secret-1")
         accept(room, saying: line(said))
         still(message(line(said)))
@@ -637,6 +639,8 @@ final class ConversationTests: FurnitureTest {
                 XCTFail("no message in the middle of the screen: \(went)")
                 return
             }
+            // (No further than what is loaded goes: there the finger draws on alone.)
+            let way = min(height * 0.25, app.navigationBars.firstMatch.frame.maxY - (before[first]?.minY ?? 0))
             let from = CGVector(dx: 0.5, dy: 0.35), to = CGVector(dx: 0.5, dy: 0.6)
             window.coordinate(withNormalizedOffset: from)
                 .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: to),
@@ -648,14 +652,15 @@ final class ConversationTests: FurnitureTest {
                 return
             }
             let moved = now.minY - reads.value.minY
-            went.append("line \(reads.key) by \(Int(moved))\(came ? ", older ones came" : "")")
+            went.append("line \(reads.key) by \(Int(moved)) of \(Int(way))\(came ? ", older ones came: from \(first) to \(after.keys.min() ?? 0)" : "")")
             // (Less than the finger went by what it takes a finger to begin; nothing where the
             // conversation's top was reached.)
             XCTAssertLessThanOrEqual(moved, height * 0.25 + 8, "what is read goes with the finger: \(went)")
-            XCTAssertGreaterThanOrEqual(moved, came ? height * 0.25 - 40 : -2, "what is read goes with the finger: \(went)")
+            XCTAssertGreaterThanOrEqual(moved, came ? way - 40 : -2, "what is read goes with the finger: \(went)")
             if came { under += 1 }
         }
         shot("older-waited")
+        note("older messages under the finger: \(went)")
         XCTAssertGreaterThanOrEqual(under, 2, "older messages came while the finger was on its way: \(went)")
     }
 
