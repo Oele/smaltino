@@ -16111,7 +16111,10 @@ async fn hands_and_emoji_are_seen_in_a_call_and_nowhere_else() {
     let vics = vic.join_call(&room, to_vic).await.unwrap();
     wait_for(&mut una_heard, "vic back, at una", count(3)).await;
     wait_for(&mut vic_heard, "all three, at vic", count(3)).await;
-    assert!(said(&una_heard.borrow_and_update()).unwrap().0.is_empty());
+    assert_eq!(
+        said(&una_heard.borrow_and_update()).unwrap().0,
+        Vec::<String>::new()
+    );
 
     // Neither is something said in the conversation: of all this only what una writes now is
     // unread, and in the conversation.

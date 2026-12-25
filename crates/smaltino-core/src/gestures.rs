@@ -137,9 +137,9 @@ fn is_hand(key: &Value) -> bool {
 
 /// An event that puts a device in the call, now or earlier in the same stay.
 struct Membership {
-    event_id: String,
-    user_id: String,
-    member_id: String,
+    event: String,
+    user: String,
+    member: String,
 }
 
 struct Hand {
@@ -175,27 +175,23 @@ impl Gestures {
     /// emoji.
     pub(crate) fn members(&mut self, now: &[Member], at: Instant) {
         let there = |id: &str| now.iter().any(|m| m.member_id == id);
-        self.memberships.retain(|m| there(&m.member_id));
+        self.memberships.retain(|m| there(&m.member));
         self.hands.retain(|hand| there(&hand.member_id));
         self.shown.retain(|shown| there(&shown.member_id));
         for member in now {
-            if self
-                .memberships
-                .iter()
-                .any(|m| m.event_id == member.event_id)
-            {
+            if self.memberships.iter().any(|m| m.event == member.event_id) {
                 continue;
             }
-            let known = |m: &Membership| m.member_id == member.member_id;
+            let known = |m: &Membership| m.member == member.member_id;
             if self.memberships.iter().filter(|m| known(m)).count() >= MOST_MEMBERSHIPS
                 && let Some(oldest) = self.memberships.iter().position(known)
             {
                 self.memberships.remove(oldest);
             }
             self.memberships.push(Membership {
-                event_id: member.event_id.clone(),
-                user_id: member.user_id.clone(),
-                member_id: member.member_id.clone(),
+                event: member.event_id.clone(),
+                user: member.user_id.clone(),
+                member: member.member_id.clone(),
             });
         }
         for (heard, since) in std::mem::take(&mut self.early) {
@@ -264,7 +260,7 @@ impl Gestures {
         if self.done.contains(event_id) {
             return;
         }
-        let Some(of) = self.memberships.iter().find(|m| m.event_id == *membership) else {
+        let Some(of) = self.memberships.iter().find(|m| m.event == *membership) else {
             if self.early.len() >= MOST_EARLY {
                 self.early.pop_front();
             }
@@ -272,10 +268,10 @@ impl Gestures {
             return;
         };
         // (Somebody else's reaction to it is not their hand.)
-        if of.user_id != *by {
+        if of.user != *by {
             return;
         }
-        let member_id = of.member_id.clone();
+        let member_id = of.member.clone();
         match heard {
             Heard::Hand {
                 event_id,

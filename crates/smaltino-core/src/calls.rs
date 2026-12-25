@@ -430,18 +430,18 @@ impl App {
         // (Listening before the ring goes out, so that no decline of it is missed.)
         let mut declines = self.ringer.declines.subscribe();
         // Hands and emoji, from before anyone can see that this device is in the call.
-        let (gestured, mut gesturing) = mpsc::unbounded_channel();
+        let (hear, mut to_hear) = mpsc::unbounded_channel();
         let hearing = room
             .client()
             .event_handler_drop_guard(room.add_event_handler({
-                let gestured = gestured.clone();
+                let hear = hear.clone();
                 move |raw: Raw<AnySyncTimelineEvent>| {
                     if let Some(heard) = raw
                         .deserialize_as_unchecked()
                         .ok()
                         .and_then(|event| Heard::read(&event))
                     {
-                        let _ = gestured.send(heard);
+                        let _ = hear.send(heard);
                     }
                     async {}
                 }
@@ -519,7 +519,7 @@ impl App {
                         }
                     }
                     () = sleep(shown_for.unwrap_or_default()), if shown_for.is_some() => {}
-                    Some(heard) = gesturing.recv() => {
+                    Some(heard) = to_hear.recv() => {
                         gestures.hear(heard, Instant::now(), now_ms());
                     }
                     Some((answer, heard, said)) = saying.next(), if !saying.is_empty() => {
@@ -538,7 +538,7 @@ impl App {
                             let offline = matches!(state, State::Offline);
                             if out_of_reach && !offline && asking_hands.is_some() {
                                 let others = gestures.others(&seen.members, seen.members.iter().find(mine));
-                                asking_hands = Some(Subscription::spawn(gestures::ask(room.clone(), others, gestured.clone())));
+                                asking_hands = Some(Subscription::spawn(gestures::ask(room.clone(), others, hear.clone())));
                             }
                             out_of_reach = offline;
                             if let Some(company) = company.as_mut() {
@@ -577,7 +577,7 @@ impl App {
                             let me = seen.members.iter().find(mine);
                             let others = gestures.others(&seen.members, me);
                             if asking_hands.is_none() && !others.is_empty() {
-                                asking_hands = Some(Subscription::spawn(gestures::ask(room.clone(), others, gestured.clone())));
+                                asking_hands = Some(Subscription::spawn(gestures::ask(room.clone(), others, hear.clone())));
                             }
                             // Our membership was said anew, for someone who joined say: they
                             // are to see that our hand is up.
