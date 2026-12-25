@@ -3131,8 +3131,10 @@ const EventRow = memo(function EventRow({
   const whenOpen = useContext(Opening);
   const inOpen = (action: (open: Timeline) => Promise<void>) => act(timeline ? action(timeline) : whenOpen().then(action));
   // The menu a right click on the message brings up, or "More" beside it: where, and on what
-  // in it (a link), which the menu then has something to offer for.
-  const [menu, setMenu] = useState<{ at: MenuPoint; link?: string }>();
+  // in it (a link), which the menu then has something to offer for. `unsent`: asked for while
+  // the message was still on its way, or could not be sent; the menu then stays as it opened,
+  // so that nothing moves under the pointer when the message arrives.
+  const [menu, setMenu] = useState<{ at: MenuPoint; link?: string; unsent?: boolean }>();
   // The menu of who wrote it, which a right click on their name or picture brings up
   // instead (PersonMenu.tsx): where.
   const [personAt, setPersonAt] = useState<MenuPoint>();
@@ -3309,9 +3311,11 @@ const EventRow = memo(function EventRow({
         onSelect: () => void navigator.clipboard.writeText(link).catch(() => setProblem(t("The link could not be copied."))),
       });
     }
-    if (answers) items.push({ label: t("Reply"), icon: "reply", apart: items.length > 0, onSelect: () => onReply(item) });
-    if (reacts) items.push({ label: t("React"), icon: "react", apart: !answers && items.length > 0, onSelect: () => setAsking("reaction") });
-    if (answers && item.editable) items.push({ label: t("Edit"), icon: "edit", onSelect: () => onEdit(item) });
+    // (Of one that is not on the server yet, what is in it can be copied, as on Android and iOS.)
+    const there = !menu.unsent;
+    if (there && answers) items.push({ label: t("Reply"), icon: "reply", apart: items.length > 0, onSelect: () => onReply(item) });
+    if (there && reacts) items.push({ label: t("React"), icon: "react", apart: !answers && items.length > 0, onSelect: () => setAsking("reaction") });
+    if (there && answers && item.editable) items.push({ label: t("Edit"), icon: "edit", onSelect: () => onEdit(item) });
     if (copyable) {
       items.push({
         label: t("Copy text"),
@@ -3322,6 +3326,7 @@ const EventRow = memo(function EventRow({
     const code = onlyCode();
     if (code !== undefined) items.push({ label: t("Copy code"), icon: "code", onSelect: () => copyCode(code) });
     for (const link of links) items.push({ label: linkLabel(link, links.length), icon: "link", onSelect: () => copyAddress(link) });
+    if (!there) return items;
     items.push({ label: t("Copy link to message"), icon: "link", onSelect: copyLink });
     // What it said before it was corrected, as Element has it.
     if (item.edited) items.push({ label: t("Earlier versions"), icon: "edit", onSelect: () => setAsking("versions") });
@@ -3385,9 +3390,9 @@ const EventRow = memo(function EventRow({
           if (at) setPersonAt(at);
           return;
         }
-        if (!item.actionable || !timeline) return;
+        if (item.actionable ? !timeline : !copyable) return;
         const at = menuPoint(e);
-        if (at) setMenu({ at, link: on.closest<HTMLAnchorElement>("a[href]")?.href });
+        if (at) setMenu({ at, link: on.closest<HTMLAnchorElement>("a[href]")?.href, unsent: !item.actionable });
       }}
     >
       {/* The message a link, a search or what is pinned led to says so first. */}

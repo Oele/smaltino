@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "A message that is still being sent has a menu under the right mouse button too, to copy its text."
+nl = "Ook een bericht dat nog wordt verstuurd heeft een menu onder de rechtermuisknop, om de tekst te kopiëren."
+es = "Un mensaje que todavía se está enviando también tiene un menú con el botón derecho, para copiar su texto."

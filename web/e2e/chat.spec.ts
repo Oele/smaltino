@@ -102,6 +102,18 @@ async function allowClipboard(page: Page): Promise<void> {
   await page.context().grantPermissions(webkit ? ["clipboard-read"] : ["clipboard-read", "clipboard-write"]);
 }
 
+/**
+ * Leaves out a test that only the development server can pass, where a built page is served
+ * (SMALTINO_WEB_URL): such a page has no source files to import, and refuses a style that is
+ * put in it (its Content-Security-Policy) and says so in the console. scripts/check.sh serves
+ * the development server, so there it runs.
+ */
+async function needsDevServer(why: string): Promise<void> {
+  const base = test.info().project.use.baseURL ?? "";
+  const answer = await fetch(new URL("/src/webAddress.ts", base));
+  test.skip(!answer.headers.get("content-type")?.includes("javascript"), `on a built page ${why}`);
+}
+
 test.afterEach(async ({}, testInfo) => {
   const pages = opened.splice(0);
   for (const page of pages) {
@@ -4482,6 +4494,7 @@ test("an SVG drawing is shown as a picture, sent from here or come without a sma
 // reset of the identity, its sign-in page) is opened only as a page on the web: never as a
 // `javascript:` address, which would run in the app's own page, nor as another scheme.
 test("only a web page is opened of what a server gives to open", async ({ page }) => {
+  await needsDevServer("there is no source file to import");
   await page.goto("/");
   const checked = await page.evaluate(async () => {
     const module = "/src/webAddress.ts";
@@ -5389,6 +5402,7 @@ test("a name typed out in full is a pill as soon as it is done, and a mention wh
 // goes as one message, far under what a server takes; a message too large for the server is
 // said to be that, in our words.
 test("pasted words come in plain, a long text goes, and one too large says so", async ({ browser }) => {
+  await needsDevServer("the console tells of each style refused in what is pasted");
   const run = runId();
   const pim = await register(`pim${run}`);
   const pimToken = await apiToken(pim);
@@ -7016,6 +7030,7 @@ test("light or dark as chosen in the settings, whatever the browser says", async
 // (It was fixed at 16 px, and such a browser showed the page as small as ever.)
 test("the browser's own size of text is the page's as it comes, the app's own on top, and lays the window out", async ({ browser, browserName }) => {
   test.skip(browserName !== "chromium", "the browser's size of text is set through Chromium's DevTools");
+  await needsDevServer("the style that stands for a zoom of the text is refused");
   const run = runId();
   const ida = await register(`ida${run}`);
   await createPlainRoom(await apiToken(ida), "Tile sizes", []);
@@ -11602,6 +11617,43 @@ test("a large emoji pack only fetches pictures near the visible rows or found in
   await expect(yellow.locator("img")).toBeVisible();
   await yellow.click();
   await expect(composer(page)).toHaveValue(":yellow:");
+});
+
+// A message still on its way can be copied from, as on Android and iOS: its menu holds that
+// alone, and does not grow under the pointer when the message arrives.
+test("a message on its way has a menu to copy it from, which stays as it opened", async ({ browser }) => {
+  const run = runId();
+  const fay = await register(`fay${run}`);
+  await createPlainRoom(await apiToken(fay), `Slip ${run}`, []);
+  const page = await openPage(browser);
+  await allowClipboard(page);
+  await signIn(page, fay);
+  await row(page, `Slip ${run}`).click();
+  await conversationOpen(page);
+  let release!: () => void;
+  const waiting = new Promise<void>((done) => { release = done; });
+  await page.context().route(/\/send\/m\.room\.message\//, async (route) => {
+    await waiting;
+    await route.continue();
+  });
+  const sent = messages(page).locator("li.message").filter({ hasText: "the glaze is mixed" });
+  const entries = page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem");
+  try {
+    await say(page, "the glaze is mixed");
+    await expect(sent).toHaveAttribute("data-send-state", "sending");
+    await sent.locator(".text").click({ button: "right" });
+    await expect(entries).toHaveText(["Copy text"]);
+  } finally {
+    release();
+  }
+  await expect(sent).toHaveAttribute("data-event-id", /^\$/);
+  await expect(entries).toHaveText(["Copy text"]);
+  await entries.click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("the glaze is mixed");
+  // Asked for again, it has everything.
+  await sent.locator(".text").click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Reply", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
 });
 
 test("Escape closes a local picture even when the upload replaces its dialog", async ({ browser }) => {
