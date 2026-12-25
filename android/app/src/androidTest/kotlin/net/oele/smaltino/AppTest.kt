@@ -11,6 +11,8 @@ import android.os.ParcelFileDescriptor
 import com.google.android.apps.common.testing.accessibility.framework.uielement.ViewHierarchyElement
 import android.os.SystemClock
 import android.util.Log
+import android.view.WindowManager
+import android.view.inspector.WindowInspector
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -301,8 +303,30 @@ abstract class AppTest {
      */
     protected fun back() {
         app.waitForIdle()
+        topWindowHasFocus()
         instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         app.waitForIdle()
+    }
+
+    /**
+     * Waits until the topmost of the app's windows that takes keys has them, [most]
+     * milliseconds at most (none of them has where the system stands over the app). A sheet or
+     * a dialog is a window of its own, made anew with other colours: it is there for Compose
+     * before it is drawn, and a key pressed then goes to no window at all.
+     */
+    private fun topWindowHasFocus(most: Long = 5_000) {
+        val until = SystemClock.uptimeMillis() + most
+        while (SystemClock.uptimeMillis() < until) {
+            var has = false
+            instrumentation.runOnMainSync {
+                val top = WindowInspector.getGlobalWindowViews().lastOrNull {
+                    ((it.layoutParams as? WindowManager.LayoutParams)?.flags ?: 0) and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0
+                }
+                has = top == null || top.hasWindowFocus()
+            }
+            if (has) return
+            Thread.sleep(50)
+        }
     }
 
     /**
@@ -462,6 +486,7 @@ abstract class AppTest {
     protected fun shot(name: String) {
         if (!shots) return
         app.waitForIdle()
+        topWindowHasFocus(2_000)
         shotNow(name)
     }
 
