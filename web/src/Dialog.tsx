@@ -70,8 +70,9 @@ export function Dialog({
         if (!busy && event.target === ref.current) onClose();
       }}
       onClick={(event) => {
-        // A click on the backdrop lands on the dialog element itself.
-        if (!busy && event.target === ref.current) onClose();
+        // A click on the backdrop lands on the dialog element itself. (Not the second of a double
+        // one: a dialog that got lower at the first has the backdrop where its button was.)
+        if (!busy && event.target === ref.current && event.detail < 2) onClose();
       }}
     >
       <div className="dialog-body">

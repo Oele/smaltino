@@ -59,15 +59,15 @@ final class SpacesTests: RoomTest {
 
         signIn(lab, me, "ira-secret-1")
         openSpace("Studio")
-        XCTAssertTrue(element("space-room Wheel").waitForExistence(timeout: 30), "its room")
-        XCTAssertFalse(element("space-room Glaze").exists, "not the room of the space inside it")
+        XCTAssertTrue(element("space-holds Wheel").waitForExistence(timeout: 30), "its room")
+        XCTAssertFalse(element("space-holds Glaze").exists, "not the room of the space inside it")
         shotInEach("space-page")
         let inside = element("space-inside Kiln")
         reach(inside, "the space inside it")
         let joinIt = app.buttons["join-space"]
         tap(inside, until: joinIt, "the way into the space inside it")
         try await eventually("its name") { self.element("space-name").label == "Kiln" }
-        XCTAssertTrue(element("space-room Glaze").waitForExistence(timeout: 30), "its room")
+        XCTAssertTrue(element("space-holds Glaze").waitForExistence(timeout: 30), "its room")
         XCTAssertFalse(element("space-inside Studio").exists, "not the way round")
         for id in ["space-settings", "leave-space", "people-row"] { XCTAssertFalse(element(id).exists, "nothing of how it is run: \(id)") }
         shotInEach("space-inside")
@@ -333,7 +333,7 @@ final class SpacesTests: RoomTest {
         tap(choice, until: alert, "the question again")
         alert.buttons["Add"].tap()
         // Back on the space's page, which has it now.
-        XCTAssertTrue(element("space-room Clay").waitForExistence(timeout: 30), "the room on the space's page")
+        XCTAssertTrue(element("space-holds Clay").waitForExistence(timeout: 30), "the room on the space's page")
         let now = try await held()
         XCTAssertTrue(now, "in it, as the server has it")
 
@@ -385,7 +385,7 @@ final class SpacesTests: RoomTest {
         shot("leave-space-answer-many")
 
         app.terminate()
-        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launchArguments = ["--mute", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         app.launch()
         openSpace("Studio for hand-built pottery")
         settle()

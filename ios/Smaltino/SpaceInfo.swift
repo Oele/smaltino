@@ -544,7 +544,7 @@ private struct SpaceHomePage: View {
         return ListRow(name, supporting: join.long ? joiningLongInList() : about, thirdLine: join.long ? nil : topic,
                        leading: .picture(session, id: room.id, name: name, mxc: room.avatarUrl),
                        trailing: .control(AnyView(button)), highlight: .card, wrap: join.long)
-            .accessibilityIdentifier("space-room \(name)")
+            .accessibilityIdentifier("space-holds \(name)")
     }
 
     private func attempt(_ work: @escaping () async throws -> Void) {
