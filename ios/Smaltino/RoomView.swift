@@ -220,6 +220,12 @@ final class Conversation {
     private static let olderTwice = ProcessInfo.processInfo.environment["SMALTINO_OLDER_TWICE"] != nil
     #endif
 
+    /// Whether it is the open conversation of the room `roomId`: a picture that is looked at can
+    /// outlast a change of rooms.
+    func isOpen(_ session: Session, in roomId: String) -> Bool {
+        self.session === session && self.roomId == roomId && timeline != nil
+    }
+
     /// Opens the room as it goes on; or, with `at`, a part of it around that message
     /// (Found.swift), which comes with what was said before and after it; or, with `thread`,
     /// the thread under that message (ThreadView.swift): what is sent then goes into it.
@@ -2399,7 +2405,7 @@ private extension EnvironmentValues {
 }
 
 /// A message's picture, video or file. The viewer can step through the pictures and
-/// videos here. A lone video or a document opens in the system's own viewer.
+/// videos here. A document opens in the system's own viewer.
 struct Attached: View {
     let session: Session
     let of: EventBody
@@ -2427,11 +2433,14 @@ struct Attached: View {
     @Environment(\.roomIsPublic) private var roomIsPublic
     @Environment(\.pictureBackTo) private var backTo
     @Environment(\.mediaConversation) private var conversation
+    @Environment(\.showInConversation) private var showInConversation
+    /// The message to go to once the picture is put away ("Show in conversation").
+    @State private var goingTo: String?
 
     private var media: [RoomMedia] {
         let messages = conversation?.items.compactMap(\.message) ?? [from]
         return messages.compactMap {
-            RoomMedia(id: $0.id, body: $0.body, words: $0.words, sender: $0.who, sent: $0.timestamp,
+            RoomMedia(id: $0.id, eventId: $0.actionable ? $0.eventId : nil, body: $0.body, words: $0.words, sender: $0.who, sent: $0.timestamp,
                       own: $0.isOwn, roomIsPublic: roomIsPublic)
         }
     }
@@ -2519,7 +2528,7 @@ struct Attached: View {
                     .overlay { if fetching { ProgressView() } }
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        if picture, kind == .image || (kind == .video && media.count > 1) {
+                        if picture {
                             if !troubled { alone = true }
                             return
                         }
@@ -2553,8 +2562,12 @@ struct Attached: View {
                 }
             }
             .looksAtFile($looking)
-            .fullScreenCover(isPresented: $alone) {
-                RoomMediaViewer(session: session, items: media, initial: from.id, backTo: backTo)
+            .fullScreenCover(isPresented: $alone, onDismiss: {
+                if let goingTo { showInConversation?(goingTo) }
+                goingTo = nil
+            }) {
+                RoomMediaViewer(session: session, items: media, initial: from.id, backTo: backTo,
+                                roomId: conversation?.roomId, conversation: conversation, goingTo: $goingTo)
             }
         }
     }

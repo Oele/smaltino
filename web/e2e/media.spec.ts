@@ -1,12 +1,16 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { type Browser, expect, type Locator, type Page, type Route, test } from "@playwright/test";
 import type { TimelineItem } from "../src/core";
 import { foldRoomChanges } from "../src/room-changes";
 import {
-  apiToken, banFromRoom, createPlainRoom, joinRoom, LAB, redact, register, runId, sendRaw, sendState, setAccountData, type User,
+  apiToken, banFromRoom, createPlainRoom, joinRoom, LAB, rawEvents, redact, register, roomInfo, runId, sendRaw, sendState, setAccountData,
+  type User,
 } from "./lab";
 
-// What a conversation keeps and shows of itself: the messages pinned over it (PinnedBar.tsx), and
-// the changes of its room, in one line where there are many (room-changes.ts).
+// What a conversation keeps and shows of itself: the messages pinned over it (PinnedBar.tsx), the
+// changes of its room, in one line where there are many (room-changes.ts), and what can be done
+// with a picture that is looked at (Viewer.tsx).
 // With SMALTINO_MEDIA_SHOTS, pictures of it go to that folder.
 
 const errors: string[] = [];
@@ -28,6 +32,8 @@ async function openPage(browser: Browser, size?: { width: number; height: number
   const page = await context.newPage();
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (message) => {
+    // (Playwright's trace asks for the bytes of a picture that could not be drawn; the app does not.)
+    if (message.text().startsWith("Connecting to 'blob:")) return;
     if (message.text().includes("Content Security Policy") || message.text().includes("did not fit what changed")) errors.push(message.text());
   });
   pages.push(page);
@@ -441,4 +447,177 @@ test("a line of changes stays where it is as it opens and closes, and so does wh
   await long.click();
   await expect(long).toHaveAttribute("aria-expanded", "false");
   expect(Math.abs((await standsAt(long)) - there), "as it closed further up").toBeLessThan(1.5);
+});
+
+const PICTURE = readFileSync(resolve("../tests/fixtures/picture.png"));
+
+/** Puts `bytes` at the server, and gives their address there. */
+async function upload(token: string, bytes: Buffer, mime: string): Promise<string> {
+  const answer = await fetch(`${LAB}/_matrix/media/v3/upload`, {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": mime }, body: new Uint8Array(bytes),
+  });
+  expect(answer.ok).toBe(true);
+  return ((await answer.json()) as { content_uri: string }).content_uri;
+}
+
+const viewer = (page: Page) => page.locator("dialog.viewer");
+const action = (page: Page, name: string) => viewer(page).getByRole("button", { name, exact: true });
+const chooser = (page: Page) => page.getByRole("dialog", { name: "Forward to" });
+const rooms = (page: Page) => page.getByRole("navigation", { name: "Rooms" }).locator("button.room-row");
+const pictures = async (token: string, room: string) =>
+  (await rawEvents(token, room)).filter((event) => event.type === "m.room.message" && event.content.msgtype === "m.image").map((event) => event.content);
+
+test("the picture that is looked at is shown in the conversation and forwarded, from the conversation and from the room's files", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const run = runId();
+  const ann = await register(`look${run}`);
+  const token = await apiToken(ann);
+  const [kiln, shed] = [await createPlainRoom(token, `Kiln ${run}`), await createPlainRoom(token, `Shed ${run}`)];
+  // Two messages with the same file: neither its address nor the first of the list says which is meant.
+  const url = await upload(token, PICTURE, "image/png");
+  const picture = (body: string) => sendRaw(token, kiln, { msgtype: "m.image", body, url, info: { mimetype: "image/png", w: 64, h: 48 } });
+  const first = await picture("first.png");
+  const second = await picture("second.png");
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  await openRow(page, `Kiln ${run}`);
+  const next = () => action(page, "Next picture or video").click();
+  const start = messages(page).getByRole("button", { name: "Show picture: first.png" });
+  const marked = messages(page).locator("li.message.found");
+
+  await start.click();
+  await next();
+  await expect(viewer(page)).toHaveAccessibleName("second.png");
+  await expect(action(page, "Open in new tab")).toBeVisible();
+  await shot(page, "viewer");
+  await action(page, "Show in conversation").click();
+  await expect(viewer(page)).toHaveCount(0);
+  await expect(marked).toHaveAttribute("data-event-id", second);
+
+  // Asked where to, and left at that: nothing goes.
+  await start.click();
+  await next();
+  await action(page, "Forward").click();
+  await expect(viewer(page)).toHaveCount(0);
+  await expect(chooser(page).getByRole("checkbox", { name: `Kiln ${run}` })).toHaveCount(0);
+  await chooser(page).getByRole("checkbox", { name: `Shed ${run}` }).check();
+  await chooser(page).getByRole("button", { name: "Cancel" }).click();
+  await expect(chooser(page)).toHaveCount(0);
+  expect(await pictures(token, shed)).toEqual([]);
+
+  // From the room's files, with much said since, so that the message is not at hand: once.
+  for (let n = 1; n <= 70; n++) await text(token, kiln, `said since, ${n}`);
+  await page.reload();
+  await openRow(page, `Kiln ${run}`);
+  await expect(messages(page).getByText("said since, 70", { exact: true })).toBeVisible();
+  const files = await roomInfo(page, "Files");
+  await files.getByRole("button", { name: /^first[.]png/ }).click();
+  await next();
+  await action(page, "Forward").click();
+  await expect(chooser(page)).toBeVisible({ timeout: 20_000 });
+  expect(await pictures(token, shed)).toEqual([]);
+  await chooser(page).getByRole("checkbox", { name: `Shed ${run}` }).check();
+  await shot(page, "viewer-forward");
+  await chooser(page).getByRole("button", { name: "Forward to 1 conversation" }).click();
+  await expect(page.locator(".toast")).toHaveText(`Forwarded to Shed ${run}.`);
+  await expect.poll(() => pictures(token, shed)).toEqual([expect.objectContaining({
+    msgtype: "m.image", body: "second.png", url,
+    "com.famedly.app.forwarded": expect.objectContaining({ room_id: kiln, event_id: second }),
+  })]);
+  await expect(chooser(page)).toHaveCount(0);
+
+  // Deleted while it is asked where to: it is not forwarded any more.
+  // (The files are still open beside the conversation.)
+  await files.getByRole("button", { name: /^first[.]png/ }).click();
+  await action(page, "Forward").click();
+  await chooser(page).getByRole("checkbox", { name: `Shed ${run}` }).check();
+  await redact(token, kiln, first);
+  await expect(chooser(page)).toHaveCount(0);
+  expect(await pictures(token, shed)).toHaveLength(1);
+});
+
+test("what is looked at is forwarded from a room beyond the first page of rooms, until one is no longer in it", async ({ browser }) => {
+  const run = runId();
+  const [ann, ben] = [await register(`far${run}`), await register(`farther${run}`)];
+  const [token, other] = [await apiToken(ann), await apiToken(ben)];
+  const [kiln, shed] = [await createPlainRoom(token, `Kiln ${run}`, [ben]), await createPlainRoom(token, `Shed ${run}`, [ben])];
+  for (const room of [kiln, shed]) await joinRoom(other, room);
+  const url = await upload(token, PICTURE, "image/png");
+  const event = await sendRaw(token, kiln, { msgtype: "m.image", body: "older.png", url, info: { mimetype: "image/png", w: 64, h: 48 } });
+  const page = await openPage(browser);
+  await signIn(page, ben);
+  await expect(rooms(page).filter({ hasText: `Kiln ${run}` })).toBeVisible();
+  // The lists of rooms are cut to a page without Kiln; asked for by its ID, it comes as ever.
+  await page.addInitScript(({ kiln, shed }) => {
+    const Original = window.Worker;
+    window.Worker = class extends Original {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.addEventListener("message", ({ data }) => {
+          const list = data?.value as { rooms: { id: string }[]; has_more: boolean } | undefined;
+          if (!list || typeof list.has_more !== "boolean" || !Array.isArray(list.rooms)) return;
+          if (!list.rooms.some((r) => r.id === shed) || !list.rooms.some((r) => r.id === kiln)) return;
+          list.rooms = list.rooms.filter((r) => r.id !== kiln);
+          list.has_more = true;
+        });
+      }
+    };
+  }, { kiln, shed });
+  await page.goto(`/?room=${encodeURIComponent(kiln)}`);
+  await expect(rooms(page).filter({ hasText: `Shed ${run}` })).toBeVisible();
+  await expect(rooms(page).filter({ hasText: `Kiln ${run}` })).toHaveCount(0);
+  const picture = messages(page).getByRole("button", { name: "Show picture: older.png" });
+  await picture.click();
+  await action(page, "Show in conversation").click();
+  await expect(messages(page).locator("li.message.found")).toHaveAttribute("data-event-id", event);
+  await picture.click();
+  await action(page, "Forward").click();
+  await chooser(page).getByRole("checkbox", { name: `Shed ${run}` }).check();
+  // Left on another device meanwhile: nothing goes from there any more.
+  const left = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(kiln)}/leave`, {
+    method: "POST", headers: { authorization: `Bearer ${other}`, "content-type": "application/json" }, body: "{}",
+  });
+  expect(left.ok).toBe(true);
+  await expect(chooser(page)).toHaveCount(0);
+  expect(await pictures(token, shed)).toEqual([]);
+});
+
+test("only what is what it says opens in a tab of its own, and the viewer's tools fit a narrow window", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`tab${run}`);
+  const token = await apiToken(ann);
+  const name = `Pictures ${run}`;
+  const room = await createPlainRoom(token, name);
+  const picture = async (body: string, bytes: Buffer, mimetype: string) =>
+    sendRaw(token, room, { msgtype: "m.image", body, url: await upload(token, bytes, mimetype), info: { mimetype, w: 64, h: 48 } });
+  await picture("vector.svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8"/></svg>'), "image/svg+xml");
+  await picture("spoof.png", Buffer.from("<html><body>not a picture</body></html>"), "image/png");
+  await picture("safe.png", PICTURE, "image/png");
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  await openRow(page, name);
+  await messages(page).getByRole("button", { name: "Show picture: safe.png" }).click();
+  await expect(action(page, "Open in new tab")).toBeVisible();
+  // No other conversation to forward to.
+  await expect(action(page, "Show in conversation")).toBeVisible();
+  await expect(action(page, "Forward")).toHaveCount(0);
+  const shown = await viewer(page).locator(".viewer-stage img").getAttribute("src");
+  const [tab] = await Promise.all([page.context().waitForEvent("page"), action(page, "Open in new tab").click()]);
+  await expect(tab).toHaveURL(shown!);
+  expect(await tab.evaluate(() => window.opener === null)).toBe(true);
+  await tab.close();
+
+  await createPlainRoom(token, `Shed ${run}`);
+  await expect(action(page, "Forward")).toBeVisible();
+  await page.setViewportSize({ width: 360, height: 700 });
+  for (const button of await viewer(page).getByRole("toolbar").getByRole("button").all()) await expect(button).toBeInViewport({ ratio: 1 });
+  await expect(viewer(page).locator(".viewer-stage img")).toBeInViewport({ ratio: 1 });
+  await shot(page, "viewer-narrow");
+  for (const other of ["spoof.png", "vector.svg"]) {
+    await action(page, "Previous picture or video").click();
+    await expect(viewer(page)).toHaveAccessibleName(other);
+    await expect(action(page, "Download")).toBeVisible();
+    await page.waitForTimeout(700);
+    await expect(action(page, "Open in new tab")).toHaveCount(0);
+  }
 });

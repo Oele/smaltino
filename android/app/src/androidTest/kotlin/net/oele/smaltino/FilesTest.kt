@@ -5,6 +5,11 @@ import android.database.MatrixCursor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.SemanticsMatcher
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -104,6 +109,10 @@ import androidx.compose.ui.test.isEnabled
 import androidx.lifecycle.Lifecycle
 import net.oele.smaltino.ui.LaidReadyKept
 import net.oele.smaltino.ui.Sounds
+import net.oele.smaltino.ui.Viewed
+import net.oele.smaltino.ui.ViewerActions
+import net.oele.smaltino.ui.openTimeline
+import net.oele.smaltino.ui.rememberRooms
 import net.oele.smaltino.ui.MediaMetadata
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
@@ -111,9 +120,11 @@ import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.Attachment
 import net.oele.smaltino.core.EventBody
 import net.oele.smaltino.core.MediaKind
+import net.oele.smaltino.core.RoomListFilter
 import net.oele.smaltino.core.TimelineItem
 import org.junit.After
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -1784,6 +1795,228 @@ class FilesTest : AppTest() {
         waitUntil("back to the list") { app.onAllNodes(hasTestTag("video-stage")).fetchSemanticsNodes().isEmpty() }
         waitFor("the files are still there", hasText("notes.txt"))
         timeline.close()
+    }
+
+    /**
+     * Forwarding from a room that is not among the first page of the rooms to send to: it can
+     * be done, and no more once that room was left, even while it is asked where to.
+     */
+    @Test
+    fun viewerActionsFollowAnOffPageRoom() {
+        val ada = register("adav$run", "adav-secret-1")
+        register("beav$run", "beav-secret-1")
+        val bea = peer("beav$run", "beav-secret-1")
+        val room = runBlocking { bea.createRoom("Studio", listOf(ada), false, null) }
+        signIn("adav$run", "adav-secret-1")
+        waitFor("the invitation", hasText("Studio"))
+        val client = account.everyone().single()
+        val notes = runBlocking { client.createRoom("Notes", emptyList(), false, null) }
+        waitFor("the destination", hasText("Notes"))
+        app.onNodeWithText("Studio").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val timeline = runBlocking {
+            bea.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
+        }
+        try {
+            runBlocking { timeline.sendFile(Attachment("still.png", "image/png", picture(96, 48), 96u, 48u, null, null, null, null)) }
+            waitFor("the picture", hasContentDescription(t("Picture: {name}", "name" to "still.png")))
+        } finally {
+            timeline.close()
+        }
+        val file = runBlocking { client.roomFiles(room, null) }.files.single()
+        val viewed = Viewed(file.eventId, file.eventId, file.body as EventBody.Media, "still.png", "Bea", file.timestamp.toLong())
+        val forwarded = AtomicReference<String?>()
+        // Keep the viewer mounted even after leaving. Only Notes is on the
+        // destination page, with a real, independent subscription to Studio.
+        app.runOnUiThread {
+            app.activity.setContent {
+                SmaltinoTheme {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        ViewerActions(
+                            client, room, viewed, openTimeline(client, room, null, file.eventId),
+                            inspect = {}, selected = { true }, onShow = {},
+                            onForward = { item, to ->
+                                assertEquals(notes, to.single().id)
+                                forwarded.set(item.eventId)
+                            },
+                            onProblem = { error(it) }, onClose = {},
+                            destinationPage = { rememberRooms(client, RoomListFilter.ALL, listOf(notes)) },
+                        )
+                    }
+                }
+            }
+        }
+        fun choose() {
+            waitFor("the menu button", hasTestTag("viewer-more"))
+            app.onNodeWithTag("viewer-more").performClick()
+            waitFor("Forward with Studio off the page", hasTestTag("viewer-forward"))
+            app.onNodeWithTag("viewer-open").assertIsEnabled()
+            app.onNodeWithTag("viewer-show").assertIsEnabled()
+            app.onNodeWithTag("viewer-forward").performClick()
+            waitFor("Notes to choose", hasText("Notes"))
+            app.onNodeWithText("Notes").performClick()
+            waitFor("confirmation", hasTestTag("send-to") and isEnabled())
+        }
+        choose()
+        app.onNodeWithTag("send-to").performClick()
+        waitUntil("confirmation closes the picker") {
+            app.onAllNodes(hasTestTag("choose-rooms")).fetchSemanticsNodes().isEmpty()
+        }
+        assertEquals(file.eventId, forwarded.getAndSet(null))
+        choose()
+        runBlocking { client.leaveRoom(room) }
+        waitUntil("leaving Studio closes the picker") {
+            app.onAllNodes(hasTestTag("choose-rooms")).fetchSemanticsNodes().isEmpty()
+        }
+        app.onNodeWithTag("viewer-more").performClick()
+        waitFor("the unavailable message", hasText(t("That message cannot be shown.")))
+        for (tag in listOf("viewer-forward", "viewer-open", "viewer-show")) app.onNodeWithTag(tag).assertDoesNotExist()
+        assertNull(forwarded.get())
+    }
+
+    /**
+     * What can be done from the viewer is done with what is in sight, also after moving on, and
+     * from the room's files: forwarded, shown in the conversation, opened with another app. Of
+     * a message deleted meanwhile, nothing.
+     */
+    @Test
+    fun actionsFollowTheDisplayedMedia() {
+        val ada = register("adam$run", "adam-secret-1")
+        register("beam$run", "beam-secret-1")
+        val bea = peer("beam$run", "beam-secret-1")
+        val room = runBlocking { bea.createRoom("Studio", listOf(ada), true, null) }
+        signIn("adam$run", "adam-secret-1")
+        waitFor("the invitation", hasText("Studio"))
+        val client = account.everyone().single()
+        val notes = runBlocking { client.createRoom("Notes", emptyList(), true, null) }
+        waitFor("the forwarding destination", hasText("Notes"))
+        app.onNodeWithText("Studio").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val messages = AtomicReference<List<TimelineItem>>(emptyList())
+        val timeline = runBlocking {
+            bea.openTimeline(room, object : TimelineListener {
+                override fun onUpdate(items: List<TimelineItem>) = messages.set(items)
+            })
+        }
+        val still = picture(96, 48)
+        val film = instrumentation.context.assets.open("second.mp4").use { it.readBytes() }
+        val first = hasContentDescription(t("{name}, full size", "name" to "still.png"))
+        val last = hasContentDescription(t("{name}, full size", "name" to "end.png"))
+        val playing = hasContentDescription(t("{name}, playing", "name" to "clip.mp4"))
+        val linked = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, t("Linked message"))
+        fun menu() {
+            waitFor("the viewer's own menu button", hasTestTag("viewer-more") and isEnabled())
+            app.onNodeWithTag("viewer-more").performClick()
+            waitFor("a forward action", hasTestTag("viewer-forward") and hasText(t("Forward")))
+            waitFor("a way to the message", hasTestTag("viewer-show") and hasText(t("Show in conversation")))
+            waitFor("a way to another app", hasTestTag("viewer-open") and hasText(t("Open with another app")))
+        }
+        fun offer(type: String, expected: ByteArray) {
+            fun choosers() = Intents.getIntents().filter { it.action == Intent.ACTION_CHOOSER }
+            val before = choosers().size
+            app.onNodeWithTag("viewer-open").performClick()
+            waitUntil("the selected media offered once") { choosers().size == before + 1 }
+            val chooser = choosers().last()
+            @Suppress("DEPRECATION")
+            val view = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+            assertEquals(Intent.ACTION_VIEW, view.action)
+            assertEquals(type, view.type)
+            val file = view.data!!
+            val context = instrumentation.targetContext
+            assertEquals("content", file.scheme)
+            assertEquals("${context.packageName}.files", file.authority)
+            val grants = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            for (intent in listOf(chooser, view)) {
+                assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, intent.flags and grants)
+                assertEquals(1, intent.clipData!!.itemCount)
+                assertEquals(file, intent.clipData!!.getItemAt(0).uri)
+            }
+            val bytes = context.contentResolver.openInputStream(file)!!.use { it.readBytes() }
+            assertTrue("the current page's bytes", bytes.contentEquals(expected))
+        }
+        fun choose() {
+            app.onNodeWithTag("viewer-forward").performClick()
+            waitFor("the existing destination picker", hasTestTag("choose-rooms"))
+            app.onNodeWithTag("send-to").assertIsNotEnabled()
+            waitFor("Notes to choose", hasText("Notes"))
+            app.onNodeWithText("Notes").performClick()
+            waitFor("explicit confirmation still needed", hasTestTag("send-to") and hasText(t("Forward to 1 conversation")))
+        }
+        try {
+            runBlocking {
+                timeline.sendFile(Attachment("still.png", "image/png", still, 96u, 48u, null, null, null, null))
+                timeline.sendFile(Attachment("clip.mp4", "video/mp4", film, 64u, 48u, 10_000uL, null, null, null))
+                timeline.sendFile(Attachment("end.png", "image/png", picture(80, 60), 80u, 60u, null, null, null, null))
+            }
+            intending(hasAction(Intent.ACTION_CHOOSER)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, null))
+            waitFor("the newest picture", hasContentDescription(t("Picture: {name}", "name" to "end.png")))
+            touchUntil("the newest picture alone", hasContentDescription(t("Picture: {name}", "name" to "end.png")), last)
+            app.onNode(last).performTouchInput { swipeRight() }
+            waitFor("the movie", playing)
+            app.onNodeWithContentDescription(t("Previous picture or video")).performClick()
+            waitFor("the oldest picture", first)
+            menu()
+            shot("viewer-actions")
+            offer("image/png", still)
+            menu()
+            choose()
+            app.onNodeWithText(t("Cancel")).performClick()
+            waitUntil("the picker dismissed") { app.onAllNodes(hasTestTag("choose-rooms")).fetchSemanticsNodes().isEmpty() }
+            waitFor("the same page after cancellation", first)
+            assertTrue("nothing sent on choosing", runBlocking { client.roomFiles(notes, null) }.files.isEmpty())
+            menu()
+            app.onNodeWithTag("viewer-show").performClick()
+            val original = hasContentDescription(t("Picture: {name}", "name" to "still.png"))
+            waitFor("the paged-to message marked", linked and (original or hasAnyDescendant(original)))
+
+            app.onNodeWithTag("room-title").performClick()
+            waitFor("the files in the room's info", hasTestTag("files-row"))
+            app.onNodeWithTag("files-row").performClick()
+            waitFor("the earliest picture in Files", hasText("still.png"))
+            app.onNodeWithText("still.png").performSemanticsAction(SemanticsActions.OnClick)
+            waitFor("that picture again", first)
+            app.onNode(first).performTouchInput { swipeLeft() }
+            waitFor("the next file, a movie", playing)
+            menu()
+            offer("video/mp4", film)
+            menu()
+            choose()
+            shot("viewer-forward")
+            app.onNodeWithTag("send-to").performClick()
+            waitFor("the forward confirmed", hasText(t("Forwarded to {room}.", "room" to "Notes")))
+            val sent = runBlocking { client.roomFiles(notes, null) }.files.single().body as EventBody.Media
+            assertEquals("clip.mp4", sent.filename)
+            assertTrue("only the chosen movie reached Notes", runBlocking { client.media(sent.source) }.contentEquals(film))
+
+            app.onNodeWithText("still.png").performSemanticsAction(SemanticsActions.OnClick)
+            waitFor("the picture from Files", first)
+            app.onNodeWithContentDescription(t("Next picture or video")).performClick()
+            waitFor("the movie from Files", playing)
+            menu()
+            app.onNodeWithTag("viewer-show").performClick()
+            val clip = hasContentDescription(t("Play video: {name}", "name" to "clip.mp4") + ", 0:10")
+            waitFor("the movie marked in Studio", linked and (clip or hasAnyDescendant(clip)))
+
+            // Removing the page while choosing a destination must invalidate the picker.
+            app.onNode(clip).performSemanticsAction(SemanticsActions.OnClick)
+            waitFor("the movie by itself once more", playing)
+            menu()
+            choose()
+            val id = messages.get().filterIsInstance<TimelineItem.Event>()
+                .single { (it.body as? EventBody.Media)?.filename == "clip.mp4" }.id
+            runBlocking { timeline.deleteMessageWithReason(id, "") }
+            waitUntil("both picker and viewer gone with the message") {
+                app.onAllNodes(hasTestTag("choose-rooms") or hasTestTag("viewer-more")).fetchSemanticsNodes().isEmpty()
+            }
+            assertEquals("no second forward", 1, runBlocking { client.roomFiles(notes, null) }.files.size)
+        } finally {
+            timeline.close()
+        }
     }
 
     /**

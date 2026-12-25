@@ -198,6 +198,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import java.io.IOException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -1082,7 +1083,7 @@ private enum class Foot { Older, Replaced, Choosing, Suspended, MayNotPost }
 
 /** A timeline of a room that is open (`openTimeline`), and what the conversation keeps of it. */
 @Stable
-private class OpenTimeline {
+internal class OpenTimeline {
     /** What the core says changed in the room, made to the items here (Changes.kt). */
     val changes = Changes()
     var timeline by mutableStateOf<Timeline?>(null)
@@ -1119,7 +1120,7 @@ fun openingFailure(reason: String?, around: Boolean): String = when (reason) {
  * room moves nothing).
  */
 @Composable
-private fun openTimeline(client: Client, roomId: String, thread: String?, at: String?): OpenTimeline {
+internal fun openTimeline(client: Client, roomId: String, thread: String?, at: String?): OpenTimeline {
     val open = remember(client, roomId, thread, at) { OpenTimeline() }
     LaunchedEffect(open, open.attempts) {
         val opened = try {
@@ -1153,6 +1154,58 @@ private fun openTimeline(client: Client, roomId: String, thread: String?, at: St
         }
     }
     return open
+}
+
+/**
+ * Forwards the messages [ids] of the conversation [open] to the rooms [to]: from the
+ * conversation itself, and from a picture opened in the room's info. To one, a toast says
+ * where it went ([told]), unless it did not; to several, or then, how it went in each is
+ * handed over to be shown ([onSummary], SendTo.kt).
+ */
+internal fun forwardMessages(
+    client: Client,
+    open: Timeline,
+    ids: List<String>,
+    to: List<RoomSummary>,
+    scope: CoroutineScope,
+    told: MutableState<Told?>,
+    onSummary: (SendingTo) -> Unit,
+    onFinished: () -> Unit = {},
+) {
+    if (ids.isEmpty() || to.isEmpty()) return onFinished()
+    val quiet = object : SentToListener {
+        override fun onSent(sent: SentTo) {}
+    }
+    val run = SendingTo(to) { room, was ->
+        if (was.waiting.isNotEmpty()) client.sendAgain(room.id, was.waiting) else open.forwardToRooms(ids, listOf(room.id), quiet).first()
+    }
+    val one = to.singleOrNull()
+    if (one == null) onSummary(run)
+    // In its place among what is sent in each of the rooms (SendOrder.kt).
+    SendOrder.launchAfter(scope, to.map { it.id }) {
+        try {
+            val all = open.forwardToRooms(ids, to.map { it.id }, run.listener)
+            val first = all.firstOrNull()
+            if (one != null && first != null) {
+                val name = one.name.ifEmpty { t("Unnamed room") }
+                if (first.sent) {
+                    told.value = Told(if (ids.size == 1) t("Forwarded to {room}.", "room" to name) else t("{n} forwarded to {room}.", "n" to ids.size, "room" to name))
+                } else {
+                    run.outcomes[first.roomId] = first
+                    onSummary(run)
+                }
+            }
+        } catch (e: ClientException) {
+            // (To several: said in each that was not heard of yet.)
+            if (one != null) {
+                told.value = Told(e.message ?: t("That did not work."), failed = true)
+            } else {
+                to.filter { it.id !in run.outcomes }.forEach { run.outcomes[it.id] = SentTo(it.id, false, NotSent.OTHER, e.message, emptyList()) }
+            }
+        } finally {
+            onFinished()
+        }
+    }
 }
 
 @Composable
@@ -1326,38 +1379,7 @@ private fun ConversationAt(
     var sending by remember(client, roomId, thread) { mutableStateOf<SendingTo?>(null) }
     fun forwardTo(ids: List<String>, to: List<RoomSummary>) {
         val open = timeline ?: return
-        if (ids.isEmpty() || to.isEmpty()) return
-        val quiet = object : SentToListener {
-            override fun onSent(sent: SentTo) {}
-        }
-        val run = SendingTo(to) { room, was ->
-            if (was.waiting.isNotEmpty()) client.sendAgain(room.id, was.waiting) else open.forwardToRooms(ids, listOf(room.id), quiet).first()
-        }
-        val one = to.singleOrNull()
-        if (one == null) sending = run
-        // In its place among what is sent in each of the rooms (SendOrder.kt).
-        SendOrder.launchAfter(scope, to.map { it.id }) {
-            try {
-                val all = open.forwardToRooms(ids, to.map { it.id }, run.listener)
-                val first = all.firstOrNull()
-                if (one != null && first != null) {
-                    val name = one.name.ifEmpty { t("Unnamed room") }
-                    if (first.sent) {
-                        told.value = Told(if (ids.size == 1) t("Forwarded to {room}.", "room" to name) else t("{n} forwarded to {room}.", "n" to ids.size, "room" to name))
-                    } else {
-                        run.outcomes[first.roomId] = first
-                        sending = run
-                    }
-                }
-            } catch (e: ClientException) {
-                // (To several: said in each that was not heard of yet.)
-                if (one != null) {
-                    refuse(e.message)
-                } else {
-                    to.filter { it.id !in run.outcomes }.forEach { run.outcomes[it.id] = SentTo(it.id, false, NotSent.OTHER, e.message, emptyList()) }
-                }
-            }
-        }
+        forwardMessages(client, open, ids, to, scope, told, onSummary = { sending = it })
     }
     // A reaction given, from under the message or from its actions, is felt; one taken back
     // is not (Tokens.kt, Haptics).
@@ -1579,10 +1601,15 @@ private fun ConversationAt(
                 if (media.media != MediaKind.IMAGE && media.media != MediaKind.VIDEO) return@mapNotNull null
                 // A request to reveal one picture does not reveal the rest of the room.
                 if (item.id != opened && asked[media.source] != true && mediaHidden(rules, publicRoom, item.isOwn)) return@mapNotNull null
-                Viewed(item.id, media, fileTitle(media, item.words), item.senderName ?: localpart(item.sender), item.timestamp.toLong())
+                Viewed(item.id, item.eventId, media, fileTitle(media, item.words), item.senderName ?: localpart(item.sender), item.timestamp.toLong())
             }
         }
-        MediaViewer(client, entries, opened, backTo, share, save) { viewing = null }
+        MediaViewer(
+            client, roomId, entries, opened, backTo, share, save, here,
+            onShow = LocalGoToMessage.current,
+            onForward = { item, to -> forwardTo(listOf(item.id), to) },
+            onProblem = ::refuse,
+        ) { viewing = null }
     }
     // What is pinned, asked again as a message's menu opens; the menu follows a change while
     // it is open.

@@ -61,9 +61,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.mutableStateOf
@@ -356,7 +358,7 @@ fun RoomDetailsScreen(
         label = "room info page",
       ) { shown ->
         if (shown == "files") {
-            RoomFiles(client, room, Modifier.padding(inner).consumeWindowInsets(inner), onJump)
+            RoomFiles(client, room, Modifier.padding(inner).consumeWindowInsets(inner), onJump, onOpenRoom, told)
             return@AnimatedContent
         }
         if (shown == "settings" || shown == "roles") {
@@ -1784,7 +1786,14 @@ private fun RoomThreads(client: Client, room: RoomSummary, modifier: Modifier, o
 }
 
 @Composable
-private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJump: (String) -> Unit) {
+private fun RoomFiles(
+    client: Client,
+    room: RoomSummary,
+    modifier: Modifier,
+    onJump: (String) -> Unit,
+    onOpenRoom: (String) -> Unit,
+    told: MutableState<Told?>,
+) {
     var files by remember(client, room.id) { mutableStateOf<List<RoomFile>?>(null) }
     var more by remember(client, room.id) { mutableStateOf<String?>(null) }
     var busy by remember(client, room.id) { mutableStateOf(false) }
@@ -1885,6 +1894,16 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
     }
     // Back from one by itself leads to the files, which are the room's.
     val backTo = room.name.ifEmpty { t("Unnamed room") }
+    // A file is known by its message's event ID alone. What the viewer's menu does is done to
+    // the message, so the conversation is opened at it once that menu is asked for, and stays
+    // open until what is forwarded from it has gone, or was given up.
+    var inspecting by remember(client, room.id) { mutableStateOf<String?>(null) }
+    val forwarding = remember(client, room.id) { mutableStateListOf<String>() }
+    var sending by remember(client, room.id) { mutableStateOf<Pair<String, SendingTo>?>(null) }
+    val around = mutableMapOf<String, OpenTimeline>()
+    for (event in (forwarding + listOfNotNull(inspecting, sending?.first)).distinct()) {
+        around[event] = key(event) { openTimeline(client, room.id, null, event) }
+    }
     viewing?.let { opened ->
         // Files are listed newest first. A left swipe still goes towards newer messages.
         val entries = remember(shown, rules, room.isPublic, me, opened, asked.toMap()) {
@@ -1892,10 +1911,36 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
                 val media = file.body as? EventBody.Media ?: return@mapNotNull null
                 if (media.media != MediaKind.IMAGE && media.media != MediaKind.VIDEO) return@mapNotNull null
                 if (file.eventId != opened && waits(file)) return@mapNotNull null
-                Viewed(file.eventId, media, fileTitle(media, file.words), file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
+                Viewed(file.eventId, file.eventId, media, fileTitle(media, file.words), file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
             }
         }
-        MediaViewer(client, entries, opened, backTo, share, save) { viewing = null }
+        MediaViewer(
+            client, room.id, entries, opened, backTo, share, save, inspecting?.let { around[it] },
+            inspect = { inspecting = it },
+            onShow = onJump,
+            onForward = { item, to ->
+                val event = item.eventId
+                val timeline = event?.let { around[it]?.timeline }
+                if (event != null && timeline != null) {
+                    forwarding.add(event)
+                    forwardMessages(
+                        client, timeline, listOf(item.id), to, scope, told,
+                        onSummary = { sending = event to it },
+                        onFinished = { forwarding.remove(event) },
+                    )
+                }
+            },
+            onProblem = { problem = it },
+        ) {
+            viewing = null
+            inspecting = null
+        }
+    }
+    sending?.second?.let { run ->
+        SentSummary(client, run, onOpen = { id ->
+            sending = null
+            onOpenRoom(id)
+        }, onDismiss = { sending = null })
     }
 }
 

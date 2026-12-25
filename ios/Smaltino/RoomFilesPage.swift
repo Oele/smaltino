@@ -87,6 +87,8 @@ struct RoomFilesPage: View {
     @State private var detailing: Detailing?
     /// The picture shown by itself.
     @State private var alone: Detailing?
+    /// The message to go to once the picture is put away ("Show in conversation" over it).
+    @State private var goingTo: String?
 
     var body: some View {
         List {
@@ -144,8 +146,12 @@ struct RoomFilesPage: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { if files == nil { await load(from: nil) } }
         .looksAtFile($looking)
-        .fullScreenCover(item: $alone) { alone in
-            RoomMediaViewer(session: session, items: media(including: alone.id), initial: alone.id, backTo: roomName)
+        .fullScreenCover(item: $alone, onDismiss: {
+            if let goingTo { showInConversation?(goingTo) }
+            goingTo = nil
+        }) { alone in
+            RoomMediaViewer(session: session, items: media(including: alone.id), initial: alone.id, backTo: roomName,
+                            roomId: roomId, goingTo: $goingTo)
         }
         .sheet(item: $detailing) { detailing in
             let file = detailing.file
@@ -217,7 +223,7 @@ struct RoomFilesPage: View {
     /// that file, without also revealing any other picture that waits to be asked for.
     private func media(including id: String) -> [RoomMedia] {
         return (files ?? []).reversed().compactMap { file in
-            RoomMedia(id: file.eventId, body: file.body, words: file.words, sender: file.sender.displayName ?? localpart(file.sender.userId),
+            RoomMedia(id: file.eventId, eventId: file.eventId, body: file.body, words: file.words, sender: file.sender.displayName ?? localpart(file.sender.userId),
                       sent: file.timestamp, own: file.sender.userId == session.userId, roomIsPublic: isPublic,
                       requested: file.eventId == id)
         }
@@ -260,7 +266,7 @@ struct RoomFilesPage: View {
         // A touch on a picture or video that waits to be asked for is the asking: it shows from
         // then on, here and in the conversation, as one asked for there does (PictureRules.swift).
         if shared.kind == .image || shared.kind == .video { Shown.shared.ask(for: shared.source) }
-        if shared.kind == .image && !shared.undrawn || (shared.kind == .video && media(including: file.eventId).count > 1) {
+        if shared.kind == .image && !shared.undrawn || shared.kind == .video {
             alone = Detailing(file: file)
             return
         }

@@ -745,8 +745,15 @@ function Conversations({
   const listed = rooms?.find((r) => r.id === selected);
   const selectedIds = useMemo(() => selected ? [selected] : undefined, [selected]);
   const selectedRoom = useScopedRooms(client, !!selected && !listed, ALL_CONVERSATIONS, selectedIds);
-  const open = listed ?? selectedRoom.list?.rooms.find((r) => r.id === selected)
-    ?? inList?.find((r) => r.id === selected);
+  const offPage = selectedRoom.list?.rooms.find((r) => r.id === selected);
+  const open = listed ?? offPage ?? inList?.find((r) => r.id === selected);
+  // What the room on screen knows of the rooms: also itself, where it is not on that page (the
+  // viewer and the choice of where to forward look there whether one is still in it). Only as
+  // the server's list has it now, not a search result or the room that slides away.
+  const known = useMemo(() => {
+    const listed = rooms ?? [];
+    return offPage?.membership === "joined" ? [...listed, offPage] : listed;
+  }, [rooms, offPage]);
   // On a phone the conversation slides away when it is left (see the styles): for as long
   // as that takes it is still drawn, as it was, which is why this is worked out here and
   // not a moment later.
@@ -1263,7 +1270,7 @@ function Conversations({
       {/* What the page is for: the conversation, or what stands in its place. */}
       <main className="pane">
       {room ? (
-        <KnownRooms.Provider value={rooms ?? []}>
+        <KnownRooms.Provider value={known}>
         <MatrixLinks.Provider value={follow}>
         <RoomView
           key={room.id}

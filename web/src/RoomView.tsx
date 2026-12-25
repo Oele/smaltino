@@ -1,5 +1,5 @@
 import { t, tx } from "./i18n";
-import { SuspendedBanner, suspendedWords, useSuspended } from "./account";
+import { LEAVING_ACCOUNT, SuspendedBanner, suspendedWords, useSuspended } from "./account";
 import { KnownRooms } from "./known-rooms";
 import { type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject, createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
@@ -78,6 +78,12 @@ import { windowAtMost } from "./textSize";
 
 type EventItem = Extract<TimelineItem, { kind: "event" }>;
 type MediaBody = Extract<EventBody, { type: "media" }>;
+/**
+ * A message to go to. `takeFile` gives the file that is to be forwarded once the message is
+ * found, once: the room's files know it only by its event, and the conversation or the thread
+ * that finds that has the message itself.
+ */
+type SoughtMessage = { eventId: string; takeFile?: () => GalleryItem | undefined };
 
 /** Something laid ready to send: a file, or a sticker from a pack; `url` shows a picture. */
 type Picked = LaidReady;
@@ -268,7 +274,7 @@ export function RoomView({
   // What is shown beside the conversation: someone, by Matrix ID, or the search. A search
   // across all conversations comes along from the room it was last looked at in, unless
   // the panel would cover the found message it has just led to.
-  const [panel, setSide] = useState<{ person: string; ask?: { what: PersonAsk } } | { thread: string; sought?: { eventId: string } } | "search" | "search-result" | "pinned" | "info" | undefined>(() => {
+  const [panel, setSide] = useState<{ person: string; ask?: { what: PersonAsk } } | { thread: string; sought?: SoughtMessage } | "search" | "search-result" | "pinned" | "info" | undefined>(() => {
     if (!searching?.everywhere) return undefined;
     return found && isNarrow() ? "search-result" : "search";
   });
@@ -281,7 +287,7 @@ export function RoomView({
     if (everywhere) setSide((now) => (now === "search" || (found && isNarrow()) ? now : "search"));
   }, [everywhere]);
   // The found message to go to in the conversation; a new object for every time it is asked.
-  const [sought, setSought] = useState<{ eventId: string } | undefined>(() => (found ? { eventId: found.eventId } : undefined));
+  const [sought, setSought] = useState<SoughtMessage | undefined>(() => (found ? { eventId: found.eventId } : undefined));
   // What the room keeps pinned, asked again when something happens in the room (pinning
   // is one of the things that happen), when the list of them is opened, as on Android and
   // iOS, and when one of them is corrected (`Pinning.reload`).
@@ -400,9 +406,15 @@ export function RoomView({
   }, [client, room.id, sought]);
   // The one that was asked for and turned out to be out of reach.
   const [missing, setMissing] = useState<string>();
-  const goToMessage = useCallback((eventId: string) => {
+  const goToMessage = useCallback((eventId: string, forward?: GalleryItem) => {
     setMissing(undefined);
-    setSought({ eventId });
+    let file = forward;
+    const takeFile = forward && (() => {
+      const taken = file;
+      file = undefined;
+      return taken;
+    });
+    setSought({ eventId, takeFile });
     if (isNarrow()) setSide((side) => side === "search" || side === "search-result" ? "search-result" : undefined);
   }, []);
   // What was done here ("Invited …"), said for a moment: at the foot of the conversation,
@@ -1044,7 +1056,7 @@ function Conversation({
   /** Called with the event ID of a message to open the thread under it. Absent in a thread. */
   onThread?: (eventId: string) => void;
   /** A message to go to, by event ID; a new object every time it is asked for. */
-  sought?: { eventId: string };
+  sought?: SoughtMessage;
   /** Called when that message is on screen, with true, or cannot be reached, with false. */
   onSought: (found: boolean) => void;
   /** Shows someone beside the conversation, with a question asked about them there for `ask`. */
@@ -1075,7 +1087,9 @@ function Conversation({
   whichOpens.current = at === undefined ? "live" : "around";
   const [whenOpen] = useState(() => () => openings.current[whichOpens.current] ?? Promise.reject<Timeline>(new Error("the conversation is not being opened")));
   // The room that replaced this one, if one did.
-  const replacedBy = useContext(KnownRooms).find((r) => r.id === roomId)?.replaced_by ?? undefined;
+  const rooms = useContext(KnownRooms);
+  const here = rooms.find((r) => r.id === roomId);
+  const replacedBy = here?.replaced_by ?? undefined;
   const [problem, setProblem] = useState<string>();
   const [draft, setDraft] = useState<Draft>({ kind: "new" });
   // The way to the latest message, which the messages keep here for the box: a message
@@ -1360,6 +1374,27 @@ function Conversation({
   // it from their menu among the messages (PersonMenu.tsx), which the box keeps here.
   const boxed = !older && !chosen && writable;
   const suspended = useSuspended();
+  // A picture or video that was looked at and is to be forwarded: its message, found again for as
+  // long as it is asked where to. Changed or deleted meanwhile, or the room left, nothing goes:
+  // not something else than what was seen.
+  const [forwarding, setForwarding] = useState<GalleryItem>();
+  useEffect(() => {
+    const cancel = () => {
+      sought?.takeFile?.();
+      setForwarding(undefined);
+    };
+    window.addEventListener(LEAVING_ACCOUNT, cancel);
+    return () => window.removeEventListener(LEAVING_ACCOUNT, cancel);
+  }, [sought]);
+  const elsewhere = forwarding && !suspended && here?.membership === "joined" ? destinations(rooms, roomId) : [];
+  const toForward = forwarding && timeline && elsewhere.length > 0
+    ? items.find((item): item is EventItem => item.kind === "event" && item.actionable && sameFile(item, forwarding))
+    : undefined;
+  useEffect(() => {
+    if (!forwarding || !timeline || toForward) return;
+    setForwarding(undefined);
+    toasts.say(t("That message cannot be shown."));
+  }, [forwarding, toForward, timeline, toasts.say]);
   // The box itself: not where the account is suspended, nor where the user may not write.
   const writing = boxed && !suspended && posting.may_post;
   const namer = useRef<(person: Member, among: Member[]) => void>(undefined);
@@ -1422,12 +1457,15 @@ function Conversation({
             onJumpTo={(eventId) => setJump({ eventId, place: true })}
             toDates={!thread}
             unmark={unmark}
-            onSought={(found) => {
+            onSought={(found, eventId) => {
               // Not among what is at hand: the room is opened at it. Not there either:
               // it cannot be shown.
-              if (!found && wanted && !at && !thread) setAt(wanted.eventId);
-              else onSought(found);
+              if (!found && wanted && !at && !thread) return setAt(wanted.eventId);
+              const file = found && sought?.eventId === eventId ? sought.takeFile?.() : undefined;
+              if (file) setForwarding(file);
+              onSought(found);
             }}
+            onForward={setForwarding}
           />
           )}
           </ForwardTo.Provider>
@@ -1475,6 +1513,17 @@ function Conversation({
         />
       )}
       </Unfold>
+      {toForward && (
+        <ChooseRooms
+          client={client}
+          rooms={elsewhere}
+          onChosen={(to) => {
+            setForwarding(undefined);
+            forwardTo([toForward.id], to);
+          }}
+          onClose={() => setForwarding(undefined)}
+        />
+      )}
       {sending && (
         <SentSummary
           client={client}
@@ -1996,6 +2045,14 @@ function HistoryStatus({ report, opening, visible, onRetry, row, scroller }: {
   );
 }
 
+/** Whether the message `item` still holds the very file that was looked at, with its words. */
+function sameFile(item: EventItem, file: GalleryItem): boolean {
+  const { body } = item;
+  return item.event_id === file.eventId && item.sender === file.from.id && body.type === "media" &&
+    body.source === file.body.source && body.media === file.body.media && body.filename === file.body.filename &&
+    body.mime === file.body.mime && body.text === file.body.text && body.html === file.body.html;
+}
+
 function Messages({
   client,
   items,
@@ -2015,6 +2072,7 @@ function Messages({
   onJumpTo,
   toDates,
   unmark,
+  onForward,
 }: {
   client: Client;
   items: TimelineItem[];
@@ -2025,7 +2083,9 @@ function Messages({
   onPerson: (userId: string) => void;
   /** A message to go to; a place (a day, the line above what is new) is not marked. */
   sought?: { eventId: string; place?: boolean };
-  onSought: (found: boolean) => void;
+  onSought: (found: boolean, eventId: string) => void;
+  /** Called with a picture or video that was looked at and is to be forwarded. */
+  onForward: (file: GalleryItem) => void;
   /** Whether this is a part of the room around an older message, not its latest. */
   around?: boolean;
   /** Thread history is paged in place. A live room can switch to a timeline around the target. */
@@ -2549,7 +2609,7 @@ function Messages({
       if (change) setOpened((was) => new Set(was).add(seeking.eventId));
       setShown(seeking.place ? undefined : seeking.eventId);
       setSeeking(undefined);
-      onSought(true);
+      onSought(true, seeking.eventId);
     } else if (atStart || seeking.loads >= seekLoads) {
       // Not at once: the start of a room that this device holds in full is announced a
       // moment before the messages that lead up to it are there; and what the last load
@@ -2557,7 +2617,7 @@ function Messages({
       const timer = setTimeout(
         () => {
           setSeeking(undefined);
-          onSought(false);
+          onSought(false, seeking.eventId);
         },
         atStart || loading.current ? SEEK_GRACE : SEEK_SETTLE,
       );
@@ -2802,12 +2862,14 @@ function Messages({
       if (item.body.media !== "image" && item.body.media !== "video") continue;
       gallery.push({
         id: item.id,
+        eventId: item.actionable ? item.event_id ?? undefined : undefined,
         body: item.body,
         label: fileTitle(item.body, item.words),
         from: { id: item.sender, name: senderShown(item), avatar: item.sender_avatar, timestamp: item.timestamp },
       });
     }
   }
+  const goToMessage = useContext(OpenRoomMessage);
   const known = useContext(KnownRooms);
   const knownNow = useRef(known);
   knownNow.current = known;
@@ -3086,6 +3148,8 @@ function Messages({
       {viewing && (
         <Gallery
           client={client}
+          roomId={roomId}
+          onMessage={(eventId, forward) => (forward ? onForward(forward) : goToMessage(eventId))}
           items={gallery}
           current={viewing}
           onChange={setViewing}

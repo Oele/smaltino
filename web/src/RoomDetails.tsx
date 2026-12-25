@@ -114,7 +114,7 @@ export function RoomInfoPanel({
   /** Called to look at someone of the room closely, where what can be done about them is. */
   onPerson: (userId: string) => void;
   /** Called to go to the message a file came with, in the conversation. */
-  onJump: (eventId: string) => void;
+  onJump: (eventId: string, forward?: GalleryItem) => void;
   /** Called to open a thread of the room, by the message it hangs under. */
   onThread?: (eventId: string) => void;
   /** Opens another room: the one an upgrade made. */
@@ -844,7 +844,7 @@ const KIND = { image: t("Picture"), video: t("Video"), audio: t("Sound"), file: 
  * Every picture, video, sound and file sent into the room, latest first, as the core finds
  * them: a page of history at a time, and further back when asked.
  */
-function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary; onJump: (eventId: string) => void }) {
+function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary; onJump: (eventId: string, forward?: GalleryItem) => void }) {
   const [viewing, setViewing] = useState<string>();
   // Others' pictures and videos that wait to be asked for: listed without their small picture
   // until asked for, here or in the conversation (one list for the account, pictures.ts).
@@ -895,6 +895,7 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
       if ((body.media !== "image" && body.media !== "video") || hidden(file)) continue;
       gallery.push({
         id: file.event_id,
+        eventId: file.event_id,
         body,
         label: fileTitle(body, file.words),
         from: {
@@ -956,7 +957,9 @@ function FilesPage({ client, room, onJump }: { client: Client; room: RoomSummary
           ))}
         </ul>
       )}
-      {viewing && <Gallery client={client} items={gallery} current={viewing} onChange={setViewing} backTo={name} />}
+      {viewing && (
+        <Gallery client={client} roomId={room.id} items={gallery} current={viewing} onChange={setViewing} backTo={name} onMessage={onJump} />
+      )}
       {files && files.length > 0 && more && (
         <button type="button" className="link" disabled={busy} onClick={() => load(more)}>
           {busy ? t("Looking…") : t("Look further back")}

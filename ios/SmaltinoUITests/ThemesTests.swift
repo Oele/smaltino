@@ -460,8 +460,7 @@ final class ThemesTests: RoomTest {
     /// where it stands, their words 4.5:1 or more on their own ground in every theme, in light,
     /// dark and black: in a conversation, the speed of someone's voice message and a picture of
     /// theirs that waits to be shown (what to do, and its name under it); Try again under one's
-    /// own video that cannot be played here, on the viewer's black (among pictures: a video alone
-    /// opens in Quick Look); the sheet of a place to send (Send this place, Share live
+    /// own video that cannot be played here, on the viewer's black; the sheet of a place to send (Send this place, Share live
     /// location, where the device is known); and among the account's devices, Show a code to
     /// link a new one, Try again where the lab server cannot, and Verify in the row of a device
     /// nothing vouches for. iOS's own `.bordered` tints its ground with the accent over what
@@ -489,7 +488,7 @@ final class ThemesTests: RoomTest {
         try await cas.sendVoice(Data("not a sound".utf8), millis: 5000, loudness: (0..<40).map { 200 + $0 * 20 }, to: roomId)
         try await cas.send("the shelf is level", to: roomId)
         // A room of one's own pictures: a video among them, which is no video, opens in the app's
-        // viewer (one alone would open in Quick Look), and cannot be played there.
+        // viewer, and cannot be played there.
         let films = "Kiln films"
         let filmsId = try await bea.createRoom(named: films, invite: [])
         try await bea.sendFile(pngOf(.blue, width: 64, height: 48), named: "kiln.png", mime: "image/png", as: "m.image",
