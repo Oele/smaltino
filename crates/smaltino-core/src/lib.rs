@@ -158,7 +158,7 @@ pub use sources::{AccountDataSource, EventSource, RoomSources, StateSource};
 pub use spaces::{LeavingRoom, NotLeft, SpaceDeparture, SpaceHome, SpaceLeaving, WayBack};
 pub use status::Status;
 pub use stickers::{
-    EmojiPermissions, EmojiZipImage, EmojiZipPreview, ImagePack, PackImage, PackUse,
+    EmojiFile, EmojiPermissions, EmojiZipImage, EmojiZipPreview, ImagePack, PackImage, PackUse,
 };
 pub use subscription::{Callback, Subscription};
 pub use tending::{Notifying, Tending};

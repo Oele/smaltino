@@ -1,3 +1,13 @@
+import com.android.build.api.instrumentation.AsmClassVisitorFactory
+import com.android.build.api.instrumentation.ClassContext
+import com.android.build.api.instrumentation.ClassData
+import com.android.build.api.instrumentation.FramesComputationMode
+import com.android.build.api.instrumentation.InstrumentationParameters
+import com.android.build.api.instrumentation.InstrumentationScope
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -212,7 +222,54 @@ android {
     }
 }
 
+// LiveKit's `debounce` lets a new request break off the one before it, also where that was past
+// its wait and at work. The request it is there for makes an offer to the SFU: broken off after
+// the offer was set and before it was sent, the connection waits for an answer that cannot come,
+// and nothing we say or show in that call is ever heard or seen (six of 184 joins in the lab
+// until 2026-12-25). LiveKit mended it on 2026-12-15 (client-sdk-android #1097), after 2.32.0.
+// Until there is a release with that, the one call in `debounce` that does the work goes through
+// `unbroken` (Unbroken.kt), which is what LiveKit's own repair does. To be taken out with it:
+// UnbrokenTest then has to pass without.
+abstract class UnbrokenOffers : AsmClassVisitorFactory<InstrumentationParameters.None> {
+    override fun isInstrumentable(classData: ClassData) =
+        classData.className == "io.livekit.android.util.CoroutineUtilKt\$debounce\$1\$1"
+
+    override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor {
+        val api = instrumentationContext.apiVersion.get()
+        return object : ClassVisitor(api, nextClassVisitor) {
+            var changed = 0
+
+            override fun visitMethod(access: Int, name: String, descriptor: String, signature: String?, exceptions: Array<out String>?): MethodVisitor? {
+                val next = super.visitMethod(access, name, descriptor, signature, exceptions)
+                if (name != "invokeSuspend") return next
+                return object : MethodVisitor(api, next) {
+                    override fun visitMethodInsn(opcode: Int, owner: String, name: String, descriptor: String, isInterface: Boolean) {
+                        if (owner == "kotlin/jvm/functions/Function2" && name == "invoke") {
+                            changed++
+                            super.visitMethodInsn(
+                                Opcodes.INVOKESTATIC, "net/oele/smaltino/UnbrokenKt", "unbroken",
+                                "(Lkotlin/jvm/functions/Function2;Ljava/lang/Object;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;", false,
+                            )
+                        } else {
+                            super.visitMethodInsn(opcode, owner, name, descriptor, isInterface)
+                        }
+                    }
+                }
+            }
+
+            override fun visitEnd() {
+                check(changed == 1) { "LiveKit's debounce is not what it was ($changed places): look at UnbrokenOffers again" }
+                super.visitEnd()
+            }
+        }
+    }
+}
+
 androidComponents {
+    onVariants { variant ->
+        variant.instrumentation.transformClassesWith(UnbrokenOffers::class.java, InstrumentationScope.ALL) {}
+        variant.instrumentation.setAsmFramesComputationMode(FramesComputationMode.COPY_FRAMES)
+    }
     // A released build's network security configuration, in the place of the library's.
     onVariants(selector().withBuildType("release")) { variant ->
         val made = tasks.register<NetworkOnThisDevice>("${variant.name}NetworkOnThisDevice") {

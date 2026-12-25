@@ -27,6 +27,10 @@ impl App {
     pub async fn media_with_refresh(&self, source: &str, refresh: bool) -> Result<Vec<u8>> {
         let source: MediaSource =
             serde_json::from_str(source).map_err(|_| Error::BadMediaSource)?;
+        self.media_file(source, refresh).await
+    }
+
+    pub(crate) async fn media_file(&self, source: MediaSource, refresh: bool) -> Result<Vec<u8>> {
         let request = MediaRequestParameters {
             source,
             format: MediaFormat::File,

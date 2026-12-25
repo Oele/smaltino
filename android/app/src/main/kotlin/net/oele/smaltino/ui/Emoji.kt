@@ -2,9 +2,9 @@ package net.oele.smaltino.ui
 
 import net.oele.smaltino.Language
 import net.oele.smaltino.t
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.graphics.Paint
-import android.net.Uri
 import androidx.emoji2.text.EmojiCompat
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.foundation.layout.width
@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -378,6 +379,7 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
     // The room's own emoji, first, pack by pack, where there are any; asked again once one
     // was added.
     var added by remember { mutableStateOf(0) }
+    val save = if (custom != null) rememberPackZip(custom.client, custom.roomId, personal = true) else null
     var adding by remember(custom?.client, custom?.roomId) { mutableStateOf(false) }
     val packs by produceState(emptyList<ImagePack>(), custom?.client, custom?.roomId, added) {
         val asked = custom ?: return@produceState
@@ -547,12 +549,15 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
         else -> LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.fillMaxWidth().weight(1f).padding(top = Space.xs), state = grid) {
             packs.forEachIndexed { index, pack ->
                 item(key = "pack:$index", span = { GridItemSpan(maxLineSpan) }) {
-                    Text(
-                        pack.name,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = Space.s, bottom = Space.xxs, start = Space.xs).semantics { heading() },
-                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            pack.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f).padding(top = Space.s, bottom = Space.xxs, start = Space.xs).semantics { heading() },
+                        )
+                        if (pack.roomId == null) save?.Personal()
+                    }
                 }
                 items(pack.images, key = { "pack:$index:${it.name}" }) { ownTile(it) }
             }
@@ -582,7 +587,13 @@ private fun emojiName(said: String): String =
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AddEmoji(client: Client, roomId: String, onAdded: () -> Unit, onDismiss: () -> Unit) {
+internal fun AddEmoji(
+    client: Client,
+    roomId: String,
+    onAdded: () -> Unit,
+    onDismiss: () -> Unit,
+    paste: (Context) -> EmojiSelection.Paste = { pasteEmojiPictures(it) },
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var picture by remember { mutableStateOf<Attachment?>(null) }
@@ -619,18 +630,30 @@ private fun AddEmoji(client: Client, roomId: String, onAdded: () -> Unit, onDism
             }
         }
     }
-    var zip by remember { mutableStateOf<Uri?>(null) }
+    var selection by remember { mutableStateOf<EmojiSelection?>(null) }
     val pickingZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (!busy && zip == null) zip = uri
+        if (uri != null && !busy && selection == null) selection = EmojiSelection.Zip(uri)
     }
-    val selected = zip
+    val pickingPictures = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty() && !busy && selection == null && permissions?.mayImport == true) {
+            selection = EmojiSelection.Pictures(uris)
+        }
+    }
+    val pickingFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        if (tree != null && !busy && selection == null && permissions?.mayImport == true) {
+            selection = EmojiSelection.Folder(tree)
+        }
+    }
+    val selected = selection
     if (selected != null) {
-        EmojiZipDialog(client, roomId, selected, onAdded, onCancel = { zip = null })
+        key(selected) {
+            EmojiImportDialog(client, roomId, selected, onAdded, onCancel = { selection = null })
+        }
         return
     }
     val written = emojiName(name)
     fun add() {
-        if (busy || zip != null) return
+        if (busy || selection != null) return
         val shown = picture ?: return
         busy = true
         problem = null
@@ -660,6 +683,7 @@ private fun AddEmoji(client: Client, roomId: String, onAdded: () -> Unit, onDism
         title = { Text(t("Add emoji")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                PackPictureNotice()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     OutlinedButton(onClick = { picking.launch("image/*") }, modifier = Modifier.testTag("emoji-picture-pick")) {
                         Text(picture?.filename ?: t("Picture"))
@@ -670,7 +694,50 @@ private fun AddEmoji(client: Client, roomId: String, onAdded: () -> Unit, onDism
                             enabled = !busy,
                             modifier = Modifier.testTag("emoji-zip-pick"),
                         ) { Text(t("Import ZIP")) }
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    pickingPictures.launch(arrayOf("image/png", "image/gif", "image/jpeg", "image/webp"))
+                                } catch (_: ActivityNotFoundException) {
+                                    problem = t("That picture could not be read.")
+                                }
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.testTag("emoji-files-pick"),
+                        ) { Text(t("Import pictures")) }
+                        OutlinedButton(
+                            onClick = {
+                                if (!busy && selection == null && permissions?.mayImport == true) {
+                                    selection = paste(context)
+                                }
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.testTag("emoji-paste").semantics {
+                                stateDescription = t("Paste pictures from the clipboard.")
+                            },
+                        ) { Text(t("Paste pictures")) }
+                        OutlinedButton(
+                            onClick = {
+                                try {
+                                    pickingFolder.launch(null)
+                                } catch (_: ActivityNotFoundException) {
+                                    problem = t("Could not read the folder. Check access and select up to 16 MiB of pictures.")
+                                }
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.testTag("emoji-folder-pick").semantics {
+                                stateDescription = t("Includes pictures in subfolders.")
+                            },
+                        ) { Text(t("Import folder")) }
                     }
+                }
+                if (permissions?.mayImport == true) {
+                    Text(t("Includes pictures in subfolders."), style = MaterialTheme.typography.bodySmall)
+                } else if (permissions?.mayImport == false) {
+                    Text(
+                        t("You need permission to manage this room’s emoji packs to import pictures or a ZIP."),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 // How it is written, as the field's help.
                 TextInput(
@@ -696,7 +763,11 @@ private fun AddEmoji(client: Client, roomId: String, onAdded: () -> Unit, onDism
             }
         },
         confirmButton = {
-            TextButton(onClick = ::add, enabled = picture != null && written.isNotEmpty() && !busy, modifier = Modifier.testTag("emoji-add")) {
+            TextButton(
+                onClick = ::add,
+                enabled = picture != null && written.isNotEmpty() && !busy,
+                modifier = Modifier.testTag("emoji-add").semantics { stateDescription = packPictureNotice },
+            ) {
                 Text(t("Add"))
             }
         },

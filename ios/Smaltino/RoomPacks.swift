@@ -20,6 +20,7 @@ struct RoomPacksPage: View {
     @State private var problem: String?
     /// The pack being taken along, or left, while that is under way.
     @State private var changing: String?
+    @State private var savingPack: String?
 
     private let columns = [GridItem(.adaptive(minimum: 72), spacing: Space.xs)]
 
@@ -39,6 +40,15 @@ struct RoomPacksPage: View {
                             trailing: .toggle(pack.everywhere, change: { on in takeAlong(pack, on) }),
                             density: .oneLine, highlight: .card)
                         .accessibilityIdentifier("pack-everywhere")
+                    if !pack.images.isEmpty, !ParentalControl.shared.locked {
+                        ListRow(savingPack == pack.key ? t("Preparing ZIP…") : t("Save as ZIP"),
+                                leading: .icon("square.and.arrow.down"), density: .oneLine, highlight: .card, wrap: true) {
+                            if savingPack == nil { savingPack = pack.key }
+                        }
+                        .disabled(savingPack != nil)
+                        .accessibilityValue(pack.name)
+                        .accessibilityIdentifier("pack-save")
+                    }
                     LazyVGrid(columns: columns, spacing: Space.s) {
                         ForEach(pack.images, id: \.name) { image in
                             VStack(spacing: Space.xxs) {
@@ -78,6 +88,7 @@ struct RoomPacksPage: View {
                    symbol: "face.smiling", id: "packs-none")
         .navigationTitle(t("Emoji and stickers"))
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(PackExport(session: session, roomId: roomId, key: $savingPack))
         .task { await load() }
     }
 

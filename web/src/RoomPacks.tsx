@@ -6,6 +6,7 @@ import { ErrorText } from "./ErrorText";
 import { ListRow } from "./ListRow";
 import { LoadingRows } from "./Loading";
 import { Sticker } from "./PackPicture";
+import { SavePack } from "./SavePack";
 import { SectionHeader } from "./SectionHeader";
 
 /** How many rows stand in for the packs while they load. */
@@ -83,6 +84,7 @@ export function PacksPage({ client, roomId }: { client: Client; roomId: string }
               leading={{ icon: "sticker" }}
               trailing={{ switch: { on: pack.everywhere, onChange: (on) => void takeAlong(pack, on) } }}
             />
+            {pack.room_id === roomId && pack.images.length > 0 && <SavePack client={client} roomId={roomId} packKey={pack.key} />}
           </div>
           <ul className="room-pack-pictures" aria-label={t("Pictures in {name}", { name: pack.name })}>
             {pack.images.map((image) => (
