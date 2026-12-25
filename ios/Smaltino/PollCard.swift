@@ -226,10 +226,15 @@ struct PollSheet: View {
     }
 
     private func ask() {
-        guard let timeline = conversation.timeline else { return }
         busy = true
         problem = nil
         SendOrder.run(in: conversation.roomId) {
+            // (Asked before the conversation was open: it goes once it is.)
+            guard let timeline = await conversation.atHand() else {
+                problem = t("Could not open the conversation")
+                busy = false
+                return
+            }
             do {
                 try await timeline.sendPoll(question: question.trimmed, answers: filled, several: several, hidden: hidden, replyTo: replyTo)
                 sent()
