@@ -269,9 +269,34 @@ async fn no_device_is_named_for_a_new_identity_that_two_had_signed() {
         ),
         "{told:?}"
     );
+}
 
-    // Starting over is a way to confirm it too, for who chooses that: now the others, which
-    // were confirmed with the identity before, are the ones to be told.
+/// The last of what to do where it was somebody else: the device that was told starts over
+/// itself. It is confirmed with an identity of its own making, nothing is in question there any
+/// more, also after a restart, and the device that made the other identity does not count as
+/// verified, whatever that one vouched for: now it is the one to be told.
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_over_on_the_device_that_was_told_ends_it() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let name = format!("kim{}", common::run());
+    register(&lab, &name, PASSWORD).await;
+    let (laptop, laptop_rooms, _) = syncing(&store, &lab, &name, PASSWORD).await;
+    let (laptop_sub, mut on_laptop) = all_states(&laptop);
+    until(&mut on_laptop, "the laptop confirmed", is_verified).await;
+    laptop.new_recovery_key().await.unwrap();
+    let first = identity_on_server(&lab, &laptop).await;
+
+    let (browser, _browser_rooms, _) = syncing(&store, &lab, &name, PASSWORD).await;
+    let (_browser_sub, mut in_browser) = all_states(&browser);
+    unconfirmed(&mut in_browser, "the browser not confirmed").await;
+    start_over(&browser).await;
+    until(&mut in_browser, "the browser confirmed", is_verified).await;
+    until(&mut on_laptop, "the laptop told", |s| s.replaced.clone()).await;
+    let theirs = identity_on_server(&lab, &laptop).await;
+    assert_ne!(theirs, first);
+
     start_over(&laptop).await;
     until(
         &mut on_laptop,
@@ -279,10 +304,34 @@ async fn no_device_is_named_for_a_new_identity_that_two_had_signed() {
         is_verified,
     )
     .await;
-    for (states, whose) in [(&mut in_browser, "browser"), (&mut on_tablet, "tablet")] {
-        let told = until(states, whose, |s| s.replaced.clone()).await;
-        assert_eq!(told.device_id.as_deref(), Some(laptop.device_id()));
-    }
+    let ours = identity_on_server(&lab, &laptop).await;
+    assert!(ours != theirs && ours != first);
+    let (on_devices, mut devices) = channel::<Vec<Device>>();
+    let _devices_sub = laptop.subscribe_devices(on_devices);
+    let trust = |listed: &[Device], of: &App| {
+        listed
+            .iter()
+            .find(|device| device.id == of.device_id())
+            .map(|device| device.trust)
+    };
+    wait_for(&mut devices, "only the laptop verified in its list", |d| {
+        (trust(d, &laptop) == Some(DeviceTrust::Verified)
+            && trust(d, &browser) == Some(DeviceTrust::Unverified))
+        .then_some(())
+    })
+    .await;
+    let told = until(&mut in_browser, "the browser told", |s| s.replaced.clone()).await;
+    assert_eq!(told.device_id.as_deref(), Some(laptop.device_id()));
+
+    // Nothing comes back with a restart.
+    drop(laptop_sub);
+    let session = put_away(laptop, laptop_rooms).await;
+    let (laptop, _laptop_rooms) = started_again(session).await;
+    let (_laptop_sub, mut on_laptop) = all_states(&laptop);
+    laptop.start_sync().await;
+    until(&mut on_laptop, "the laptop confirmed still", is_verified).await;
+    assert!(on_laptop.borrow().iter().all(|s| s.replaced.is_none()));
+    assert_eq!(identity_on_server(&lab, &laptop).await, ours);
 }
 
 /// What a server answers about the account's keys without its identity, as the rule of a proxy.
