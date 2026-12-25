@@ -1098,6 +1098,41 @@ class CallsTest : AppTest() {
         ByteArrayOutputStream().also { device.dumpWindowHierarchy(it) }.toString()
 
     /**
+     * Rung on a device that has just signed in and is still to be confirmed (ui/DeviceCheck.kt):
+     * the ring stands above that step, and answering it goes past the step, into the call. The
+     * conversations then say that the device is not verified.
+     */
+    @Test
+    fun aCallIsAnsweredFromTheStepAfterSigningIn() {
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        val context = instrumentation.targetContext
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        val una = register("una$run", "una-secret-1")
+        register("bob$run", "bob-secret-1")
+        val bob = peer("bob$run", "bob-secret-1")
+        val first = peer("una$run", "una-secret-1")
+        waitUntil("a recovery key, by the account's first device") { runBlocking { runCatching { first.newRecoveryKey() }.isSuccess } }
+        val room = runBlocking { bob.createRoom("Wheel", listOf(una), true, null) }
+        waitUntil("una in the room") { runBlocking { runCatching { first.joinRoom(room) }.isSuccess } }
+
+        signIn("una$run", "una-secret-1")
+        waitFor("the step before the conversations", hasTestTag("cannot-confirm"))
+        val atBob = AtomicReference<CallState?>(null)
+        val bobs = CallSession(context, bob, room, "Wheel", true) { atBob.set(it) }
+        instrumentation.runOnMainSync { bobs.start() }
+        waitFor("the ring over the step", hasTestTag("ring-told") and hasText(t("{name} is calling, in {room}", "name" to "bob$run", "room" to "Wheel")))
+        assertTrue("the step still open", app.onAllNodes(hasTestTag("device-check")).fetchSemanticsNodes().isNotEmpty())
+        shot("ring-over-confirm")
+        app.onNodeWithTag("ring-answer").performClick()
+        waitFor("the call's own screen", hasTestTag("call-screen"))
+        waitUntil("una in the call, at bob") { atBob.get()?.members?.size == 2 }
+        assertTrue("past the step", app.onAllNodes(hasTestTag("device-check")).fetchSemanticsNodes().isEmpty())
+        instrumentation.runOnMainSync { bobs.leave() }
+        waitUntil("her call over, after bob hung up") { app.onAllNodes(hasTestTag("in-call-bar")).fetchSemanticsNodes().isEmpty() }
+        assertTrue("the step does not come back", app.onAllNodes(hasTestTag("device-check")).fetchSemanticsNodes().isEmpty())
+    }
+
+    /**
      * Being rung: someone else starts a call in a conversation of two, and the app says so
      * over whatever is on screen. Declined, the ring is gone, and the one who called is told
      * and out of the call; answered, the app is in the call.

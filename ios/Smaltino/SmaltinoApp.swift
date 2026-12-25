@@ -74,6 +74,8 @@ struct RootView: View {
                     // And this device, where it has just signed in.
                     if session.confirming {
                         DeviceCheckView(session: session)
+                            // Being called meanwhile: heard, so it is to be answered or declined too.
+                            .overlay(alignment: .top) { RingingBar(session: session) }
                     } else {
                         RoomsView(session: session)
                             // Suspended: what others would see is not offered (Restricted.swift).
