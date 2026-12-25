@@ -184,7 +184,8 @@ export function PersonPanel({
       if (pending.current !== finish) return;
       watch = client.watchRooms(({ rooms }) => {
         if (pending.current !== finish) return;
-        const target = rooms.find((r) => r.id === id && r.membership === "joined" && r.is_encrypted);
+        // A new room can reach sync before the m.direct entry needed to call this person.
+        const target = rooms.find((r) => r.id === id && r.membership === "joined" && r.is_encrypted && r.direct_with === userId);
         if (!target) return;
         finish();
         if (calls.join(target, { userId, video })) {

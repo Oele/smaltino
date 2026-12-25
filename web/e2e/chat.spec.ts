@@ -22055,6 +22055,71 @@ test("closing a profile while opening a direct call cancels the call", async ({ 
   expect(await joinedRooms(ours)).toContain(room);
 });
 
+test("a voice call from a profile waits for the new direct conversation", async ({ browser, browserName }) => {
+  const run = runId();
+  const ann = await register(`freshann${run}`);
+  const ben = await register(`freshben${run}`);
+  const ours = await apiToken(ann);
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  test.skip(browserName === "webkit" && (await keysStayInPage(a)), KEYS_STAY_IN_PAGE);
+  const { room, profile } = await groupForProfile(a, ann, ben, ours, await apiToken(ben));
+
+  // Acknowledge the write now and let sync bring the real m.direct update later.
+  let saved: Record<string, unknown> = {};
+  await a.context().route((url) => decodeURIComponent(url.pathname).endsWith("/account_data/m.direct"), async (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    saved = route.request().postDataJSON();
+    await route.fulfill({ json: {}, headers: { "access-control-allow-origin": "*" } });
+  });
+  // Wait until the profile's own subscription sees the new room without its direct
+  // entry. The main list can already show that room before the profile asks for it.
+  const early = await a.evaluateHandle(() => {
+    let id = "";
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      if (message.method === "subscribeFilteredRooms" && message.args[1]?.length === 1) {
+        this.addEventListener("message", ({ data }) => {
+          if (data.event !== message.listener) return;
+          const first = data.value.rooms[0];
+          if (first?.membership === "joined" && first.is_encrypted && !first.direct_with) id = first.id;
+        });
+      }
+      post.call(this, message, transfer as StructuredSerializeOptions);
+    };
+    return () => id;
+  });
+  const voice = profile.getByRole("button", { name: "Voice call" });
+  await voice.click();
+  await expect.poll(() => early.evaluate((read) => read())).not.toBe("");
+  const direct = await early.evaluate((read) => read());
+  expect(saved[ben.userId]).toEqual([direct]);
+  expect(direct).not.toBe(room);
+  await expect(voice).toBeDisabled();
+  const bar = a.locator(".in-call-bar");
+  await expect(bar).toHaveCount(0);
+
+  await Promise.all([
+    a.context().waitForEvent("request", {
+      predicate: (r) => r.method() === "GET" && new URL(r.url()).pathname.endsWith("/rtc/transports"),
+      timeout: 30_000,
+    }),
+    setAccountData(ours, ann.userId, "m.direct", saved),
+  ]);
+  await expect(profile).toHaveCount(0);
+  expect((await joinedRooms(ours)).sort()).toEqual([direct, room].sort());
+  if (process.env.LAB_SERVER === "synapse") {
+    await expect(bar).toContainText("The call ended", { timeout: 30_000 });
+    await bar.getByRole("button", { name: "Close" }).click();
+  } else {
+    await expect(bar).toContainText("Nobody else is yet", { timeout: 30_000 });
+    await bar.getByRole("button", { name: "Leave the call" }).click();
+  }
+  await expect(bar).toHaveCount(0);
+  await expect(a.locator(".room > header")).toContainText(ben.name);
+  expect((await rawEvents(ours, room)).some((event) => event.type.endsWith(".call.member"))).toBe(false);
+});
+
 async function callFromProfile(browser: Browser, video: boolean) {
   test.setTimeout(120_000);
   const run = runId();
