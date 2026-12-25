@@ -9,8 +9,6 @@ import XCTest
 ///
 /// The rings and the calls are real ones at the lab server. Those with sound need its SFU.
 final class SystemCallTests: RoomTest {
-    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-
     /// What eva, rung by fay in a conversation of two, has for a test.
     private struct Rung {
         let run: String
@@ -22,8 +20,10 @@ final class SystemCallTests: RoomTest {
 
     /// Eva signed in, and the app ended: as it is when a ring comes hours later. Encrypted where
     /// a test is about sound: what a call says of who is heard it knows from their decryption.
-    /// `silent`: she chose that calls make no sound on this device.
-    private func evaAway(encrypted: Bool = false, silent: Bool = false) async throws -> Rung {
+    /// `silent`: she chose that calls make no sound on this device. `notified`: iOS lets the app
+    /// notify her, which it is asked for here: without that it shows no ring, and whether it lets
+    /// the app already depends on what ran on the simulator before.
+    private func evaAway(encrypted: Bool = false, silent: Bool = false, notified: Bool = false) async throws -> Rung {
         let lab = try Lab()
         let run = Lab.run
         let eva = try await lab.register("eva\(run)", "eva-secret-1", signedIn: true)
@@ -32,8 +32,13 @@ final class SystemCallTests: RoomTest {
         try await eva.join(roomId)
         try await fay.send("the wheel is free", to: roomId)
         app.launchArguments += ["--tell-notifications", "--no-microphone"]
+        if notified {
+            app.launchArguments += ["--push-gateway", "https://push.invalid/_matrix/push/v1/notify",
+                                    "--push-token", String(repeating: "c7", count: 32)]
+        }
         signIn(lab, "eva\(run)", "eva-secret-1")
         XCTAssertTrue(app.buttons["room fay\(run)"].waitForExistence(timeout: 60), "the conversation with fay")
+        if notified { try await turnNotificationsOn(eva) }
         if silent {
             openSettings()
             let calls = app.segmentedControls["call-ringtone"]
@@ -170,13 +175,12 @@ final class SystemCallTests: RoomTest {
     /// nothing is shown. In front, the app rings itself, and the call screen hears nothing of
     /// it; where iOS insists on a call to be told of there (before iOS 26.4), that alone rings.
     func testARingTheCallScreenDoesNotTakeIsANotificationAndInFrontTheAppRings() async throws {
-        let rung = try await evaAway()
+        let rung = try await evaAway(notified: true)
         let (fay, roomId) = (rung.fay, rung.roomId)
         try await fay.joinCall(in: roomId)
         let event = try await fay.ring(in: roomId, for: 90)
 
         var start = started(for: event, of: rung, "refuse")
-        allowNotifications()
         let shown = element("notifications-told")
         try await eventually("the ring's notification, or the app's own ring") {
             self.element("ring").exists || shown.label.contains("\(rung.caller) is calling")
@@ -203,7 +207,7 @@ final class SystemCallTests: RoomTest {
     /// Where the user chose that calls make no sound on this device, neither does the call
     /// screen, nor the notification where iOS does not take the ring.
     func testWithoutARingtoneTheCallScreenAndTheNotificationAreSilent() async throws {
-        let rung = try await evaAway(silent: true)
+        let rung = try await evaAway(silent: true, notified: true)
         let (fay, roomId) = (rung.fay, rung.roomId)
         try await fay.joinCall(in: roomId)
         let event = try await fay.ring(in: roomId, for: 90)
@@ -215,7 +219,6 @@ final class SystemCallTests: RoomTest {
         // (As it was given to iOS: with the app in front, which rings itself, it goes again
         // before a test can read it there.)
         start = started(for: event, of: rung, "refuse")
-        allowNotifications()
         try await saying("ring \(rung.caller)", since: start, "asked first")
         try await saying("(its notification, silent)", since: start, "the notification without a sound")
         app.terminate()
@@ -413,11 +416,6 @@ final class SystemCallTests: RoomTest {
     }
 
     // MARK: helpers
-
-    private func allowNotifications() {
-        let allow = springboard.buttons["Allow"]
-        if allow.waitForExistence(timeout: 2) { allow.tap() }
-    }
 
     private func value(of element: XCUIElement) -> String {
         element.exists ? (element.value as? String) ?? "" : ""

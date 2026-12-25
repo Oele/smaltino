@@ -33,9 +33,9 @@ struct CommandList: View {
 }
 
 /// After the reactions that are one touch away: the way to all the others. What is picked
-/// there (an emoji, or the address of one of the room's own) goes to `react`.
+/// there is the reaction key, plus a shortcode for a picture chosen from a pack.
 struct MoreReactions: View {
-    let react: (String) -> Void
+    let react: (String, String?) -> Void
     @Environment(\.emojiHome) private var home
     @State private var picking = false
 
@@ -53,9 +53,9 @@ struct MoreReactions: View {
         .accessibilityLabel(t("More reactions"))
         .accessibilityIdentifier("react-more")
         .sheet(isPresented: $picking) {
-            EmojiPickerSheet(home: home) { key in
+            EmojiPickerSheet(home: home) { key, shortcode in
                 picking = false
-                react(key)
+                react(key, shortcode)
             }
         }
     }

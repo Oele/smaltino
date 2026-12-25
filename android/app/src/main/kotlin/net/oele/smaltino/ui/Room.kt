@@ -1342,13 +1342,16 @@ private fun ConversationAt(
     // where they may not write, a line stands in the box's place, and answering and
     // correcting are not offered; where they may not react, reacting is not.
     val mayAdd = posting(client, roomId)
-    fun react(item: TimelineItem.Event, key: String) {
+    fun react(item: TimelineItem.Event, key: String, shortcode: String? = null) {
         // (Suspended, or where only some members react: who gave which can still be looked
         // at; giving is said not to work.)
         if (suspendedNow) return refuse(suspendedWords())
         if (!mayAdd.mayReact) return refuse(t("Only some members can react in this conversation."))
         if (item.reactions.none { it.key == key && it.own }) feel.performHapticFeedback(Haptics.done)
-        ask { it.toggleReaction(item.id, key) }
+        ask {
+            if (shortcode == null) it.toggleReaction(item.id, key)
+            else it.toggleCustomReaction(item.id, key, shortcode)
+        }
     }
     val typing = typists(client, roomId)
     // The picture or video that is looked at by itself, and keeping a message's file.
@@ -1577,7 +1580,7 @@ private fun ConversationAt(
             item,
             mayDeleteOthers,
             onDismiss = { acting = null },
-            onReact = { key -> react(item, key) },
+            onReact = { key, shortcode -> react(item, key, shortcode) },
             onReply = { draft = Draft.Reply(item) },
             onEdit = { draft = Draft.Edit(item) },
             onDelete = { reason -> ask { it.deleteMessageWithReason(item.id, reason) } },

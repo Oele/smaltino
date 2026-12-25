@@ -141,7 +141,7 @@ struct ComposerPicker: View {
 }
 
 /// Something that went wrong in the picker, in words of its own.
-private struct PickerProblem: LocalizedError {
+struct PickerProblem: LocalizedError {
     let errorDescription: String?
     init(_ said: String) { errorDescription = said }
 }

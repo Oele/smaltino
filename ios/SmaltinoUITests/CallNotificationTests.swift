@@ -790,28 +790,6 @@ final class CallNotificationTests: RoomTest {
         try await turnNotificationsOn(someone) { $0.count >= 64 && $0.allSatisfy(\.isHexDigit) }
     }
 
-    /// Turns notifications on from the notice above the rooms, answers iOS's question, and
-    /// waits until `someone`'s homeserver has a token for this device (one that `fits`).
-    private func turnNotificationsOn(_ someone: Someone, fits: @escaping (String) -> Bool = { _ in true }) async throws {
-        let turnOn = app.buttons["notice Turn on"]
-        XCTAssertTrue(turnOn.waitForExistence(timeout: 60), "the notice that offers notifications")
-        for _ in 0..<3 where turnOn.exists {
-            notNowToSavingThePassword(seconds: 0)
-            turnOn.tap()
-            if turnOn.waitForNonExistence(timeout: 5) { break }
-        }
-        let allow = springboard.buttons["Allow"]
-        let until = Date().addingTimeInterval(60)
-        while Date() < until {
-            if allow.exists { allow.tap() }
-            let keys = try await someone.pushers().compactMap { $0["pushkey"] as? String }
-            if keys.contains(where: fits) { return }
-            notNowToSavingThePassword(seconds: 0)
-            try await Task.sleep(for: .milliseconds(500))
-        }
-        XCTFail("no token for this device at the homeserver")
-    }
-
     /// Sends the app out of sight and gives it the moment its pause takes.
     private func outOfSight() async throws {
         XCUIDevice.shared.press(.home)

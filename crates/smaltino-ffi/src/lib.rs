@@ -16,14 +16,15 @@ use std::{
 
 use smaltino_core::{
     AccountState, Announcement, App, Attachment, CallHandle, CallSfu, CallUpdate, Commanded,
-    Device, EmojiFile, EmojiPermissions, EmojiZipPreview, EventSource, Gif, Hearing, History,
-    IdentityChange, IdentityReset, ImagePack, JoinRequest, Joining, Levels, LinkPreview,
-    LinkTarget, Mention, MessageVersion, Notifying, OutgoingPreview, PackImage, PackUse, Parental,
-    Person, Pins, Posting, Presence, Privacy, PublicRoom, QrStep, Ring, RingEnd, Role, RoomDetails,
-    RoomFiles, RoomList, RoomListFilter, RoomPolls, RoomPreview, RoomSettings, RoomSources,
-    RoomThread, SearchAbilities, SearchFilter, SearchResults, Security, Session, SessionKeeper,
-    SignInWays, SignOutRisk, SpaceDeparture, SpaceHome, SpaceLeaving, Standing, Status,
-    StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle, TimelineItem, Verification,
+    Device, EmojiFile, EmojiPermissions, EmojiZipPreview, EventSource, Gif, Hearing, HeldPacks,
+    History, IdentityChange, IdentityReset, ImagePack, JoinRequest, Joining, Levels, LinkPreview,
+    LinkTarget, LinkedPacks, Mention, MessageVersion, Notifying, OutgoingPreview, PackDetails,
+    PackImage, PackUse, Parental, Person, Pins, Posting, Presence, Privacy, PublicRoom, QrStep,
+    Ring, RingEnd, Role, RoomDetails, RoomFiles, RoomList, RoomListFilter, RoomPolls, RoomPreview,
+    RoomSettings, RoomSources, RoomThread, SearchAbilities, SearchFilter, SearchResults, Security,
+    Session, SessionKeeper, SignInWays, SignOutRisk, SpaceDeparture, SpaceHome, SpaceLeaving,
+    Standing, Status, StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle,
+    TimelineItem, Verification,
 };
 use tokio::{runtime::Runtime, task::JoinHandle};
 
@@ -2334,9 +2335,11 @@ impl Client {
         in_runtime(async move { Ok(self.app.set_favourite(&room_id, favourite).await?) }).await
     }
 
-    /// The emoji picked, the most often picked first, kept with the account.
-    pub async fn recent_emoji(self: Arc<Self>) -> Result<Vec<String>, ClientError> {
-        in_runtime(async move { Ok(self.app.recent_emoji().await?) }).await
+    /// The emoji picked, the most often picked first, kept with the account. None where
+    /// neither the account nor a pick here supplies a list; an empty list clears what the
+    /// device kept of earlier picks.
+    pub async fn recent_emoji(self: Arc<Self>) -> Result<Option<Vec<String>>, ClientError> {
+        in_runtime(async move { Ok(self.app.recent_emoji_if_set().await?) }).await
     }
 
     /// Tells the account that an emoji was picked: it counts once more, on every device.
@@ -2696,12 +2699,61 @@ impl Client {
     }
 
     /// The packs a room holds itself, each with all its pictures (emoji and stickers
-    /// alike), for its info. See `App::room_packs`.
-    pub async fn room_packs(
+    /// alike), for its info, and whether the user may change them. See `App::room_packs`.
+    pub async fn room_packs(self: Arc<Self>, room_id: String) -> Result<HeldPacks, ClientError> {
+        in_runtime(async move { Ok(self.app.room_packs(&room_id).await?) }).await
+    }
+
+    /// Makes a pack in a room, with no pictures yet; its key. See `App::make_pack`.
+    pub async fn make_pack(
         self: Arc<Self>,
         room_id: String,
-    ) -> Result<Vec<ImagePack>, ClientError> {
-        in_runtime(async move { Ok(self.app.room_packs(&room_id).await?) }).await
+        details: PackDetails,
+    ) -> Result<String, ClientError> {
+        in_runtime(async move { Ok(self.app.make_pack(&room_id, details).await?) }).await
+    }
+
+    /// Uploads a picture to stand for a pack: its `mxc://` address, for `PackDetails`.
+    pub async fn upload_pack_picture(
+        self: Arc<Self>,
+        room_id: String,
+        bytes: Vec<u8>,
+    ) -> Result<String, ClientError> {
+        in_runtime(async move { Ok(self.app.upload_pack_picture(&room_id, bytes).await?) }).await
+    }
+
+    /// Changes what a pack says of itself, not its pictures. See `App::change_pack`.
+    pub async fn change_pack(
+        self: Arc<Self>,
+        room_id: String,
+        key: String,
+        details: PackDetails,
+    ) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.change_pack(&room_id, &key, details).await?) }).await
+    }
+
+    /// Deletes a pack of a room, for everyone. See `App::delete_pack`.
+    pub async fn delete_pack(
+        self: Arc<Self>,
+        room_id: String,
+        key: String,
+    ) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.delete_pack(&room_id, &key).await?) }).await
+    }
+
+    /// The room behind a link with its packs, as far as they can be seen; joins nothing.
+    /// See `App::packs_behind`.
+    pub async fn packs_behind(self: Arc<Self>, link: String) -> Result<LinkedPacks, ClientError> {
+        in_runtime(async move { Ok(self.app.packs_behind(&link).await?) }).await
+    }
+
+    /// Has packs of a room the user is in with them in every room. See `App::add_packs`.
+    pub async fn add_packs(
+        self: Arc<Self>,
+        room_id: String,
+        keys: Vec<String>,
+    ) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.add_packs(&room_id, &keys).await?) }).await
     }
 
     /// Uploads a picture into a pack of a room; resolves to the name it got there.
@@ -2721,6 +2773,28 @@ impl Client {
             Ok(self
                 .app
                 .add_to_pack(&room_id, &key, &name, &mime, bytes, width, height, usage)
+                .await?)
+        })
+        .await
+    }
+
+    /// Uploads a picture into a pack of a room, beside those that are there: a name that is
+    /// taken gets a number. Resolves to the name it got.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn fill_pack(
+        self: Arc<Self>,
+        room_id: String,
+        key: String,
+        name: String,
+        mime: String,
+        bytes: Vec<u8>,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Result<String, ClientError> {
+        in_runtime(async move {
+            Ok(self
+                .app
+                .fill_pack(&room_id, &key, &name, &mime, bytes, width, height)
                 .await?)
         })
         .await
@@ -3432,6 +3506,22 @@ impl Timeline {
         key: String,
     ) -> Result<(), ClientError> {
         in_runtime(async move { Ok(self.handle.toggle_reaction(&id, &key).await?) }).await
+    }
+
+    /// Toggles a reaction chosen from an emoji pack, with its name.
+    pub async fn toggle_custom_reaction(
+        self: Arc<Self>,
+        id: String,
+        key: String,
+        shortcode: String,
+    ) -> Result<(), ClientError> {
+        in_runtime(async move {
+            Ok(self
+                .handle
+                .toggle_custom_reaction(&id, &key, &shortcode)
+                .await?)
+        })
+        .await
     }
 
     /// Deletes a message for everyone.

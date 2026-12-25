@@ -144,7 +144,10 @@ fun FollowOwnLists(client: Client, own: OwnLists) {
 internal fun OwnListChips(own: OwnLists, placed: (chosen: Boolean) -> Modifier) {
     val locked = LocalParentalLock.current
     val shown = own.shown
-    for (list in own.lists ?: return) {
+    // (Not in the loop's own line: Compose has begun the loop by then, and a way out of it there
+    // stops the app.)
+    val lists = own.lists ?: return
+    for (list in lists) {
         val chosen = list.name == shown?.name
         val more = t("More about the list {name}", "name" to list.name)
         Chip(

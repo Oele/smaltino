@@ -157,6 +157,29 @@ extension Someone {
 /// What the tests of a room's info, its people and a person share. (A class of their own,
 /// not more of `AppTest`: other tests have helpers of these names for themselves.)
 class RoomTest: AppTest {
+    /// Turns notifications on from the notice above the rooms, answers iOS's question, and
+    /// waits until `someone`'s homeserver has a token for this device (one that `fits`). The app
+    /// is started with a gateway for it (`--push-gateway`), and a token where Apple gives none.
+    func turnNotificationsOn(_ someone: Someone, fits: @escaping (String) -> Bool = { _ in true }) async throws {
+        let turnOn = app.buttons["notice Turn on"]
+        XCTAssertTrue(turnOn.waitForExistence(timeout: 60), "the notice that offers notifications")
+        for _ in 0..<3 where turnOn.exists {
+            notNowToSavingThePassword(seconds: 0)
+            turnOn.tap()
+            if turnOn.waitForNonExistence(timeout: 5) { break }
+        }
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        let until = Date().addingTimeInterval(60)
+        while Date() < until {
+            if allow.exists { allow.tap() }
+            let keys = try await someone.pushers().compactMap { $0["pushkey"] as? String }
+            if keys.contains(where: fits) { return }
+            notNowToSavingThePassword(seconds: 0)
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        XCTFail("no token for this device at the homeserver")
+    }
+
     /// Accepts the invitation to `room` in the list, and waits for `text` in its conversation.
     func accept(_ room: String, saying text: String) {
         expandSection("Invites")

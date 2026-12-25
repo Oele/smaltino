@@ -1031,7 +1031,7 @@ class ChatTest : AppTest() {
         waitFor("the picked reaction here", hasText("😀 1"))
         // Kept with the account among those picked, for every device (and Element).
         val mine = account.everyone().single()
-        waitUntil("the emoji among those picked") { runBlocking { mine.recentEmoji() }.firstOrNull() == "😀" }
+        waitUntil("the emoji among those picked") { runBlocking { mine.recentEmoji() }?.firstOrNull() == "😀" }
         keyboardSettled() // it was up for the search in the picker
         app.onNodeWithText("😀 1").performClick()
         waitUntil("the picked reaction gone at dee") { atDee().none { it.reactions.isNotEmpty() } }

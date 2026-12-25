@@ -9463,12 +9463,48 @@ async fn invited_back_moments_after_leaving_is_an_invitation() {
     }
 }
 
+const MATRIX_EMOJI: &str = "m.recent_emoji";
+const ELEMENT_EMOJI: &str = "io.element.recent_emoji";
+
+/// A client writing just one of the two formats, without the app's mirroring.
+async fn put_emoji_list(app: &App, kind: &str, content: &serde_json::Value) {
+    app.client()
+        .account()
+        .set_account_data_raw(kind.into(), Raw::new(content).unwrap().cast_unchecked())
+        .await
+        .unwrap();
+}
+
+/// Wait for the exact event on the receiving device. The displayed order alone cannot
+/// tell two counts apart, or an explicit clear from an account that has yet to sync.
+async fn wait_for_emoji_list(app: &App, kind: &str, expected: &serde_json::Value) {
+    let started = std::time::Instant::now();
+    loop {
+        let held = app
+            .client()
+            .account()
+            .account_data_raw(kind.into())
+            .await
+            .unwrap()
+            .map(|raw| serde_json::from_str::<serde_json::Value>(raw.json().get()).unwrap());
+        if held.as_ref() == Some(expected) {
+            return;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "expected {kind} {expected}, last received {held:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// The emoji picked are the account's: picked on one device, offered on the other, the most
 /// often picked first and of those picked as often the latest; on the device that picked,
-/// counted at once. The account keeps them as Element writes them: in the order they were
-/// last picked, each with how often.
+/// counted at once. Both account formats keep the order they were last picked in.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_emoji_picked_most_often_are_shared_between_devices() {
+    use serde_json::json;
+
     let Some(lab) = lab_url() else { return };
     let dir = tempfile::tempdir().unwrap();
     let store = StoreConfig {
@@ -9479,67 +9515,200 @@ async fn the_emoji_picked_most_often_are_shared_between_devices() {
     let zora = register(&lab, &name, "zora-secret-1").await;
     let (phone, _phone_sub, _phone_rooms) = syncing(&store, &lab, &name, "zora-secret-1").await;
     let (laptop, _laptop_sub, _laptop_rooms) = syncing(&store, &lab, &name, "zora-secret-1").await;
+    assert_eq!(laptop.recent_emoji_if_set().await.unwrap(), None);
     assert_eq!(laptop.recent_emoji().await.unwrap(), Vec::<String>::new());
 
     phone.emoji_picked("🎉").await.unwrap();
     phone.emoji_picked("👍").await.unwrap();
     phone.emoji_picked("🎉").await.unwrap();
-    let mut seen = Vec::new();
-    for _ in 0..150 {
-        seen = laptop.recent_emoji().await.unwrap();
-        if seen == ["🎉", "👍"] {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(seen, ["🎉", "👍"]);
+    let first = json!({"recent_emoji": [
+        {"emoji": "🎉", "total": 2}, {"emoji": "👍", "total": 1}
+    ]});
+    wait_for_emoji_list(&laptop, MATRIX_EMOJI, &first).await;
+    assert_eq!(laptop.recent_emoji().await.unwrap(), ["🎉", "👍"]);
 
     // Picked once, just now: behind the one picked twice before it, and ahead of the one
     // picked once before it. On the device that picked it at once, before sync brings the
     // account's list back.
     laptop.emoji_picked("🚀").await.unwrap();
     assert_eq!(laptop.recent_emoji().await.unwrap(), ["🎉", "🚀", "👍"]);
-    for _ in 0..150 {
-        seen = phone.recent_emoji().await.unwrap();
-        if seen == ["🎉", "🚀", "👍"] {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(seen, ["🎉", "🚀", "👍"]);
+    let next = json!({"recent_emoji": [
+        {"emoji": "🚀", "total": 1}, {"emoji": "🎉", "total": 2}, {"emoji": "👍", "total": 1}
+    ]});
+    wait_for_emoji_list(&phone, MATRIX_EMOJI, &next).await;
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["🎉", "🚀", "👍"]);
+
     // Picked a second time: as often as the first, and later, so ahead of it; counted at
     // once on the device that picked, and so it stays once the account's list comes back.
     phone.emoji_picked("👍").await.unwrap();
     assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🎉", "🚀"]);
-    for _ in 0..150 {
-        seen = laptop.recent_emoji().await.unwrap();
-        if seen == ["👍", "🎉", "🚀"] {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(seen, ["👍", "🎉", "🚀"]);
+    let stable = json!({"recent_emoji": [
+        {"emoji": "👍", "total": 2}, {"emoji": "🚀", "total": 1}, {"emoji": "🎉", "total": 2}
+    ]});
+    wait_for_emoji_list(&laptop, MATRIX_EMOJI, &stable).await;
+    assert_eq!(laptop.recent_emoji().await.unwrap(), ["👍", "🎉", "🚀"]);
+    wait_for_emoji_list(&phone, MATRIX_EMOJI, &stable).await;
     assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🎉", "🚀"]);
 
-    // At the server, the list is as Element keeps it and reads it: the latest first, each
-    // with how often it was picked.
-    let kept: serde_json::Value = reqwest::Client::new()
-        .get(format!(
-            "{lab}/_matrix/client/v3/user/{zora}/account_data/io.element.recent_emoji"
-        ))
-        .bearer_auth(common::token(&phone))
-        .send()
-        .await
-        .expect("lab server reachable")
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    // At the server, the same picks as Matrix objects and Element tuples.
+    let kept = async |kind: &str| {
+        reqwest::Client::new()
+            .get(format!(
+                "{lab}/_matrix/client/v3/user/{zora}/account_data/{kind}"
+            ))
+            .bearer_auth(token(&phone))
+            .send()
+            .await
+            .expect("lab server reachable")
+            .error_for_status()
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(kept(MATRIX_EMOJI).await, stable);
     assert_eq!(
-        kept,
-        serde_json::json!({ "recent_emoji": [["👍", 2], ["🚀", 1], ["🎉", 2]] })
+        kept(ELEMENT_EMOJI).await,
+        json!({ "recent_emoji": [["👍", 2], ["🚀", 1], ["🎉", 2]] })
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recent_emoji_migrates_on_the_next_pick_and_honours_a_stable_clear() {
+    use serde_json::json;
+
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("picksmigrate{}", common::run());
+    register(&lab, &name, "picksmigrate-secret-1").await;
+    let (phone, _phone_sub, _phone_rooms) =
+        syncing(&store, &lab, &name, "picksmigrate-secret-1").await;
+    let (laptop, _laptop_sub, _laptop_rooms) =
+        syncing(&store, &lab, &name, "picksmigrate-secret-1").await;
+
+    let old = json!({"recent_emoji": [["👍", 1], ["🦊", 2]]});
+    put_emoji_list(&laptop, ELEMENT_EMOJI, &old).await;
+    wait_for_emoji_list(&phone, ELEMENT_EMOJI, &old).await;
+    assert_eq!(
+        phone.recent_emoji_if_set().await.unwrap().unwrap(),
+        ["🦊", "👍"]
+    );
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["🦊", "👍"]);
+    assert!(
+        phone
+            .client()
+            .account()
+            .fetch_account_data(MATRIX_EMOJI.into())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // The first pick counts once, including when it brings two totals level.
+    phone.emoji_picked("👍").await.unwrap();
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🦊"]);
+    let migrated = json!({"recent_emoji": [
+        {"emoji": "👍", "total": 2}, {"emoji": "🦊", "total": 2}
+    ]});
+    wait_for_emoji_list(&laptop, MATRIX_EMOJI, &migrated).await;
+    wait_for_emoji_list(
+        &laptop,
+        ELEMENT_EMOJI,
+        &json!({"recent_emoji": [["👍", 2], ["🦊", 2]]}),
+    )
+    .await;
+    assert_eq!(laptop.recent_emoji().await.unwrap(), ["👍", "🦊"]);
+
+    // A Matrix client clears its list. The still populated Element list must neither
+    // reappear in the picker nor be copied back on the next pick.
+    let empty = json!({"recent_emoji": []});
+    put_emoji_list(&phone, MATRIX_EMOJI, &empty).await;
+    wait_for_emoji_list(&laptop, MATRIX_EMOJI, &empty).await;
+    assert_eq!(laptop.recent_emoji_if_set().await.unwrap(), Some(vec![]));
+    assert_eq!(laptop.recent_emoji().await.unwrap(), Vec::<String>::new());
+    laptop.emoji_picked("🚀").await.unwrap();
+    assert_eq!(laptop.recent_emoji().await.unwrap(), ["🚀"]);
+    wait_for_emoji_list(
+        &phone,
+        MATRIX_EMOJI,
+        &json!({"recent_emoji": [{"emoji": "🚀", "total": 1}]}),
+    )
+    .await;
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["🚀"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recent_emoji_syncs_stable_only_changes_and_keeps_each_history() {
+    use serde_json::json;
+
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("pickssync{}", common::run());
+    register(&lab, &name, "pickssync-secret-1").await;
+    let (phone, _phone_sub, _phone_rooms) =
+        syncing(&store, &lab, &name, "pickssync-secret-1").await;
+    let (laptop, _laptop_sub, _laptop_rooms) =
+        syncing(&store, &lab, &name, "pickssync-secret-1").await;
+
+    // Only the stable event exists. Its totals seed the first Element write.
+    let stable = json!({"recent_emoji": [
+        {"emoji": "🚀", "total": 1}, {"emoji": "👍", "total": 2}
+    ]});
+    put_emoji_list(&laptop, MATRIX_EMOJI, &stable).await;
+    wait_for_emoji_list(&phone, MATRIX_EMOJI, &stable).await;
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🚀"]);
+    phone.emoji_picked("🚀").await.unwrap();
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["🚀", "👍"]);
+    wait_for_emoji_list(
+        &laptop,
+        ELEMENT_EMOJI,
+        &json!({"recent_emoji": [["🚀", 2], ["👍", 2]]}),
+    )
+    .await;
+    wait_for_emoji_list(
+        &laptop,
+        MATRIX_EMOJI,
+        &json!({"recent_emoji": [
+            {"emoji": "🚀", "total": 2}, {"emoji": "👍", "total": 2}
+        ]}),
+    )
+    .await;
+
+    // Other clients have since written their own lists. Preserve an unknown emoji
+    // even though it cannot be offered, and extensions on the event and the pick.
+    let unknown = json!({"emoji": "future-emoji", "total": 42, "org.example.tag": "keep"});
+    let extended = json!({"org.example.version": 3, "recent_emoji": [
+        unknown, {"emoji": "👍", "total": 3}, {"emoji": "🚀", "total": 2, "org.example.tag": "rocket"}
+    ]});
+    put_emoji_list(&laptop, MATRIX_EMOJI, &extended).await;
+    wait_for_emoji_list(&phone, MATRIX_EMOJI, &extended).await;
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🚀"]);
+    let divergent = json!({"recent_emoji": [["🦊", 50], ["🚀", 9]]});
+    put_emoji_list(&laptop, ELEMENT_EMOJI, &divergent).await;
+    wait_for_emoji_list(&phone, ELEMENT_EMOJI, &divergent).await;
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["👍", "🚀"]);
+
+    phone.emoji_picked("🚀").await.unwrap();
+    assert_eq!(phone.recent_emoji().await.unwrap(), ["🚀", "👍"]);
+    let updated = json!({"org.example.version": 3, "recent_emoji": [
+        {"emoji": "🚀", "total": 3, "org.example.tag": "rocket"}, unknown, {"emoji": "👍", "total": 3}
+    ]});
+    wait_for_emoji_list(&laptop, MATRIX_EMOJI, &updated).await;
+    wait_for_emoji_list(
+        &laptop,
+        ELEMENT_EMOJI,
+        &json!({"recent_emoji": [["🚀", 10], ["🦊", 50]]}),
+    )
+    .await;
+    assert_eq!(laptop.recent_emoji().await.unwrap(), ["🚀", "👍"]);
 }
 
 /// Hiding pictures from strangers: when pictures show by themselves, and whether
@@ -10093,6 +10262,384 @@ async fn a_pack_of_stickers_is_filled_used_and_taken_along() {
     assert_eq!(room_packs(&bente, &room).await, []);
 }
 
+/// What the server keeps of a pack under one of its two names, asked over the plain API.
+async fn pack_state(lab: &str, app: &App, room: &str, kind: &str, key: &str) -> serde_json::Value {
+    reqwest::Client::new()
+        .get(format!(
+            "{lab}/_matrix/client/v3/rooms/{room}/state/{kind}/{key}"
+        ))
+        .bearer_auth(token(app))
+        .send()
+        .await
+        .expect("lab server reachable")
+        .json()
+        .await
+        .expect("a JSON response")
+}
+
+/// A room's packs are its keepers' to make, before there is a picture, to describe and to
+/// delete; the others in the room see what is in them, and can do none of that.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn a_rooms_packs_are_made_described_and_deleted_by_its_keepers() {
+    use smaltino_core::{Error, PackDetails};
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (keeper_name, guest_name) = (format!("packkeeper{run}"), format!("packguest{run}"));
+    register(&lab, &keeper_name, "keeper-secret-1").await;
+    let guest_id = register(&lab, &guest_name, "guest-secret-1").await;
+    let (keeper, _keeper_sub, _keeper_rooms) =
+        syncing(&store, &lab, &keeper_name, "keeper-secret-1").await;
+    let (guest, _guest_sub, mut guest_rooms) =
+        syncing(&store, &lab, &guest_name, "guest-secret-1").await;
+    let room = keeper
+        .create_room(Some("Glaze club"), &[guest_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut guest_rooms, "the invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    guest.join_room(&room).await.unwrap();
+    let elsewhere = guest
+        .create_room(Some("Notes"), &[], false, None)
+        .await
+        .unwrap();
+
+    // Two packs with nothing in them: there for who may fill them, and for no one else.
+    let glazes = PackDetails {
+        name: "Glazes".to_owned(),
+        attribution: Some("drawn by the club".to_owned()),
+        usage: PackUse::Emoji,
+        picture: None,
+    };
+    let held = keeper.room_packs(&room).await.unwrap();
+    assert!(held.may_change && held.packs.is_empty(), "{held:?}");
+    let key = keeper.make_pack(&room, glazes.clone()).await.unwrap();
+    let bowls = PackDetails {
+        name: "Bowls".to_owned(),
+        attribution: None,
+        usage: PackUse::Sticker,
+        picture: None,
+    };
+    let other = keeper.make_pack(&room, bowls).await.unwrap();
+    assert_ne!(key, other);
+    let held = keeper.room_packs(&room).await.unwrap().packs;
+    let mut said: Vec<_> = held.iter().map(|p| (p.name.as_str(), p.usage)).collect();
+    said.sort_unstable_by_key(|(name, _)| *name);
+    assert_eq!(
+        said,
+        [("Bowls", PackUse::Sticker), ("Glazes", PackUse::Emoji)]
+    );
+    let seen = guest.room_packs(&room).await.unwrap();
+    assert!(!seen.may_change && seen.packs.is_empty(), "{seen:?}");
+
+    // Not the guest's to make, describe, picture or delete.
+    for refused in [
+        guest.make_pack(&room, glazes.clone()).await.map(|_| ()),
+        guest.change_pack(&room, &key, glazes.clone()).await,
+        guest
+            .upload_pack_picture(&room, PICTURE.to_vec())
+            .await
+            .map(|_| ()),
+        guest
+            .fill_pack(
+                &room,
+                &key,
+                "ash",
+                "image/png",
+                PICTURE.to_vec(),
+                None,
+                None,
+            )
+            .await
+            .map(|_| ()),
+        guest.delete_pack(&room, &key).await,
+    ] {
+        assert!(
+            matches!(refused, Err(Error::CannotChangePacks)),
+            "{refused:?}"
+        );
+    }
+
+    // Two pictures in the first: emoji, as the pack is for emoji. Files of one name both stay.
+    for called in ["celadon", "celadon_2"] {
+        let name = keeper
+            .fill_pack(
+                &room,
+                &key,
+                "celadon",
+                "image/png",
+                PICTURE.to_vec(),
+                Some(2),
+                Some(2),
+            )
+            .await
+            .unwrap();
+        assert_eq!(name, called);
+    }
+    let offered = async |stickers: bool, room: String| {
+        let packs = if stickers {
+            guest.image_packs(&room).await
+        } else {
+            guest.emoticon_packs(&room).await
+        };
+        packs
+            .unwrap()
+            .iter()
+            .any(|p| p.images.iter().any(|image| image.name == "celadon"))
+    };
+    assert!(offered(false, room.clone()).await);
+    assert!(!offered(true, room.clone()).await);
+
+    // Described anew, with a picture of its own and for stickers too: its emoji stays.
+    let picture = keeper
+        .upload_pack_picture(&room, PICTURE.to_vec())
+        .await
+        .unwrap();
+    assert!(matches!(
+        keeper.upload_pack_picture(&room, b"<svg/>".to_vec()).await,
+        Err(Error::BadEmojiZip)
+    ));
+    let changed = PackDetails {
+        name: "Glazes, all of them".to_owned(),
+        attribution: Some("drawn by Ada".to_owned()),
+        usage: PackUse::Both,
+        picture: Some(picture.clone()),
+    };
+    keeper.change_pack(&room, &key, changed).await.unwrap();
+    let too_long = PackDetails {
+        name: "x".repeat(81),
+        ..glazes.clone()
+    };
+    assert!(matches!(
+        keeper.change_pack(&room, &key, too_long).await,
+        Err(Error::BadPackDetails)
+    ));
+    let seen = guest.room_packs(&room).await.unwrap().packs;
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].name, "Glazes, all of them");
+    assert_eq!(seen[0].attribution.as_deref(), Some("drawn by Ada"));
+    assert_eq!(seen[0].picture.as_deref(), Some(picture.as_str()));
+    assert_eq!(seen[0].images[0].name, "celadon");
+    assert!(offered(false, room.clone()).await);
+    assert!(offered(true, room.clone()).await);
+
+    // The guest takes it along, and the keeper too; deleted, it is nowhere any more.
+    for app in [&guest, &keeper] {
+        app.set_pack_everywhere(&room, &key, true).await.unwrap();
+    }
+    assert!(offered(false, elsewhere.clone()).await);
+    keeper.delete_pack(&room, &key).await.unwrap();
+    assert!(!offered(false, room.clone()).await);
+    assert!(!offered(false, elsewhere.clone()).await);
+    let left = keeper.room_packs(&room).await.unwrap().packs;
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].key, other);
+    let kept = keeper
+        .client()
+        .account()
+        .account_data_raw("m.image_pack.rooms".into())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!kept.json().get().contains(&key), "{}", kept.json());
+    let gone = [
+        keeper.delete_pack(&room, &key).await,
+        keeper.change_pack(&room, &key, glazes).await,
+        keeper
+            .add_to_pack(
+                &room,
+                &key,
+                "late",
+                "image/png",
+                PICTURE.to_vec(),
+                None,
+                None,
+                PackUse::Both,
+            )
+            .await
+            .map(|_| ()),
+    ];
+    for refused in gone {
+        assert!(matches!(refused, Err(Error::NoSuchPack)), "{refused:?}");
+    }
+
+    // One that another client left under both names goes under both.
+    let id = <&matrix_sdk::ruma::RoomId>::try_from(room.as_str()).unwrap();
+    let at_keeper = keeper.client().get_room(id).unwrap();
+    for kind in ["im.ponies.room_emotes", "m.room.image_pack"] {
+        let content = serde_json::json!({"images": {"old": {"url": picture}}});
+        at_keeper
+            .send_state_event_raw(kind, "old", content)
+            .await
+            .unwrap();
+    }
+    keeper.delete_pack(&room, "old").await.unwrap();
+    for kind in ["im.ponies.room_emotes", "m.room.image_pack"] {
+        assert_eq!(
+            pack_state(&lab, &keeper, &room, kind, "old").await,
+            serde_json::json!({})
+        );
+    }
+
+    // The first pack, deleted, is made again by the next picture for it.
+    for name in ["first", "again"] {
+        keeper
+            .add_to_pack(
+                &room,
+                "",
+                name,
+                "image/png",
+                PICTURE.to_vec(),
+                None,
+                None,
+                PackUse::Both,
+            )
+            .await
+            .unwrap();
+        let seen = guest.room_packs(&room).await.unwrap().packs;
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].images.len(), 1, "{seen:?}");
+        assert_eq!(seen[0].images[0].name, name);
+        keeper.delete_pack(&room, "").await.unwrap();
+        assert_eq!(guest.room_packs(&room).await.unwrap().packs, []);
+    }
+}
+
+/// The packs behind a link to a room are looked at without joining anything; they are added
+/// once the user is in the room, and not before.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // one story, told in order
+async fn packs_behind_a_link_are_looked_at_first_and_added_in_a_room_that_was_joined() {
+    use smaltino_core::{Access, Error};
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (keeper_name, finder_name) = (format!("linkkeeper{run}"), format!("linkfinder{run}"));
+    let keeper_id = register(&lab, &keeper_name, "keeper-secret-1").await;
+    register(&lab, &finder_name, "finder-secret-1").await;
+    let keeper_token = api_login(&lab, &keeper_name, "keeper-secret-1").await;
+    let alias = format!("glaze-shelf-{run}");
+    let room = api_create_public_room(&lab, &keeper_token, "Glaze shelf", &alias).await;
+    let (keeper, _keeper_sub, mut keeper_rooms) =
+        syncing(&store, &lab, &keeper_name, "keeper-secret-1").await;
+    let (finder, _finder_sub, _finder_rooms) =
+        syncing(&store, &lab, &finder_name, "finder-secret-1").await;
+    wait_for(&mut keeper_rooms, "the room at its keeper", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    keeper
+        .add_to_pack(
+            &room,
+            "",
+            "celadon",
+            "image/png",
+            PICTURE.to_vec(),
+            Some(2),
+            Some(2),
+            PackUse::Both,
+        )
+        .await
+        .unwrap();
+    let home = finder
+        .create_room(Some("Notes"), &[], false, None)
+        .await
+        .unwrap();
+    let offered = async || {
+        let packs = finder.emoticon_packs(&home).await.unwrap();
+        packs
+            .iter()
+            .any(|p| p.images.iter().any(|image| image.name == "celadon"))
+    };
+
+    // From outside: the room is shown, its packs are not, and nothing is joined.
+    let link = keeper.room_link(&room).await.unwrap();
+    let address = format!("#{alias}:{}", keeper_id.server_name());
+    for by in [link.as_str(), address.as_str()] {
+        let seen = finder.packs_behind(by).await.unwrap();
+        assert_eq!(seen.room.id, room);
+        assert_eq!(seen.room.name.as_deref(), Some("Glaze shelf"));
+        assert_eq!(seen.room.access, Access::Open);
+        assert!(!seen.room.joined);
+        assert!(seen.address.is_some());
+        assert_eq!(seen.packs, None, "not told to those outside");
+    }
+    let everything = [String::new()];
+    assert!(matches!(
+        finder.add_packs(&room, &everything).await,
+        Err(Error::NotInRoom)
+    ));
+
+    // Where anyone may read the room, its packs are shown before it is joined.
+    keeper.set_history(&room, History::Anyone).await.unwrap();
+    let seen = finder.packs_behind(&link).await.unwrap();
+    let packs = seen.packs.expect("told to anyone");
+    assert_eq!(packs.len(), 1, "{packs:?}");
+    assert_eq!(packs[0].images[0].name, "celadon");
+    assert!(!packs[0].may_change && !packs[0].everywhere);
+    let id = <&matrix_sdk::ruma::RoomId>::try_from(room.as_str()).unwrap();
+    assert!(
+        finder
+            .client()
+            .get_room(id)
+            .is_none_or(|known| { known.state() != matrix_sdk::RoomState::Joined })
+    );
+    assert!(!offered().await);
+
+    // Joined, as its own step, and only then added: only what the room holds.
+    let joined = finder.join(&seen.address.unwrap()).await.unwrap();
+    assert_eq!(joined, room);
+    assert!(!offered().await, "joining adds nothing");
+    let nothing: [String; 0] = [];
+    for keys in [&nothing[..], &[String::new(), "nope".to_owned()]] {
+        assert!(matches!(
+            finder.add_packs(&room, keys).await,
+            Err(Error::NoSuchPack)
+        ));
+    }
+    assert!(!offered().await);
+    finder.add_packs(&room, &everything).await.unwrap();
+    assert!(offered().await);
+    let seen = finder.packs_behind(&link).await.unwrap();
+    assert!(seen.room.joined && seen.address.is_none());
+    assert!(seen.packs.unwrap()[0].everywhere);
+
+    // What is no link to a room is said to be none.
+    for other in [
+        format!("https://matrix.to/#/{keeper_id}"),
+        "https://example.org/".to_owned(),
+        "glazes".to_owned(),
+        String::new(),
+    ] {
+        assert!(matches!(
+            finder.packs_behind(&other).await,
+            Err(Error::NotARoomAddress(_))
+        ));
+    }
+
+    // A room for those invited says so, and tells nothing of its packs.
+    let closed = keeper
+        .create_room(Some("Back room"), &[], false, None)
+        .await
+        .unwrap();
+    let link = keeper.room_link(&closed).await.unwrap();
+    if let Ok(seen) = finder.packs_behind(&link).await {
+        assert_eq!(seen.packs, None);
+        assert!(!seen.room.joined);
+    }
+}
+
 /// Preview and confirmation use current permissions and names. Other members can
 /// immediately use the pictures in the new pack, including the original animated GIF.
 #[tokio::test(flavor = "multi_thread")]
@@ -10119,7 +10666,7 @@ async fn emoji_zip_creates_a_new_room_pack_after_confirmation() {
     assert_eq!(writable.len(), 1);
     assert!(writable[0].may_change && writable[0].images.is_empty());
     assert_eq!(writable[0].room_id.as_deref(), Some(room.as_str()));
-    assert_eq!(owner.room_packs(&room).await.unwrap(), []);
+    assert_eq!(owner.room_packs(&room).await.unwrap().packs, []);
     wait_for(&mut rooms, "invitation", |rooms| {
         find(rooms, &room).map(|_| ())
     })
@@ -10173,9 +10720,9 @@ async fn emoji_zip_creates_a_new_room_pack_after_confirmation() {
     assert_eq!(packs[0].name, "Slack");
     assert_ne!(packs[0].key, "");
     // Room info lists the new emoji-only pack. The sticker picker still excludes it.
-    assert_eq!(member.room_packs(&room).await.unwrap(), packs);
+    assert_eq!(member.room_packs(&room).await.unwrap().packs, packs);
     assert!(!packs[0].may_change);
-    assert!(owner.room_packs(&room).await.unwrap()[0].may_change);
+    assert!(owner.room_packs(&room).await.unwrap().packs[0].may_change);
     assert_eq!(room_packs(&member, &room).await, []);
     for image in &preview.images {
         let stored = packs[0]
@@ -10263,7 +10810,7 @@ async fn emoji_zip_imports_names_from_pack_manifests() {
         owner.import_emoji_zip(&room, "Kiln", &bytes, &old).await,
         Err(Error::EmojiPreviewChanged)
     ));
-    assert_eq!(member.room_packs(&room).await.unwrap(), []);
+    assert_eq!(member.room_packs(&room).await.unwrap().packs, []);
     assert_eq!(
         owner
             .import_emoji_zip(&room, "Kiln", &bytes, &names)
@@ -10271,7 +10818,7 @@ async fn emoji_zip_imports_names_from_pack_manifests() {
             .unwrap(),
         2
     );
-    let packs = member.room_packs(&room).await.unwrap();
+    let packs = member.room_packs(&room).await.unwrap().packs;
     assert_eq!(packs.len(), 1);
     let pack = &packs[0];
     assert_eq!(pack.name, "Kiln");
@@ -10351,7 +10898,7 @@ async fn emoji_zip_exports_only_the_selected_pack_for_a_joined_member() {
             .unwrap(),
         2
     );
-    let packs = member.room_packs(&room).await.unwrap();
+    let packs = member.room_packs(&room).await.unwrap().packs;
     assert_eq!(packs.len(), 1);
     let pack = &packs[0];
     assert!(!pack.may_change);
@@ -10398,7 +10945,7 @@ async fn emoji_zip_exports_only_the_selected_pack_for_a_joined_member() {
     expected.name = "mine".to_owned();
     assert_eq!(own.skipped, 0);
     assert_eq!(own.images, [expected]);
-    assert_eq!(member.room_packs(&room).await.unwrap(), packs);
+    assert_eq!(member.room_packs(&room).await.unwrap().packs, packs);
 
     member.leave_room(&room).await.unwrap();
     wait_for(&mut rooms, "the room left", |rooms| {
@@ -10515,7 +11062,7 @@ async fn check_emoji_files_in_room(owner: &App, member: &App, room: &str, proxy:
         Err(Error::EmojiPreviewChanged)
     ));
     assert_eq!(proxy.log(&uploads).await.len(), 1);
-    let before = member.room_packs(room).await.unwrap();
+    let before = member.room_packs(room).await.unwrap().packs;
     assert_eq!(before.len(), 1);
     assert_eq!(before[0].key, "");
     assert_eq!(before[0].images.len(), 1);
@@ -10529,7 +11076,7 @@ async fn check_emoji_files_in_room(owner: &App, member: &App, room: &str, proxy:
         2
     );
     assert_eq!(proxy.log(&uploads).await.len(), 3);
-    let packs = member.room_packs(room).await.unwrap();
+    let packs = member.room_packs(room).await.unwrap().packs;
     assert_eq!(packs.len(), 2);
     let existing = packs.iter().find(|pack| pack.key.is_empty()).unwrap();
     assert_eq!(existing.images, before[0].images);
@@ -10620,19 +11167,19 @@ async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
         )
         .await
         .unwrap();
-    let held = ivo.room_packs(&room).await.unwrap();
+    let held = ivo.room_packs(&room).await.unwrap().packs;
     assert_eq!(held.len(), 1, "{held:?}");
     assert_eq!(held[0].name, "Emoji club");
     assert!(!held[0].may_change && !held[0].everywhere);
     let mut names: Vec<&str> = held[0].images.iter().map(|i| i.name.as_str()).collect();
     names.sort_unstable();
     assert_eq!(names, ["blobcat", "wave"]);
-    assert!(hilde.room_packs(&room).await.unwrap()[0].may_change);
+    assert!(hilde.room_packs(&room).await.unwrap().packs[0].may_change);
     let bare = ivo
         .create_room(Some("Bare"), &[], false, None)
         .await
         .unwrap();
-    assert_eq!(ivo.room_packs(&bare).await.unwrap(), []);
+    assert_eq!(ivo.room_packs(&bare).await.unwrap().packs, []);
 
     let (on_hilde, mut hilde_items) = channel::<Vec<TimelineItem>>();
     let hilde_timeline = hilde.open_timeline(&room, on_hilde).await.unwrap();
@@ -10658,19 +11205,79 @@ async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
         )
     );
 
-    // A reaction with it.
-    let at_hilde = wait_for(&mut hilde_items, "ivo's message sent", |items| {
-        sent_message(items, said)
+    // The picture identifies the reaction. Its name travels alongside the annotation.
+    let (at_hilde, target) = wait_for(&mut hilde_items, "ivo's message sent", |items| {
+        Some((sent_message(items, said)?, event_id_of(items, said)?))
     })
     .await;
     hilde_timeline
-        .toggle_reaction(&at_hilde, &blobcat.url)
+        .toggle_custom_reaction(&at_hilde, &blobcat.url, &blobcat.name)
         .await
         .unwrap();
     wait_for(&mut ivo_items, "hilde's reaction at ivo", |items| {
         (reaction(items, said, &blobcat.url) == Some((1, false))).then_some(())
     })
     .await;
+    let reader = token(&ivo);
+    let custom = in_history(&lab, &reader, &room, "the picture reaction", |event| {
+        event["type"] == "m.reaction"
+    })
+    .await;
+    let reaction_id = custom["event_id"].as_str().unwrap();
+    assert_eq!(custom["sender"], hilde.user_id());
+    let content = &custom["content"];
+    let relation = &content["m.relates_to"];
+    assert_eq!(relation["rel_type"], "m.annotation");
+    assert_eq!(relation["event_id"], target);
+    assert!(blobcat.url.starts_with("mxc://"));
+    assert_eq!(relation["key"], blobcat.url);
+    assert_eq!(content["com.beeper.reaction.shortcode"], ":blobcat:");
+
+    // A normal emoji from the same person on the same message carries no pack name.
+    hilde_timeline
+        .toggle_reaction(&at_hilde, "👍")
+        .await
+        .unwrap();
+    wait_for(&mut ivo_items, "both reactions at ivo", |items| {
+        (reaction(items, said, &blobcat.url) == Some((1, false))
+            && reaction(items, said, "👍") == Some((1, false)))
+        .then_some(())
+    })
+    .await;
+    let plain = in_history(&lab, &reader, &room, "the ordinary reaction", |event| {
+        event["type"] == "m.reaction" && event["event_id"] != reaction_id
+    })
+    .await;
+    assert_eq!(plain["content"]["m.relates_to"]["key"], "👍");
+    assert!(
+        plain["content"]
+            .get("com.beeper.reaction.shortcode")
+            .is_none()
+    );
+
+    // Tapping the picture again needs only its MXC key. The other reaction stays.
+    hilde_timeline
+        .toggle_reaction(&at_hilde, &blobcat.url)
+        .await
+        .unwrap();
+    wait_for(&mut ivo_items, "only the thumb remains at ivo", |items| {
+        (reaction(items, said, &blobcat.url).is_none()
+            && reaction(items, said, "👍") == Some((1, false)))
+        .then_some(())
+    })
+    .await;
+    let removed = in_history(&lab, &reader, &room, "the reaction redacted", |event| {
+        event["type"] == "m.room.redaction"
+    })
+    .await;
+    assert_eq!(removed["sender"], hilde.user_id());
+    // Room version 11 moved the target into the content.
+    assert_eq!(
+        removed["content"]["redacts"]
+            .as_str()
+            .or_else(|| removed["redacts"].as_str()),
+        Some(reaction_id)
+    );
 }
 
 /// The message with this text among these items, once the server has it: its event ID and

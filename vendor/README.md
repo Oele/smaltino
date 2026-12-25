@@ -16,7 +16,7 @@ where they must be.
 | `matrix-sdk-common/` | 0.21.0 | Apache-2.0 | yes, below |
 | `matrix-sdk-crypto/` | 0.21.0 | Apache-2.0 | yes, below |
 | `matrix-sdk-indexeddb/` | 0.21.0 | Apache-2.0 | no |
-| `matrix-sdk-sqlite/` | 0.21.0 | Apache-2.0 | no |
+| `matrix-sdk-sqlite/` | 0.21.0 | Apache-2.0 | yes, below |
 | `matrix-sdk-store-encryption/` | 0.21.0 | Apache-2.0 | no |
 | `matrix-sdk-ui/` | 0.21.0 | Apache-2.0 | yes, below |
 | `ruma-client-api/` | 0.26.0 | MIT | no |
@@ -808,6 +808,32 @@ When it can go: when a release of the SDK gives a lock's lease back by the time
 `Client::pause` returns (0.20.0 does not, nor does `main` of 2026-12-03: `Client::pause` closes
 the stores without giving the lease back first, and `cross_process_lock.rs` is as in 0.20.0; no
 issue or pull request about it found on 2026-12-04).
+
+## matrix-sdk-sqlite 0.21.0 + a lock's lease is written without waiting for the disk
+
+Ours, added on 2026-12-25, in `src/utils.rs`, `src/crypto_store.rs`, `src/event_cache_store.rs`
+and `src/media_store.rs` (each says so at its top): `with_lease_transaction` writes the lease of
+a cross-process lock with `PRAGMA synchronous = NORMAL`, for that transaction alone, and puts the
+store's own setting back. About fifty lines, in `matrix-sdk-sqlite.patch`.
+
+Why it is needed: a client that syncs holds the lock on its key store all the while, and renews
+its lease every 50 ms (`matrix-sdk-common`, `EXTEND_LEASE_EVERY_MS`). Each renewal is a
+transaction of its own, which waits until the disk has it (`FULL`, the store's default): twenty
+waits a second for as long as the app is open, with nothing happening. Fourteen programs on this
+library kept one desktop's disk at 250 of them a second, and everything else on it waited
+(2026-12-25). A lease holds for half a second and is worth nothing after a power loss, and in WAL
+mode `NORMAL` can lose the last transactions then, never damage the file. What the store writes
+next with its own setting takes the whole WAL to the disk, the leases in it too. Of an app that
+signs in and is left alone for 30 seconds (`an_app_at_rest` in `crates/smaltino-core/tests/stores.rs`,
+under strace), `fsync` was called 723 times without this and 171 with it at asaroton, 733 and 158
+at Synapse.
+
+In a browser the lock is not used at all (`build_client` in `crates/smaltino-core/src/app.rs`):
+the browser's own locks keep tabs and the service worker apart. Natively it is needed, for the
+process or service that a push wakes.
+
+When it can go: when a release writes its leases so, or holds a lock without writing twenty times
+a second (0.21.0 does neither).
 
 ## matrix-sdk and matrix-sdk-ui 0.21.0 + a pause waits for the sync's last answer
 

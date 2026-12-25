@@ -1,0 +1,145 @@
+diff -ruN a/src/crypto_store.rs b/src/crypto_store.rs
+--- a/src/crypto_store.rs
++++ b/src/crypto_store.rs
+@@ -11,6 +11,9 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// smaltino: a cross-process lock's lease is written without waiting for the
++// storage device. See vendor/README.md and vendor/matrix-sdk-sqlite.patch.
+ 
+ use std::{
+     collections::HashMap,
+@@ -1878,7 +1881,7 @@
+         let generation = self
+             .write()
+             .await?
+-            .with_immediate_transaction(move |txn| {
++            .with_lease_transaction(move |txn| {
+                 txn.query_one(
+                     "INSERT INTO lease_locks (key, holder, expiration)
+                     VALUES (?1, ?2, ?3)
+diff -ruN a/src/event_cache_store.rs b/src/event_cache_store.rs
+--- a/src/event_cache_store.rs
++++ b/src/event_cache_store.rs
+@@ -11,6 +11,9 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// smaltino: a cross-process lock's lease is written without waiting for the
++// storage device. See vendor/README.md and vendor/matrix-sdk-sqlite.patch.
+ 
+ //! An SQLite-based backend for the [`EventCacheStore`].
+ 
+@@ -753,7 +756,7 @@
+         let generation = self
+             .write()
+             .await?
+-            .with_immediate_transaction(move |txn| {
++            .with_lease_transaction(move |txn| {
+                 txn.query_one(
+                     "INSERT INTO lease_locks (key, holder, expiration) \
+                     VALUES (?1, ?2, ?3) \
+diff -ruN a/src/media_store.rs b/src/media_store.rs
+--- a/src/media_store.rs
++++ b/src/media_store.rs
+@@ -11,6 +11,9 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// smaltino: a cross-process lock's lease is written without waiting for the
++// storage device. See vendor/README.md and vendor/matrix-sdk-sqlite.patch.
+ 
+ //! An SQLite-based backend for the [`MediaStore`].
+ 
+@@ -333,7 +336,7 @@
+         let generation = self
+             .write()
+             .await?
+-            .with_immediate_transaction(move |txn| {
++            .with_lease_transaction(move |txn| {
+                 txn.query_one(
+                     "INSERT INTO lease_locks (key, holder, expiration)
+                     VALUES (?1, ?2, ?3)
+diff -ruN a/src/utils.rs b/src/utils.rs
+--- a/src/utils.rs
++++ b/src/utils.rs
+@@ -11,6 +11,9 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// smaltino: `with_lease_transaction` is ours, for the leases of the
++// cross-process locks. See vendor/README.md and vendor/matrix-sdk-sqlite.patch.
+ 
+ use core::fmt;
+ use std::{
+@@ -139,6 +142,19 @@
+         E: From<rusqlite::Error> + Send + 'static,
+         F: FnOnce(&Transaction<'_>) -> Result<T, E> + Send + 'static;
+ 
++    /// Like [`SqliteAsyncConnExt::with_immediate_transaction`], for the lease
++    /// of a cross-process lock: its commit does not wait for the storage
++    /// device (`PRAGMA synchronous = NORMAL` for this transaction only).
++    ///
++    /// A lease is renewed 20 times a second for as long as its lock is held,
++    /// and is worth nothing after a power loss. Whatever is committed next
++    /// with the store's own setting syncs the WAL as a whole.
++    async fn with_lease_transaction<T, E, F>(&self, f: F) -> Result<T, E>
++    where
++        T: Send + 'static,
++        E: From<rusqlite::Error> + Send + 'static,
++        F: FnOnce(&Transaction<'_>) -> Result<T, E> + Send + 'static;
++
+     /// Chunk a large query over some keys.
+     ///
+     /// Imagine there is a _dynamic_ query that runs potentially large number of
+@@ -446,6 +462,45 @@
+         })
+         .await
+         .map_err(map_interact_err)
++        .map_err(E::from)?
++    }
++
++    async fn with_lease_transaction<T, E, F>(&self, f: F) -> Result<T, E>
++    where
++        T: Send + 'static,
++        E: From<rusqlite::Error> + Send + 'static,
++        F: FnOnce(&Transaction<'_>) -> Result<T, E> + Send + 'static,
++    {
++        // All in one go on the connection's thread, so that its setting is put
++        // back also where the caller stops waiting.
++        self.interact(move |conn| -> Result<T, E> {
++            /// `NORMAL`, as `PRAGMA synchronous` counts.
++            const NORMAL: i64 = 1;
++
++            let configured: i64 = conn.query_row("PRAGMA synchronous", (), |row| row.get(0))?;
++            let lowered = configured > NORMAL;
++
++            if lowered {
++                conn.pragma_update(None, "synchronous", NORMAL)?;
++            }
++
++            let code = || -> Result<T, E> {
++                let txn = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
++                let res = f(&txn)?;
++                txn.commit()?;
++                Ok(res)
++            };
++
++            let res = code();
++
++            if lowered {
++                conn.pragma_update(None, "synchronous", configured)?;
++            }
++
++            res
++        })
++        .await
++        .map_err(map_interact_err)
+         .map_err(E::from)?
+     }
+ 

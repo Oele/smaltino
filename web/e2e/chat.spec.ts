@@ -287,8 +287,7 @@ function localDatabases(page: Page): Promise<string[]> {
 
 /**
  * The names of the leases written in the browser's key stores: the SDK's locks between the
- * processes that share a store, a page's core and the service worker. (Their contents are
- * encrypted; the names are not.)
+ * processes that share a store. (Their contents are encrypted; the names are not.)
  */
 function keyStoreLeases(page: Page): Promise<string[]> {
   return page.evaluate(async () => {
@@ -810,6 +809,42 @@ test("the sign-in form suggests the server the site's config.json names, after t
   await c.getByLabel("Server").fill("typed.invalid");
   await configRead(c, async () => release());
   await expect(c.getByLabel("Server")).toHaveValue("typed.invalid");
+});
+
+/**
+ * The core's library renews a lock on the store of the keys twenty times a second for as long
+ * as it syncs, meant for apps that open one store in several processes. Here the browser keeps
+ * tabs and the service worker apart (tab.ts, worker.ts), so nothing is to be written for it:
+ * each of those writes waits for the disk.
+ */
+test("an app that stands still does not go on writing to its stores", async ({ browser }) => {
+  const ann = await register(`ann${runId()}`);
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  // (What a new account is given, its identity and its backup, is written first.)
+  await page.waitForTimeout(5_000);
+  const core = page.workers().filter((worker) => /worker/i.test(worker.url()));
+  expect(core.length).toBeGreaterThan(0);
+  type Counting = typeof globalThis & { smaltinoWrites?: Record<string, number> };
+  for (const worker of core) {
+    await worker.evaluate(() => {
+      const writes: Record<string, number> = {};
+      (globalThis as Counting).smaltinoWrites = writes;
+      const begin = IDBDatabase.prototype.transaction;
+      IDBDatabase.prototype.transaction = function (stores, mode, options) {
+        if (mode === "readwrite") {
+          const name = typeof stores === "string" ? stores : [...stores].join();
+          writes[name] = (writes[name] ?? 0) + 1;
+        }
+        return begin.call(this, stores, mode, options);
+      };
+    });
+  }
+  await page.waitForTimeout(10_000);
+  const writes = await Promise.all(core.map((worker) => worker.evaluate(() => (globalThis as Counting).smaltinoWrites ?? {})));
+  const all = writes.flatMap((of) => Object.values(of)).reduce((sum, n) => sum + n, 0);
+  test.info().annotations.push({ type: "writes in ten seconds", description: JSON.stringify(writes) });
+  expect(all, `writes in ten seconds: ${JSON.stringify(writes)}`).toBeLessThan(20);
 });
 
 // Opening a room in the instant of joining it used to show events twice: matrix-sdk-ui 0.19.1
@@ -4118,6 +4153,10 @@ test("the reactions one touch away are those picked most often, then the usual o
   await expect(said.getByRole("button", { name: "🚀, 1" })).toBeVisible();
   await open();
   await offering(["🦊", "🚀", "👍", "❤️", "😂", "🎉"]);
+  // The very first pick carries the Element history over to Matrix.
+  await expect
+    .poll(async () => (await accountData(elsewhere, ria.userId, "m.recent_emoji"))?.recent_emoji)
+    .toEqual([{ emoji: "🚀", total: 1 }, { emoji: "🦊", total: 2 }]);
   // One of the usual ones, picked once: as often as the rocket and later, so before it; and
   // not twice.
   await pick("red heart");
@@ -4131,11 +4170,37 @@ test("the reactions one touch away are those picked most often, then the usual o
   await expect(said.getByRole("button", { name: "❤️, 1" })).toHaveCount(0);
   await open();
   await offering(["❤️", "🦊", "🚀", "👍", "😂", "🎉"]);
-  // Kept with the account, for every device, as Element keeps them: the latest first, each
-  // with how often it was picked.
+  // Both copies keep the latest first and count each pick once.
+  await expect
+    .poll(async () => (await accountData(elsewhere, ria.userId, "m.recent_emoji"))?.recent_emoji)
+    .toEqual([
+      { emoji: "❤️", total: 2 },
+      { emoji: "🚀", total: 1 },
+      { emoji: "🦊", total: 2 },
+    ]);
   await expect
     .poll(async () => (await accountData(elsewhere, ria.userId, "io.element.recent_emoji"))?.recent_emoji)
     .toEqual([
+      ["❤️", 2],
+      ["🚀", 1],
+      ["🦊", 2],
+    ]);
+
+  // Another device cleared just the Matrix list. Smaltino starts afresh and
+  // the same pick updates Element's separate history.
+  await setAccountData(elsewhere, ria.userId, "m.recent_emoji", { recent_emoji: [] });
+  await expect(async () => {
+    await open();
+    await offering(["👍", "❤️", "😂", "🎉", "😮", "😢"], { timeout: 1000 });
+  }).toPass({ timeout: 30_000 });
+  await quick.getByRole("button", { name: "React with 👍" }).click();
+  await expect
+    .poll(async () => (await accountData(elsewhere, ria.userId, "m.recent_emoji"))?.recent_emoji)
+    .toEqual([{ emoji: "👍", total: 1 }]);
+  await expect
+    .poll(async () => (await accountData(elsewhere, ria.userId, "io.element.recent_emoji"))?.recent_emoji)
+    .toEqual([
+      ["👍", 1],
       ["❤️", 2],
       ["🚀", 1],
       ["🦊", 2],
@@ -5814,9 +5879,12 @@ test("only one tab uses the session at a time", async ({ browser }) => {
   await expect(messages(first).getByText(`${bob.name} joined`)).toBeVisible();
   await say(first, "from the first tab");
   await expect(messages(b).getByText("from the first tab")).toBeVisible();
-  // The core's lock on the key store is written in the browser's database, where the
-  // service worker finds it (it was never kept there before SDK #7580).
-  await expect.poll(() => keyStoreLeases(first)).toContain("cross_process_lock");
+  // The core holds its stores by the browser's own lock, which the service worker asks for too
+  // before it opens them (public/sw.js); the SDK's lock, which it would write in the database
+  // twenty times a second, is not there.
+  const held = () => first.evaluate(async () => ((await navigator.locks.query()).held ?? []).map((lock) => lock.name));
+  await expect.poll(held).toContain("smaltino.stores");
+  expect(await keyStoreLeases(first)).toEqual([]);
 
   // A second tab of the same browser: it does not sign in, it explains.
   const second = await openPage(browser, first);
@@ -11698,9 +11766,9 @@ test("a Slack emoji ZIP can be imported by another admin after retrying a failed
   await expect(picker.getByRole("button", { name: ":party-cat:" })).toBeVisible();
 });
 
-for (const [kind, content] of [
-  ["a cleared", {}],
-  ["an empty emoji-only", { pack: { usage: ["emoticon"] }, images: {} }],
+for (const [kind, content, takesStickers] of [
+  ["a cleared", {}, true],
+  ["an empty emoji-only", { pack: { usage: ["emoticon"] }, images: {} }, false],
 ] as const) {
   test(`a Slack emoji ZIP can be imported with ${kind} default pack`, async ({ browser }) => {
     const owner = await register(`potter${runId()}`);
@@ -11717,8 +11785,9 @@ for (const [kind, content] of [
     const adding = page.getByRole("dialog", { name: "Add emoji" });
     const open = adding.getByRole("button", { name: "Import ZIP" });
     await expect(open).toBeVisible();
-    // Permission to create a new pack doesn't make the old one a sticker target.
-    await expect(adding.getByRole("radio", { name: /Everyone in this room/ })).toBeDisabled();
+    // Permission to create a new pack doesn't make one for emoji alone a target for stickers.
+    // One that was deleted is: adding to it makes it again.
+    await expect(adding.getByRole("radio", { name: /Everyone in this room/ })).toBeEnabled({ enabled: takesStickers });
     await open.click();
     const dialog = page.getByRole("dialog", { name: "Import ZIP" });
     await dialog.getByLabel("ZIP file").setInputFiles(resolve("../tests/fixtures/emoji.zip"));
@@ -12348,7 +12417,8 @@ test("developer mode shows what a message and a room are made of", async ({ brow
   const words = "made of json";
   await say(a, words);
   const message = messages(a).getByText(words);
-  await expect(message).toBeVisible();
+  // (On its way, its menu has only what can be copied of it, and stays so.)
+  await expect(messages(a).getByRole("listitem").filter({ hasText: words }).getByRole("img", { name: "Sent" })).toBeVisible();
   const menu = a.getByRole("menu", { name: "Message actions" });
   // Not offered until developer mode is on.
   await expect(async () => {
@@ -12469,16 +12539,35 @@ test("the room's own emoji are written and reacted with", async ({ browser }) =>
   await expect(pictured).toBeVisible();
   await expect(pictured).toHaveAttribute("src", /^blob:/);
 
-  // A reaction with it.
-  await sent.locator(".text").first().hover();
-  await sent.getByRole("button", { name: "React", exact: true }).click();
-  await sent.getByRole("button", { name: "More reactions" }).click();
-  const emoji = a.getByRole("dialog", { name: "Emoji" });
-  await emoji.getByLabel("Search emoji").fill("pict");
-  await emoji.getByRole("button", { name: ":picture:" }).click();
-  await expect(emoji).toHaveCount(0);
+  // The key stays the picture's address. A client without the pack can read the
+  // name alongside the annotation (MSC4027).
+  await expect(sent).toHaveAttribute("data-event-id", /^\$/);
+  const eventId = await sent.getAttribute("data-event-id");
+  const key = await pictured.getAttribute("data-mxc");
+  expect(key).toMatch(/^mxc:\/\//);
+  const token = await apiToken(coen);
+  const [room] = await joinedRooms(token);
+  const latest = async () => (await rawEvents(token, room!)).find((e) => e.type === "m.reaction" || e.type === "m.room.redaction");
+  const added = {
+    type: "m.reaction",
+    content: {
+      "m.relates_to": { rel_type: "m.annotation", event_id: eventId, key },
+      "com.beeper.reaction.shortcode": ":picture:",
+    },
+  };
+  const pick = async () => {
+    await sent.locator(".text").first().hover();
+    await sent.getByRole("button", { name: "React", exact: true }).click();
+    await sent.getByRole("button", { name: "More reactions" }).click();
+    const emoji = a.getByRole("dialog", { name: "Emoji" });
+    await emoji.getByLabel("Search emoji").fill("pict");
+    await emoji.getByRole("button", { name: ":picture:" }).click();
+    await expect(emoji).toHaveCount(0);
+  };
+  await pick();
   const reaction = sent.getByRole("button", { name: "Custom emoji, 1" });
   await expect(reaction.locator("img")).toBeVisible();
+  await expect.poll(latest).toMatchObject(added);
   // Who gave it: its tab shows its picture, named by its name; in "All" the picture is as
   // large as a person's, and its name is under the name of who gave it.
   await reaction.click({ button: "right" });
@@ -12496,6 +12585,17 @@ test("the room's own emoji are written and reacted with", async ({ browser }) =>
   await expect(who.getByRole("tabpanel", { name: ":picture:" }).getByRole("button").filter({ hasText: coen.userId })).toHaveCount(1);
   await who.getByRole("button", { name: "Close" }).click();
   await expect(who).toHaveCount(0);
+
+  // Picking the same picture again and clicking the existing reaction both take it back.
+  await pick();
+  await expect(reaction).toHaveCount(0);
+  await expect.poll(latest).toMatchObject({ type: "m.room.redaction" });
+  await pick();
+  await expect(reaction).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(latest).toMatchObject(added);
+  await reaction.click();
+  await expect(reaction).toHaveCount(0);
+  await expect.poll(latest).toMatchObject({ type: "m.room.redaction" });
 });
 
 // A pack of one's own goes along to every room, and the stickers that come with the app
@@ -19641,11 +19741,14 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   // (The room's ID, of two lines, under "Advanced", is measured on its own, below.)
   const info = panel.locator(".room-info-rows .list-row").filter({ hasNotText: "Room ID" });
   await expect(panel.getByRole("radio", { name: "Default (All messages)", exact: true })).toHaveAttribute("aria-checked", "true");
+  // (Of the server, whether she may make packs there: the row comes with its answer.)
+  await expect(panel.getByRole("button", { name: "Emoji and stickers" })).toBeVisible();
   expect(await lined(info, edge, 56, ["Report room", "Leave room"], "the room's info")).toEqual([
     "People (2)",
     "Polls",
     "Files",
     "Threads",
+    "Emoji and stickers",
     "Security & privacy",
     "Roles & permissions",
     "Default (All messages)",
@@ -19815,7 +19918,7 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   await expect(head.locator(".list-row-headline")).toHaveCSS("font-weight", "600");
   // (Read or not as the server has it by now: the room was opened.)
   expect((await lined(roomMenu.locator('[role^="menuitem"]'), menuEdge, 48, ["Report room", "Leave room"], "the room's menu")).join(" | ")).toMatch(
-    /^Add to favourites \| Mark as low priority \| Mark as (un)?read \| Default \(All messages\) \| All messages \| Mentions only \| Mute \| Report room \| Leave room$/,
+    /^Add to favourites \| Mark as low priority \| Lists… \| Mark as (un)?read \| Default \(All messages\) \| All messages \| Mentions only \| Mute \| Report room \| Leave room$/,
   );
   const header = roomMenu.locator(".section-header");
   await expect(header).toHaveText("Notifications");
@@ -21917,6 +22020,7 @@ test("each account in one browser has its own emoji picked, and takes them along
   const run = runId();
   const ann = await register(`ann${run}`);
   const ben = await register(`ben${run}`);
+  const benToken = await apiToken(ben);
   const sol = await register(`sol${run}`);
   const solToken = await apiToken(sol);
   const roomId = await createPlainRoom(solToken, `Glazes ${run}`, [ann, ben]);
@@ -21942,7 +22046,7 @@ test("each account in one browser has its own emoji picked, and takes them along
     await said.getByRole("button", { name: "React", exact: true }).click();
     await expect(quick).toBeVisible();
   };
-  const offering = (keys: string[]) => expect(quick.getByRole("button")).toHaveText([...keys, ""]);
+  const offering = (keys: string[], options?: { timeout: number }) => expect(quick.getByRole("button")).toHaveText([...keys, ""], options);
   const shown = (user: User) => expect(a.getByTitle("Account", { exact: true }).locator(".me-name")).toHaveText(user.name, { timeout: 30_000 });
 
   // Ann, the first here, with the one list a build before kept for the whole browser: the
@@ -21984,6 +22088,18 @@ test("each account in one browser has its own emoji picked, and takes them along
   await a.keyboard.press("Escape");
   await expect(emoji).toHaveCount(0);
   expect(await ownList(ben.userId)).toBeNull();
+
+  // A Matrix-only list from Ben's other device, most recent first on the wire and
+  // most often first on screen.
+  await setAccountData(benToken, ben.userId, "m.recent_emoji", {
+    recent_emoji: [{ emoji: "🐶", total: 1 }, { emoji: "🐱", total: 3 }],
+  });
+  await expect(async () => {
+    await open();
+    await offering(["🐱", "🐶", "👍", "❤️", "😂", "🎉"], { timeout: 1000 });
+  }).toPass({ timeout: 30_000 });
+  await said.getByRole("button", { name: "React", exact: true }).click();
+  await expect(quick).toHaveCount(0);
 
   // Ann signed out: her list goes with her; Ben is on screen, and his stays as it was.
   await a.getByTitle("Account", { exact: true }).click();
@@ -27358,6 +27474,203 @@ with zipfile.ZipFile(sys.argv[1]) as z:
   await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
   await check(personal, ["wheel"]);
   expect(saved).toEqual(["emoji.zip", "emoji.zip", "emoji.zip"]);
+});
+
+test("a room's packs are made empty, described, filled and deleted by who may change them", async ({ browser }) => {
+  const run = runId();
+  const keeper = await register(`packkeeper${run}`);
+  const guest = await register(`packguest${run}`);
+  const token = await apiToken(keeper);
+  const theirs = await apiToken(guest);
+  const roomName = `Glaze club ${run}`;
+  const room = await createPlainRoom(token, roomName, [guest]);
+  await joinRoom(theirs, room);
+  const page = await openPage(browser);
+  await signIn(page, keeper);
+  await openRow(page, roomName);
+  // A row for who may make a pack, though there is none yet.
+  const row = (await roomInfo(page)).getByRole("button", { name: /^Emoji and stickers/ });
+  await row.click();
+  const packs = page.getByRole("complementary", { name: "Emoji and stickers" });
+  await expect(packs).toContainText("This room has no emoji or stickers of its own.");
+  await expect(packs.getByRole("button", { name: /^Share these packs/ })).toHaveCount(0);
+
+  // New, with nothing in it: its name is needed, and as long as may be.
+  await packs.getByRole("button", { name: "New pack" }).click();
+  const form = page.getByRole("dialog", { name: "New pack" });
+  await expect(form.getByLabel("Name", { exact: true })).toBeFocused();
+  await expect(form.getByRole("button", { name: "Make" })).toBeDisabled();
+  await expect(form).toContainText("Pack pictures are not encrypted. The server can see them.");
+  await form.getByLabel("Name", { exact: true }).fill("x".repeat(90));
+  await expect(form.getByLabel("Name", { exact: true })).toHaveValue("x".repeat(80));
+  await form.getByLabel("Name", { exact: true }).fill("Glazes");
+  await form.getByLabel("Credit (optional)").fill("Drawn by the club");
+  await form.getByRole("radio", { name: "Emoji", exact: true }).check();
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/pack-new.png" });
+  await form.getByRole("button", { name: "Make" }).click();
+  await expect(form).toHaveCount(0);
+  const glazes = packs.getByRole("region", { name: "Glazes" });
+  await expect(glazes).toContainText("No pictures yet · Emoji · Drawn by the club");
+  await expect(glazes.getByRole("switch")).toHaveCount(0);
+
+  // A second beside it.
+  await packs.getByRole("button", { name: "New pack" }).click();
+  await form.getByLabel("Name", { exact: true }).fill("Bowls");
+  await form.getByRole("button", { name: "Make" }).click();
+  await expect(packs.getByRole("region", { name: "Bowls" })).toBeVisible();
+
+  // Pictures in the first, from its own row.
+  const png = readFileSync(PICTURE);
+  await expect(glazes.getByRole("button", { name: "Add pictures" })).toBeEnabled();
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), glazes.getByRole("button", { name: "Add pictures" }).click()]);
+  await chooser.setFiles([
+    { name: "celadon.png", mimeType: "image/png", buffer: png },
+    { name: "ash white.png", mimeType: "image/png", buffer: png },
+  ]);
+  await expect(glazes.getByRole("listitem")).toHaveText([":ash_white:", ":celadon:"]);
+  await expect(packs.getByRole("region", { name: "Bowls" })).toContainText("No pictures yet");
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/packs-keeper.png" });
+
+  // Described anew, with a picture of its own; its emoji stay.
+  await glazes.getByRole("button", { name: "Edit pack" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit pack" });
+  await expect(edit.getByLabel("Name", { exact: true })).toHaveValue("Glazes");
+  await expect(edit.getByRole("radio", { name: "Emoji", exact: true })).toBeChecked();
+  await edit.getByLabel("Picture (optional)").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("no picture") });
+  await expect(edit.getByRole("alert")).toHaveText("notes.txt is not a picture.");
+  await edit.getByLabel("Picture (optional)").setInputFiles({ name: "face.png", mimeType: "image/png", buffer: png });
+  await expect(edit.getByRole("button", { name: "Remove picture" })).toBeVisible();
+  await edit.getByLabel("Name", { exact: true }).fill("Glazes and slips");
+  await edit.getByRole("radio", { name: "Emoji and stickers" }).check();
+  if (process.env.SHOTS) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: "../.lab/shots/pack-edit-dark.png" });
+    await page.emulateMedia({ colorScheme: "light" });
+  }
+  await edit.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(edit).toHaveCount(0);
+  const slips = packs.getByRole("region", { name: "Glazes and slips" });
+  await expect(slips).toContainText("2 pictures · Drawn by the club");
+  await expect(slips.locator("img.pack-face")).toBeVisible();
+  await expect(slips.getByRole("listitem")).toHaveCount(2);
+
+  // The other sees the pack with something in it, and nothing to change it by.
+  const other = await openPage(browser);
+  await signIn(other, guest);
+  await openRow(other, roomName);
+  await (await roomInfo(other)).getByRole("button", { name: /^Emoji and stickers/ }).click();
+  const seen = other.getByRole("complementary", { name: "Emoji and stickers" });
+  await expect(seen.getByRole("region")).toHaveCount(1);
+  await expect(seen.getByRole("region", { name: "Glazes and slips" })).toContainText("2 pictures · Drawn by the club");
+  for (const name of ["New pack", "Add pictures", "Edit pack"]) await expect(seen.getByRole("button", { name })).toHaveCount(0);
+  await expect(seen.getByRole("button", { name: /^Share these packs/ })).toBeVisible();
+
+  // Deleted, once that is made sure of.
+  await slips.getByRole("button", { name: "Edit pack" }).click();
+  await edit.getByRole("button", { name: "Delete pack" }).click();
+  const sure = page.getByRole("alertdialog", { name: "Delete Glazes and slips?" });
+  await expect(sure).toContainText("The pack goes for everyone in this room.");
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/pack-delete.png" });
+  await sure.getByRole("button", { name: "Cancel" }).click();
+  await expect(slips).toBeVisible();
+  await slips.getByRole("button", { name: "Edit pack" }).click();
+  await edit.getByRole("button", { name: "Delete pack" }).click();
+  await sure.getByRole("button", { name: "Delete" }).click();
+  await expect(sure).toHaveCount(0);
+  await expect(slips).toHaveCount(0);
+  await expect(packs.getByRole("region", { name: "Bowls" })).toBeVisible();
+
+  // On a narrow window with large text, the form is whole.
+  if (process.env.SHOTS) {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.addStyleTag({ content: "html { font-size: 200%; }" });
+    await packs.getByRole("region", { name: "Bowls" }).getByRole("button", { name: "Edit pack" }).click();
+    await page.screenshot({ path: "../.lab/shots/pack-edit-narrow-large.png" });
+  }
+});
+
+test("packs behind a link are shown first, and joining their room is said before it is done", async ({ browser }) => {
+  const run = runId();
+  const keeper = await register(`shelfkeeper${run}`);
+  const finder = await register(`shelffinder${run}`);
+  const token = await apiToken(keeper);
+  const mine = await apiToken(finder);
+  const url = await uploadPng(token, readFileSync(PICTURE));
+  const shelf = await createPublicRoom(token, `Glaze shelf ${run}`, `glaze-shelf-${run}`, "Glazes we drew");
+  await sendState(token, shelf, "m.room.image_pack", "glazes", { pack: { display_name: "Glazes" }, images: { celadon: { url }, ash: { url } } });
+  await sendState(token, shelf, "m.room.image_pack", "bowls", { pack: { display_name: "Bowls" }, images: { tenmoku: { url } } });
+  const open = await createPublicRoom(token, `Open shelf ${run}`, `open-shelf-${run}`, "For anyone");
+  await sendState(token, open, "m.room.history_visibility", "", { history_visibility: "world_readable" });
+  await sendState(token, open, "m.room.image_pack", "", { pack: { display_name: "Slips" }, images: { slip: { url } } });
+  const homeName = `Notes ${run}`;
+  await createPlainRoom(mine, homeName);
+  const server = keeper.userId.split(":").slice(1).join(":");
+  const page = await openPage(browser);
+  await signIn(page, finder);
+  await openRow(page, homeName);
+  await page.getByRole("button", { name: "Emoji", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Emoji, GIFs and stickers" });
+  await picker.getByRole("tab", { name: "Emoji", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add packs from a link" });
+  const look = async (link: string) => {
+    await dialog.getByLabel("Link to a room").fill(link);
+    await dialog.getByRole("button", { name: "Show packs" }).click();
+  };
+  const start = async () => {
+    await picker.getByRole("button", { name: "Add emoji", exact: true }).click();
+    await page.getByRole("dialog", { name: "Add emoji" }).getByRole("button", { name: "Packs from a link" }).click();
+  };
+
+  // What is no link to a room is said to be none.
+  await start();
+  await expect(dialog.getByLabel("Link to a room")).toBeFocused();
+  await expect(dialog).toContainText("Nothing is added or joined yet.");
+  await look("https://example.org/glazes");
+  await expect(dialog.getByRole("alert")).toBeVisible();
+
+  // Told only to those in the room: joining it is said, and comes first.
+  await look(`https://matrix.to/#/${encodeURIComponent(`#glaze-shelf-${run}:${server}`)}`);
+  await expect(dialog.getByRole("group", { name: `Glaze shelf ${run}` })).toBeVisible();
+  await expect(dialog.getByRole("note")).toHaveText("The packs are shown only to people in the room. If you join, the people there can see that you are in it.");
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+  expect(await joinedRooms(mine)).not.toContain(shelf);
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/packs-link-closed.png" });
+  await dialog.getByRole("button", { name: "Join and show packs" }).click();
+  await expect(dialog.getByRole("checkbox")).toHaveCount(2);
+  expect(await joinedRooms(mine)).toContain(shelf);
+  // Joined, and nothing added until it is chosen: one of the two.
+  await expect(picker.getByRole("group", { name: "Glazes" })).toHaveCount(0);
+  await dialog.getByRole("checkbox", { name: /^Bowls/ }).uncheck();
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.getByRole("group", { name: "Glazes" }).getByRole("button", { name: ":celadon:" })).toBeVisible();
+  await expect(picker.getByRole("group", { name: "Bowls" })).toHaveCount(0);
+
+  // Where anyone may read the room, its packs show before it is joined: not joined by looking.
+  await start();
+  await look(`#open-shelf-${run}:${server}`);
+  await expect(dialog.getByRole("checkbox", { name: /^Slips/ })).toBeChecked();
+  await expect(dialog.getByRole("note")).toHaveText("You are not in this room. Adding its packs joins it first: the people there can see that you are in it.");
+  expect(await joinedRooms(mine)).not.toContain(open);
+  if (process.env.SHOTS) {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.screenshot({ path: "../.lab/shots/packs-link-open-dark.png" });
+    await page.emulateMedia({ colorScheme: "light" });
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.screenshot({ path: "../.lab/shots/packs-link-open-narrow.png" });
+    await page.setViewportSize(size);
+  }
+  await dialog.getByRole("button", { name: "Join and add" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await joinedRooms(mine)).toContain(open);
+  await expect(picker.getByRole("group", { name: "Slips" }).getByRole("button", { name: ":slip:" })).toBeVisible();
+
+  // Looked at again: had already.
+  await start();
+  await look(`#open-shelf-${run}:${server}`);
+  await expect(dialog).toContainText("You have this pack in every room already.");
+  await expect(dialog.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
 });
 
 test("a ZIP preview and the imported room pack use the names from both manifests", async ({ browser }) => {

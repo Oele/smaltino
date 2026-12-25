@@ -145,7 +145,7 @@ pub(crate) fn note_account_data(client: &Client) -> std::sync::Arc<Mutex<Seen>> 
 
 /// The kinds of the account's account data that are looked for in the store besides those
 /// sync was seen to bring: the specification's, and smaltino's own.
-const KNOWN_GLOBAL: [&str; 14] = [
+const KNOWN_GLOBAL: [&str; 15] = [
     "m.direct",
     "m.ignored_user_list",
     "m.push_rules",
@@ -156,6 +156,7 @@ const KNOWN_GLOBAL: [&str; 14] = [
     "m.cross_signing.self_signing",
     "m.cross_signing.user_signing",
     "m.megolm_backup.v1",
+    "m.recent_emoji",
     "io.element.recent_emoji",
     "net.oele.smaltino.privacy",
     "net.oele.search_filters",

@@ -3641,7 +3641,7 @@ const EventRow = memo(function EventRow({
                   roomId: here,
                   onPick: (image) => {
                     setPickingAt(undefined);
-                    inOpen((open) => open.toggleReaction(item.id, image.url));
+                    inOpen((open) => open.toggleCustomReaction(item.id, image.url, image.name));
                   },
                 }
               : undefined

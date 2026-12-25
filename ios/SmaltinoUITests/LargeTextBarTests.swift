@@ -21,7 +21,8 @@ final class LargeTextBarTests: RoomTest {
         let mine = try await lab.register(me, "ivy-secret-1", signedIn: true)
         let bo = try await lab.register("bo\(run)", "bo-secret-1", signedIn: true)
         let room = "Mosaic workshop of the northern studio \(run)"
-        let roomId = try await bo.createRoom(named: room, invite: [mine.userId])
+        // (Where Ivy may be in a call: elsewhere "More" has no button for it.)
+        let roomId = try await bo.createRoom(named: room, invite: [mine.userId], anyoneCalls: true)
         try await mine.join(roomId)
         try await bo.send("the tesserae are cut", to: roomId)
 
