@@ -270,10 +270,11 @@ extension View {
     /// either way: what is in it stays as it is when the choice is made on it.) The ground goes
     /// on under the keyboard and over the foot of the screen: drawn only within the safe area,
     /// a sheet showed its own ground under there (#1C1C1E on black, or its glass half up),
-    /// in an edge across the screen where the keyboard begins and above the home indicator.
+    /// in an edge across the screen where the keyboard begins and above the home indicator;
+    /// and under the bar at its head, which stood grey on the black page.
     func surfaces() -> some View {
         scrollContentBackground(Look.shared.page == nil ? .automatic : .hidden)
-            .background(PageGround().ignoresSafeArea(edges: .bottom))
+            .background(PageGround().ignoresSafeArea(edges: .vertical))
     }
 
     /// For the rows of such a form or list (a section, or several): only just lighter than

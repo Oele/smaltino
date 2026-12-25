@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "In the black theme the head of a sheet is black too."
+nl = "In het zwarte thema is ook de kop van een venster zwart."
+es = "Con el tema negro, la cabecera de una ventana también es negra."

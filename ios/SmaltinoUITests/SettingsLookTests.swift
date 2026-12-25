@@ -1190,6 +1190,11 @@ final class SettingsLookTests: RoomTest {
         // The security screen, before starting over: black down to the foot of the screen.
         openAccount()
         tap(element("security"), until: showing("This device is not verified yet."), "the security screen, not verified")
+        // Its head too, beside the cross and below the sheet's round corner.
+        settle()
+        shot("sheet-ground-head-black")
+        let close = app.buttons["security-close"].frame
+        blackDown(at: 8, from: close.midY, to: close.maxY + 24, "the security screen's head")
         let reset = element("reset-identity")
         reach(reset, "the way to start over")
         settle()
