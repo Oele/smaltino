@@ -12,7 +12,7 @@
  * and the app does not load its page anew before (`loadAnew`).
  */
 
-/** Per room, the end of the last send asked for: settled once it has reached the core. */
+/** Per room, the end of the last send asked for: settled once it has reached the core. (And of each that goes beside the order.) */
 const last = new Map<string, Promise<void>>();
 
 /** How long the app holds loading its page anew for what is being sent, in milliseconds. */
@@ -50,6 +50,19 @@ export function inOrder<T>(roomId: string, send: () => Promise<T>): Promise<T> {
     if (last.size === 0) window.removeEventListener("beforeunload", ask);
   });
   return sending;
+}
+
+/** How many went beside the order so far: each has a place of its own. */
+let beside = 0;
+
+/**
+ * Runs `send` now, for what has no place in that order: a change to something the room has
+ * already, a poll, comes to the same before what is being sent as after it. So it does not wait
+ * for a video that is being made ready. The page is kept for it as for anything else.
+ */
+export function besideOrder<T>(send: () => Promise<T>): Promise<T> {
+  beside += 1;
+  return inOrder(`beside ${beside}`, send);
 }
 
 /**

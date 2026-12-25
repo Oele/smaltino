@@ -66,12 +66,12 @@ import { Toast, Toasts, useToasts } from "./Toast";
 import { Unfold } from "./Unfold";
 import { Banner } from "./Banner";
 import { EmptyState } from "./EmptyState";
-import { ErrorText, ErrorView } from "./ErrorText";
+import { ErrorText, ErrorView, errorWords } from "./ErrorText";
 import { LoadingInline, LoadingView, useShownAfter } from "./Loading";
 import { WhoReacted } from "./WhoReacted";
 import { arrive, grow } from "./motion";
 import { TextInput } from "./TextInput";
-import { afterSends, inOrder } from "./sendOrder";
+import { afterSends, besideOrder, inOrder } from "./sendOrder";
 import { ChooseRooms, destinations, type Sending, SentSummary } from "./SendTo";
 import { useKeyboardKept, useNarrow } from "./pickerSize";
 import { windowAtMost } from "./textSize";
@@ -1411,19 +1411,26 @@ function Conversation({
   const writing = boxed && !suspended && posting.may_post;
   // A poll has a form of its own, which leaves what is in the box as it is.
   const mayEditPoll = useContext(JoinedRoom) && writable && !suspended && posting.may_post && !chosen && !!timeline;
-  const [editingPoll, setEditingPoll] = useState<{ timeline: Timeline; item: PollItem }>();
+  const [editingPoll, setEditingPoll] = useState<{ timeline: Timeline; item: PollItem; saving?: boolean }>();
   const closePoll = useCallback(() => setEditingPoll(undefined), []);
   function edit(item: EventItem) {
     if (item.body.type !== "poll") setDraft({ kind: "edit", item });
     else if (mayEditPoll && timeline && editablePoll(item, client)) setEditingPoll({ timeline, item });
   }
-  // A vote, a deletion, another change or its end can come in while the form is open: it closes.
-  const stillEditable = editingPoll && mayEditPoll && editingPoll.timeline === timeline &&
+  // A vote, a deletion, another change or its end can come in while the form is open: it closes,
+  // and says why. Not while its own change is on its way: the poll can read as that already, or
+  // have been voted in, and the core says how it went. (Another conversation in its place: the
+  // form goes with the one it was opened in.)
+  const pollHere = !!editingPoll && editingPoll.timeline === timeline;
+  const stillEditable = pollHere && mayEditPoll &&
     items.some((item) => item.kind === "event" && item.event_id === editingPoll.item.event_id && editablePoll(item, client) &&
       JSON.stringify(item.body) === JSON.stringify(editingPoll.item.body));
+  const pollOpen = stillEditable || (pollHere && !!editingPoll.saving);
   useLayoutEffect(() => {
-    if (editingPoll && !stillEditable) closePoll();
-  }, [editingPoll, stillEditable, closePoll]);
+    if (!editingPoll || pollOpen) return;
+    closePoll();
+    if (pollHere) toasts.say(t("This poll can no longer be changed. Nothing was saved."));
+  }, [editingPoll, pollOpen, pollHere, closePoll, toasts.say]);
   const namer = useRef<(person: Member, among: Member[]) => void>(undefined);
   const ways = useMemo(
     () => ({ show: onPerson, mention: writing ? (person: Member, among: Member[]) => namer.current?.(person, among) : undefined, openRoom: onOpenRoom }),
@@ -1565,8 +1572,14 @@ function Conversation({
           onClose={() => setSending(undefined)}
         />
       )}
-      {editingPoll && stillEditable && (
-        <PollDialog roomId={roomId} timeline={editingPoll.timeline} edit={editingPoll.item} onDone={closePoll} />
+      {editingPoll && pollOpen && (
+        <PollDialog
+          roomId={roomId}
+          timeline={editingPoll.timeline}
+          edit={editingPoll.item}
+          onSaving={(saving) => setEditingPoll((now) => now && { ...now, saving })}
+          onDone={closePoll}
+        />
       )}
       {/* A room that was replaced takes nothing more: the way to the new room instead. */}
       <Unfold>
@@ -6088,7 +6101,8 @@ function touching(): boolean {
  * chosen and whether who chose what is kept until it has ended.
  */
 function PollDialog(props: { roomId: string; timeline: Timeline; onDone: () => void } & (
-  | { edit: PollItem }
+  /** `onSaving`: told as its change is on its way (true), and once that failed (false). */
+  | { edit: PollItem; onSaving: (saving: boolean) => void }
   | { edit?: undefined; replyTo?: string; onSent: () => void }
 )) {
   const { roomId, timeline, edit, onDone } = props;
@@ -6108,8 +6122,8 @@ function PollDialog(props: { roomId: string; timeline: Timeline; onDone: () => v
   const changed = !edit || question.trim() !== edit.body.question || several !== edit.body.max_selections > 1 ||
     hidden === edit.body.shows_votes || filled.map((answer) => answer.trim()).join("\n") !== edit.body.answers.map((answer) => answer.text).join("\n");
   const ready = question.trim() !== "" && filled.length >= 2 && changed;
-  // A change can wait behind a file that is being sent. Once the conversation has taken this
-  // form away (someone voted) or the account is left, it does not go after all.
+  // Whether this form still stands as the answer to its change comes: the conversation may have
+  // taken it away, or the account may be left.
   const current = useRef(false);
   useLayoutEffect(() => {
     if (!edit) return;
@@ -6133,16 +6147,19 @@ function PollDialog(props: { roomId: string; timeline: Timeline; onDone: () => v
           if (!ready || busy) return;
           setBusy(true);
           setProblem(undefined);
-          inOrder(roomId, async () => {
-            if (!props.edit) await timeline.sendPoll(question, filled, several, hidden, props.replyTo);
-            else if (current.current) await timeline.editPoll(props.edit.id, question, filled, several, hidden);
-          }).then(() => {
+          // A new poll goes in its place among what is sent; a change to one does not wait for that.
+          if (props.edit) props.onSaving(true);
+          (props.edit
+            ? besideOrder(() => timeline.editPoll(props.edit.id, question, filled, several, hidden))
+            : inOrder(roomId, () => timeline.sendPoll(question, filled, several, hidden, props.replyTo))
+          ).then(() => {
             if (!props.edit) props.onSent();
             else if (!current.current) return;
             onDone();
           }, (e) => {
-            setProblem(e instanceof Error ? e.message : String(e));
+            setProblem(errorWords(e));
             setBusy(false);
+            if (props.edit && current.current) props.onSaving(false);
           });
         }}
       >
