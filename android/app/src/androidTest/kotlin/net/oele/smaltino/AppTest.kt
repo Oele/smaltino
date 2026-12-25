@@ -468,13 +468,15 @@ abstract class AppTest {
     /** As [shot], in light, dark and black (NAME-light and so on); then as the device has it again. */
     protected fun themedShots(name: String) {
         if (!shots) return
+        // (The app's own context: after [startAgain] the rule's activity is gone.)
+        val context = instrumentation.targetContext
         try {
             for (brightness in listOf(Brightness.LIGHT, Brightness.DARK, Brightness.BLACK)) {
-                app.runOnUiThread { Appearance.choose(app.activity, brightness) }
+                app.runOnUiThread { Appearance.choose(context, brightness) }
                 shot("$name-${brightness.id}")
             }
         } finally {
-            app.runOnUiThread { Appearance.choose(app.activity, Brightness.SYSTEM) }
+            app.runOnUiThread { Appearance.choose(context, Brightness.SYSTEM) }
         }
     }
 

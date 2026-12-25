@@ -141,10 +141,12 @@ fi
 status=0
 installed=
 logcat=
+watching=
 finish() {
     local ended=$?
     # (Stopped in the middle of a run, its reader of the device's log would live on.)
     [ -z "$logcat" ] || kill "$logcat" 2> /dev/null || true
+    [ -z "$watching" ] || kill "$watching" 2> /dev/null || true
     # Gradle took the app off the device after every run, with all it had kept. So here.
     if [ -n "$installed" ]; then
         "$adb" uninstall net.oele.smaltino.test > /dev/null 2>&1 || true
@@ -290,6 +292,30 @@ quoted() {
     done
     echo "$command"
 }
+# A test that hangs would hold the run for good: Compose waits without an end for an app that does
+# not come to rest (2026-12-25: 47 minutes, on both emulators). When nothing was heard of a run
+# for a quarter of an hour, what the app was doing is kept as NAME.stuck.txt and the app is
+# ended: the run then goes on as after any app that died, with the tests that are left.
+unstick() {
+    local file=$kept/$1.txt minutes=${SMALTINO_ANDROID_STUCK:-15} nap= pid trace
+    # (The nap goes with it: left behind, it would hold the locks this script was started under.)
+    trap 'kill "$nap" 2> /dev/null; exit 0' TERM
+    rm -f "$kept/$1.stuck.txt"
+    while :; do
+        sleep 30 & nap=$!
+        wait "$nap"
+        [ -n "$(find "$file" -mmin "+$minutes" 2> /dev/null)" ] || continue
+        echo "android-$1: nothing heard for $minutes minutes, in $(sed -n 's/^INSTRUMENTATION_STATUS: test=//p' "$file" | tail -1): the app is ended"
+        pid=$("$adb" shell pidof net.oele.smaltino 2> /dev/null | tr -d '\r' || true)
+        if [ -n "$pid" ] && "$adb" shell "su 0 kill -3 $pid" > /dev/null 2>&1; then
+            sleep 5
+            trace=$("$adb" shell 'su 0 ls -t /data/anr' 2> /dev/null | tr -d '\r' | head -1 || true)
+            [ -z "$trace" ] || "$adb" shell "su 0 cat /data/anr/$trace" > "$kept/$1.stuck.txt" 2> /dev/null || true
+        fi
+        "$adb" shell am force-stop net.oele.smaltino > /dev/null 2>&1 || true
+        return 0
+    done
+}
 last_ok=
 instrument() {
     local name=$1$suffix ok=1 before=0 rest=() others=() died= earlier=
@@ -300,8 +326,13 @@ instrument() {
     # The device's log from here on: what the app said, and how it died if it did.
     "$adb" logcat -T 1 > "$kept/$name.logcat.txt" 2> /dev/null &
     logcat=$!
+    unstick "$name" &
+    watching=$!
     "$adb" shell -n "$(quoted "$@")" 2>&1 | tee "$kept/$name.txt" \
         | python3 scripts/android-results.py "android-$name" "$ANDROID_SERIAL" "$kept/$name.xml" || ok=
+    kill "$watching" 2> /dev/null || true
+    wait "$watching" 2> /dev/null || true
+    watching=
     kill "$logcat" 2> /dev/null || true
     wait "$logcat" 2> /dev/null || true
     logcat=
