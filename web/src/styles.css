@@ -959,7 +959,7 @@ audio.player { width: min(100%, 320px); }
   max-height: min(calc(5 * 4.5rem + var(--space-s)), var(--offers-room, 50vh)); overflow-y: auto; margin: 0; padding: var(--space-xs) 0; list-style: none;
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-l); box-shadow: 0 -4px 16px rgb(0 0 0 / 0.12);
 }
-.formatted a[href^="https://matrix.to/#/@"] {
+.formatted a[href^="https://matrix.to/#/@"]:not(.typed-id) {
   display: inline-block; padding: 0 0.5em; border-radius: 1em; font-weight: 600; text-decoration: none;
   /* In the theme's own colour at full strength: a pale tint of it was hardly to be told from
      the grey of a message. Clear on a message's ground as on the
@@ -969,13 +969,13 @@ audio.player { width: min(100%, 320px); }
 /* As in Element: the person's picture at the start of the pill, near its edge (as Android's
    Space.xxs); not copied with the words. A mention of the reader is in the colour of the
    mentions badge. */
-.formatted a[href^="https://matrix.to/#/@"]:has(> .avatar) { padding-left: 0.125em; }
-.formatted a[href^="https://matrix.to/#/@"] > .avatar {
+.formatted a[href^="https://matrix.to/#/@"]:not(.typed-id):has(> .avatar) { padding-left: 0.125em; }
+.formatted a[href^="https://matrix.to/#/@"]:not(.typed-id) > .avatar {
   display: inline-grid; width: 1.2em; height: 1.2em; font-size: inherit; margin: 0 0.25em 0 0;
   vertical-align: middle; user-select: none;
 }
-.formatted a[href^="https://matrix.to/#/@"] > .avatar .initial { font-size: 0.6em; }
-.formatted a[href^="https://matrix.to/#/@"].me { background: var(--md-sys-color-error); color: var(--md-sys-color-on-error); }
+.formatted a[href^="https://matrix.to/#/@"]:not(.typed-id) > .avatar .initial { font-size: 0.6em; }
+.formatted a[href^="https://matrix.to/#/@"]:not(.typed-id).me { background: var(--md-sys-color-error); color: var(--md-sys-color-on-error); }
 /* Beside the conversation, as in Element: someone looked at closely, or a search. On a
    narrow window the panel takes the conversation's place. */
 .room-body { position: relative; flex: 1; display: flex; min-height: 0; }

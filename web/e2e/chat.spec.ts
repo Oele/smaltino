@@ -4674,6 +4674,74 @@ test("the people offered for a name stay under the header and in the window, how
   await expect(composer(page)).toHaveValue(/@potter/);
 });
 
+// A person's or a room's address written out in a message is a link, as it was written: it
+// opens the person, or shows the room. Whoever wrote it said nothing of whom it is meant for.
+test("the address of a person or a room typed in a message leads there", async ({ browser }) => {
+  const run = runId();
+  const ben = await register(`benid${run}`);
+  const ann = await register(`annid${run}`);
+  const token = await apiToken(ben);
+  const room = await createPlainRoom(token, `Wheel ${run}`, [ann]);
+  await joinRoom(await apiToken(ann), room);
+  const alias = `#glaze-id-${run}:${ben.userId.split(":").slice(1).join(":")}`;
+  await createPublicRoom(token, `Glaze ${run}`, `glaze-id-${run}`, "Dipping");
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  await openRow(a, `Wheel ${run}`);
+  const incoming = async (body: string, html?: string) => {
+    const formatting = html ? { format: "org.matrix.custom.html", formatted_body: html } : {};
+    const id = await sendRaw(token, room, { msgtype: "m.text", body, ...formatting, "m.mentions": {} });
+    const words = messages(a).locator(`li.message[data-event-id="${id}"]`).locator(".text");
+    await expect(words).toBeVisible();
+    return words;
+  };
+
+  const body = `Ask (${ben.userId}), ${ann.userId} in ${alias}.`;
+  const words = await incoming(body);
+  const links = words.getByRole("link");
+  await expect(links).toHaveText([ben.userId, ann.userId, alias]);
+  await expect(words).toHaveText(body);
+  await expect(links.first()).toHaveAttribute("href", `https://matrix.to/#/${ben.userId}`);
+  // (The reader's own among them: no mention, as the message says itself.)
+  await expect(messages(a).locator("li.message.highlighted")).toHaveCount(0);
+  await links.first().click();
+  const about = a.getByRole("complementary", { name: /^About / });
+  await expect(about.getByText(ben.userId)).toBeVisible();
+  await about.getByRole("button", { name: "Close" }).click();
+  await links.last().focus();
+  await a.keyboard.press("Enter");
+  const preview = a.getByRole("dialog", { name: "Join this room?" });
+  await expect(preview.getByRole("group", { name: `Glaze ${run}` })).toContainText(alias);
+  await preview.getByRole("button", { name: "Cancel" }).click();
+  expect(a.context().pages()).toHaveLength(1);
+
+  // Not in mail, in a page's address or between backticks; nor what only looks like one. A
+  // name may have a slash in it, and a server a port.
+  const site = `https://example.org/${ben.userId}/${alias}`;
+  const span = `\`\`one \`literal\`\n${ben.userId} ${alias}\nend\`\``;
+  const mixed = await incoming(
+    `tools@example.org crew${ben.userId} \`show ${ben.userId}\` ${site} at #12:30 ${span} @media:print ` +
+      `@a:host..org @b:host.org:+80 @c:300.1.1.1 #a/b:host.org:8448…\n\`\`\`\n${ben.userId}\n${alias}`,
+  );
+  await expect(mixed.getByRole("link")).toHaveText([site, "#a/b:host.org:8448"]);
+  await expect(mixed.getByRole("link").last()).toHaveAttribute("href", "https://matrix.to/#/#a%2Fb:host.org:8448");
+
+  // Among a sender's formatting too, but not in a link, in code, or in what is hidden until
+  // that is shown.
+  const formatted = await incoming(
+    `formatted ${alias}`,
+    `<b>${alias}</b> <a href="https://example.org/help">${ben.userId}</a> <code>${alias}</code><pre><code>${ann.userId}</code></pre>` +
+      `<span data-mx-spoiler>ask ${ben.userId}</span>`,
+  );
+  const seen = formatted.getByRole("link");
+  await expect(seen).toHaveText([alias, ben.userId]);
+  await expect(seen.first()).toHaveAttribute("href", `https://matrix.to/#/${alias}`);
+  await expect(seen.last()).toHaveAttribute("href", "https://example.org/help");
+  await formatted.getByRole("button", { name: "Show hidden text" }).click();
+  await expect(seen).toHaveText([alias, ben.userId, ben.userId]);
+  await expect(seen.last()).toHaveAttribute("href", `https://matrix.to/#/${ben.userId}`);
+});
+
 // Someone named in a message is pointed at, whether their name was chosen from those offered
 // or typed out in full, and also after the box was away and came back. Checked in the events as the server has
 // them: the person in `m.mentions`, a link to them in the formatting.
