@@ -320,6 +320,8 @@ class UnifiedPushTest : AppTest() {
         waitForPushers("the distributor's pusher again", client) { distributor.registrations.get() == 2 && distributorsOnly(it) }
         assertTrue("registered through the distributor", UnifiedPushing.registered.value)
         assertEquals("tokens asked of Google", asked, firebase.asked.get())
+        // Woken through it again, the app does not stay connected besides.
+        assertFalse("staying connected, unasked", Built.staying?.wanted(context) == true)
     }
 
     /**

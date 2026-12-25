@@ -804,7 +804,7 @@ fun ListNotices(trust: Trust, onAccount: () -> Unit) {
         // Hearing of messages later takes being woken for them, or else staying
         // connected (where the build can): that only where the device is not woken through push.
         notifier.want(granted)
-        if (granted && Push.needsConnection()) Built.staying?.want(asking, true)
+        if (granted && Push.needsConnection(asking)) Built.staying?.want(asking, true)
     }
     val undecided = remember(decisions) { !notifier.decided() && !notifier.allowed() }
     Band(undecided && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "With a UnifiedPush distributor chosen, turning notifications off and on again no longer switches on \"Stay connected\" as well."
+nl = "Met een UnifiedPush-distributor gekozen gaat \"Verbonden blijven\" niet meer mee aan als je meldingen uit- en weer aanzet."
+es = "Con un distribuidor UnifiedPush elegido, desactivar y volver a activar las notificaciones ya no activa también «Seguir conectado»."
