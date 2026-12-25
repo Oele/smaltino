@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use super::{
-    CREDIT_CHARS, EMOTICON, NAME_CHARS, OWN_BEFORE, PACK, PackImage, PackUse, emoji_zip, pack_name,
+    CREDIT_CHARS, EMOTICON, NAME_CHARS, PACK, PackImage, PackUse, emoji_zip, own, pack_name,
     shown_line,
 };
 use crate::{
@@ -35,12 +35,6 @@ pub(super) const PICTURE_WITHIN: Duration = Duration::from_secs(20);
 
 /// After this many in a row that did not come, the service is taken for gone.
 const FAILED_AT_MOST: u32 = 8;
-
-/// How large the user's own pack may become, which is one piece of what the account keeps:
-/// as large as a room's pack may be (`emoji_zip::packs`), and what a picture in it takes
-/// beside its name, about.
-const OWN_AT_MOST: usize = 56 * 1024;
-const PER_PICTURE: usize = 260;
 
 /// How many pictures came to stand in the pack, and how many could not be had or were none.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -68,7 +62,7 @@ pub(super) struct Target<'a> {
 }
 
 /// What the credit of a pack says once pictures of someone else's are added to it.
-fn owed_to_both(before: Option<&str>, credit: Option<&str>) -> Option<String> {
+pub(super) fn owed_to_both(before: Option<&str>, credit: Option<&str>) -> Option<String> {
     let both = match (before, credit) {
         (Some(before), Some(credit)) if before.contains(credit) => before.to_owned(),
         (Some(before), Some(credit)) => format!("{before}, {credit}"),
@@ -191,12 +185,9 @@ impl App {
         }
         let mut used = self.names_taken(target.room).await?;
         let all = wanted.len();
-        if target.room.is_none() {
-            let kept = self.packs().kept(OWN_BEFORE).await;
-            let more: usize = wanted.iter().map(|one| one.name.len() + PER_PICTURE).sum();
-            if kept.map_or(0, |kept| kept.to_string().len()) + more > OWN_AT_MOST {
-                return Err(Error::OwnPackFull);
-            }
+        // Said before anything is fetched; looked at once more as they are put in.
+        if target.room.is_none() && self.packs().own().await.len() + all > own::PICTURES_AT_MOST {
+            return Err(Error::OwnPackFull);
         }
         let images: Vec<PackImage> = self
             .pictures_from_outside(wanted, picture_at_most, read)
@@ -227,9 +218,7 @@ impl App {
                     .await?;
             }
         } else {
-            let before = self.packs().own_pack(super::ANY).await.attribution;
-            let owed = owed_to_both(before.as_deref(), target.credit.as_deref());
-            self.put_in_own_pack(images, owed.as_deref(), target.usage)
+            self.put_in_own_pack(images, target.credit.as_deref(), target.usage)
                 .await?;
         }
         if let Ok(outside) = self.outside() {

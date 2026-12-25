@@ -2887,7 +2887,7 @@ impl Client {
         in_runtime(async move { Ok(self.app.upload_for_pack(&mime, bytes).await?) }).await
     }
 
-    /// Puts uploaded pictures into the user's own pack, kept with the account.
+    /// Puts uploaded pictures into the user's own pack.
     pub async fn put_in_own_pack(
         self: Arc<Self>,
         images: Vec<PackImage>,

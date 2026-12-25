@@ -2306,8 +2306,7 @@ impl Client {
             .map_err(js_error)
     }
 
-    /// Puts uploaded pictures (a list of `PackImage`) into the user's own pack, kept
-    /// with the account.
+    /// Puts uploaded pictures (a list of `PackImage`) into the user's own pack.
     #[wasm_bindgen(js_name = putInOwnPack)]
     pub async fn put_in_own_pack(
         &self,

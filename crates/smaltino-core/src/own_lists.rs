@@ -53,7 +53,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast::error::RecvError, watch};
 
 use crate::{
-    App, Callback, Error, Result, Subscription, parental::Rules, rooms, unread_gaps::Filling,
+    App, Callback, Error, Result, Subscription, parental::Rules, rooms, stickers::hidden,
+    unread_gaps::Filling,
 };
 
 /// The type of the account data.
@@ -608,7 +609,7 @@ impl OwnLists {
                 mentions: 0,
             };
             for room in held.iter().filter_map(|id| client.get_room(id)) {
-                if !rules.allows(&room) {
+                if !rules.allows(&room) || hidden(&room) {
                     continue;
                 }
                 let count = rooms::unread(&room, gaps).await;
