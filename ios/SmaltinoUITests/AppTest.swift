@@ -242,8 +242,19 @@ class AppTest: XCTestCase {
     /// is waited for first (`comes`).
     func tap(_ element: XCUIElement, until then: XCUIElement, _ what: String, timeout: TimeInterval = 60) {
         comes(element, or: then, timeout: timeout)
-        for _ in 0..<3 where element.exists {
+        for again in 0..<3 where element.exists {
             notNowToSavingThePassword(seconds: 0)
+            // Touched before, and nothing yet: on a busy Mac that touch may still be on its way
+            // to what it opens, and what was touched goes, or takes no other touch meanwhile (an
+            // invitation being accepted: the nightly of 2026-12-25). Looked at in one go right
+            // before the touch, as XCTest fails the test over a touch of what is not there.
+            if again > 0 {
+                if then.exists { return }
+                guard let now = try? element.snapshot(), now.isEnabled else {
+                    if then.waitForExistence(timeout: 8) { return }
+                    continue
+                }
+            }
             element.tap()
             if then.waitForExistence(timeout: 8) { return }
         }

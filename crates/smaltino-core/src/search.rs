@@ -323,6 +323,10 @@ pub struct SearchResults {
     /// For a search on this device: whether it holds all the history of every room it
     /// searched, so that there is nothing further back to load for it.
     pub whole_history_here: bool,
+    /// For a search on this device: whether it had yet to catch up with the server as it
+    /// looked, as at the start of the app and while offline. What came meanwhile may be
+    /// missing: [`App::caught_up`] says when to look again.
+    pub behind: bool,
     /// The words and phrases to mark in what was found, in lower case: those the search
     /// asked to be said.
     pub marks: Vec<String>,
@@ -584,8 +588,11 @@ impl App {
                 ..SearchResults::default()
             })
         } else {
+            // (As it was before looking: what comes while it looks may be missed.)
+            let behind = self.is_behind();
             let here = self.search_here(&room, &query, filter).await?;
             Ok(SearchResults {
+                behind,
                 hits: here.hits,
                 looked_through: here.looked_through,
                 oldest: here.oldest,
@@ -621,6 +628,7 @@ impl App {
             rooms_on_server: readable.len() as u64,
             rooms_here: sealed.len() as u64,
             whole_history_here: true,
+            behind: !sealed.is_empty() && self.is_behind(),
             marks: query.marks(),
             ..SearchResults::default()
         };

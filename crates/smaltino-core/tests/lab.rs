@@ -1032,10 +1032,11 @@ async fn recovery_key_brings_trust_and_history_to_a_new_device() {
         &mut lena_security,
         "lena's first device verified, no recovery yet",
         |s| {
-            s.filter(|s| {
-                s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled
-            })
-            .map(|_| ())
+            s.as_ref()
+                .filter(|s| {
+                    s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled
+                })
+                .map(|_| ())
         },
     )
     .await;
@@ -1044,7 +1045,8 @@ async fn recovery_key_brings_trust_and_history_to_a_new_device() {
         &mut lena_security,
         "recovery on and keys being backed up",
         |s| {
-            s.filter(|s| s.recovery == RecoveryStatus::Enabled && s.backing_up)
+            s.as_ref()
+                .filter(|s| s.recovery == RecoveryStatus::Enabled && s.backing_up)
                 .map(|_| ())
         },
     )
@@ -1093,10 +1095,11 @@ async fn recovery_key_brings_trust_and_history_to_a_new_device() {
         &mut phone_security,
         "the second device unverified, recovery incomplete",
         |s| {
-            s.filter(|s| {
-                s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
-            })
-            .map(|_| ())
+            s.as_ref()
+                .filter(|s| {
+                    s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
+                })
+                .map(|_| ())
         },
     )
     .await;
@@ -1134,12 +1137,13 @@ async fn recovery_key_brings_trust_and_history_to_a_new_device() {
         &mut phone_security,
         "the second device verified and backing up",
         |s| {
-            s.filter(|s| {
-                s.device == DeviceTrust::Verified
-                    && s.recovery == RecoveryStatus::Enabled
-                    && s.backing_up
-            })
-            .map(|_| ())
+            s.as_ref()
+                .filter(|s| {
+                    s.device == DeviceTrust::Verified
+                        && s.recovery == RecoveryStatus::Enabled
+                        && s.backing_up
+                })
+                .map(|_| ())
         },
     )
     .await;
@@ -1174,10 +1178,11 @@ async fn signing_out_says_what_would_be_lost() {
         &mut first_security,
         "the first device verified, no recovery yet",
         |s| {
-            s.filter(|s| {
-                s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled
-            })
-            .map(|_| ())
+            s.as_ref()
+                .filter(|s| {
+                    s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled
+                })
+                .map(|_| ())
         },
     )
     .await;
@@ -1230,7 +1235,8 @@ async fn signing_out_says_what_would_be_lost() {
     // With a recovery key the user is asked whether they have it, and it can be checked.
     let key = first.new_recovery_key().await.unwrap();
     wait_for(&mut first_security, "recovery on", |s| {
-        s.filter(|s| s.recovery == RecoveryStatus::Enabled)
+        s.as_ref()
+            .filter(|s| s.recovery == RecoveryStatus::Enabled)
             .map(|_| ())
     })
     .await;
@@ -1264,10 +1270,11 @@ async fn signing_out_says_what_would_be_lost() {
         &mut second_security,
         "the second device unverified, recovery incomplete",
         |s| {
-            s.filter(|s| {
-                s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
-            })
-            .map(|_| ())
+            s.as_ref()
+                .filter(|s| {
+                    s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
+                })
+                .map(|_| ())
         },
     )
     .await;
@@ -1280,7 +1287,10 @@ async fn signing_out_says_what_would_be_lost() {
     assert!(!second.check_recovery_key(&mistyped).await.unwrap());
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(
-        second_security.borrow().map(|s| (s.device, s.recovery)),
+        second_security
+            .borrow()
+            .as_ref()
+            .map(|s| (s.device, s.recovery)),
         Some((DeviceTrust::Unverified, RecoveryStatus::Incomplete)),
         "checking the key used it"
     );
@@ -1303,14 +1313,16 @@ async fn an_identity_is_started_over_when_nothing_is_left_to_prove_it() {
     let (old, _old_sub, _old_rooms) = syncing(&store, &lab, &name, "ines-secret-1").await;
     let (_old_security_sub, mut old_security) = security(&old);
     wait_for(&mut old_security, "the first device verified", |s| {
-        s.filter(|s| s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled)
+        s.as_ref()
+            .filter(|s| s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled)
             .map(|_| ())
     })
     .await;
     // A recovery key that will be lost.
     old.new_recovery_key().await.unwrap();
     wait_for(&mut old_security, "recovery on", |s| {
-        s.filter(|s| s.recovery == RecoveryStatus::Enabled)
+        s.as_ref()
+            .filter(|s| s.recovery == RecoveryStatus::Enabled)
             .map(|_| ())
     })
     .await;
@@ -1319,10 +1331,11 @@ async fn an_identity_is_started_over_when_nothing_is_left_to_prove_it() {
     let (new, _new_sub, _new_rooms) = syncing(&store, &lab, &name, "ines-secret-1").await;
     let (_new_security_sub, mut new_security) = security(&new);
     wait_for(&mut new_security, "the new device unverified", |s| {
-        s.filter(|s| {
-            s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
-        })
-        .map(|_| ())
+        s.as_ref()
+            .filter(|s| {
+                s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
+            })
+            .map(|_| ())
     })
     .await;
     // Nothing waits to be confirmed yet.
@@ -1354,16 +1367,18 @@ async fn an_identity_is_started_over_when_nothing_is_left_to_prove_it() {
         &mut new_security,
         "the new device verified, no recovery",
         |s| {
-            s.filter(|s| {
-                s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled
-            })
-            .map(|_| ())
+            s.as_ref()
+                .filter(|s| {
+                    s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled
+                })
+                .map(|_| ())
         },
     )
     .await;
     new.new_recovery_key().await.unwrap();
     wait_for(&mut new_security, "a new recovery key", |s| {
-        s.filter(|s| s.recovery == RecoveryStatus::Enabled && s.backing_up)
+        s.as_ref()
+            .filter(|s| s.recovery == RecoveryStatus::Enabled && s.backing_up)
             .map(|_| ())
     })
     .await;
@@ -1372,7 +1387,8 @@ async fn an_identity_is_started_over_when_nothing_is_left_to_prove_it() {
         &mut old_security,
         "the old device no longer verified",
         |s| {
-            s.filter(|s| s.device == DeviceTrust::Unverified)
+            s.as_ref()
+                .filter(|s| s.device == DeviceTrust::Unverified)
                 .map(|_| ())
         },
     )
@@ -1399,7 +1415,8 @@ async fn an_identity_reset_given_up_at_the_password_keeps_the_backup() {
         syncing(&store, &lab, &name, "saskia-secret-1").await;
     let (_laptop_security_sub, mut laptop_security) = security(&laptop);
     wait_for(&mut laptop_security, "the first device verified", |s| {
-        s.filter(|s| s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled)
+        s.as_ref()
+            .filter(|s| s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled)
             .map(|_| ())
     })
     .await;
@@ -1408,7 +1425,8 @@ async fn an_identity_reset_given_up_at_the_password_keeps_the_backup() {
         &mut laptop_security,
         "recovery on and keys being backed up",
         |s| {
-            s.filter(|s| s.recovery == RecoveryStatus::Enabled && s.backing_up)
+            s.as_ref()
+                .filter(|s| s.recovery == RecoveryStatus::Enabled && s.backing_up)
                 .map(|_| ())
         },
     )
@@ -1445,10 +1463,11 @@ async fn an_identity_reset_given_up_at_the_password_keeps_the_backup() {
         &mut phone_security,
         "the new device unverified, recovery incomplete",
         |s| {
-            s.filter(|s| {
-                s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
-            })
-            .map(|_| ())
+            s.as_ref()
+                .filter(|s| {
+                    s.device == DeviceTrust::Unverified && s.recovery == RecoveryStatus::Incomplete
+                })
+                .map(|_| ())
         },
     )
     .await;
@@ -1466,7 +1485,10 @@ async fn an_identity_reset_given_up_at_the_password_keeps_the_backup() {
     );
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(
-        phone_security.borrow().map(|s| (s.device, s.recovery)),
+        phone_security
+            .borrow()
+            .as_ref()
+            .map(|s| (s.device, s.recovery)),
         Some((DeviceTrust::Unverified, RecoveryStatus::Incomplete)),
         "a reset given up changed what the account has"
     );
@@ -1477,12 +1499,13 @@ async fn an_identity_reset_given_up_at_the_password_keeps_the_backup() {
         &mut phone_security,
         "the new device verified and backing up",
         |s| {
-            s.filter(|s| {
-                s.device == DeviceTrust::Verified
-                    && s.recovery == RecoveryStatus::Enabled
-                    && s.backing_up
-            })
-            .map(|_| ())
+            s.as_ref()
+                .filter(|s| {
+                    s.device == DeviceTrust::Verified
+                        && s.recovery == RecoveryStatus::Enabled
+                        && s.backing_up
+                })
+                .map(|_| ())
         },
     )
     .await;
@@ -1543,7 +1566,8 @@ async fn emoji_verification_between_devices() {
     let (phone, _phone_sub, mut phone_rooms) = syncing(&store, &lab, &name, "nora-secret-1").await;
     let (_phone_security_sub, mut phone_security) = security(&phone);
     wait_for(&mut phone_security, "the phone unverified", |s| {
-        s.filter(|s| s.device == DeviceTrust::Unverified)
+        s.as_ref()
+            .filter(|s| s.device == DeviceTrust::Unverified)
             .map(|_| ())
     })
     .await;
@@ -1641,13 +1665,15 @@ async fn a_backup_replaced_by_another_client() {
     let (phone, _phone_sub, mut phone_rooms) = syncing(&store, &lab, &name, "odile-secret-1").await;
     let (_phone_security_sub, mut phone_security) = security(&phone);
     wait_for(&mut phone_security, "the phone verified", |s| {
-        s.filter(|s| s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled)
+        s.as_ref()
+            .filter(|s| s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Disabled)
             .map(|_| ())
     })
     .await;
     let key = phone.new_recovery_key().await.unwrap();
     wait_for(&mut phone_security, "the phone backing up", |s| {
-        s.filter(|s| s.recovery == RecoveryStatus::Enabled && s.backing_up)
+        s.as_ref()
+            .filter(|s| s.recovery == RecoveryStatus::Enabled && s.backing_up)
             .map(|_| ())
     })
     .await;
@@ -1681,18 +1707,20 @@ async fn a_backup_replaced_by_another_client() {
     let (web, _web_sub, _web_rooms) = syncing(&store, &lab, &name, "odile-secret-1").await;
     let (_web_security_sub, mut web_security) = security(&web);
     wait_for(&mut web_security, "the browser not verified yet", |s| {
-        s.filter(|s| s.device == DeviceTrust::Unverified)
+        s.as_ref()
+            .filter(|s| s.device == DeviceTrust::Unverified)
             .map(|_| ())
     })
     .await;
     web.recover(&key).await.unwrap();
     wait_for(&mut web_security, "the browser complete", |s| {
-        s.filter(|s| {
-            s.device == DeviceTrust::Verified
-                && s.recovery == RecoveryStatus::Enabled
-                && s.backing_up
-        })
-        .map(|_| ())
+        s.as_ref()
+            .filter(|s| {
+                s.device == DeviceTrust::Verified
+                    && s.recovery == RecoveryStatus::Enabled
+                    && s.backing_up
+            })
+            .map(|_| ())
     })
     .await;
 
@@ -1716,10 +1744,11 @@ async fn a_backup_replaced_by_another_client() {
         &mut phone_security,
         "the phone verified still, its recovery incomplete",
         |s| {
-            s.filter(|s| {
-                s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Incomplete
-            })
-            .map(|_| ())
+            s.as_ref()
+                .filter(|s| {
+                    s.device == DeviceTrust::Verified && s.recovery == RecoveryStatus::Incomplete
+                })
+                .map(|_| ())
         },
     )
     .await;
@@ -1750,12 +1779,13 @@ async fn a_backup_replaced_by_another_client() {
     web.end_verification().await;
     phone.end_verification().await;
     let complete = |s: &Option<smaltino_core::Security>| {
-        s.filter(|s| {
-            s.device == DeviceTrust::Verified
-                && s.recovery == RecoveryStatus::Enabled
-                && s.backing_up
-        })
-        .map(|_| ())
+        s.as_ref()
+            .filter(|s| {
+                s.device == DeviceTrust::Verified
+                    && s.recovery == RecoveryStatus::Enabled
+                    && s.backing_up
+            })
+            .map(|_| ())
     };
     // The browser hands the phone the new backup's key, which it asked for.
     wait_for(
@@ -1798,7 +1828,8 @@ async fn verifying_with_an_app_that_begins_the_comparison_itself() {
         let (new, _new_sub, _new_rooms) = syncing(&store, &lab, &name, "pia-secret-1").await;
         let (_security_sub, mut new_security) = security(&new);
         wait_for(&mut new_security, "the new device not verified yet", |s| {
-            s.filter(|s| s.device == DeviceTrust::Unverified)
+            s.as_ref()
+                .filter(|s| s.device == DeviceTrust::Unverified)
                 .map(|_| ())
         })
         .await;
@@ -1849,7 +1880,9 @@ async fn verifying_with_an_app_that_begins_the_comparison_itself() {
         })
         .await;
         wait_for(&mut new_security, "the new device verified", |s| {
-            s.filter(|s| s.device == DeviceTrust::Verified).map(|_| ())
+            s.as_ref()
+                .filter(|s| s.device == DeviceTrust::Verified)
+                .map(|_| ())
         })
         .await;
         new.end_verification().await;
@@ -4373,7 +4406,9 @@ async fn developer_mode_shows_what_events_and_rooms_are_made_of() {
     // with a recovery key the account holds its secrets: shown, but only encrypted.
     let (_security_sub, mut vera_security) = security(&vera);
     wait_for(&mut vera_security, "vera's device verified", |s| {
-        s.filter(|s| s.device == DeviceTrust::Verified).map(|_| ())
+        s.as_ref()
+            .filter(|s| s.device == DeviceTrust::Verified)
+            .map(|_| ())
     })
     .await;
     let key = vera.new_recovery_key().await.unwrap();

@@ -303,6 +303,8 @@ fun oneLine(text: String): String {
     }
     if (text == "[Location]") return "[${t("Location")}]"
     if (text.startsWith("[Location] ")) return "[${t("Location")}] ${text.removePrefix("[Location] ")}"
+    // A message with something hidden in it, and why, in its writer's words.
+    if (text.startsWith("New message (")) return t("New message") + text.removePrefix("New message")
     return if (text.startsWith("Poll: ")) t("Poll: {question}", "question" to text.removePrefix("Poll: ")) else text
 }
 

@@ -39,6 +39,9 @@
 //
 // Changed for smaltino on 2026-12-24: joining a room with a request configuration of its
 // own (`join_room_by_id_with_config`, `join_room_by_id_or_alias_with_config`). Same places.
+//
+// Changed for smaltino on 2026-12-25: a room marked as direct here is one at once, before a
+// sync says so (`took_direct_rooms`). Same places.
 
 #[cfg(feature = "unstable-msc4536")]
 use std::sync::OnceLock as StdOnceLock;
@@ -119,7 +122,8 @@ use ruma::{
     assign,
     events::{
         AnyToDeviceEvent, ToDeviceEventType, beacon_info::OriginalSyncBeaconInfoEvent,
-        direct::DirectUserIdentifier, room::encryption::PossiblyRedactedRoomEncryptionEventContent,
+        direct::{DirectEventContent, DirectUserIdentifier},
+        room::encryption::PossiblyRedactedRoomEncryptionEventContent,
     },
     presence::PresenceState,
     push::Ruleset,
@@ -2395,6 +2399,15 @@ impl Client {
         }
 
         Ok(joined_room)
+    }
+
+    /// Take over which rooms are direct, as the homeserver just took it from us
+    /// (`m.direct`): they are so at once, and not only when a sync says it. Where
+    /// that fails, sync says it a moment later.
+    pub(crate) async fn took_direct_rooms(&self, content: &DirectEventContent) {
+        if let Err(error) = self.base_client().receive_direct_rooms(content).await {
+            warn!("Failed to take over which rooms are direct: {error}");
+        }
     }
 
     /// Create a DM room.

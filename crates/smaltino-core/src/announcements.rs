@@ -666,21 +666,27 @@ mod tests {
             }))
             .unwrap()
         };
-        for html in [
-            "The winner is <span data-mx-spoiler>Fin</span>",
-            "The winner is <span DATA-MX-SPOILER='final'>Fin</span>",
+        for (html, said) in [
+            (
+                "The winner is <span data-mx-spoiler>Fin</span>",
+                "New message",
+            ),
+            (
+                "The winner is <span DATA-MX-SPOILER='final'>Fin</span>",
+                "New message (final)",
+            ),
         ] {
             let content = json!({
                 "msgtype": "m.text", "body": "The winner is Fin",
                 "format": "org.matrix.custom.html", "formatted_body": html
             });
-            assert_eq!(preview(&event(content.clone())), "New message");
+            assert_eq!(preview(&event(content.clone())), said);
             let edited = event(json!({
                 "msgtype": "m.text", "body": "* The winner is Fin",
                 "m.relates_to": {"rel_type": "m.replace", "event_id": "$first"},
                 "m.new_content": content
             }));
-            assert_eq!(correction(&edited).unwrap().1, "New message");
+            assert_eq!(correction(&edited).unwrap().1, said);
         }
         assert_eq!(
             preview(&event(json!({

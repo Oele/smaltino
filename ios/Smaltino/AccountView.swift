@@ -14,6 +14,8 @@ struct AccountView: View {
     let session: Session
     /// Whether to open at once at the settings' choice of when pictures show (MediaOffer.swift).
     var atPictures = false
+    /// Whether to open at once at the devices: the account's new identity is not the user's (ReplacedView.swift).
+    var atDevices = false
 
     /// The user's own name and picture, as the server has them.
     @State private var me: Person?
@@ -22,11 +24,14 @@ struct AccountView: View {
     @State private var busy = false
     @State private var problem: String?
     @State private var securing = false
+    /// Whether the security sheet is to ask at once about starting over with a new identity
+    /// (from what to do where somebody else replaced it: ReplacedView.swift).
+    @State private var startingOver = false
     @State private var weighing = false
     @State private var leaving = false
     /// The page behind this one that is open.
     @State private var page: AccountPage?
-    /// Whether the settings were opened at once, as `atPictures` asks.
+    /// Whether a page was opened at once, as `atPictures` or `atDevices` asks.
     @State private var openedAt = false
     /// What signing out would cost, once asked: a question in an alert, or, whether the
     /// user has the recovery key, on a sheet where the key can be checked.
@@ -91,7 +96,11 @@ struct AccountView: View {
             .navigationDestination(item: $page) { page in
                 switch page {
                 case .settings: SettingsView(session: session, sought: atPictures)
-                case .devices: DevicesView(session: session)
+                case .devices:
+                    DevicesView(session: session) {
+                        startingOver = true
+                        securing = true
+                    }
                 case .licences: LicencesView()
                 }
             }
@@ -102,13 +111,13 @@ struct AccountView: View {
             }
             .task { me = try? await session.client.profile() }
             .task { await facts.ask(session.client) }
-            // (Opened at the choice of pictures: at the settings at once, which back leads from.)
+            // (Opened at the choice of pictures: at the settings at once, which back leads from. Or at the devices.)
             .onAppear {
-                guard atPictures, !openedAt else { return }
+                guard atPictures || atDevices, !openedAt else { return }
                 openedAt = true
                 var at = Transaction()
                 at.disablesAnimations = true
-                withTransaction(at) { page = .settings }
+                withTransaction(at) { page = atPictures ? .settings : .devices }
             }
             .sheet(isPresented: $naming) {
                 NameSheet(name: me?.displayName ?? "") { name in
@@ -119,6 +128,7 @@ struct AccountView: View {
             }
             .sheet(isPresented: $securing, onDismiss: {
                 settingUp = false
+                startingOver = false
                 if askAgain {
                     askAgain = false
                     askToSignOut()
@@ -127,7 +137,7 @@ struct AccountView: View {
                 SecurityView(session: session, keySaved: settingUp ? {
                     askAgain = true
                     securing = false
-                } : nil)
+                } : nil, startOver: $startingOver)
             }
             // What signing out would cost, asked as on Android and the web: the two warnings
             // as alerts, the recovery key on a sheet of its own (SignOutKeySheet).

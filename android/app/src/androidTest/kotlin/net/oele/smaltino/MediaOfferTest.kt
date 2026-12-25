@@ -121,8 +121,11 @@ class MediaOfferTest : AppTest() {
 
     /** Opens `room` from the list; after a new start, the app may have opened it again itself. */
     private fun open(room: String) {
-        waitUntil("the room in the list, or open") { count(hasTestTag("composer")) > 0 || count(hasText(room)) > 0 }
-        if (count(hasTestTag("composer")) == 0) app.onNodeWithText(room).performClick()
+        // (Open again after a new start, its name stands over the conversation a moment before the
+        // box is there: a touch on that leads to the room's info.)
+        val open = hasContentDescription(t("Back to rooms"))
+        waitUntil("the room in the list, or open") { count(open) > 0 || count(hasText(room)) > 0 }
+        if (count(open) == 0) app.onNodeWithText(room).performClick()
         waitFor("the conversation", hasTestTag("composer"))
     }
 

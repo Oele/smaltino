@@ -124,6 +124,14 @@ func personIn(_ address: String) -> String {
         .split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
 }
 
+/// The formatting a message has, if any.
+func formattedOf(_ body: EventBody) -> String? {
+    switch body {
+    case let .text(_, html), let .notice(_, html), let .emote(_, html), let .media(_, _, html, _, _, _, _, _, _, _, _, _, _): html
+    default: nil
+    }
+}
+
 /// The words of a message as they are to be shown: with the sender's formatting, if there is
 /// any, and with addresses that can be followed. The core has cleaned the formatting of
 /// anything that does more than format. A mention of someone in the room (`people`) names them
@@ -132,12 +140,8 @@ func personIn(_ address: String) -> String {
 /// the blocks of code and quotes among them, which are drawn each in a look of its own
 /// (MessageWords.swift). `size` is how large the words are drawn, in points: code is 0.9 of it.
 func formatted(_ body: EventBody, people: [String: Named], me: String, shown: Set<Int>, size: CGFloat) -> [SpacedPart] {
-    let (text, html): (String, String?) = switch body {
-    case let .text(text, html), let .notice(text, html), let .emote(text, html): (text, html)
-    // The words under a file are drawn as a message's are: a name in them is a pill.
-    case let .media(_, text, html, _, _, _, _, _, _, _, _, _, _): (text, html)
-    default: (messageText(body).text, nil)
-    }
+    // (The words under a file are drawn as a message's are: a name in them is a pill.)
+    let (text, html) = (messageText(body).text, formattedOf(body))
     let plain = [SpacedPart(above: 0, part: .words(linked(text)))]
     guard let html else { return plain }
     var reading = Formatting(people: people, me: me, shown: shown, size: size)
@@ -927,7 +931,9 @@ private struct Formatting {
         for match in text.matches(of: #/([\w:-]+)(?:="([^"]*)")?/#) {
             found[String(match.1).lowercased()] = entitiesRead(String(match.2 ?? ""))
         }
-        if found["data-mx-spoiler"] != nil {
+        // (By the numbers the core counts them by, `MessageLink.hidden`: one inside another is
+        // not one by itself.)
+        if found["data-mx-spoiler"] != nil, spoiler == nil {
             found["smaltino-number"] = String(hidden)
             hidden += 1
         }

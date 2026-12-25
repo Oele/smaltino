@@ -87,6 +87,8 @@ class NtfyTest : AppTest() {
         Resting.after = 30_000
         forget()
         UnifiedPushing.registered.value = false
+        // Not left on for the tests that follow: syncing would never rest in them.
+        Built.staying?.want(context, false)
         notifier.changes.value += 1
     }
 

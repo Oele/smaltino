@@ -62,6 +62,7 @@ import type { RoomFiles } from "./generated/RoomFiles";
 import type { RoomPolls } from "./generated/RoomPolls";
 import type { RoomSummary } from "./generated/RoomSummary";
 import type { LinkPreview } from "./generated/LinkPreview";
+import type { MessageLink } from "./generated/MessageLink";
 import type { OutgoingPreview } from "./generated/OutgoingPreview";
 import type { SearchResults } from "./generated/SearchResults";
 import type { SearchFilter } from "./generated/SearchFilter";
@@ -105,6 +106,7 @@ import type { Reply, Request, SignedIn } from "./worker";
 
 export type { RoomListFilter } from "./generated/RoomListFilter";
 export type { Effect } from "./generated/Effect";
+export type { IdentityReplaced } from "./generated/IdentityReplaced";
 export type { IdentityReset } from "./generated/IdentityReset";
 export type { IdentityChange } from "./generated/IdentityChange";
 export type { Shield } from "./generated/Shield";
@@ -169,6 +171,7 @@ export type {
   RoomPolls,
   RoomSummary,
   LinkPreview,
+  MessageLink,
   SearchAbilities,
   SearchFilter,
   SearchKind,
@@ -931,6 +934,14 @@ export class Client {
    */
   onCatchingUp(listener: (catchingUp: boolean) => void): () => void {
     return listen("subscribeCatchingUp", listener);
+  }
+
+  /**
+   * Resolves once the app has caught up with the server and has put away what came, to
+   * whether it has: when to repeat a search whose results say `behind`.
+   */
+  caughtUp(): Promise<boolean> {
+    return this.call("caughtUp");
   }
 
   /** The bytes of an attachment; `source` is the `source` or `thumbnail` of a media item. */

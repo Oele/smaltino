@@ -535,6 +535,8 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 /* Small shared pieces */
 .actions { display: inline-flex; align-items: center; gap: var(--space-s); flex-wrap: wrap; }
 .stack { display: grid; gap: var(--space-l); }
+/* What to do, in order: numbered, its numbers in line with the words around it. */
+.steps { display: grid; gap: var(--space-s); padding-inline-start: 1.5em; font: var(--md-sys-typescale-body-medium); list-style: decimal; }
 /* Choices of one among a few in a dialog, under their header: list rows with the choice at
    their start, in line with the dialog's title (exporting a conversation, an emoji of one's
    own: ListRow.tsx). */

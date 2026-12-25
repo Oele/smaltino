@@ -146,6 +146,84 @@ final class TrustTests: AppTest {
         try await eventually("the first device no longer vouched for") { first.security?.device == .unverified }
     }
 
+    /// The account's identity is replaced on another device: this one, confirmed before, says so
+    /// and on which device, over the list and after a new start. "No" leads to what to do: that
+    /// device signed out, which stands first, then the password, and last starting over with a new
+    /// identity, which is asked about first; nothing is chosen or done by itself. "Yes" leads to
+    /// confirming this device again, after which nothing is said any more.
+    func testAConfirmedDeviceSaysThatTheIdentityWasReplaced() async throws {
+        let lab = try Lab()
+        let name = "oda\(Lab.run)"
+        try await lab.register(name, "oda-secret-1")
+        signIn(lab, name, "oda-secret-1")
+        XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "this device confirmed")
+        XCTAssertFalse(element("identity-replaced").exists)
+        let other = try await Peer.signIn(lab, name, "oda-secret-1")
+        try await eventually("the other device not confirmed") { other.security?.device == .unverified }
+        if try await other.client.resetIdentity() != .done {
+            try await other.client.confirmIdentityReset(password: "oda-secret-1")
+        }
+        let key = try await other.client.newRecoveryKey()
+
+        let words = element("identity-replaced-words")
+        XCTAssertTrue(words.waitForExistence(timeout: 60), "word that the identity was replaced")
+        XCTAssertTrue(words.label.contains("Your account's identity was replaced"), words.label)
+        XCTAssertTrue(words.label.contains("Was that you, on “test peer”?"), words.label)
+        XCTAssertFalse(showing("Confirm it is you to read").exists)
+        for which in ["Light", "Dark"] {
+            appearance(which)
+            XCTAssertTrue(words.waitForExistence(timeout: 10))
+            shot("identity-replaced-\(which.lowercased())")
+        }
+        app.terminate()
+        app.launchArguments = ["--mute"]
+        app.launch()
+        XCTAssertTrue(words.waitForExistence(timeout: 60), "the question after a new start")
+        XCTAssertTrue(words.label.contains("Was that you, on “test peer”?"), words.label)
+
+        tap(app.buttons["replaced-no"], until: element("not-me-steps"), "what to do")
+        XCTAssertTrue(showing("Select “test peer” below and sign it out").exists)
+        XCTAssertFalse(element("reset-identity").exists || app.buttons["sign out chosen"].exists, "nothing further, and nothing chosen")
+        let suspect = element("device \(other.client.deviceId())")
+        XCTAssertTrue(suspect.waitForExistence(timeout: 60), "that device, listed")
+        XCTAssertEqual(element("devices suspect").label, "Where it was probably done")
+        XCTAssertLessThan(suspect.frame.minY, element("devices current").frame.minY, "that device stands before this one")
+        shot("identity-replaced-no")
+        if !suspect.isHittable { reach(suspect, "that device") }
+        suspect.tap()
+        tap(app.buttons["sign out chosen"], until: app.secureTextFields["sign-out password"], "the password asked for")
+        app.secureTextFields["sign-out password"].tap()
+        app.secureTextFields["sign-out password"].typeText("oda-secret-1")
+        app.buttons["sign out confirm"].tap()
+        XCTAssertTrue(showing("“test peer” is signed out.").waitForExistence(timeout: 60), "word that it is signed out")
+        tap(element("not-me-password"), until: element("password-old"), "the password to be changed")
+        element("cancel").tap()
+        XCTAssertTrue(showing("Then start over with a new identity.").exists, "the last step")
+        let last = element("not-me-start-over")
+        if !last.isHittable { reach(last, "the way to it") }
+        tap(last, until: showing("Do this once nobody else is signed in to your account."), "what starting over means here")
+        XCTAssertTrue(app.alerts.buttons["reset-start"].firstMatch.exists)
+        shot("identity-replaced-start-over")
+        app.alerts.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(element("replaced-note").waitForExistence(timeout: 10), "the security page under it")
+        element("security-close").tap()
+
+        // (Still asked: signing it out settles nothing by itself.)
+        closeAccount()
+        XCTAssertTrue(words.waitForExistence(timeout: 10), "the question once more")
+        tap(app.buttons["replaced-yes"], until: element("replaced-note"), "what happened, in full")
+        shot("identity-replaced-yes")
+        let entry = element("recovery-key-entry")
+        if !entry.isHittable { reach(entry, "the field for the recovery key") }
+        entry.tap()
+        entry.typeText(key)
+        element("verify-with-key").tap()
+        XCTAssertTrue(element("device-verified").waitForExistence(timeout: 60), "this device confirmed again")
+        element("security-close").tap()
+        XCTAssertTrue(app.buttons["account"].waitForExistence(timeout: 10))
+        XCTAssertFalse(element("identity-replaced").exists, "nothing said any more")
+    }
+
     func testComparingEmojiWithAnotherDeviceVerifiesANewSignIn() async throws {
         let lab = try Lab()
         let name = "dee\(Lab.run)"

@@ -287,6 +287,19 @@ fun SearchScreen(
         busy = false
     }
 
+    // Looked for before this device had caught up with the server (the app just started):
+    // once more when it has, in place, for what came meanwhile.
+    val behind = results?.behind == true
+    LaunchedEffect(client, key, behind) {
+        if (!behind || !client.caughtUp()) return@LaunchedEffect
+        try {
+            val again = ask(null)
+            if (search.resultsFor == key) search.results = again.copy(behind = false)
+        } catch (_: ClientException) {
+            // What was found stays.
+        }
+    }
+
     BackHandler(onBack = onBack)
     Scaffold(
         topBar = {

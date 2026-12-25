@@ -13,7 +13,10 @@ use matrix_sdk::{
 use serde::Serialize;
 use tokio::sync::Notify;
 
-use crate::{App, Callback, DeviceTrust, Error, Result, Subscription, Verification};
+use crate::{
+    App, Callback, DeviceTrust, Error, Result, Subscription, Verification,
+    replaced::news_of_the_identity,
+};
 
 /// How often the list of devices is fetched again while someone is looking at it. A device
 /// that appears or is verified is noticed at once; one that is signed out elsewhere is not
@@ -53,10 +56,19 @@ pub(crate) type DevicesChanged = Arc<Notify>;
 
 /// The account's devices as the server lists them, each with what this device's keys say
 /// about it: this one first, then whichever was heard from last.
+///
+/// Where the account's identity was replaced on another device, and nobody has said here that
+/// this was the user (`replaced.rs`), none counts as verified: it is the new identity that
+/// vouches for them, first of all for the device it was made on.
 async fn list(client: &Client) -> Result<Vec<Device>> {
     let own_user = client.user_id().ok_or(Error::NotSignedIn)?;
     let current = client.device_id();
-    let keys = client.encryption().get_user_devices(own_user).await?;
+    let encryption = client.encryption();
+    let keys = encryption.get_user_devices(own_user).await?;
+    let replaced = encryption
+        .get_user_identity(own_user)
+        .await?
+        .is_some_and(|identity| identity.has_verification_violation());
     let mut devices: Vec<Device> = client
         .devices()
         .await?
@@ -64,7 +76,7 @@ async fn list(client: &Client) -> Result<Vec<Device>> {
         .into_iter()
         .map(|device| Device {
             trust: match keys.get(&device.device_id) {
-                Some(keys) if keys.is_cross_signed_by_owner() => DeviceTrust::Verified,
+                Some(keys) if keys.is_cross_signed_by_owner() && !replaced => DeviceTrust::Verified,
                 Some(_) => DeviceTrust::Unverified,
                 None => DeviceTrust::Unknown,
             },
@@ -100,7 +112,9 @@ impl App {
             if let Err(e) = &updates {
                 tracing::warn!("no news of devices: {e}");
             }
-            let updates = stream::iter(updates.ok()).flatten();
+            let updates = stream::iter(updates.ok()).flatten().map(|_| ());
+            // (And about the identity that vouches for them.)
+            let updates = stream::select(updates, news_of_the_identity(&client).await);
             pin_mut!(updates);
             let mut news_left = true;
             let mut last = None;

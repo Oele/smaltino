@@ -37,6 +37,14 @@ private enum LinkPreviews {
     }
 }
 
+/// The links of a message that its reader can see: of one that hides a part of itself, not those
+/// in a part that is not among `opened`. Nil where it hides nothing (the core then names none).
+/// A link that is not in sight is not named anywhere: not in the message's menu, not by a
+/// preview of its page, and nobody is asked for one. As on Android and the web.
+func linksInSight(_ links: [MessageLink]?, opened: Set<Int>) -> [MessageLink]? {
+    links?.filter { link in link.hidden.map { opened.contains(Int($0)) } ?? true }
+}
+
 /// Under a message's words, the preview of the first link in them, once the homeserver has
 /// given one; or the preview its sender sent along (MSC4095, the core's `bundled.rs`), shown
 /// as it is without asking any server. (Around the words, not a view beside them: one that
@@ -47,6 +55,9 @@ struct LinkCarded: ViewModifier {
     let of: EventBody
     /// What the message says of its preview: sent along, none wanted, or nothing.
     var bundled: BundledPreview = .absent
+    /// Of a message that hides a part of itself, its links that are in sight (`linksInSight`): a
+    /// card is of one of those, and only those are asked about.
+    var inSight: [String]?
     /// Whether the message is the user's own: the picture of a preview sent along waits as
     /// others' pictures do where the account hides them (PictureRules.swift), never one's own.
     var own = false
@@ -76,6 +87,7 @@ struct LinkCarded: ViewModifier {
             switch bundled {
             // Its sender wants none: none, and no server is asked.
             case .refused: content
+            case let .given(given) where inSight?.contains(given.url) == false: content
             case let .given(given):
                 VStack(alignment: .leading, spacing: Space.xs) {
                     content
@@ -83,8 +95,15 @@ struct LinkCarded: ViewModifier {
                 }
             // Its sender points at a link of it: the server is asked about that one, as it
             // would be about the first.
+            case let .askFor(url) where inSight?.contains(url) == false: content
             case let .askFor(url): asking(content, text: url, html: nil)
-            case .absent: asking(content, text: said.text, html: said.html)
+            case .absent:
+                if let inSight {
+                    // The first in sight, by itself; none where none is.
+                    if let first = inSight.first { asking(content, text: first, html: nil) } else { content }
+                } else {
+                    asking(content, text: said.text, html: said.html)
+                }
             }
         } else {
             content

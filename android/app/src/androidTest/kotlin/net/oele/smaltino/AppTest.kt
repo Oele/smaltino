@@ -232,6 +232,10 @@ abstract class AppTest {
      * with it the account; what the app shows it has to know from what it kept on disk.
      */
     protected fun startAgain() {
+        // What the last touch or word set going goes on first, as it does within a frame outside
+        // the tests: the rule's second version does it only when it is waited for, and what was
+        // typed right before was lost with the screen, not kept as a draft.
+        app.waitForIdle()
         (again ?: app.activityRule.scenario).close()
         again = ActivityScenario.launch(MainActivity::class.java)
     }

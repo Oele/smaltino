@@ -14,8 +14,10 @@
 // limitations under the License.
 //
 // Changed for smaltino on 2026-12-21: our secret requests go out only behind our
-// `m.key.verification.done` (`secrets_behind_done`), and two switches for tests. See
-// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
+// `m.key.verification.done` (`secrets_behind_done`), and two switches for tests. And on
+// 2026-12-25: no new cross-signing identity where the account shows signs of having had one
+// (`shows_signs_of_an_identity`). See vendor/README.md and vendor/matrix-sdk.patch in the
+// smaltino repository.
 
 #![doc = include_str!("../docs/encryption.md")]
 #![cfg_attr(target_family = "wasm", allow(unused_imports))]
@@ -28,7 +30,10 @@ use std::{
     iter, mem,
     path::{Path, PathBuf},
     str::FromStr,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -224,6 +229,11 @@ pub(crate) struct EncryptionData {
     /// (smaltino) What keeps our secret requests behind our done.
     pub secrets_behind_done: secrets_behind_done::SecretsBehindDone,
 
+    /// (smaltino) Whether the server gives no cross-signing identity for this
+    /// account although the account shows signs of having had one, so that
+    /// none was made here (see `Encryption::shows_signs_of_an_identity`).
+    pub identity_missing: AtomicBool,
+
     /// State for the dehydrated-devices manager (event channel, scheduled
     /// rotation task).
     #[cfg(feature = "unstable-msc3814")]
@@ -239,6 +249,7 @@ impl EncryptionData {
             backup_state: Default::default(),
             recovery_state: Default::default(),
             secrets_behind_done: Default::default(),
+            identity_missing: Default::default(),
             #[cfg(feature = "unstable-msc3814")]
             dehydrated_devices_state: Default::default(),
         }
@@ -1836,6 +1847,9 @@ impl Encryption {
     /// This will only create a new cross-signing identity if the user had never
     /// done it before. If the user did it before, then this is a no-op.
     ///
+    /// (smaltino) Nor does it create one where the server gives no identity
+    /// but the account has secret storage or a key backup made elsewhere.
+    ///
     /// See also the documentation of [`Self::bootstrap_cross_signing`] for the
     /// behavior of this function.
     ///
@@ -1889,10 +1903,46 @@ impl Encryption {
         self.ensure_initial_key_query().await?;
 
         if self.client.encryption().get_user_identity(user_id).await?.is_none() {
+            // (smaltino) An account that had an identity gets no other one unasked.
+            if self.shows_signs_of_an_identity().await? {
+                warn!(
+                    "The server gives no cross-signing identity for this account, which has a key \
+                     backup or secret storage: not making a new one"
+                );
+                self.client.inner.e2ee.identity_missing.store(true, Ordering::SeqCst);
+                self.update_verification_state().await;
+                return Ok(());
+            }
+
             self.bootstrap_cross_signing(auth_data).await?;
         }
 
         Ok(())
+    }
+
+    /// (smaltino) Whether an account for which the server gives no
+    /// cross-signing identity looks as if it had one all the same: it has
+    /// secret storage, or a key backup that this device did not make itself.
+    ///
+    /// A new identity made then would replace the old one for everybody who
+    /// knows it, and with the password at hand (as right after a login) the
+    /// server allows it.
+    async fn shows_signs_of_an_identity(&self) -> Result<bool> {
+        if self.secret_storage().is_enabled().await? {
+            return Ok(true);
+        }
+
+        // (Not our own backup: where uploading the identity failed on the first
+        // start, the backup was made all the same, and the identity is to be tried
+        // again on the next.)
+        let Some(version) = self.backups().fetch_version_on_server().await? else {
+            return Ok(false);
+        };
+        let olm_machine = self.client.olm_machine().await;
+        let olm_machine = olm_machine.as_ref().ok_or(Error::NoOlmMachine)?;
+        let ours = olm_machine.backup_machine().get_backup_keys().await?;
+
+        Ok(ours.decryption_key.is_none() || ours.backup_version.as_ref() != Some(&version))
     }
 
     /// Export E2EE keys that match the given predicate encrypting them with the
@@ -2413,7 +2463,11 @@ impl Encryption {
 
                     if is_verified {
                         self.client.inner.verification_state.set(VerificationState::Verified);
-                    } else if matches!(self.get_user_identity(device.user_id()).await, Ok(None)) {
+                    } else if matches!(self.get_user_identity(device.user_id()).await, Ok(None))
+                        // (smaltino) Unless there should be one, and the server gives none:
+                        // then nothing vouches for this device.
+                        && !self.client.inner.e2ee.identity_missing.load(Ordering::SeqCst)
+                    {
                         // We don't know our own identity yet, so we can't tell
                         // whether we're verified; it'll be updated after the
                         // next keys query.

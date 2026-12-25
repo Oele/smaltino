@@ -449,7 +449,8 @@ struct Party: Equatable {
 }
 
 /// What, if anything, the user should do about the safety of the account right now: words,
-/// the button's, and the banner's drawing (an SF Symbol). As on Android (ui/Trust.kt).
+/// the button's, and the banner's drawing (an SF Symbol). As on Android (ui/Trust.kt). (An
+/// identity replaced on another device asks something first: ReplacedView.swift.)
 func advice(_ security: Security) -> (text: String, action: String, symbol: String)? {
     if security.device == .unverified || (security.device == .verified && security.recovery == .incomplete) {
         return (t("Confirm it is you to read your message history on this device."), t("Verify"), "lock.shield")

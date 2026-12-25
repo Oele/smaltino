@@ -1862,3 +1862,59 @@ which chats are direct).
 seconds: it failed on both lab servers without the change.
 
 When it can go: when a release of matrix-sdk takes a request configuration for joining a room.
+
+## matrix-sdk 0.21.0 + no new identity where the account shows signs of having had one
+
+Ours, added on 2026-12-25, in `src/encryption/mod.rs` and `src/encryption/backups/mod.rs`
+(each says so at its top); about eighty lines in `matrix-sdk.patch`. Not upstream: 0.21.0
+makes a new identity whenever the server gives none (looked at on 2026-12-25); not reported.
+
+Why it is needed: right after a login the SDK asks the server for the account's own keys, and
+where the answer holds no cross-signing identity it makes a new one
+(`Encryption::bootstrap_cross_signing_if_needed`). For a new account that is right. For an
+account that had an identity which the server does not give at that moment (a fault, a server
+moved or restored without it) it replaces the identity unasked: the password is at hand right
+after a login, so the server allows it, every other device of the account is no longer
+confirmed, and everybody who verified the user is told that their identity changed.
+
+What it does: before a new identity is made this way, the account is looked at for signs of an
+older one: secret storage (`m.secret_storage.default_key`), or a key backup on the server that
+this device did not make itself (it lacks the backup's key, or has another version). Where
+there is one, no identity is made; `EncryptionData::identity_missing` remembers it, and the
+device's verification state is then `Unverified` instead of `Unknown`, so that the app shows
+its ways to confirm the device rather than waiting without end. Only this unasked making of an
+identity is held back: starting over by the user's own choice
+(`Recovery::reset_identity`) goes on as before. This device's own backup is no sign: where
+uploading the identity failed on an account's very first start, the backup was made all the
+same, and the next start tries the identity again.
+
+`crates/smaltino-core/tests/identity.rs` has it: `a_sign_in_makes_no_new_identity_for_an_account_with_a_recovery_key`
+and `…_with_a_backup` (the lab proxy takes the identity out of the server's answers to the new
+device), and `a_first_device_whose_identity_did_not_get_there_tries_again`.
+
+When it can go: when a release of the SDK leaves the making of an identity to the app in this
+case, or makes none itself (the tests pass without the change).
+
+## matrix-sdk-base and matrix-sdk 0.21.0 + a room marked as direct is one at once
+
+`matrix-sdk-base.patch` and `matrix-sdk.patch`, ours, 2026-12-25. When the SDK marks a room as
+a conversation of two (`Account::mark_as_dm` for a room just made with `create_dm`,
+`Room::set_is_direct` after joining one), it writes the account's `m.direct` with the
+homeserver, and the client itself knew of it only once a sync brought that back. Now the same
+content is taken over at once where the server took it: `BaseClient::receive_direct_rooms` in
+`src/client.rs` does with it what a sync does (saves it among the account's data and applies it
+to the rooms), called by `Client::took_direct_rooms` from both places. It is saved too, and not
+only set on the room, because a sync without account data applies what is saved anew: the mark
+would be gone again.
+
+Until then an app showed a conversation of two that it had just made as a room, with the
+settings of one, and `get_dm_room` did not find it: asked for a conversation with the same
+person again, the core made a second one. And `set_is_direct` starts from what is saved: within
+that moment it wrote an `m.direct` without the conversation made just before, which was then
+none on the server either (an invitation accepted right after starting a conversation).
+
+`crates/smaltino-core/tests/direct.rs` tests it without a homeserver, and
+`a_conversation_of_two_is_one_before_sync_says_so` in `crates/smaltino-core/tests/joins.rs` with
+one whose sync is held.
+
+When it can go: when a release of matrix-sdk applies its own change of `m.direct`.

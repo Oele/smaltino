@@ -22,6 +22,7 @@ import { Icon, type IconName } from "./Icon";
 import { Banner } from "./Banner";
 import { localpart } from "./format";
 import { ListRow } from "./ListRow";
+import { NotMe, ReplacedBanner, ReplacedNote, useAccountPage } from "./Replaced";
 import { CONTACT_ADDRESS, HELP_PAGE, RULES_PAGE } from "./projectSite";
 import { IgnoredPeopleRow } from "./IgnoredPeople";
 import { LicencesRow, PRIVACY_PAGE } from "./Licences";
@@ -63,7 +64,10 @@ import { Chip, ChipSet, Segmented, Select } from "./Choices";
 /** How many placeholder rows stand for the devices while they come. */
 const DEVICES_WAITING = 3;
 
-/** What, if anything, the user should do about the safety of the account right now, with its drawing. */
+/**
+ * What, if anything, the user should do about the safety of the account right now, with its
+ * drawing. (An identity replaced on another device asks something first: Replaced.tsx.)
+ */
 function advice(security: Security): { text: string; action: string; icon: IconName } | undefined {
   if (security.device === "unverified" || (security.device === "verified" && security.recovery === "incomplete"))
     return { text: t("Confirm it is you to read your message history on this device."), action: t("Verify"), icon: "unverified" };
@@ -72,12 +76,23 @@ function advice(security: Security): { text: string; action: string; icon: IconN
   return undefined;
 }
 
-/** A banner over the list while something about the account's safety needs doing: something to act on. */
-export function SecurityBanner({ security, onOpen }: { security: Security; onOpen: () => void }) {
+/**
+ * A banner over the list while something about the account's safety needs doing: something to act
+ * on. `onOpen` opens the account's dialog, at its devices where the user says that the account's
+ * new identity is not theirs.
+ */
+export function SecurityBanner({ security, onOpen }: { security: Security; onOpen: (at?: "devices") => void }) {
   const needed = advice(security);
+  if (security.replaced) {
+    return (
+      <Unfold>
+        <ReplacedBanner replaced={security.replaced} onYes={() => onOpen()} onNo={() => onOpen("devices")} />
+      </Unfold>
+    );
+  }
   return (
     <Unfold>
-      {needed && <Banner tone="warning" text={needed.text} icon={needed.icon} className="security-advice" actions={[{ label: needed.action, main: true, onClick: onOpen }]} />}
+      {needed && <Banner tone="warning" text={needed.text} icon={needed.icon} className="security-advice" actions={[{ label: needed.action, main: true, onClick: () => onOpen() }]} />}
     </Unfold>
   );
 }
@@ -337,21 +352,10 @@ function StatusDialog({
  * way to that page, where those are done.
  */
 function AccountItself({ client }: { client: Client }) {
-  // Undefined while asked; null for an account with a password here.
-  const [page, setPage] = useState<string | null>();
+  const page = useAccountPage(client);
   const [changing, setChanging] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [said, setSaid] = useState<string>();
-  useEffect(() => {
-    let current = true;
-    client.accountPage().then(
-      (address) => current && setPage(address ?? null),
-      () => current && setPage(null),
-    );
-    return () => {
-      current = false;
-    };
-  }, [client]);
   if (page === undefined) return <LoadingInline />;
   // (A card of rows, or of words and a button where the server's page does it all.)
   return (
@@ -740,8 +744,11 @@ export function SecurityDialog({
   client: Client;
   security: Security;
   verification: Verification;
-  /** Opened at a setting: when pictures show (from the offer of that choice, MediaOffer.tsx). */
-  at?: "pictures";
+  /**
+   * Opened at a setting: when pictures show (from the offer of that choice, MediaOffer.tsx). Or at
+   * the devices: the account's new identity is not the user's (Replaced.tsx).
+   */
+  at?: "pictures" | "devices";
   onClose: () => void;
   /** Signs this account out of this browser. */
   onSignOut: () => void;
@@ -801,7 +808,12 @@ export function SecurityDialog({
   // One thing at a time, each under its own tab. The first look is at what asks for
   // attention: at Security while this device is not vouched for or nothing would bring
   // the messages back, else at who is signed in.
-  const [tab, setTab] = useState<(typeof TABS)[number]>(() => (at ? "settings" : advice(security) ? "security" : "profile"));
+  const [tab, setTab] = useState<(typeof TABS)[number]>(() =>
+    at === "pictures" ? "settings" : at === "devices" ? "devices" : advice(security) ? "security" : "profile",
+  );
+  // On the way to starting over, from what to do where somebody else replaced the account's
+  // identity (Replaced.tsx): the Security page asks about it at once.
+  const [startingOver, setStartingOver] = useState(false);
   let body;
   if (newKey) {
     body = <NewKey recoveryKey={newKey} onSaved={savedKey} />;
@@ -810,7 +822,12 @@ export function SecurityDialog({
   } else if (security.device === "unknown" || security.recovery === "unknown") {
     body = <LoadingInline words={t("Checking this device…")} />;
   } else if (security.device === "unverified" || security.recovery === "incomplete") {
-    body = <Recover client={client} />;
+    body = (
+      <>
+        {security.replaced && <ReplacedNote replaced={security.replaced} onNotMe={() => setTab("devices")} />}
+        <Recover client={client} startOver={startingOver} onAsked={() => setStartingOver(false)} />
+      </>
+    );
   } else if (security.recovery === "disabled") {
     body = (
       <div className="stack">
@@ -942,11 +959,21 @@ export function SecurityDialog({
       )}
       {quiet && tab === "devices" && (
         <div role="tabpanel" aria-label={t("Devices")} className="account-parts">
+          {/* (While the account's identity is in question this device lets no other in: its devices alone.) */}
+          {!security.replaced && (
+            <Part rows>
+              <LinkDevice client={client} />
+            </Part>
+          )}
           <Part rows>
-            <LinkDevice client={client} />
-          </Part>
-          <Part rows>
-            <Devices client={client} security={security} />
+            <Devices
+              client={client}
+              security={security}
+              onStartOver={() => {
+                setStartingOver(true);
+                setTab("security");
+              }}
+            />
           </Part>
         </div>
       )}
@@ -1055,13 +1082,21 @@ function LinkDevice({ client }: { client: Client }) {
   );
 }
 
-function Devices({ client, security }: { client: Client; security: Security }) {
+/** `onStartOver`: to starting over with a new identity, on the Security page. */
+function Devices({ client, security, onStartOver }: { client: Client; security: Security; onStartOver: () => void }) {
   const [devices, setDevices] = useState<Device[]>();
+  // From what to do where somebody else replaced the account's identity (Replaced.tsx).
+  const [changing, setChanging] = useState(false);
+  const [said, setSaid] = useState<string>();
   // The other devices chosen to be signed out together.
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => client.onDevices(setDevices), [client]);
   if (devices === undefined) return <LoadingRows className="outset" count={DEVICES_WAITING} words={t("Loading devices…")} />;
   const others = devices.filter((d) => !d.is_current);
+  // The device the account's identity was probably replaced on stands first, by itself.
+  const replaced = security.replaced ?? undefined;
+  const suspect = others.find((d) => d.id === replaced?.device_id);
+  const rest = others.filter((d) => d !== suspect);
   // (One that went meanwhile, signed out elsewhere, is no longer among the chosen.)
   const picked = others.filter((d) => chosen.has(d.id)).map((d) => d.id);
   const choose = (ids: string[], on: boolean) =>
@@ -1105,11 +1140,27 @@ function Devices({ client, security }: { client: Client; security: Security }) {
     );
   return (
     <div className="devices">
+      {replaced && <NotMe client={client} replaced={replaced} suspect={suspect} onChangePassword={() => setChanging(true)} onStartOver={onStartOver} />}
+      {said && (
+        <p className="muted small" role="status">
+          {said}
+        </p>
+      )}
+      {suspect && group(t("Where it was probably done"), t("Where it was probably done"), [suspect])}
       {group(t("This device"), t("This device"), devices.filter((d) => d.is_current))}
-      {group(t("Verified"), t("Verified devices"), others.filter((d) => d.trust === "verified"), "counted")}
-      {group(t("Not verified"), t("Devices not verified"), others.filter((d) => d.trust !== "verified"), "all")}
+      {group(t("Verified"), t("Verified devices"), rest.filter((d) => d.trust === "verified"), "counted")}
+      {group(t("Not verified"), t("Devices not verified"), rest.filter((d) => d.trust !== "verified"), "all")}
       {others.length === 0 && <EmptyState className="outset" text={t("No other devices are signed in.")} />}
       {picked.length > 0 && <SignOut client={client} ids={picked} onDone={() => setChosen(new Set())} />}
+      {changing && (
+        <ChangePassword
+          client={client}
+          onDone={(changed) => {
+            setChanging(false);
+            if (changed) setSaid(t("Password changed."));
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -1861,12 +1912,14 @@ function SettingSwitch({
 /**
  * The ways to verify this device: the account's recovery key, or another device of it. With
  * `onTry`, as the step after signing in has it (ConfirmDevice.tsx), told when the key is tried;
- * starting over with a new identity is left to the account's dialog there.
+ * starting over with a new identity is left to the account's dialog there. `startOver`: asks
+ * about that at once, for who comes from an identity that is not theirs (Replaced.tsx), and
+ * tells `onAsked` when that is over.
  */
-export function Recover({ client, onTry }: { client: Client; onTry?: () => void }) {
+export function Recover({ client, onTry, startOver = false, onAsked }: { client: Client; onTry?: () => void; startOver?: boolean; onAsked?: () => void }) {
   const signingIn = onTry !== undefined;
   const [key, setKey] = useState("");
-  const [resetting, setResetting] = useState(false);
+  const [resetting, setResetting] = useState(startOver);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
 
@@ -1931,7 +1984,16 @@ export function Recover({ client, onTry }: { client: Client; onTry?: () => void 
         </>
       )}
     </form>
-    {resetting && <ResetIdentity client={client} onDone={() => setResetting(false)} />}
+    {resetting && (
+      <ResetIdentity
+        client={client}
+        notTheirs={startOver}
+        onDone={() => {
+          setResetting(false);
+          onAsked?.();
+        }}
+      />
+    )}
     </>
   );
 }
@@ -1940,9 +2002,10 @@ export function Recover({ client, onTry }: { client: Client; onTry?: () => void 
  * Starting over with a new identity, for when no recovery key and no other device is left:
  * what it means, asked once more, and then what the server wants to allow it (the password,
  * or an approval at its own page). Once done, this device is verified, and the account has
- * no recovery key until a new one is made.
+ * no recovery key until a new one is made. Or, `notTheirs`, for when somebody else replaced the
+ * account's identity: what it means is then something else.
  */
-function ResetIdentity({ client, onDone }: { client: Client; onDone: () => void }) {
+function ResetIdentity({ client, notTheirs, onDone }: { client: Client; notTheirs: boolean; onDone: () => void }) {
   const [step, setStep] = useState<"asking" | "password" | { approve: string }>("asking");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1965,7 +2028,11 @@ function ResetIdentity({ client, onDone }: { client: Client; onDone: () => void 
     return (
       <ConfirmDialog
         title={t("Start over with a new identity?")}
-        text={t("Only when your recovery key is lost and no other device of yours is signed in. Encrypted messages from before stay unreadable here, and people who verified you are told that your identity changed and asked to verify you again.")}
+        text={
+          notTheirs
+            ? t("Do this once nobody else is signed in to your account. Your other devices then have to be confirmed again, and people who verified you are told that your identity changed and asked to verify you again.")
+            : t("Only when your recovery key is lost and no other device of yours is signed in. Encrypted messages from before stay unreadable here, and people who verified you are told that your identity changed and asked to verify you again.")
+        }
         action={t("Start over")}
         onConfirm={async () => {
           const asked = await client.resetIdentity();

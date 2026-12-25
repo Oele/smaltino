@@ -149,12 +149,15 @@ async fn first_device(store: &StoreConfig, lab: &str, name: &str, password: &str
     let (app, _rooms, _list) = syncing(store, lab, name, password).await;
     let (_sub, mut states) = security(&app);
     wait_for(&mut states, "the first device verified", |s| {
-        s.filter(|s| s.device == DeviceTrust::Verified).map(|_| ())
+        s.as_ref()
+            .filter(|s| s.device == DeviceTrust::Verified)
+            .map(|_| ())
     })
     .await;
     app.new_recovery_key().await.unwrap();
     wait_for(&mut states, "recovery on", |s| {
-        s.filter(|s| s.recovery == RecoveryStatus::Enabled)
+        s.as_ref()
+            .filter(|s| s.recovery == RecoveryStatus::Enabled)
             .map(|_| ())
     })
     .await;
@@ -165,7 +168,9 @@ async fn first_device(store: &StoreConfig, lab: &str, name: &str, password: &str
 async fn verified(app: &App) {
     let (_sub, mut states) = security(app);
     wait_for(&mut states, "the new device verified", |s| {
-        s.filter(|s| s.device == DeviceTrust::Verified).map(|_| ())
+        s.as_ref()
+            .filter(|s| s.device == DeviceTrust::Verified)
+            .map(|_| ())
     })
     .await;
 }
