@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import { ALL_CONVERSATIONS, KnownRooms, useScopedRooms } from "./known-rooms";
-import { useChosenList, useListChips } from "./OwnLists";
+import { RoomLists, useChosenList, useListChips } from "./OwnLists";
 import { RoomMenu } from "./RoomMenu";
 import { APP_LINK, shareApp } from "./projectSite";
 import { Ringing } from "./Ringing";
@@ -536,6 +536,9 @@ function Conversations({
   // A join that failed after what asked for it was closed is said over whatever is shown now.
   const overAll = useToasts();
   const listChips = useListChips(client, chosenList, overAll.say);
+  // The conversation whose lists are asked about, from its menu. (Not its row's to keep: taken
+  // out of the list that is shown, its row goes, and what was asked stays.)
+  const [listing, setListing] = useState<RoomSummary>();
   // Someone a link leads to, outside a conversation of theirs (LinkedPerson.tsx); and a
   // link from outside that leads nowhere in Matrix, which is said.
   const [linkedPerson, setLinkedPerson] = useState<string>();
@@ -1096,6 +1099,7 @@ function Conversations({
                           current={r.id === selected}
                           onSelect={() => setSelected(r.id)}
                           onSaid={overAll.say}
+                          onLists={() => setListing(r)}
                           // A room left from the list while it is open is closed with it.
                           onLeft={() => setSelected((now) => (now === r.id ? undefined : now))}
                           // Accepted from its row: the conversation opened; a space chosen above
@@ -1378,6 +1382,7 @@ function Conversations({
         />
       )}
       <div className="over-all">
+        {listing && <RoomLists client={client} room={listing} onClose={() => setListing(undefined)} />}
         <Toast shown={overAll.shown} />
       </div>
     </div>
@@ -1614,6 +1619,7 @@ function RoomEntry({
   current,
   onSelect,
   onSaid,
+  onLists,
   onLeft,
   onAccepted,
 }: {
@@ -1622,6 +1628,7 @@ function RoomEntry({
   current: boolean;
   onSelect: () => void;
   onSaid: (text: string) => void;
+  onLists: () => void;
   onLeft: () => void;
   onAccepted: () => void;
 }) {
@@ -1633,7 +1640,7 @@ function RoomEntry({
       {invited ? (
         <InvitationAnswers client={client} room={room} onAccepted={onAccepted} onDeclined={onLeft} />
       ) : (
-        <RoomMenu client={client} room={room} pointer={pointer} onLeft={onLeft} onSaid={onSaid} />
+        <RoomMenu client={client} room={room} pointer={pointer} onLists={onLists} onLeft={onLeft} onSaid={onSaid} />
       )}
     </li>
   );
