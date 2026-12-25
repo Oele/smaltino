@@ -5,14 +5,20 @@ use std::{
     collections::{HashMap, HashSet},
     io::{Cursor, Read, Write},
     path::Path,
+    time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use image::{ImageFormat, ImageReader, Limits};
-use matrix_sdk::{RoomState, ruma::TransactionId};
+use matrix_sdk::{
+    RoomState,
+    ruma::{TransactionId, time::Instant},
+    sleep::sleep,
+};
 use serde::Serialize;
 use serde_json::{Map, Value, json, value::RawValue};
+use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use super::{EMOTICON, NAME_AT_MOST, PACK, PackUse, WAITED_FOR, pack_name};
@@ -24,8 +30,11 @@ const MAX_ENTRIES: usize = 2048;
 const MAX_IMAGES: usize = 1000;
 const MAX_SIDE: u32 = 1024;
 /// For all pictures together: as many as a pack takes, each as large as Matrix has a sticker
-/// (512 pixels on each side). They are read one after the other, so this is time, not memory.
+/// (512 pixels on each side). They are read one after the other, so this is time, not memory;
+/// and others get their turn in between ([`Turns`]).
 const MAX_PIXELS: u64 = MAX_IMAGES as u64 * 512 * 512;
+/// How long pictures are read before something else gets its turn.
+const STRETCH: Duration = Duration::from_millis(20);
 /// The longer side of a pack's own picture made from a larger one, and how large that may be.
 const FACE_SIDE: u32 = 512;
 const MAX_PHOTO_SIDE: u32 = 10_000;
@@ -107,7 +116,36 @@ fn shortcode(path: &str) -> Option<String> {
     pack_name(if stem == "+1" { "plus_one" } else { stem }).ok()
 }
 
+/// Gives way between pictures: in the browser all of the core runs on one thread, and nothing
+/// else happens there, not even a message coming in, while pictures are read.
+struct Turns(Instant);
+
+impl Turns {
+    fn new() -> Self {
+        Self(Instant::now())
+    }
+
+    async fn give_way(&mut self) {
+        if self.0.elapsed() >= STRETCH {
+            sleep(Duration::from_millis(1)).await;
+            self.0 = Instant::now();
+        }
+    }
+}
+
+/// The pictures that were read whole, by their digests: the import that comes after a preview
+/// does not read them once more.
+pub(crate) type Looked = HashSet<[u8; 32]>;
+
 fn picture(bytes: &[u8], pixels_left: &mut u64) -> Result<Option<(ImageFormat, u32, u32)>> {
+    picture_once(bytes, pixels_left, &mut Looked::new())
+}
+
+fn picture_once(
+    bytes: &[u8],
+    pixels_left: &mut u64,
+    looked: &mut Looked,
+) -> Result<Option<(ImageFormat, u32, u32)>> {
     let Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP)) =
         image::guess_format(bytes)
     else {
@@ -120,14 +158,18 @@ fn picture(bytes: &[u8], pixels_left: &mut u64) -> Result<Option<(ImageFormat, u
     *pixels_left = pixels_left
         .checked_sub(u64::from(width) * u64::from(height))
         .ok_or(Error::BadEmojiZip)?;
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(16 * MIB as u64);
-    let mut decoder = reader();
-    decoder.limits(limits);
-    if decoder.decode().is_err() {
-        return Ok(None);
+    let digest = Sha256::digest(bytes).into();
+    if !looked.contains(&digest) {
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(MAX_SIDE);
+        limits.max_image_height = Some(MAX_SIDE);
+        limits.max_alloc = Some(16 * MIB as u64);
+        let mut decoder = reader();
+        decoder.limits(limits);
+        if decoder.decode().is_err() {
+            return Ok(None);
+        }
+        looked.insert(digest);
     }
     Ok(Some((format, width, height)))
 }
@@ -380,7 +422,14 @@ pub(super) fn one_picture(bytes: Vec<u8>) -> Result<Picture> {
     if bytes.len() > MIB {
         return Err(Error::BadEmojiZip);
     }
-    checked_picture(String::new(), bytes, &mut { MAX_PIXELS }, 0)?.ok_or(Error::BadEmojiZip)
+    checked_picture(
+        String::new(),
+        bytes,
+        &mut { MAX_PIXELS },
+        0,
+        &mut Looked::new(),
+    )?
+    .ok_or(Error::BadEmojiZip)
 }
 
 /// The kind of one picture that stands by itself, within what one emoji may be.
@@ -441,8 +490,9 @@ fn checked_picture(
     bytes: Vec<u8>,
     pixels_left: &mut u64,
     accepted: usize,
+    looked: &mut Looked,
 ) -> Result<Option<Picture>> {
-    let Some((format, width, height)) = picture(&bytes, pixels_left)? else {
+    let Some((format, width, height)) = picture_once(&bytes, pixels_left, looked)? else {
         return Ok(None);
     };
     if accepted == MAX_IMAGES {
@@ -459,7 +509,11 @@ fn checked_picture(
 
 // Keep the picker's order, including distinct files with the same basename.
 // Only a ZIP can supply manifests. A loose file cannot rename another selection.
-fn selected_files(files: Vec<EmojiFile>, mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)> {
+async fn selected_files(
+    files: Vec<EmojiFile>,
+    mut used: HashSet<String>,
+    looked: &mut Looked,
+) -> Result<(Vec<Picture>, u32)> {
     let count = files.len();
     if !(1..=MAX_ENTRIES).contains(&count) {
         return Err(Error::BadEmojiZip);
@@ -472,14 +526,18 @@ fn selected_files(files: Vec<EmojiFile>, mut used: HashSet<String>) -> Result<(V
     }
     let mut images = Vec::new();
     let mut pixels_left = MAX_PIXELS;
+    let mut turns = Turns::new();
     for EmojiFile { name, bytes } in files {
+        turns.give_way().await;
         if bytes.len() > MIB || name.len() > MAX_HINT_BYTES || name.ends_with(['/', '\\']) {
             continue;
         }
         let Some(base) = shortcode(&name) else {
             continue;
         };
-        if let Some(mut image) = checked_picture(base, bytes, &mut pixels_left, images.len())? {
+        if let Some(mut image) =
+            checked_picture(base, bytes, &mut pixels_left, images.len(), looked)?
+        {
             image.name = unique_name(image.name, &mut used);
             images.push(image);
         }
@@ -488,7 +546,11 @@ fn selected_files(files: Vec<EmojiFile>, mut used: HashSet<String>) -> Result<(V
     Ok((images, skipped))
 }
 
-fn unpack(bytes: &[u8], mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)> {
+async fn unpack(
+    bytes: &[u8],
+    mut used: HashSet<String>,
+    looked: &mut Looked,
+) -> Result<(Vec<Picture>, u32)> {
     if bytes.len() > MAX_ARCHIVE {
         return Err(Error::BadEmojiZip);
     }
@@ -502,7 +564,9 @@ fn unpack(bytes: &[u8], mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)
     let mut pixels_left = MAX_PIXELS;
     let mut paths = Vec::new();
     let mut metadata = [Names::new(), Names::new()];
+    let mut turns = Turns::new();
     for index in 0..zip.len() {
+        turns.give_way().await;
         let raw = zip.by_index_raw(index).map_err(|_| Error::BadEmojiZip)?;
         if raw.is_dir() {
             continue;
@@ -545,7 +609,7 @@ fn unpack(bytes: &[u8], mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)
             metadata[i] = read_names(i, &data).unwrap_or_default();
             continue;
         }
-        if let Some(image) = checked_picture(base, data, &mut pixels_left, images.len())? {
+        if let Some(image) = checked_picture(base, data, &mut pixels_left, images.len(), looked)? {
             paths.push(path);
             images.push(image);
         }
@@ -638,10 +702,17 @@ impl App {
             .flat_map(|pack| pack.images)
             .map(|image| image.name.to_ascii_lowercase())
             .collect();
-        match source {
-            Source::Zip(bytes) => unpack(bytes, used),
-            Source::Files(files) => selected_files(files, used),
+        // (Those of the last selection alone: 32 bytes for each picture.)
+        let mut looked = std::mem::take(&mut *self.pictures_looked_at.lock().unwrap());
+        let read = match source {
+            Source::Zip(bytes) => unpack(bytes, used, &mut looked).await,
+            Source::Files(files) => selected_files(files, used, &mut looked).await,
+        };
+        if let Ok((pictures, _)) = &read {
+            let digests = pictures.iter().map(|p| Sha256::digest(&p.bytes).into());
+            *self.pictures_looked_at.lock().unwrap() = digests.collect();
         }
+        read
     }
 
     /// Check names against the room and the user's other packs without uploading anything.
@@ -743,6 +814,117 @@ mod tests {
 
     const ZIP: &[u8] = include_bytes!("../../../../tests/fixtures/emoji.zip");
     const PNG: &[u8] = include_bytes!("../../../../tests/fixtures/picture.png");
+
+    fn now<T>(reading: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(reading)
+    }
+
+    fn unpack(bytes: &[u8], used: HashSet<String>) -> Result<(Vec<Picture>, u32)> {
+        now(super::unpack(bytes, used, &mut Looked::new()))
+    }
+
+    fn selected_files(files: Vec<EmojiFile>, used: HashSet<String>) -> Result<(Vec<Picture>, u32)> {
+        now(super::selected_files(files, used, &mut Looked::new()))
+    }
+
+    fn file(name: &str, bytes: &[u8]) -> EmojiFile {
+        EmojiFile {
+            name: name.to_owned(),
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    /// While a large selection is read, something else on the same thread goes on.
+    #[test]
+    fn others_get_their_turn_while_pictures_are_read() {
+        let mut large = Cursor::new(Vec::new());
+        image::RgbImage::from_fn(700, 700, |x, y| {
+            image::Rgb([(x * y) as u8, x as u8, (x ^ y) as u8])
+        })
+        .write_to(&mut large, ImageFormat::Jpeg)
+        .unwrap();
+        // (Each a picture of its own.)
+        let files: Vec<EmojiFile> = (0..12_u8)
+            .map(|n| file(&format!("p{n}.jpg"), &[large.get_ref(), &[n][..]].concat()))
+            .collect();
+        let zipped = {
+            let files: Vec<(&str, &[u8])> = files.iter().map(|f| (&*f.name, &*f.bytes)).collect();
+            archive(&files)
+        };
+        let count = async |reading: std::pin::Pin<Box<dyn Future<Output = usize> + '_>>| {
+            let mut had = 0;
+            let mut reading = reading;
+            let mut every = tokio::time::interval(Duration::from_millis(1));
+            // (One for each time that it could, not all that it missed.)
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    biased;
+                    read = &mut reading => return (read, had),
+                    _ = every.tick() => had += 1,
+                }
+            }
+        };
+        now(async {
+            let mut looked = Looked::new();
+            let started = Instant::now();
+            let reading = async {
+                let read = super::selected_files(files.clone(), HashSet::new(), &mut looked).await;
+                read.unwrap().0.len()
+            };
+            let (read, had) = count(Box::pin(reading)).await;
+            eprintln!("{had} turns in {:?}", started.elapsed());
+            assert_eq!(read, 12);
+            assert!(had >= 5, "{had}");
+            let mut again = Looked::new();
+            let reading = async {
+                let read = super::unpack(&zipped, HashSet::new(), &mut again).await;
+                read.unwrap().0.len()
+            };
+            let (read, had) = count(Box::pin(reading)).await;
+            assert_eq!(read, 12);
+            assert!(had >= 5, "{had}");
+            assert_eq!(looked, again);
+
+            // What the preview looked at is not read once more.
+            let started = Instant::now();
+            let read = super::unpack(&zipped, HashSet::new(), &mut again).await;
+            assert_eq!(read.unwrap().0.len(), 12);
+            eprintln!("known already: {:?}", started.elapsed());
+        });
+    }
+
+    /// A picture that was read whole is known by all of its bytes, and by nothing less.
+    #[test]
+    fn only_what_was_read_whole_is_not_read_again() {
+        // (Its size can be read, and not the picture.)
+        let broken = &PNG[..PNG.len() / 2];
+        let mut looked = Looked::new();
+        assert!(
+            picture_once(PNG, &mut { MAX_PIXELS }, &mut looked)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            picture_once(broken, &mut { MAX_PIXELS }, &mut looked)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(looked.len(), 1);
+        // One that is known is not read: this one could not be.
+        looked.insert(Sha256::digest(broken).into());
+        assert!(
+            picture_once(broken, &mut { MAX_PIXELS }, &mut looked)
+                .unwrap()
+                .is_some()
+        );
+        // The pixels count all the same.
+        assert!(picture_once(PNG, &mut 1, &mut looked).is_err());
+    }
 
     fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
