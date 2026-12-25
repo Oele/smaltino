@@ -16,6 +16,7 @@ use matrix_sdk::{
     config::RequestConfig,
     ruma::{
         api::client::{authenticated_media::get_media_preview, discovery::get_capabilities},
+        html::{Html, NodeRef},
         time::Instant,
     },
     timeout::timeout,
@@ -79,6 +80,20 @@ pub struct LinkPreview {
     /// along in an encrypted room (`bundled.rs`) the picture is encrypted too: then this is
     /// a handle such as an attachment's `source`, which [`App::avatar`] takes as well.
     pub image: Option<String>,
+}
+
+/// A link in a message that hides a part of itself (a spoiler): what the message shows of it
+/// must not be told where the reader has not opened that part. An app names it nowhere until
+/// then, not in the message's menu either, and asks for no preview of it.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MessageLink {
+    /// Where it leads, as a preview names it ([`LinkPreview::url`]).
+    pub url: String,
+    /// The hidden part it is in, by its number: the first that the message hides is 0. (What
+    /// is hidden in something hidden is one with it.) `None` for a link in sight.
+    pub hidden: Option<u32>,
 }
 
 /// How much of a description is passed on; pages write essays there.
@@ -174,51 +189,105 @@ pub(crate) fn host_of(url: &str) -> String {
 /// href>`, over `http` or `https`), or an address written out in its words and not inside
 /// a link, as the apps make a link of it. What a link's words say is not where it leads,
 /// and the preview is of where it leads. Links to Matrix itself are passed over, as in
-/// [`first_link`].
+/// [`first_link`]; and so are those its writer hid (a spoiler), which are not in sight.
 pub fn first_shown_link(html: &str) -> Option<String> {
-    shown_links(html).into_iter().next()
+    links_of(html)
+        .into_iter()
+        .find(|link| link.hidden.is_none())
+        .map(|link| link.url)
 }
 
-/// Every link a formatted message shows, in order, as [`first_shown_link`] finds the first.
+/// Every link a formatted message holds, in order, as [`first_shown_link`] finds the first,
+/// also those that are shown only once the reader opens what hides them.
 pub(crate) fn shown_links(html: &str) -> Vec<String> {
-    use matrix_sdk::ruma::html::{Html, NodeRef};
-    let html = Html::parse(html);
-    let mut found = Vec::new();
-    // In document order: each node, then its children, then its next sibling.
-    let mut nodes: Vec<NodeRef> = html.children().collect();
-    nodes.reverse();
+    links_of(html).into_iter().map(|link| link.url).collect()
+}
+
+/// What an element's attribute says.
+fn attribute(node: &NodeRef, name: &str) -> Option<String> {
+    node.as_element()?
+        .attrs
+        .borrow()
+        .iter()
+        .find(|attribute| attribute.name.local.as_ref() == name)
+        .map(|attribute| attribute.value.to_string())
+}
+
+fn is_named(node: &NodeRef, name: &str) -> bool {
+    node.as_element()
+        .is_some_and(|element| element.name.local.as_ref() == name)
+}
+
+/// Whether what is in this element is hidden until the reader asks for it (a spoiler).
+fn hides(node: &NodeRef) -> bool {
+    is_named(node, "span") && attribute(node, "data-mx-spoiler").is_some()
+}
+
+/// Whether an element has words or pictures, and all of them in something that is hidden.
+fn all_hidden(element: &NodeRef) -> bool {
+    let mut something = false;
+    let mut nodes: Vec<NodeRef> = element.children().collect();
     while let Some(node) = nodes.pop() {
-        if let Some(element) = node.as_element()
-            && element.name.local.as_ref() == "a"
-        {
-            let href = element
-                .attrs
-                .borrow()
-                .iter()
-                .find(|attribute| attribute.name.local.as_ref() == "href")
-                .map(|attribute| attribute.value.to_string());
-            if let Some(href) = href {
-                let lower = href.trim().to_ascii_lowercase();
-                if (lower.starts_with("https://") || lower.starts_with("http://"))
-                    && let Some(link) = first_link(href.trim())
-                {
-                    found.push(link);
-                }
-            }
-            // A link's own words are its words, not another link.
+        if hides(&node) {
+            something = true;
             continue;
         }
-        if let Some(text) = node.as_text() {
-            found.extend(links_in(&text.borrow()).map(|(_, link)| link));
+        let in_sight = node
+            .as_text()
+            .is_some_and(|text| !text.borrow().trim().is_empty());
+        if in_sight || is_named(&node, "img") {
+            return false;
         }
-        let mut children: Vec<NodeRef> = node.children().collect();
+        nodes.extend(node.children());
+    }
+    something
+}
+
+/// Every link in a formatted message, in order, each with what hides it. The parts that are
+/// hidden are counted as the apps count them: by where they begin, one inside another not by
+/// itself. (Read once, from its start to its end: what `safe_html` wrote is not deep.)
+pub(crate) fn links_of(html: &str) -> Vec<MessageLink> {
+    let html = Html::parse(html);
+    let mut found = Vec::new();
+    let mut parts_hidden = 0;
+    // In document order: each node, then its children, then its next sibling; with the hidden
+    // part that it is in, and whether it is among the words of a link.
+    let mut nodes: Vec<(NodeRef, Option<u32>, bool)> =
+        html.children().map(|node| (node, None, false)).collect();
+    nodes.reverse();
+    while let Some((node, mut hidden, mut in_link)) = nodes.pop() {
+        if hidden.is_none() && hides(&node) {
+            hidden = Some(parts_hidden);
+            parts_hidden += 1;
+        }
+        if is_named(&node, "a") {
+            let href = attribute(&node, "href").unwrap_or_default();
+            let lower = href.trim().to_ascii_lowercase();
+            if (lower.starts_with("https://") || lower.starts_with("http://"))
+                && let Some(url) = first_link(href.trim())
+            {
+                // One whose words are all hidden is itself: with the first of them.
+                let hidden = hidden.or_else(|| all_hidden(&node).then_some(parts_hidden));
+                found.push(MessageLink { url, hidden });
+            }
+            // A link's own words are its words, not another link.
+            in_link = true;
+        }
+        if !in_link && let Some(text) = node.as_text() {
+            found.extend(links_in(&text.borrow()).map(|(_, url)| MessageLink { url, hidden }));
+        }
+        let mut children: Vec<_> = node
+            .children()
+            .map(|child| (child, hidden, in_link))
+            .collect();
         children.reverse();
         nodes.extend(children);
     }
     found
 }
 
-/// The link a message's preview is of: the first one it shows, formatted (`html`) or not.
+/// The link a message's preview is of: the first one it shows, formatted (`html`) or not; none
+/// that is hidden (for one that the reader has opened, an app gives that link alone).
 fn previewed_link(text: &str, html: Option<&str>) -> Option<String> {
     match html {
         Some(html) => first_shown_link(html),
@@ -372,7 +441,7 @@ impl App {
 mod tests {
     use std::time::Duration;
 
-    use super::{Known, LinkPreview, first_link, previewed_link, read};
+    use super::{Known, LinkPreview, first_link, links_of, previewed_link, read};
     use matrix_sdk::ruma::time::Instant;
     use serde_json::json;
 
@@ -455,6 +524,78 @@ mod tests {
         assert_eq!(
             previewed_link(text, None),
             Some("https://bank.example.org/pay".into())
+        );
+    }
+
+    /// A link that the writer hid (a spoiler) has no preview: that would tell what is hidden.
+    #[test]
+    fn a_hidden_link_has_no_preview() {
+        for hidden in [
+            "it is <span data-mx-spoiler><a href=\"https://example.org/end\">this one</a></span>",
+            "it is <span data-mx-spoiler=\"the end\">https://example.org/end</span>",
+            "it is <b><span data-mx-spoiler><i>the <span data-mx-color=\"#ff0000\">https://example.org/end</span></i></span></b>",
+            // Nor one all of whose words are hidden: nothing of it is seen.
+            "it is <a href=\"https://example.org/end\"> <span data-mx-spoiler>this one</span></a>",
+        ] {
+            assert_eq!(
+                previewed_link("it is https://example.org/end", Some(hidden)),
+                None,
+                "{hidden}"
+            );
+        }
+        // The first one in sight has.
+        assert_eq!(
+            previewed_link(
+                "x",
+                Some(
+                    "<span data-mx-spoiler>https://example.org/end</span>, by https://example.org/writer"
+                )
+            ),
+            Some("https://example.org/writer".into())
+        );
+        assert_eq!(
+            previewed_link(
+                "x",
+                Some("<a href=\"https://example.org/a\">a <span data-mx-spoiler>b</span></a>")
+            ),
+            Some("https://example.org/a".into())
+        );
+    }
+
+    /// Which hidden part each link is in, by the numbers the apps count them by.
+    #[test]
+    fn links_say_what_hides_them() {
+        let links = |html| -> Vec<(String, Option<u32>)> {
+            links_of(html)
+                .into_iter()
+                .map(|link| (link.url, link.hidden))
+                .collect()
+        };
+        let at = |path: &str, hidden| (format!("https://example.org/{path}"), hidden);
+        assert_eq!(
+            links(
+                "https://example.org/a <p><span data-mx-spoiler>nothing</span> \
+                 <span data-mx-spoiler=\"why\"><a href=\"https://example.org/b\">b</a> \
+                 <span data-mx-spoiler>www.example.org/c</span></span></p> \
+                 <span data-mx-color=\"#ff0000\">https://example.org/d</span> \
+                 <span data-mx-spoiler>https://example.org/a</span>"
+            ),
+            [
+                at("a", None),
+                at("b", Some(1)),
+                ("https://www.example.org/c".to_owned(), Some(1)),
+                at("d", None),
+                at("a", Some(2)),
+            ]
+        );
+        // What is hidden among a link's words counts too; a link with none in sight is hidden.
+        assert_eq!(
+            links(
+                "<a href=\"https://example.org/a\">a <span data-mx-spoiler>b</span></a> \
+                 <a href=\"https://example.org/b\"> <span data-mx-spoiler>b</span></a> \
+                 <span data-mx-spoiler>https://example.org/c</span>"
+            ),
+            [at("a", None), at("b", Some(1)), at("c", Some(2))]
         );
     }
 

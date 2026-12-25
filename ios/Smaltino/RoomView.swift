@@ -34,6 +34,10 @@ struct Message {
     /// What it says as one line of plain words, where the text it was sent with is not that
     /// (Markdown, or a spoiler's words): to be shown through `oneLine`.
     var words: String?
+    /// Its links, each with what hides it, where it hides a part of itself (a spoiler); nil
+    /// where it hides nothing. As it is offered for what can be done with it, only those in
+    /// sight (`MessageView.asSeen`).
+    var links: [MessageLink]?
 
     /// Who sent it, by their name; with their Matrix ID after it where someone else in the
     /// room goes by the same name, so that one cannot pass for the other. As on Android and
@@ -52,7 +56,7 @@ extension Message: Equatable {}
 extension TimelineItem: Identifiable {
     public var id: String {
         switch self {
-        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
+        case let .event(id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _): id
         case let .dateDivider(id, _): id
         case let .readMarker(id): id
         case let .timelineStart(id): id
@@ -62,13 +66,13 @@ extension TimelineItem: Identifiable {
     var message: Message? {
         guard case let .event(id, eventId, sender, senderName, senderNameAmbiguous, senderAvatar, timestamp, isOwn, body, edited,
                               sendState, reactions, replyTo, forwardedFrom, _, editable, actionable, _, highlighted, _, emojiOnly,
-                              _, _, linkPreview, words) = self else { return nil }
+                              _, _, linkPreview, words, links) = self else { return nil }
         return Message(id: id, eventId: eventId, sender: sender, senderName: senderName,
                        senderNameAmbiguous: senderNameAmbiguous, senderAvatar: senderAvatar,
                        timestamp: timestamp, isOwn: isOwn, body: body, edited: edited, sendState: sendState,
                        reactions: reactions, replyTo: replyTo, forwardedFrom: forwardedFrom, editable: editable,
                        actionable: actionable, highlighted: highlighted, emojiOnly: emojiOnly, linkPreview: linkPreview,
-                       words: words)
+                       words: words, links: links)
     }
 }
 
@@ -1814,7 +1818,7 @@ private struct ConversationRows: View {
     /// that says so (MessageLook.swift, `SentMark`), as on Android.
     private func latestWithServer(_ items: [TimelineItem]) -> String? {
         items.last {
-            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
+            guard case let .event(_, eventId, _, _, _, _, _, _, _, _, sendState, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = $0, eventId != nil else { return false }
             switch sendState {
             case .sending, .failed: return false
             default: return true
@@ -1929,8 +1933,18 @@ struct MessageView: View {
     @Environment(\.foundHere) private var found
     /// By day or by night: a mention's pill is drawn in the colours of either.
     @Environment(\.colorScheme) private var scheme
-    /// The parts its writer hid that were touched, and are shown.
-    @State private var shown: Set<Int> = []
+    /// The parts its writer hid that were touched, and are shown; and the formatting they are
+    /// parts of: once it was corrected, all it hides is covered again, as on Android and the web.
+    @State private var opened: (of: String?, parts: Set<Int>) = (nil, [])
+    private var shown: Set<Int> { opened.of == formattedOf(message.body) ? opened.parts : [] }
+    /// Its links in sight; nil where it hides nothing (LinkCard.swift).
+    private var inSight: [MessageLink]? { linksInSight(message.links, opened: shown) }
+    /// The message with only the links that are in sight, for what can be done with it.
+    private var asSeen: Message {
+        var seen = message
+        seen.links = inSight
+        return seen
+    }
 
     var body: some View {
         let introduced = first && !message.isOwn
@@ -1977,7 +1991,7 @@ struct MessageView: View {
             .messageHold(audioFile: audioFile, held: held)
             .accessibilityElement(children: audioFile ? .contain : .combine)
             .accessibilityIdentifier("message")
-            .accessibilityAction(named: t("Message actions")) { if offers(message) { act(message) } }
+            .accessibilityAction(named: t("Message actions")) { if offers(message) { act(asSeen) } }
             .accessibilityAction(named: t("About {sender}", ["sender": message.who])) { showPerson(message.sender) }
             // Keep the quotation in the row's spoken text and give it its own activation target.
             .overlayPreferenceValue(ReplyQuotePlace.self) { place in
@@ -2051,7 +2065,7 @@ struct MessageView: View {
     private func held() {
         guard offers(message) else { return }
         Haptics.opens()
-        act(message)
+        act(asSeen)
     }
 
     /// Whether it is a picture or a video by itself, which stands without a ground. (Not an SVG
@@ -2165,7 +2179,7 @@ struct MessageView: View {
                 .modifier(InChatWords(emojiOnly: message.emojiOnly))
                 .environment(\.openURL, OpenURLAction { url in
                     if url.scheme == hiddenScheme, let number = Int(url.absoluteString.dropFirst(hiddenScheme.count + 1)) {
-                        shown.insert(number)
+                        opened = (formattedOf(message.body), shown.union([number]))
                         return .handled
                     }
                     // A link to a room or a message is followed in the app (MatrixLinks.swift).
@@ -2173,7 +2187,7 @@ struct MessageView: View {
                 })
                 // Under them, what the page of a link in them says of itself (LinkCard.swift),
                 // with room under it for the time, which is then under all.
-                .modifier(LinkCarded(session: session, of: message.body, bundled: message.linkPreview, own: message.isOwn,
+                .modifier(LinkCarded(session: session, of: message.body, bundled: message.linkPreview, inSight: inSight?.map(\.url), own: message.isOwn,
                                      under: threadOpen == nil ? 16 : 0))
             }
         }

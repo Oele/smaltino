@@ -14,7 +14,7 @@ import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { clockTime, dayAndTime, dayLabel, fileTitle, fullTime, inCallLine, isVisible, localpart, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
 import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recording, startRecording, useMedia, usePictureMedia } from "./media";
-import { codeBlocksIn, MatrixLinks, MessageText, type Named, People, URL_IN_TEXT, withScheme } from "./MessageText";
+import { codeBlocksIn, linksInSight, MatrixLinks, MessageText, type Named, People, URL_IN_TEXT, withScheme } from "./MessageText";
 import {
   draftOf,
   keepDraft,
@@ -3139,6 +3139,9 @@ const EventRow = memo(function EventRow({
       if (keys[at] !== undefined && !before.has(keys[at])) grow(chip);
     });
   }, [item.reactions]);
+  // The parts its writer hid that the reader has opened, by number (MessageText.tsx).
+  const [opened, setOpened] = useState<number[]>([]);
+  const [keepOpened] = useState(() => (now: number[]) => setOpened((was) => (was.join() === now.join() ? was : now)));
   const sender = senderShown(item);
   const line = narration(item.body, sender, item.is_own);
   if (line !== undefined) {
@@ -3166,7 +3169,9 @@ const EventRow = memo(function EventRow({
   // What can be copied: the words, not what stands in for a message that is not there
   // (deleted, not decrypted, unknown), and each web address in them, as on Android.
   const copyable = quiet ? "" : text;
-  const links = linksIn(copyable);
+  // Of what its writer hid, only what the reader has opened (`linksInSight`).
+  const inSight = linksInSight(item.links, opened);
+  const links = inSight?.slice(0, LINKS_OFFERED) ?? linksIn(copyable);
   const copyAddress = (link: string) => {
     setAsking(undefined);
     setProblem(undefined);
@@ -3207,6 +3212,7 @@ const EventRow = memo(function EventRow({
       lead={item.body.type === "emote" ? sender : undefined}
       large={item.emoji_only}
       onPerson={onPerson}
+      onOpened={keepOpened}
     />
   ) : null;
   // Its time in the ground's bottom right corner, as in Element X: beside the last line
@@ -3457,7 +3463,14 @@ const EventRow = memo(function EventRow({
             words
           ))}
         {text && item.body.type !== "media" && (
-          <LinkCard client={client} text={text} html={"html" in item.body ? item.body.html : null} bundled={item.link_preview} own={item.is_own} />
+          <LinkCard
+            client={client}
+            text={text}
+            html={"html" in item.body ? item.body.html : null}
+            inSight={inSight}
+            bundled={item.link_preview}
+            own={item.is_own}
+          />
         )}
         {failed && (
           // It is tried again by itself, after a while; the user need not wait for that,

@@ -3982,6 +3982,77 @@ test("what a message hides is not read out until it is opened, by a click or fro
   expect(await read()).not.toMatch(/\b(Oskar|see|proof|example)\b/);
 });
 
+// A link in something hidden is hidden as its words are: the message's menu does not name it,
+// there is no card of its page, also none that its writer sent along, and no server is asked
+// about it, which would tell the server what the reader was not yet told. All of that once the
+// reader opens what hides it. A link beside it is offered and has its card as any other. Why
+// something is hidden, where its writer says so, stands before it in its own words.
+test("a link that a message hides is not named, previewed or asked about until it is opened", async ({ browser }) => {
+  const run = runId();
+  const [ada, ben] = [await register(`covada${run}`), await register(`covben${run}`)];
+  const [mine, token] = [await apiToken(ada), await apiToken(ben)];
+  const name = `Covers ${run}`;
+  const roomId = await createPlainRoom(token, name, [ada]);
+  await joinRoom(mine, roomId);
+  const at = (path: string) => `https://glass.example.org/${path}${run}`;
+  const send = (body: string, formatted: string, more: object = {}) =>
+    sendRaw(token, roomId, { msgtype: "m.text", body, format: "org.matrix.custom.html", formatted_body: formatted, ...more });
+  await send(`alone: ${at("alone")}`, `alone: <span data-mx-spoiler="the <b>ending</b>">${at("alone")}</span>`);
+  await send(
+    `beside: ${at("covered")} and ${at("seen")}`,
+    `beside: <span data-mx-spoiler><a href="${at("covered")}">this</a></span> and <a href="${at("seen")}">that</a>`,
+  );
+  await send(`along: ${at("along")}`, `along: <span data-mx-spoiler><a href="${at("along")}">${at("along")}</a></span>`, {
+    "m.url_previews": [{ "matrix:matched_url": at("along"), "og:title": "Came along" }],
+  });
+  const a = await openPage(browser);
+  const asked: string[] = [];
+  await previewsSaid(a.context());
+  await a.context().route(/\/media\/preview_url/, (route) => {
+    const url = new URL(route.request().url()).searchParams.get("url")!;
+    asked.push(url);
+    return route.fulfill({ json: { "og:title": `Page of ${url.slice(url.lastIndexOf("/") + 1, -run.length)}` } });
+  });
+  await signIn(a, ada);
+  await openRow(a, name);
+  const message = (words: string) => messages(a).locator("li.message").filter({ hasText: words });
+  const cards = (words: string) => message(words).getByRole("link", { name: /^Preview: / });
+  /** The links that the menu of a message offers to copy. */
+  const offered = async (words: string) => {
+    const menu = a.getByRole("menu", { name: "Message actions" });
+    await message(words).locator(".text").click({ button: "right", position: { x: 6, y: 6 } });
+    await expect(menu).toBeVisible();
+    const names = await menu.getByRole("menuitem").filter({ hasText: /^Copy link(?! to message)/ }).allTextContents();
+    await a.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    return names;
+  };
+
+  // The one in sight has its card; of the others nothing is said, here or to the server.
+  await expect(cards("beside:")).toHaveAttribute("aria-label", "Preview: Page of seen");
+  await a.waitForTimeout(1500);
+  expect.soft(asked, "what the server was asked about").toEqual([at("seen")]);
+  await expect.soft(cards("alone:")).toHaveCount(0);
+  await expect.soft(cards("along:")).toHaveCount(0);
+  expect.soft(await offered("alone:"), "offered of the one alone").toEqual([]);
+  expect.soft(await offered("beside:"), "offered of the one beside another").toEqual(["Copy link"]);
+  expect.soft(await offered("along:"), "offered of the one with a card sent along").toEqual([]);
+  await expect.soft(message("alone:").locator(".text")).toContainText("alone: (the <b>ending</b>) ");
+
+  // Each opened: its own card and its own entry, and only then is the server asked.
+  await message("alone:").getByRole("button", { name: "Show hidden text" }).click();
+  await expect(cards("alone:")).toHaveAttribute("aria-label", "Preview: Page of alone");
+  expect(await offered("alone:")).toEqual(["Copy link"]);
+  expect.soft(asked).toEqual([at("seen"), at("alone")]);
+  await message("along:").getByRole("button", { name: "Show hidden text" }).click();
+  await expect(cards("along:")).toHaveAttribute("aria-label", "Preview: Came along");
+  expect(await offered("along:")).toEqual(["Copy link"]);
+  await message("beside:").getByRole("button", { name: "Show hidden text" }).click();
+  await expect(cards("beside:")).toHaveAttribute("aria-label", "Preview: Page of covered");
+  expect(await offered("beside:")).toHaveLength(2);
+  expect(asked).toEqual([at("seen"), at("alone"), at("covered")]);
+});
+
 test("naming someone: an @ completes their name, and the message stands out for them", async ({ browser }) => {
   const run = runId();
   const pim = await register(`pim${run}`);

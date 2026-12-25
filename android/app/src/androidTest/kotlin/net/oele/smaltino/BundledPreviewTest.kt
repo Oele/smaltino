@@ -2,6 +2,9 @@ package net.oele.smaltino
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
@@ -306,6 +309,98 @@ class BundledPreviewTest : AppTest() {
         assertTrue("a preview of a link the message does not hold", app.onAllNodes(hasText("Sign in to your bank")).fetchSemanticsNodes().isEmpty())
         assertEquals("three cards, of the messages that hold their links", 3, app.onAllNodes(hasTestTag("link-card")).fetchSemanticsNodes().size)
         assertEquals("the server was asked about neither", 0, asked(pages))
+    }
+
+    /**
+     * A link in something its writer hid (a spoiler) is hidden as its words are: what can be
+     * done with the message does not name it, there is no card of its page, also none that was
+     * sent along, and the server is not asked about it. All of that once the reader opens what
+     * hides it. A link in sight beside it is offered and has its card. As on the web and iOS.
+     */
+    @Test
+    fun aLinkThatAMessageHidesHasNoCardUntilItIsOpened() {
+        assumeTrue("run through the lab proxy, named in smaltinoProxy", proxy != null)
+        val at = { name: String -> "https://glass.example.org/covered-$run/$name" }
+        val pages = { name: String -> "/media/preview_url.*glass\\.example\\.org(/|%2[Ff])covered-$run(/|%2[Ff])$name" }
+        for (name in listOf("alone", "seen", "beside", "along")) answer(pages(name), JSONObject().put("og:title", "Page of $name"))
+        val eva = register("eva$run", "eva-secret-1")
+        register("finn$run", "finn-secret-1")
+        val finn = peer("finn$run", "finn-secret-1")
+        val token = JSONObject(finn.session()).getString("access_token")
+        signIn("eva$run", "eva-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        rules += previewsSaid(null)
+        val room = runBlocking { finn.createRoom("Covers $run", listOf(eva), false, null) }
+        join("Covers $run")
+        fun say(id: String, body: String, html: String, preview: JSONObject? = null) {
+            val content = JSONObject().put("msgtype", "m.text").put("body", body).put("format", "org.matrix.custom.html").put("formatted_body", html)
+            if (preview != null) content.put("m.url_previews", JSONArray().put(preview))
+            send("PUT", "${path(room)}/send/m.room.message/$id-$run", content, token)
+        }
+        say("alone", "alone: ${at("alone")}", "alone: <span data-mx-spoiler=\"why\">${at("alone")}</span>")
+        say(
+            "beside",
+            "both: ${at("beside")} and ${at("seen")}",
+            "both: <span data-mx-spoiler><a href=\"${at("beside")}\">this</a></span> and <a href=\"${at("seen")}\">that</a>",
+        )
+        say(
+            "along",
+            "along: ${at("along")}",
+            "along: <span data-mx-spoiler><a href=\"${at("along")}\">there</a></span>",
+            JSONObject().put("matrix:matched_url", at("along")).put("og:title", "Came along"),
+        )
+        val message = { words: String -> hasText(words, substring = true) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick) }
+        waitFor("the last message", message("along: "))
+        // Every fault there is, not only the first.
+        val wrong = mutableListOf<String>()
+        fun same(what: String, expected: Any, found: Any) {
+            if (expected != found) wrong += "$what: $found, not $expected"
+        }
+        fun titles() = listOf("alone", "seen", "beside", "along").filter { count(hasText("Page of $it")) > 0 } +
+            listOf("Came along").filter { count(hasText(it)) > 0 }
+        /** How many links the list of what can be done with a message offers. */
+        fun offered(words: String): Int {
+            app.onNode(message(words)).performTouchInput { longClick() }
+            waitFor("what can be done with $words", hasText(t("Copy text")))
+            app.waitForIdle()
+            val (before, after) = t("Copy link: {link}").split("{link}")
+            val many = SemanticsMatcher("a link of several") { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text.startsWith(before) && it.text.endsWith(after) && "glass" in it.text }
+            }
+            val found = count(hasText(t("Copy link"))) + count(many)
+            // (Copying puts the list away.)
+            app.onNodeWithText(t("Copy text")).performClick()
+            waitUntil("the list gone") { count(hasText(t("Copy text"))) == 0 }
+            return found
+        }
+        fun open(words: String) {
+            val action = app.onNode(message(words)).fetchSemanticsNode().config[SemanticsActions.CustomActions].single { it.label == t("Show hidden text") }
+            app.runOnUiThread { action.action() }
+        }
+
+        waitFor("the card of the link in sight", hasText("Page of seen"))
+        Thread.sleep(2000)
+        app.waitForIdle()
+        shot("hidden-links-covered")
+        same("the cards while all is covered", listOf("seen"), titles())
+        for (name in listOf("alone", "beside", "along")) same("the server asked about $name", 0, asked(pages(name)))
+        same("why it is hidden", true, count(hasText("alone: (why) ", substring = true)) > 0)
+        same("the links offered of the one alone", 0, offered("alone: "))
+        same("the links offered of the two", 1, offered("both: "))
+        same("the links offered of the one with a card sent along", 0, offered("along: "))
+        assertEquals("what is told of what is hidden", emptyList<String>(), wrong)
+
+        open("alone: ")
+        waitFor("the card of the one alone, opened", hasText("Page of alone"))
+        assertEquals("the links offered then", 1, offered("alone: "))
+        open("along: ")
+        waitFor("the card sent along, opened", hasText("Came along"))
+        assertEquals("the links offered then", 1, offered("along: "))
+        assertEquals("the server asked about the one with a card", 0, asked(pages("along")))
+        open("both: ")
+        waitFor("the card of the first of the two, opened", hasText("Page of beside"))
+        assertEquals("the links offered then", 2, offered("both: "))
+        shot("hidden-links-opened")
     }
 
     /**

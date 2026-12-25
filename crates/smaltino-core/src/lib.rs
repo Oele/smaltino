@@ -126,7 +126,7 @@ pub use pins::{Pinned, Pins};
 pub use places::{Place, place};
 pub use polls::{RoomPoll, RoomPolls};
 pub use posting::Posting;
-pub use previews::{LinkPreview, first_link};
+pub use previews::{LinkPreview, MessageLink, first_link};
 pub use privacy::{Presence, Privacy};
 pub use qrlogin::{QrLogin, QrStep};
 pub use renewals::SessionKeeper;

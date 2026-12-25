@@ -3,6 +3,7 @@ import type { BundledPreview } from "./BundledPreview";
 import type { Effect } from "./Effect";
 import type { EventBody } from "./EventBody";
 import type { ForwardedFrom } from "./ForwardedFrom";
+import type { MessageLink } from "./MessageLink";
 import type { Person } from "./Person";
 import type { Reaction } from "./Reaction";
 import type { Reader } from "./Reader";
@@ -103,4 +104,12 @@ link_preview: BundledPreview,
  * wherever an app shows or names it without its formatting: over the box when it is
  * answered, the name of a picture. (`text` is for copying and correcting.)
  */
-words: string | null, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };
+words: string | null, 
+/**
+ * Its links, where it hides a part of itself (a spoiler): each with what hides it.
+ * Only what is in sight, or was opened, is named or asked about (in the message's menu,
+ * by the card under it, also one its sender sent along): an app takes them from here
+ * then, not from its `text`, which says what is hidden too. `None` for a message that
+ * hides nothing.
+ */
+links: Array<MessageLink> | null, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };

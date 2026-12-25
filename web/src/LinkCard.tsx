@@ -84,36 +84,45 @@ export function LinkCard({
   client,
   text,
   html,
+  inSight,
   bundled,
   own,
 }: {
   client: Client;
   text: string;
   html: string | null;
+  /** Of a message that hides a part of itself, the links its reader can see (`linksInSight`): a card is of one of those. */
+  inSight?: string[];
   bundled?: BundledPreview;
   own: boolean;
 }) {
   const roomId = useContext(RoomContext);
   const sealedToo = useSealedPreviews();
   const [asked, setAsked] = useState<LinkPreview>();
-  // A link the sender pointed at, without a preview: asked about as the first would be.
-  const about = bundled?.type === "ask_for" ? bundled.url : text;
+  const seen = (url: string) => !inSight || inSight.includes(url);
+  // A link asked about by itself: one the sender pointed at, without a preview; or the first
+  // that is in sight.
+  const link = bundled?.type === "ask_for" ? (seen(bundled.url) ? bundled.url : undefined) : inSight?.[0];
+  const about = link ?? text;
+  const formatting = link === undefined ? html : null;
   const linked =
     roomId !== "" &&
-    (bundled?.type === "ask_for" || ((bundled === undefined || bundled.type === "absent") && (hasAddress(text) || (html !== null && /\bhref=/i.test(html)))));
+    (bundled === undefined || bundled.type === "absent" || bundled.type === "ask_for") &&
+    (link !== undefined ||
+      (inSight === undefined && bundled?.type !== "ask_for" && (hasAddress(text) || (html !== null && /\bhref=/i.test(html)))));
   useEffect(() => {
     setAsked(undefined);
     if (!linked) return;
     let current = true;
-    client.linkPreview(roomId, about, bundled?.type === "ask_for" ? null : html, sealedToo).then(
+    client.linkPreview(roomId, about, formatting, sealedToo).then(
       (found) => current && setAsked(found),
       () => {},
     );
     return () => {
       current = false;
     };
-  }, [client, roomId, about, html, sealedToo, linked, bundled?.type]);
-  const given = bundled?.type === "given" ? bundled.preview : undefined;
+  }, [client, roomId, about, formatting, sealedToo, linked]);
+  const given = bundled?.type === "given" && seen(bundled.preview.url) ? bundled.preview : undefined;
   const hidden = useMediaHidden(roomId, own) && given !== undefined;
   const preview = given ?? (linked ? asked : undefined);
   if (!preview) return null;

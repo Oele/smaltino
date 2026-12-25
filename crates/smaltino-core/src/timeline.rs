@@ -259,6 +259,12 @@ impl EventBody {
         self.in_words('\n')
     }
 
+    /// The links in it and what hides each, where it hides a part of itself.
+    pub(crate) fn links_beside_hidden(&self) -> Option<Vec<crate::MessageLink>> {
+        let (_, html) = self.formatted()?;
+        one_line::hides_something(html).then(|| crate::previews::links_of(html))
+    }
+
     /// Its plain text and its formatting, where it has any: of a file, those of its caption.
     pub(crate) fn formatted(&self) -> Option<(&str, &str)> {
         match self {
@@ -518,6 +524,12 @@ pub enum TimelineItem {
         #[cfg_attr(feature = "ts", ts(type = "number"))]
         timestamp: u64,
     },
+        /// Its links, where it hides a part of itself (a spoiler): each with what hides it.
+        /// Only what is in sight, or was opened, is named or asked about (in the message's menu,
+        /// by the card under it, also one its sender sent along): an app takes them from here
+        /// then, not from its `text`, which says what is hidden too. `None` for a message that
+        /// hides nothing.
+        links: Option<Vec<crate::MessageLink>>,
     ReadMarker {
         id: String,
     },
@@ -1363,6 +1375,7 @@ fn body_of(event: &EventTimelineItem) -> EventBody {
 
 /// The name someone goes by in a conversation, where the timeline has it.
 fn name_of(profile: &TimelineDetails<Profile>) -> Option<&str> {
+                links: body.links_beside_hidden(),
     match profile {
         TimelineDetails::Ready(profile) => profile.display_name.as_deref(),
         _ => None,
@@ -4535,6 +4548,7 @@ mod tests {
         }
     }
 
+            links: None,
     /// A `:name:` of the room's emoji goes out as its picture, in the formatting only; one
     /// that is not known, or in code, or in a message sent as written, stays as written.
     #[test]

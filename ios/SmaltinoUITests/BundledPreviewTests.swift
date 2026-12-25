@@ -129,6 +129,87 @@ final class BundledPreviewTests: FurnitureTest {
         if let id = rule?["id"] { _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
     }
 
+    /// A link in something its writer hid (a spoiler) is hidden as its words are: what can be
+    /// done with the message does not name it, there is no card of its page, also none that was
+    /// sent along, and the server is not asked about it. All of that once the reader opens what
+    /// hides it. A link in sight beside it is offered and has its card. As on the web and
+    /// Android.
+    func testALinkThatAMessageHidesHasNoCardUntilItIsOpened() async throws {
+        continueAfterFailure = true
+        let lab = try Lab()
+        guard let proxy = labProxy() else { throw XCTSkip("no lab proxy: run the tests through scripts/ios.sh test") }
+        let run = Lab.run
+        func pages(_ name: String) -> String { "/media/preview_url.*glass\\.example\\.org(/|%2[Ff])cov\(run)(/|%2[Ff])\(name)(&|$)" }
+        func at(_ name: String) -> String { "https://glass.example.org/cov\(run)/\(name)" }
+        var rules: [Any] = []
+        for name in ["alone", "seen", "beside", "along"] {
+            rules.append(try await askProxy(proxy, "POST", "/_proxy/rules", ["action": "answer", "path": pages(name), "json": ["og:title": "Page of \(name)"]]))
+        }
+        func asked(_ name: String) async throws -> Int {
+            (try await askProxy(proxy, "POST", "/_proxy/log", ["path": pages(name)]) as? [Any])?.count ?? -1
+        }
+        let me = "eva\(run)"
+        let eva = try await lab.register(me, "eva-secret-1", signedIn: true)
+        let finn = try await lab.register("finn\(run)", "finn-secret-1", signedIn: true)
+        let room = "Covers \(run)"
+        let roomId = try await finn.createRoom(named: room, invite: [eva.userId])
+        func say(_ body: String, _ html: String, _ more: [String: Any] = [:]) async throws {
+            let content: [String: Any] = ["msgtype": "m.text", "body": body, "format": "org.matrix.custom.html", "formatted_body": html]
+            try await finn.sendEvent("m.room.message", content.merging(more) { $1 }, to: roomId)
+        }
+        try await eva.join(roomId)
+        try await say("alone: \(at("alone"))", "alone: <span data-mx-spoiler=\"why\">\(at("alone"))</span>")
+        try await say("both: \(at("beside")) and \(at("seen"))",
+                      "both: <span data-mx-spoiler><a href=\"\(at("beside"))\">this</a></span> and <a href=\"\(at("seen"))\">that</a>")
+        try await say("along: \(at("along"))", "along: <span data-mx-spoiler><a href=\"\(at("along"))\">there</a></span>",
+                      ["m.url_previews": [["matrix:matched_url": at("along"), "og:title": "Came along"]]])
+
+        app.launchArguments += ["--tell-actions", "Show hidden text"]
+        signIn(Lab(through: proxy), me, "eva-secret-1")
+        // Whatever the server says of previews: the lab Synapse says it makes none.
+        try await previewsSaid(proxy, for: me, nil)
+        touch(app.buttons["room \(room)"], until: message("along: "), "the conversation")
+        func card(_ title: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'link-card' AND label CONTAINS %@", title)).firstMatch
+        }
+        /// How many links the list of what can be done with a message offers.
+        func offered(_ words: String) -> Int {
+            press(message(words), until: element("action-copy"), "what can be done with \(words)")
+            let found = app.buttons.matching(identifier: "action-copy-link").count
+            element("action-copy").tap()
+            XCTAssertTrue(element("action-copy").waitForNonExistence(timeout: 10), "the list gone")
+            return found
+        }
+
+        XCTAssertTrue(card("Page of seen").waitForExistence(timeout: 30), "the card of the link in sight")
+        try await Task.sleep(for: .seconds(3))
+        shot("hidden-links-covered")
+        for title in ["Page of alone", "Page of beside", "Page of along", "Came along"] {
+            XCTAssertFalse(card(title).exists, "a card of a hidden link: \(title)")
+        }
+        for name in ["alone", "beside", "along"] {
+            let times = try await asked(name)
+            XCTAssertEqual(times, 0, "the server asked about \(name)")
+        }
+        XCTAssertTrue(message("alone: ").label.contains("alone: (why) hidden text"), "why it is hidden: \(message("alone: ").label)")
+        XCTAssertEqual(offered("alone: "), 0, "links offered of the one alone")
+        XCTAssertEqual(offered("both: "), 1, "links offered of the two")
+        XCTAssertEqual(offered("along: "), 0, "links offered of the one with a card sent along")
+
+        // Each opened, by VoiceOver's action, from the first on.
+        for (words, title, links) in [("alone: ", "Page of alone", 1), ("both: ", "Page of beside", 2), ("along: ", "Came along", 1)] {
+            element("actions-told").tap()
+            XCTAssertTrue(card(title).waitForExistence(timeout: 30), "the card of \(words)once it is opened")
+            XCTAssertEqual(offered(words), links, "links offered of \(words)once it is opened")
+        }
+        shot("hidden-links-opened")
+        let times = try await asked("along")
+        XCTAssertEqual(times, 0, "the server asked about the one with a card")
+        for case let rule as [String: Any] in rules {
+            if let id = rule["id"] { _ = try await askProxy(proxy, "DELETE", "/_proxy/rules/\(id)") }
+        }
+    }
+
     /// An edit keeps the preview its message had where it keeps the link, without asking the
     /// server again, and gets the new link's own where it changes it; given up, an edit leaves
     /// the box its card, also where the words it had were the very same. A preview that could

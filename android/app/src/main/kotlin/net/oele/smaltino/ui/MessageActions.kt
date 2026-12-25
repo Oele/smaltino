@@ -127,6 +127,8 @@ fun MessageActions(
     versions: (suspend () -> List<MessageVersion>)? = null,
     /** Begins choosing several messages to forward together, with this one. */
     onChoose: (() -> Unit)? = null,
+    /** Of a message that hides a part of itself, its links that are in sight ([linksInSight]): only those are offered. */
+    inSight: List<String>? = null,
     /** With developer mode on: the message's source, as the server sent it and decrypted. */
     source: (suspend () -> EventSource)? = null,
     /**
@@ -329,7 +331,7 @@ fun MessageActions(
                     }
                 }
                 // A link in it can be taken by itself: each one, when there are a few.
-                val links = remember(text) { linksIn(text) }
+                val links = remember(text, inSight) { inSight?.take(LINKS_OFFERED) ?: linksIn(text) }
                 for (link in links) {
                     SheetAction(Drawing.Link, if (links.size == 1) t("Copy link") else t("Copy link: {link}", "link" to (link.substringAfter("://").take(32)))) {
                         context.getSystemService(ClipboardManager::class.java)

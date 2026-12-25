@@ -62,6 +62,7 @@ import type { RoomFiles } from "./generated/RoomFiles";
 import type { RoomPolls } from "./generated/RoomPolls";
 import type { RoomSummary } from "./generated/RoomSummary";
 import type { LinkPreview } from "./generated/LinkPreview";
+import type { MessageLink } from "./generated/MessageLink";
 import type { OutgoingPreview } from "./generated/OutgoingPreview";
 import type { SearchResults } from "./generated/SearchResults";
 import type { SearchFilter } from "./generated/SearchFilter";
@@ -162,6 +163,7 @@ export type {
   RoomPolls,
   RoomSummary,
   LinkPreview,
+  MessageLink,
   SearchAbilities,
   SearchFilter,
   SearchKind,
