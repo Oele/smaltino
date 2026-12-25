@@ -9090,8 +9090,18 @@ test("unread counts can become dots on this device while mentions and totals sta
     }
     return button;
   };
+  // (What unfolds above the list moves its rows from under the pointer.)
+  const settled = async () => {
+    let before = -1;
+    await expect.poll(async () => {
+      const now = (await box(wheelRow)).y, same = now === before;
+      before = now;
+      return same;
+    }, { intervals: [200] }).toBe(true);
+  };
   const hover = async (mention: string) => {
     await page.mouse.move(1, 1);
+    await settled();
     expect(await wheelRow.evaluate((el) => el.matches(":hover"))).toBe(false);
     const resting = await position();
     const edge = end(await box(wheelRow)) - 12; // 16px from the list edge.
@@ -9167,6 +9177,7 @@ test("unread counts can become dots on this device while mentions and totals sta
   await page.reload();
   await dots();
   await expect(marked).toBeVisible();
+  await expect(page.getByRole("button", { name: "Set up recovery" })).toBeVisible();
   await page.emulateMedia({ colorScheme: "dark" });
   await expect(plain).toHaveCSS("background-color", "rgb(243, 189, 110)");
   await expect(named).toHaveCSS("background-color", "rgb(255, 180, 171)");
