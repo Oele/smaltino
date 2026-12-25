@@ -48,8 +48,11 @@ class PlainWordsTest : AppTest() {
         if (html != null) put("format", "org.matrix.custom.html").put("formatted_body", html)
     }
 
-    /** What every node that `matcher` finds says of itself, read out or shown. */
-    private fun said(matcher: SemanticsMatcher): List<String> = app.onAllNodes(matcher).fetchSemanticsNodes().flatMap { node ->
+    /**
+     * What every node that `matcher` finds says of itself, read out or shown, from the top of the
+     * screen down (the conversation has its latest message first).
+     */
+    private fun said(matcher: SemanticsMatcher): List<String> = app.onAllNodes(matcher).fetchSemanticsNodes().sortedBy { it.positionInRoot.y }.flatMap { node ->
         node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
             node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
     }
@@ -126,7 +129,9 @@ class PlainWordsTest : AppTest() {
         app.onNodeWithContentDescription(t("Next picture or video")).performClick()
         waitUntil("the next one") { said(large).let { it.size == 1 && "shelf" !in it.single() } }
         named("the next one", listOf(t("{name}, full size", "name" to hidden)), said(large))
-        named("as the move is said", listOf(hidden), said(hasContentDescription(hidden) or hasContentDescription("look: the pot is red")))
+        val move = hasContentDescription(hidden) or hasContentDescription("look: the pot is red")
+        waitUntil("the move said") { said(move).isNotEmpty() }
+        named("as the move is said", listOf(hidden), said(move))
         app.onNodeWithContentDescription(t("Back to {room}", "room" to "Ending $run")).performClick()
         waitUntil("the viewer closed") { app.onAllNodes(large).fetchSemanticsNodes().isEmpty() }
 
