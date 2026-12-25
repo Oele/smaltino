@@ -70,7 +70,8 @@ final class PlacementTests: RoomTest {
         let bo = try await lab.register("bo\(run)", "bo-secret-1", signedIn: true)
         let tea = "Tea \(run)"
         let clay = "Clay \(run)"
-        let teaId = try await bo.createRoom(named: tea, invite: [ada.userId])
+        // (Where Ada may be in a call: elsewhere the bar has no button for it.)
+        let teaId = try await bo.createRoom(named: tea, invite: [ada.userId], anyoneCalls: true)
         let clayId = try await bo.createRoom(named: clay, invite: [ada.userId])
         try await ada.join(teaId)
         try await ada.join(clayId)

@@ -1244,11 +1244,15 @@ final class CallTests: RoomTest {
         settle()
         shot("step9d-call")
         // Its buttons side by side, 12 points apart (Space.m), as the web's call bar has them
-        // (design step 10; they were 14).
-        let buttons = ["call-microphone", "call-camera", "call-speaker", "call-share-screen", "call-back", "call-leave"]
+        // (design step 10; they were 14); 4 (Space.xs) where that is too wide for the device, as
+        // the seven of them are on this one. The bar keeps 16 (Space.l) free on both sides.
+        let buttons = ["call-microphone", "call-camera", "call-speaker", "call-share-screen", "call-reactions", "call-back", "call-leave"]
             .map { element($0) }.filter(\.exists).map(\.frame)
+        XCTAssertGreaterThanOrEqual(buttons.count, 5, "the call's buttons: \(buttons)")
+        let wide = buttons.map(\.width).reduce(0, +) + 12 * CGFloat(buttons.count - 1)
+        let apart: CGFloat = wide <= app.windows.firstMatch.frame.width - 32 ? 12 : 4
         for (one, next) in zip(buttons, buttons.dropFirst()) where abs(one.midY - next.midY) < 1 {
-            XCTAssertEqual(next.minX - one.maxX, 12, accuracy: 1, "the call's buttons 12 apart: \(one) and \(next)")
+            XCTAssertEqual(next.minX - one.maxX, apart, accuracy: 1, "the call's buttons \(apart) apart: \(one) and \(next)")
         }
         element("call-back").tap()
         let bar = element("in-call-bar")

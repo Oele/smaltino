@@ -70,7 +70,8 @@ final class NotificationFilterTests: RoomTest {
 
         app.launchArguments += ["--push-gateway", real, "--tell-notifications", "--no-microphone"]
         signIn(lab, me, "kim-secret-1")
-        try await turnNotificationsOn(kim)
+        // (A token from Apple.)
+        try await turnNotificationsOn(kim) { $0.count >= 64 && $0.allSatisfy(\.isHexDigit) }
         let ozRow = app.buttons["room oz\(run)"]
         XCTAssertTrue(app.buttons["room gus\(run)"].waitForExistence(timeout: 60), "the conversation with gus")
         XCTAssertTrue(ozRow.waitForExistence(timeout: 60), "the conversation with oz")
@@ -143,28 +144,6 @@ final class NotificationFilterTests: RoomTest {
             if let at = all.lastIndex(of: old) { all.remove(at: at) }
         }
         return all
-    }
-
-    /// Turns notifications on from the notice above the rooms, answers iOS's question, and
-    /// waits until the homeserver has a token from Apple for this device.
-    private func turnNotificationsOn(_ someone: Someone) async throws {
-        let turnOn = app.buttons["notice Turn on"]
-        XCTAssertTrue(turnOn.waitForExistence(timeout: 60), "the notice that offers notifications")
-        for _ in 0..<3 where turnOn.exists {
-            notNowToSavingThePassword(seconds: 0)
-            turnOn.tap()
-            if turnOn.waitForNonExistence(timeout: 5) { break }
-        }
-        let allow = springboard.buttons["Allow"]
-        let until = Date().addingTimeInterval(60)
-        while Date() < until {
-            if allow.exists { allow.tap() }
-            let keys = try await someone.pushers().compactMap { $0["pushkey"] as? String }
-            if keys.contains(where: { $0.count >= 64 && $0.allSatisfy(\.isHexDigit) }) { return }
-            notNowToSavingThePassword(seconds: 0)
-            try await Task.sleep(for: .milliseconds(500))
-        }
-        XCTFail("no token from Apple for this device at the homeserver")
     }
 
     /// Sets parental control up with `code`, allows the person `allowed` and nothing else,

@@ -437,7 +437,10 @@ final class PushTests: AppTest {
         try await eventually("the three invitations answered elsewhere gone", seconds: 30) { announced() == ["Attic \(run)"] }
 
         // Announced while the app is off the screen, of a room where nothing waits: gone once
-        // it is back.
+        // it is back. (It has no title and says "New message" alone; one like it can stand
+        // there still, of a test before this one on the same simulator.)
+        func unnamed() -> Int { told.label.components(separatedBy: " ¶ ").filter { $0.hasPrefix(" |  | New message |") }.count }
+        let before = unnamed()
         XCUIDevice.shared.press(.home)
         let came = springboard.descendants(matching: .any)
             .matching(NSPredicate(format: "label CONTAINS[c] %@", "New message")).firstMatch
@@ -446,7 +449,7 @@ final class PushTests: AppTest {
         app.activate()
         XCTAssertTrue(app.buttons["room Wheel \(run)"].waitForExistence(timeout: 30), "the list, back")
         try await eventually("what was read elsewhere meanwhile gone", seconds: 45) {
-            told.exists && !told.label.contains("New message")
+            told.exists && unnamed() == before
         }
         XCTAssertEqual(announced(), ["Attic \(run)"], "the invitation that waits: \(told.label)")
     }
