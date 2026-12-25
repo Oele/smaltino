@@ -66,6 +66,7 @@ use crate::{
     App, Callback, Person, Result, Subscription,
     full_rooms::FullRooms,
     parental::Rules,
+    ring_again::goes_on_from,
     rooms::{in_call_as_read, membership_since},
 };
 
@@ -91,6 +92,10 @@ pub struct Ring {
     pub until: u64,
     /// The event that said so: tells one ring from the next in the same room.
     pub event_id: String,
+    /// The event of the ring that this one goes on from, where the one who called was gone for
+    /// a moment and rings again (`ring_again.rs`): the same call. If that ring was said to be a
+    /// missed call, it is not any more: the apps take that back.
+    pub goes_on_from: Option<String>,
 }
 
 /// What a call says of itself (`m.call.intent`) where its members mean to see each other, and
@@ -247,6 +252,8 @@ pub(crate) struct Ringer {
     rings: watch::Sender<Vec<Ring>>,
     /// The rings of ours that others declined, for the call they were for (`calls.rs`).
     pub(crate) declines: broadcast::Sender<Declined>,
+    /// The rings of ours, for the call they were for to ring again.
+    pub(crate) own_rings: OwnRings,
     /// The rings that ran out unanswered: the one who called gave up, or it was over.
     missed: broadcast::Sender<Ring>,
     /// The events that rang already (see [`HeardBefore`]): one declined from its
@@ -272,9 +279,69 @@ pub(crate) struct Ringer {
 /// and one that could be read only late comes by a second time when it can.
 type HeardBefore = Arc<Mutex<VecDeque<OwnedEventId>>>;
 
-/// The rings this account sent, the latest of them, with when they went out: what a
-/// decline refers to is looked up here.
-type OwnRings = Arc<Mutex<VecDeque<(OwnedEventId, u64)>>>;
+/// The rings this account sent, the latest of them: what a decline refers to is looked up
+/// here, and what is rung again (`ring_again.rs`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OwnRings(Arc<Mutex<VecDeque<OwnRing>>>);
+
+/// A word of a call that this account sent, from this device or another.
+#[derive(Clone, Debug)]
+pub(crate) struct OwnRing {
+    room_id: OwnedRoomId,
+    pub(crate) event_id: OwnedEventId,
+    /// When it went out, by the homeserver's clock: milliseconds since 1970.
+    pub(crate) sent: u64,
+    /// When it stops holding: milliseconds since 1970.
+    pub(crate) until: u64,
+    pub(crate) content: serde_json::Value,
+}
+
+impl OwnRings {
+    /// Keeps `raw`, a word of a call of type `kind` that this account sent in `room_id`.
+    fn keep(&self, raw: &Raw<AnySyncTimelineEvent>, kind: &str, room_id: &RoomId) {
+        let (Ok(Some(event_id)), Ok(Some(sent)), Ok(Some(content))) = (
+            raw.get_field::<OwnedEventId>("event_id"),
+            raw.get_field::<MilliSecondsSinceUnixEpoch>("origin_server_ts"),
+            raw.get_field::<serde_json::Value>("content"),
+        ) else {
+            return;
+        };
+        let sent = sent.get().into();
+        let mut mine = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if mine.iter().any(|ring| ring.event_id == event_id) {
+            return;
+        }
+        if mine.len() == REMEMBERED {
+            mine.pop_front();
+        }
+        mine.push_back(OwnRing {
+            room_id: room_id.to_owned(),
+            event_id,
+            sent,
+            until: match received(kind, &content) {
+                Some(Received::Invite(invite)) => invite.expires_ts(sent, now_ms()),
+                _ => sent,
+            },
+            content,
+        });
+    }
+
+    /// When the one with this event went out, if it is one of them.
+    fn sent(&self, event_id: &EventId) -> Option<u64> {
+        let mine = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let ring = mine.iter().find(|ring| ring.event_id == event_id)?;
+        Some(ring.sent)
+    }
+
+    /// The last one in `room_id` at `since` or after (milliseconds, the homeserver's clock).
+    pub(crate) fn last_in(&self, room_id: &RoomId, since: u64) -> Option<OwnRing> {
+        let mine = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        mine.iter()
+            .filter(|ring| ring.room_id == room_id && ring.sent >= since)
+            .max_by_key(|ring| ring.sent)
+            .cloned()
+    }
+}
 
 /// The ring of each room that is on, or was answered here, until when a call joined in that
 /// room answers it: such a call rings nobody (`calls.rs`). An iPhone that answered a ring
@@ -496,22 +563,7 @@ impl Ears {
         }
         let own = sender == room.own_user_id();
         if own && EVENT_TYPES.contains(&kind.as_str()) {
-            let (Ok(Some(event_id)), Ok(Some(sent))) = (
-                raw.get_field::<OwnedEventId>("event_id"),
-                raw.get_field::<MilliSecondsSinceUnixEpoch>("origin_server_ts"),
-            ) else {
-                return;
-            };
-            let mut mine = self
-                .own_rings
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if !mine.iter().any(|(id, _)| *id == event_id) {
-                if mine.len() == REMEMBERED {
-                    mine.pop_front();
-                }
-                mine.push_back((event_id, sent.get().into()));
-            }
+            self.own_rings.keep(raw, &kind, room.room_id());
             return;
         }
         if is_word_of_a_call(&kind) {
@@ -541,14 +593,7 @@ impl Ears {
             });
             return;
         }
-        let sent = self
-            .own_rings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .find(|(id, _)| *id == of)
-            .map(|(_, sent)| *sent);
-        if let Some(sent) = sent {
+        if let Some(sent) = self.own_rings.sent(&of) {
             let _ = self.declines.send(Declined {
                 room_id: room.room_id().to_owned(),
                 by: sender,
@@ -622,6 +667,8 @@ pub(crate) struct Heard {
     /// When it stops holding: milliseconds since 1970.
     pub(crate) until: u64,
     pub(crate) form: Form,
+    /// See [`Ring::goes_on_from`].
+    pub(crate) goes_on_from: Option<OwnedEventId>,
 }
 
 /// The form of a word of a call (see the top of this file).
@@ -721,6 +768,7 @@ impl Heard {
             video: self.kind == Kind::Ring && self.video,
             until: self.until,
             event_id: self.event_id.to_string(),
+            goes_on_from: self.goes_on_from.map(|id| id.to_string()),
         }
     }
 }
@@ -742,13 +790,14 @@ impl Ringer {
         let lately = Lately::default();
         let taken = Taken::default();
         let forms = Forms::default();
+        let own_rings = OwnRings::default();
         let (stirred, _) = watch::channel(());
         let (looked, _) = watch::channel(Instant::now());
         let ears = Ears {
             rings: rings.clone(),
             rules,
             heard_before: heard_before.clone(),
-            own_rings: OwnRings::default(),
+            own_rings: own_rings.clone(),
             declines: declines.clone(),
             missed: missed.clone(),
             lately: lately.clone(),
@@ -774,6 +823,7 @@ impl Ringer {
         Self {
             rings,
             declines,
+            own_rings,
             missed,
             heard_before,
             lately,
@@ -1050,6 +1100,11 @@ pub(crate) fn heard_of(raw: &Raw<AnySyncTimelineEvent>, own: &UserId, two: bool)
         // the homeserver took it (MSC4075), under the older one up to twenty seconds later.
         until: invite.expires_ts(sent, now_ms()),
         form,
+        goes_on_from: raw
+            .get_field::<serde_json::Value>("content")
+            .ok()
+            .flatten()
+            .and_then(|content| goes_on_from(&content)),
     })
 }
 
@@ -1285,11 +1340,12 @@ async fn before_ringing(
     let own = room.own_user_id();
     let mut began = now_ms();
     loop {
+        // Or the ring it goes on from was, before the one who called heard of it.
         if taken
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .any(|id| id.as_str() == ring.event_id)
+            .any(|id| ring.event_id == *id || ring.goes_on_from.as_deref() == Some(id.as_str()))
         {
             return Before::Nothing;
         }

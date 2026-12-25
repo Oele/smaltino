@@ -9,7 +9,9 @@
 
 use std::time::Instant;
 
-use smaltino_core::{CallAway, CallKey, CallMember, Subscription};
+use matrix_sdk::ruma::{EventId, RoomId};
+use serde_json::Value;
+use smaltino_core::{CallAway, CallKey, CallMember, CallStanding, Subscription};
 
 use super::*;
 
@@ -24,9 +26,10 @@ struct Caller {
     proxy: Proxy,
     rooms: watch::Receiver<Vec<RoomSummary>>,
     rings: watch::Receiver<Vec<Vec<Ring>>>,
+    missed: watch::Receiver<Vec<Ring>>,
     call: Option<CallHandle>,
     heard: watch::Receiver<Vec<CallUpdate>>,
-    _subscriptions: (RoomListHandle, Subscription),
+    _subscriptions: (RoomListHandle, [Subscription; 2]),
 }
 
 impl Caller {
@@ -39,12 +42,17 @@ impl Caller {
         register(lab, name, "outage-secret-1").await;
         let (app, syncing, rooms) = syncing(store, proxy.url(), name, "outage-secret-1").await;
         let (to_rings, rings) = collecting::<Vec<Ring>>();
-        let ringing = app.subscribe_rings(to_rings);
+        let (to_missed, missed) = collecting::<Ring>();
+        let ringing = [
+            app.subscribe_rings(to_rings),
+            app.subscribe_missed_calls(to_missed),
+        ];
         Self {
             app,
             proxy,
             rooms,
             rings,
+            missed,
             call: None,
             heard: collecting::<CallUpdate>().1,
             _subscriptions: (syncing, ringing),
@@ -494,4 +502,126 @@ async fn who_falls_silent_in_a_larger_call_keeps_their_place_but_gets_no_key() {
         removed.elapsed()
     );
     assert!(!bob.ended() && !cas.ended(), "the others go on");
+}
+
+/// Ann's device falls silent while it rings Bob, and the homeserver ends her membership of the
+/// call: his ring is over, a missed call. Heard again, she is back in it and rings him once
+/// more, for what is left of the ring's time, and says that it is the same call. He answers
+/// that, and the conversation says once what became of the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ring_goes_on_after_the_callers_silence() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let mut ann = Caller::new(&lab, &store, &format!("ringsann{run}")).await;
+    let mut bob = Caller::new(&lab, &store, &format!("ringsbob{run}")).await;
+    let (room, first) = ringing(&mut ann, &mut bob).await;
+    assert_eq!(first.goes_on_from, None);
+    ann.at_sfu(&[]);
+
+    let silence = ann.falls_silent().await;
+    ann.given_up(&lab, &room).await;
+    let missed = wait_for(&mut bob.missed, "a missed call", |all| all.first().cloned()).await;
+    assert_eq!(missed.event_id, first.event_id);
+    ann.proxy.remove(silence).await;
+    let back = Instant::now();
+    let again = wait_for(&mut bob.rings, "bob rung again", |all| {
+        let ring = all.last()?.first()?;
+        (ring.event_id != first.event_id).then(|| ring.clone())
+    })
+    .await;
+    println!("NOTED: bob was rung again after {:.1?}", back.elapsed());
+    assert!(back.elapsed() < Duration::from_secs(20));
+    assert!(again.rings && !again.video);
+    assert_eq!(again.caller.user_id, ann.id());
+    assert_eq!(again.goes_on_from.as_deref(), Some(&*first.event_id));
+    // (The homeserver's clock and this one can differ by a moment.)
+    assert!(
+        again.until <= first.until + 2_000,
+        "for what is left: {} and {}",
+        first.until,
+        again.until
+    );
+
+    bob.join(&room).await;
+    for one in [&mut ann, &mut bob] {
+        one.sees("both in the call", |members, away, _| {
+            members.len() == 2 && away.is_empty()
+        })
+        .await;
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(bob.missed.borrow().len(), 1, "missed no second time");
+    assert!(ann.rings.borrow().iter().all(Vec::is_empty), "ann not rung");
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let _timeline = bob.app.open_timeline(&room, on_items).await.unwrap();
+    wait_for(&mut items, "the one call, going on", |items| {
+        let calls: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                TimelineItem::Event {
+                    body: EventBody::Call { standing },
+                    ..
+                } => Some(*standing),
+                _ => None,
+            })
+            .collect();
+        (calls == [CallStanding::Started, CallStanding::Ongoing]).then_some(())
+    })
+    .await;
+}
+
+/// Bob declines while Ann's device is silent: back, she does not ring him again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ring_declined_during_the_callers_silence_is_over() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let mut ann = Caller::new(&lab, &store, &format!("noann{run}")).await;
+    let mut bob = Caller::new(&lab, &store, &format!("nobob{run}")).await;
+    let (room, first) = ringing(&mut ann, &mut bob).await;
+    let silence = ann.falls_silent().await;
+    bob.app.decline_ring(&room).await.unwrap();
+    ann.given_up(&lab, &room).await;
+    ann.proxy.remove(silence).await;
+    wait_for(&mut ann.heard, "the decline", |all| {
+        all.iter()
+            .any(|u| matches!(u, CallUpdate::Declined { .. }))
+            .then_some(())
+    })
+    .await;
+    // (She is back in the call by now, where an app would leave: alone and declined.)
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let rung = bob.rings.borrow().clone();
+    assert!(
+        rung.iter().flatten().all(|r| r.event_id == first.event_id),
+        "rung again: {rung:?}"
+    );
+    assert!(bob.missed.borrow().is_empty(), "declined, not missed");
+
+    // Nor does his device ring for a ring that goes on from it: sent before word of his decline.
+    let room_id = <&RoomId>::try_from(&*room).unwrap();
+    let rooms = ann.app.client().get_room(room_id).unwrap();
+    let id = <&EventId>::try_from(&*first.event_id).unwrap();
+    let ring = rooms.event(id, None).await.unwrap();
+    let mut content: Value = ring.raw().get_field("content").unwrap().unwrap();
+    let kind: String = ring.raw().get_field("type").unwrap().unwrap();
+    content["net.oele.smaltino.goes_on_from"] = json!(first.event_id);
+    let sent = rooms.send_raw(&kind, content).await.unwrap();
+    let again = sent.response.event_id;
+    let bobs = bob.app.client().get_room(room_id).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while bobs.load_or_fetch_event(&again, None).await.is_err() {
+        assert!(Instant::now() < deadline, "the second ring never came");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let rung = bob.rings.borrow().clone();
+    assert!(
+        rung.iter().flatten().all(|r| r.event_id == first.event_id),
+        "rang for a call declined: {rung:?}"
+    );
+    assert!(bob.missed.borrow().is_empty());
 }

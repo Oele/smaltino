@@ -28,6 +28,7 @@ use crate::{
     App, Callback, Error, Result, Subscription,
     call_away::{CallAway, Waiting},
     gestures::{self, Gestures, Heard, Wanted},
+    ring_again::RingAgain,
     rings::{AUDIO, Rung, VIDEO, heard_of, in_two, now_ms},
     rooms::{call_members_as_read, in_call, membership_since},
     status::is_one_emoji,
@@ -448,6 +449,9 @@ impl App {
         }
         // (Listening before the ring goes out, so that no decline of it is missed.)
         let mut declines = self.ringer.declines.subscribe();
+        // Whether this call rings, and rings again after a silence of this device.
+        let own_rings = self.ringer.own_rings.clone();
+        let mut ringing = (config.notify == Some(Kind::Ring)).then(RingAgain::default);
         // Hands and emoji, from before anyone can see that this device is in the call.
         let (hear, mut to_hear) = mpsc::unbounded_channel();
         let hearing = room
@@ -525,6 +529,14 @@ impl App {
                 let look_in = company
                     .as_ref()
                     .map(|company| company.next_look.saturating_duration_since(Instant::now()));
+                // Somebody has been in the call: the ring is answered.
+                if company.as_ref().is_some_and(|company| company.had) {
+                    ringing = None;
+                }
+                let rings_in = ringing
+                    .as_ref()
+                    .and_then(RingAgain::decides_at)
+                    .map(|at| at.saturating_duration_since(Instant::now()));
                 let away_in = seen
                     .waiting
                     .next_look()
@@ -543,6 +555,14 @@ impl App {
                     }
                     () = sleep(away_in.unwrap_or_default()), if away_in.is_some() => {
                         seen.look(&room, &own, company.as_mut(), &mut held).await;
+                    }
+                    () = sleep(rings_in.unwrap_or_default()), if rings_in.is_some() => {
+                        if let Some(ringing) = ringing.as_mut() {
+                            // (With anyone else in it there is nobody to ring.)
+                            let ours = seen.members.iter().find(mine).filter(|_| seen.members.len() == 1);
+                            let last = own_rings.last_in(room.room_id(), joined_at.saturating_sub(RING_CLOCK_SLACK_MS));
+                            ringing.decide(&room, ours, last).await;
+                        }
                     }
                     () = sleep(shown_for.unwrap_or_default()), if shown_for.is_some() => {}
                     Some(heard) = to_hear.recv() => {
@@ -578,6 +598,7 @@ impl App {
                             if no.room_id == room.room_id()
                                 && no.sent + RING_CLOCK_SLACK_MS >= joined_at
                             {
+                                ringing = None;
                                 let name = room
                                     .get_member_no_sync(&no.by)
                                     .await
@@ -601,6 +622,9 @@ impl App {
                             seen.change(now, &room, &own, company.as_mut(), &mut held).await;
                             gestures.members(&seen.members, Instant::now());
                             let me = seen.members.iter().find(mine);
+                            if let (Some(ringing), Some(me)) = (ringing.as_mut(), me) {
+                                ringing.ours(me);
+                            }
                             let others = gestures.others(&seen.members, me);
                             if asking_hands.is_none() && !others.is_empty() {
                                 asking_hands = Some(Subscription::spawn(gestures::ask(room.clone(), others, hear.clone())));

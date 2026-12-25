@@ -70,6 +70,7 @@ mod recent_emoji;
 mod renewals;
 mod replaced;
 mod restricted;
+mod ring_again;
 mod ring_end;
 mod rings;
 mod room_address;

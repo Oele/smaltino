@@ -63,6 +63,7 @@ use vermiculatum::{
 
 use crate::{
     Subscription,
+    ring_again::goes_on_from,
     rings::{self, now_ms},
     rooms::{in_call_as_read, sticky_memberships},
 };
@@ -403,6 +404,8 @@ struct Word {
     /// Whom it is for: the room, or these users.
     room: bool,
     users: Vec<String>,
+    /// The ring it goes on from, where it rings again for the same call (`ring_again.rs`).
+    goes_on_from: Option<String>,
 }
 
 /// What was read of the room: its memberships of the room's call by event ID, its words of
@@ -506,6 +509,7 @@ impl Read {
                     ring: newer || invite.as_ref().and_then(Invite::kind) == Some(Kind::Ring),
                     room: mentions.room,
                     users: mentions.user_ids,
+                    goes_on_from: goes_on_from(&event.content).map(|id| id.to_string()),
                     event_id: event.event_id,
                     at: event.origin_server_ts,
                     sender: event.sender,
@@ -638,7 +642,15 @@ fn standings(
     let mut of = HashMap::new();
     for (index, word) in words.iter().enumerate() {
         let standing = match belongs[index] {
-            // A later word tells of the same call.
+            // A later word tells of the same call: it says so itself where the one who called was
+            // gone from it for a moment,
+            _ if words[index + 1..].iter().any(|later| {
+                later.sender == word.sender && later.goes_on_from.as_ref() == Some(&word.event_id)
+            }) =>
+            {
+                CallStanding::Started
+            }
+            // or it falls in the same call.
             Some(call) if belongs[index + 1..].contains(&Some(call)) => CallStanding::Started,
             Some(call) => match calls[call].to {
                 None if on_now => CallStanding::Ongoing,
@@ -814,6 +826,7 @@ mod tests {
             ring,
             room: true,
             users: Vec::new(),
+            goes_on_from: None,
         });
         event_id
     }
@@ -889,6 +902,25 @@ mod tests {
         assert_eq!(ring(BO), CallStanding::Missed);
         // Rung for the whole room: missed by anyone else in it too.
         assert_eq!(ring("@cy:example.org"), CallStanding::Missed);
+    }
+
+    #[test]
+    fn a_ring_that_goes_on_from_another_says_how_their_call_stands() {
+        let mut read = Read {
+            oldest: Some(999_000),
+            ..Read::default()
+        };
+        state(&mut read, ANN, "D", 1_000_000, true);
+        let first = word(&mut read, ANN, 1_000_020, true);
+        // Her homeserver ended her membership; it is back, and she rings again.
+        state(&mut read, ANN, "D", 1_020_000, false);
+        state(&mut read, ANN, "D", 1_030_000, true);
+        let again = word(&mut read, ANN, 1_030_500, true);
+        read.words[1].goes_on_from = Some(first.clone());
+        state(&mut read, ANN, "D", 1_050_000, false);
+        let (of, _) = standings(read, BO, false, NOW);
+        assert_eq!(of[&first], CallStanding::Started);
+        assert_eq!(of[&again], CallStanding::Missed);
     }
 
     #[test]
