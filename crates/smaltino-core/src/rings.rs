@@ -83,12 +83,20 @@ pub struct Ring {
     pub caller: Person,
     /// Whether to ring, as for a phone call; otherwise it is enough to say so once.
     pub rings: bool,
+    /// Whether it rings for a video call, as whoever calls says (`m.call.intent`); answered,
+    /// our own camera stays off all the same. (Smaltino before this said so of every call.)
+    pub video: bool,
     /// When it stops by itself: milliseconds since 1970.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub until: u64,
     /// The event that said so: tells one ring from the next in the same room.
     pub event_id: String,
 }
+
+/// What a call says of itself (`m.call.intent`) where its members mean to see each other, and
+/// where they mean only to talk.
+pub(crate) const VIDEO: &str = "video";
+pub(crate) const AUDIO: &str = "audio";
 
 /// The types of the word in its first form: unstable, and the stable name an earlier MSC4075
 /// gave it, which ruma sends it under (vermiculatum reads it as the unstable one).
@@ -335,6 +343,9 @@ pub(crate) struct Rung {
     pub(crate) caller: Option<OwnedUserId>,
     /// When it went out, by the homeserver's clock (milliseconds since 1970), where known.
     pub(crate) sent: Option<u64>,
+    /// Whether it rang for a video call, where that is known: the call that answers it says
+    /// the same.
+    pub(crate) video: Option<bool>,
     /// Until when a call joined in the room answers it: milliseconds since 1970.
     until: u64,
 }
@@ -606,6 +617,8 @@ pub(crate) struct Heard {
     /// When it went out, by the homeserver's clock: milliseconds since 1970.
     pub(crate) sent: u64,
     kind: Kind,
+    /// Whether it says that it is a video call: see [`Ring::video`].
+    pub(crate) video: bool,
     /// When it stops holding: milliseconds since 1970.
     pub(crate) until: u64,
     pub(crate) form: Form,
@@ -705,6 +718,7 @@ impl Heard {
             room_avatar,
             caller,
             rings: self.kind == Kind::Ring,
+            video: self.kind == Kind::Ring && self.video,
             until: self.until,
             event_id: self.event_id.to_string(),
         }
@@ -1031,6 +1045,7 @@ pub(crate) fn heard_of(raw: &Raw<AnySyncTimelineEvent>, own: &UserId, two: bool)
         caller,
         sent,
         kind,
+        video: invite.notification().intent.as_deref() == Some(VIDEO),
         // Its time runs from when its sender made it: under the stable name never later than
         // the homeserver took it (MSC4075), under the older one up to twenty seconds later.
         until: invite.expires_ts(sent, now_ms()),
@@ -1176,6 +1191,7 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
         membership,
         caller: Some(caller_id.clone()),
         sent: Some(sent),
+        video: Some(ring.video),
         until: ring.until,
     };
     put_on(&rings, &lately, (room.room_id(), &ring), kept);
@@ -1493,6 +1509,10 @@ impl App {
             room_id,
             Rung {
                 membership: before.as_ref().and_then(|rung| rung.membership.clone()),
+                video: before
+                    .as_ref()
+                    .and_then(|rung| rung.video)
+                    .or_else(|| known.as_ref().map(|ring| ring.video)),
                 caller: before
                     .as_ref()
                     .and_then(|rung| rung.caller.clone())
@@ -1558,6 +1578,7 @@ impl App {
             membership: None,
             caller: OwnedUserId::try_from(on.caller.user_id).ok(),
             sent: None,
+            video: Some(on.video),
             until: on.until,
         })
     }
@@ -1662,6 +1683,7 @@ impl App {
                     membership,
                     caller: OwnedUserId::try_from(on.caller.user_id).ok(),
                     sent,
+                    video: Some(on.video),
                     until: on.until.max(now_ms() + ANSWER_JOINS_WITHIN_MS),
                 },
             );

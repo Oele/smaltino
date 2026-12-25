@@ -1483,23 +1483,29 @@ impl Client {
         .await
     }
 
-    /// Resolves an encrypted two-person room for a call from a profile.
-    pub async fn direct_call_room(&self, user_id: String) -> Result<String, ClientError> {
-        in_runtime(async { Ok(self.app.direct_call_room(&user_id).await?) }).await
+    /// The encrypted conversation with just this person, made if `make`: see
+    /// `App::direct_call_room`.
+    pub async fn direct_call_room(
+        &self,
+        user_id: String,
+        make: bool,
+    ) -> Result<Option<String>, ClientError> {
+        in_runtime(async { Ok(self.app.direct_call_room(&user_id, make).await?) }).await
     }
 
-    /// Verifies the recipient again before joining the call.
+    /// Calls one person: see `App::join_person_call`.
     pub async fn join_person_call(
         &self,
         room_id: String,
         user_id: String,
+        video: bool,
         listener: Arc<dyn CallListener>,
     ) -> Result<Arc<Call>, ClientError> {
         in_runtime(async {
             let on_update = Box::new(move |update| listener.on_update(update));
             let handle = self
                 .app
-                .join_person_call(&room_id, &user_id, on_update)
+                .join_person_call(&room_id, &user_id, video, on_update)
                 .await?;
             Ok(Arc::new(Call {
                 handle: Mutex::new(Some(Arc::new(handle))),

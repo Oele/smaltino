@@ -22,7 +22,6 @@ use matrix_sdk::{
         api::{
             client::{
                 membership::{
-                    get_member_events,
                     invite_user::v3::{
                         InvitationRecipient, InviteUserId, Request as InviteUserRequest,
                     },
@@ -174,7 +173,7 @@ impl ConversationScope {
 }
 
 // Keep the old room reachable until its successor has actually been joined.
-fn has_joined_successor(room: &Room) -> bool {
+pub(crate) fn has_joined_successor(room: &Room) -> bool {
     room.successor_room()
         .and_then(|next| room.client().get_room(&next.room_id))
         .is_some_and(|next| next.state() == RoomState::Joined)
@@ -223,6 +222,9 @@ pub struct RoomSummary {
     /// For a conversation with one other person: who that is (their presence and status
     /// go with the conversation).
     pub direct_with: Option<String>,
+    /// Who can be called here by voice or by video: the other one of an encrypted conversation
+    /// of two, with nobody else in it or invited (`person_calls.rs`).
+    pub call_partner: Option<String>,
     /// The room that replaced this one in an upgrade, if one did: this one is no longer used.
     pub replaced_by: Option<String>,
     /// The room this one replaced in an upgrade, where the user is in it: its earlier
@@ -749,6 +751,14 @@ async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) ->
         None
     };
     let unread = unread(room, gaps).await;
+    let direct_with = {
+        let targets = room.direct_targets();
+        let mut people = targets.iter().filter_map(|target| target.as_user_id());
+        match (people.next(), people.next()) {
+            (Some(one), None) => Some(one.to_owned()),
+            _ => None,
+        }
+    };
     RoomSummary {
         id: room.room_id().to_string(),
         name,
@@ -763,14 +773,11 @@ async fn summarize(room: &Room, gaps: &Filling, heard: &NotificationSettings) ->
         },
         // For an invitation this reads the invitation's own flag.
         is_direct: room.is_direct().await.unwrap_or(false),
-        direct_with: {
-            let targets = room.direct_targets();
-            let mut people = targets.iter().filter_map(|target| target.as_user_id());
-            match (people.next(), people.next()) {
-                (Some(one), None) => Some(one.to_string()),
-                _ => None,
-            }
-        },
+        call_partner: direct_with
+            .as_deref()
+            .filter(|other| crate::person_calls::callable(room, other))
+            .map(ToString::to_string),
+        direct_with: direct_with.map(|other| other.to_string()),
         replaced_by: room.successor_room().map(|s| s.room_id.to_string()),
         // Where the old room says so too: any room can name any other as the one it
         // replaced, and only the old room's admins can say which replaced it.
@@ -988,7 +995,7 @@ const ENCRYPTION_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 /// room asked for, from the moment the server answers, whatever sync says or keeps back
 /// (GHSA-pmx6-3xfv-mh87): this then returns at once, and stays as a check that costs
 /// nothing.
-async fn confirm_encrypted(room: &Room) -> Result<()> {
+pub(crate) async fn confirm_encrypted(room: &Room) -> Result<()> {
     for _ in 0..ENCRYPTION_CHECKS {
         // Asks the server if sync has said nothing about the room yet.
         if room.latest_encryption_state().await?.is_encrypted() {
@@ -1339,69 +1346,6 @@ impl App {
             room
         };
         Ok(room.room_id().to_string())
-    }
-
-    /// Find a private destination for a call from a profile. An old m.direct entry
-    /// can now point at a group. Never turn that group into the destination.
-    pub async fn direct_call_room(&self, user_id: &str) -> Result<String> {
-        self.parental.check()?;
-        let person = <&UserId>::try_from(user_id)?;
-        if self.client.user_id().ok_or(Error::NotSignedIn)? == person {
-            return Err(Error::NotAPersonCall);
-        }
-        for room in self.client.get_dm_rooms(person) {
-            if self.only_with(&room, person).await? && self.is_current_dm(&room, person) {
-                self.parental.check()?;
-                return Ok(room.room_id().to_string());
-            }
-        }
-        self.parental.check()?;
-        let room = self.client.create_dm(person).await?;
-        confirm_encrypted(&room).await?;
-        confirm_joined(&room).await;
-        if !self.only_with(&room, person).await? {
-            return Err(Error::NotAPersonCall);
-        }
-        self.parental.check()?;
-        Ok(room.room_id().to_string())
-    }
-
-    /// Sync may have removed the direct entry or replaced the room while we waited.
-    pub(crate) fn is_current_dm(&self, room: &Room, person: &UserId) -> bool {
-        !has_joined_successor(room)
-            && self
-                .client
-                .get_dm_rooms(person)
-                .any(|dm| dm.room_id() == room.room_id())
-    }
-
-    /// Check the current membership on the server in a single snapshot. Sync can
-    /// be behind and the joined count alone misses an invitation to a third person.
-    pub(crate) async fn only_with(&self, room: &Room, person: &UserId) -> Result<bool> {
-        let own = room.own_user_id();
-        if own == person
-            || room.is_space()
-            || room.state() != RoomState::Joined
-            || has_joined_successor(room)
-            || !room.latest_encryption_state().await?.is_encrypted()
-        {
-            return Ok(false);
-        }
-        let request = get_member_events::v3::Request::new(room.room_id().to_owned());
-        let members = self.client.send(request).await?;
-        let (mut me, mut other) = (false, false);
-        for raw in members.chunk {
-            let member = raw.deserialize().map_err(|_| Error::NotAPersonCall)?;
-            match member.membership() {
-                MembershipState::Join if member.state_key() == own => me = true,
-                MembershipState::Join | MembershipState::Invite if member.state_key() == person => {
-                    other = true;
-                }
-                MembershipState::Join | MembershipState::Invite => return Ok(false),
-                _ => {}
-            }
-        }
-        Ok(me && other)
     }
 
     /// Invites someone to a room.

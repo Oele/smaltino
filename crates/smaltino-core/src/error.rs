@@ -239,9 +239,9 @@ impl std::fmt::Display for Error {
                 t_with("room {room} is not known to this client", &[("room", room)])
             }
             Self::NotInRoom => t("you are not in this room"),
-            Self::NotAPersonCall => {
-                t("the call needs an encrypted conversation with just this person")
-            }
+            Self::NotAPersonCall => t(
+                "Nobody was called: this is no longer an encrypted conversation with just the two of you.",
+            ),
             Self::SpaceChanged => {
                 t("the rooms in this space have changed: check the list and try again")
             }

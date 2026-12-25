@@ -15960,7 +15960,10 @@ async fn two_in_a_call_know_of_each_other_and_have_each_others_keys() {
     .await;
 }
 
-/// A profile must never call a group, even when it is still marked as a DM.
+/// A call to one person goes to an encrypted conversation with just them: made only when asked
+/// for, found again after that, and never one that a third was invited to or has joined, also
+/// where it is still marked as the conversation with them. The room list offers it (or not) by
+/// the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_person_call_rechecks_invited_and_joined_members() {
     use smaltino_core::{CallUpdate, Error};
@@ -15982,10 +15985,13 @@ async fn a_person_call_rechecks_invited_and_joined_members() {
     let (kim, _k, mut others) = syncing(&store, &lab, &third, "kim-secret-1").await;
 
     assert!(matches!(
-        ivy.direct_call_room(me.as_str()).await,
+        ivy.direct_call_room(me.as_str(), true).await,
         Err(Error::NotAPersonCall)
     ));
-    let room = ivy.direct_call_room(peer.as_str()).await.unwrap();
+    let found = || async { ivy.direct_call_room(peer.as_str(), false).await.unwrap() };
+    assert_eq!(found().await, None, "none is made unasked");
+    let made = ivy.direct_call_room(peer.as_str(), true).await.unwrap();
+    let room = made.expect("a conversation with Jack");
     wait_for(&mut invites, "only Jack invited", |list| {
         find(list, &room)
             .filter(|r| r.membership == Membership::Invited)
@@ -15994,11 +16000,11 @@ async fn a_person_call_rechecks_invited_and_joined_members() {
     .await;
     wait_for(&mut rooms, "encrypted direct room", |list| {
         find(list, &room)
-            .filter(|r| r.is_encrypted && r.direct_with.as_deref() == Some(peer.as_str()))
+            .filter(|r| r.is_encrypted && r.call_partner.as_deref() == Some(peer.as_str()))
             .map(|_| ())
     })
     .await;
-    assert_eq!(ivy.direct_call_room(peer.as_str()).await.unwrap(), room);
+    assert_eq!(found().await.as_deref(), Some(room.as_str()));
     jack.join_room(&room).await.unwrap();
     wait_for(&mut rooms, "Jack joined", |list| {
         find(list, &room)
@@ -16006,16 +16012,28 @@ async fn a_person_call_rechecks_invited_and_joined_members() {
             .map(|_| ())
     })
     .await;
-    assert_eq!(ivy.direct_call_room(peer.as_str()).await.unwrap(), room);
+    assert_eq!(found().await.as_deref(), Some(room.as_str()));
     let listener = || common::collecting::<CallUpdate>().0;
     assert!(matches!(
-        ivy.join_person_call(&room, extra.as_str(), listener())
+        ivy.join_person_call(&room, extra.as_str(), false, listener())
             .await,
         Err(Error::NotAPersonCall)
     ));
 
     // The room changed while the user was answering the permission question.
     ivy.invite(&room, extra.as_str()).await.unwrap();
+    wait_for(
+        &mut rooms,
+        "nobody to call where a third is invited",
+        |list| {
+            find(list, &room)
+                .filter(|r| {
+                    r.call_partner.is_none() && r.direct_with.as_deref() == Some(peer.as_str())
+                })
+                .map(|_| ())
+        },
+    )
+    .await;
     wait_for(&mut others, "Kim invited", |list| {
         find(list, &room)
             .filter(|r| r.membership == Membership::Invited)
@@ -16023,10 +16041,13 @@ async fn a_person_call_rechecks_invited_and_joined_members() {
     })
     .await;
     assert!(matches!(
-        ivy.join_person_call(&room, peer.as_str(), listener()).await,
+        ivy.join_person_call(&room, peer.as_str(), false, listener())
+            .await,
         Err(Error::NotAPersonCall)
     ));
-    let replacement = ivy.direct_call_room(peer.as_str()).await.unwrap();
+    assert_eq!(found().await, None, "a room with a third is not theirs");
+    let made = ivy.direct_call_room(peer.as_str(), true).await.unwrap();
+    let replacement = made.expect("a new conversation with Jack");
     assert_ne!(replacement, room);
     kim.join_room(&room).await.unwrap();
     wait_for(&mut rooms, "Kim joined the old room", |list| {
@@ -16036,13 +16057,11 @@ async fn a_person_call_rechecks_invited_and_joined_members() {
     })
     .await;
     assert!(matches!(
-        ivy.join_person_call(&room, peer.as_str(), listener()).await,
+        ivy.join_person_call(&room, peer.as_str(), false, listener())
+            .await,
         Err(Error::NotAPersonCall)
     ));
-    assert_eq!(
-        ivy.direct_call_room(peer.as_str()).await.unwrap(),
-        replacement
-    );
+    assert_eq!(found().await.as_deref(), Some(replacement.as_str()));
 }
 
 /// A call in a conversation of two is a phone call: answered, and hung up by the one who
@@ -16119,7 +16138,7 @@ async fn a_rung_call_of_two_ends_when_the_caller_hangs_up(direct: bool) {
     // Xena calls: yuri is rung.
     let (to_xena, mut xena_heard) = common::collecting::<CallUpdate>();
     let joined = if direct {
-        xena.join_person_call(&room, yuri_id.as_str(), to_xena)
+        xena.join_person_call(&room, yuri_id.as_str(), true, to_xena)
             .await
     } else {
         xena.join_call(&room, to_xena).await
@@ -16157,6 +16176,7 @@ async fn a_rung_call_of_two_ends_when_the_caller_hangs_up(direct: bool) {
     })
     .await;
     assert!(ring.rings, "a conversation of two is rung");
+    assert_eq!(ring.video, direct, "as xena called: by video, or to talk");
 
     // Yuri answers, as the apps do: the ring goes, and he joins.
     yuri.dismiss_ring(&room);
@@ -16428,7 +16448,7 @@ async fn parental_control_shows_only_what_it_allows() {
     );
     let kid_id = register(&lab, &kid_name, "kid-secret-1").await;
     let pal_id = register(&lab, &pal_name, "pal-secret-1").await;
-    register(&lab, &odd_name, "odd-secret-1").await;
+    let odd_id = register(&lab, &odd_name, "odd-secret-1").await;
     let (kid, _kid_sub, mut kid_rooms) = syncing(&store, &lab, &kid_name, "kid-secret-1").await;
     let (pal, _pal_sub, _pal_rooms) = syncing(&store, &lab, &pal_name, "pal-secret-1").await;
     let (odd, _odd_sub, _odd_rooms) = syncing(&store, &lab, &odd_name, "odd-secret-1").await;
@@ -16489,14 +16509,20 @@ async fn parental_control_shows_only_what_it_allows() {
     assert!(on.enabled && !on.locked && on.has_code, "{on:?}");
     assert!(kid.lock_parental().locked);
 
+    // Calling the friend goes on, in the conversation there is; not anyone else, nor in a new one.
+    assert_eq!(
+        kid.direct_call_room(pal_id.as_str(), true).await.unwrap(),
+        Some(with_pal.clone())
+    );
     assert!(matches!(
-        kid.direct_call_room(pal_id.as_str()).await,
+        kid.direct_call_room(odd_id.as_str(), true).await,
         Err(smaltino_core::Error::ParentalControl)
     ));
     assert!(matches!(
         kid.join_person_call(
-            &with_pal,
-            pal_id.as_str(),
+            &elsewhere,
+            odd_id.as_str(),
+            false,
             common::collecting::<smaltino_core::CallUpdate>().0
         )
         .await,

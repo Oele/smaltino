@@ -53,6 +53,7 @@ mod one_line;
 mod parental;
 mod pause;
 mod people;
+mod person_calls;
 mod pictures;
 mod pins;
 mod places;

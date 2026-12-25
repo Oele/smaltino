@@ -3050,8 +3050,9 @@ async fn a_verification_request_that_arrives_before_its_key_is_asked_again() {
     pair.compare_to_the_end().await;
 }
 
-/// While the caller waits to hear which call service to use, a third person is
-/// invited. Even before they accept, the profile must no longer call this room.
+/// While the homeserver is asked for its SFU, a third person is invited to the conversation
+/// that a call to one person is to be joined in. Even before they accept, nobody is called
+/// there any more.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_person_call_rechecks_invites_after_transport_discovery() {
     Box::pin(change_during_transport_discovery(CallRoomChange::Invite)).await;
@@ -3084,10 +3085,14 @@ async fn change_during_transport_discovery(change: CallRoomChange) {
     register(&lab, &name, "ivy-secret-1").await;
     let peer = register(&lab, &format!("calljack{case}{run}"), "jack-secret-1").await;
     let (ivy, _sub, mut rooms) = syncing(&store_in(&dir), proxy.url(), &name, "ivy-secret-1").await;
-    let room = ivy.direct_call_room(peer.as_str()).await.unwrap();
+    let room = ivy
+        .direct_call_room(peer.as_str(), true)
+        .await
+        .unwrap()
+        .unwrap();
     wait_for(&mut rooms, "the encrypted direct room", |list| {
         find(list, &room)
-            .filter(|r| r.is_encrypted && r.direct_with.as_deref() == Some(peer.as_str()))
+            .filter(|r| r.is_encrypted && r.call_partner.as_deref() == Some(peer.as_str()))
             .map(|_| ())
     })
     .await;
@@ -3102,7 +3107,7 @@ async fn change_during_transport_discovery(change: CallRoomChange) {
         .await;
     let (listener, updates) = collecting::<CallUpdate>();
     let (joined, ()) = tokio::join!(
-        ivy.join_person_call(&room, peer.as_str(), listener),
+        ivy.join_person_call(&room, peer.as_str(), true, listener),
         async {
             proxy
                 .wait_for("the call service lookup held back", &transports, one_held)
@@ -3151,7 +3156,11 @@ async fn change_during_transport_discovery(change: CallRoomChange) {
     // Neither a call membership nor a ring went out, even in encrypted form.
     let outgoing = json!({ "method": "PUT", "path": "/rooms/[^/]+/(send/|state/.*call)" });
     assert!(proxy.log(&outgoing).await.is_empty());
-    assert_ne!(ivy.direct_call_room(peer.as_str()).await.unwrap(), room);
+    // There is no conversation to call them in now: a new one is for the user to choose.
+    assert_eq!(
+        ivy.direct_call_room(peer.as_str(), false).await.unwrap(),
+        None
+    );
 }
 
 /// The word that a call has started reaches the one called before the key that reads it,

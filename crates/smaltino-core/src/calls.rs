@@ -11,7 +11,7 @@ use std::{collections::HashSet, time::Duration};
 use futures_util::StreamExt;
 use matrix_sdk::{
     room::MessagesOptions,
-    ruma::{OwnedUserId, time::Instant},
+    ruma::{OwnedUserId, UserId, time::Instant},
     sleep::sleep,
 };
 use matrix_sdk_ui::sync_service::State;
@@ -23,7 +23,7 @@ use vermiculatum_matrix_sdk::SfuAccess;
 
 use crate::{
     App, Callback, Error, Result, Subscription,
-    rings::{Rung, heard_of, in_two, now_ms},
+    rings::{AUDIO, Rung, VIDEO, heard_of, in_two, now_ms},
     rooms::{call_members_as_read, in_call, membership_since},
 };
 
@@ -279,6 +279,15 @@ impl App {
             config.sticky_event_type = vermiculatum_matrix_sdk::StickyEventType::Stable;
         }
         config.notify = notify;
+        // What it says of itself: what the ring it answers said. A call that rings is one to
+        // talk, unless it is begun as a video call ([`App::join_person_call`]).
+        if let Some(video) = answering
+            .as_ref()
+            .and_then(|rung| rung.video)
+            .or((notify == Some(Kind::Ring)).then_some(false))
+        {
+            config.upkeep.intent = Some(if video { VIDEO } else { AUDIO }.to_owned());
+        }
         tracing::info!(
             room_id = %room.room_id(),
             ?notify,
@@ -299,21 +308,24 @@ impl App {
         self.join_call_in(room_id, None, on_update).await
     }
 
-    /// Join from a profile only if this is still the person's direct room.
+    /// Calls one person: as [`App::join_call`], but only in an encrypted conversation with just
+    /// them (`person_calls.rs`), which is looked at again right before the call is joined;
+    /// refused otherwise ([`Error::NotAPersonCall`]). `video`: whether to say that it is a
+    /// video call. The camera itself is the caller's to see to.
     pub async fn join_person_call(
         &self,
         room_id: &str,
         user_id: &str,
+        video: bool,
         on_update: Callback<CallUpdate>,
     ) -> Result<CallHandle> {
-        self.parental.check()?;
-        let person = <&matrix_sdk::ruma::UserId>::try_from(user_id)?;
-        // Refuse a stale selection before looking up the call service.
+        let person = <&UserId>::try_from(user_id)?;
         let room = self.room(room_id)?;
-        if !self.is_current_dm(&room, person) || !self.only_with(&room, person).await? {
-            return Err(Error::NotAPersonCall);
-        }
-        self.join_call_in(room_id, Some(person), on_update).await
+        self.parental.check_room(&room)?;
+        // (Before anything is asked of the call service, too.)
+        self.check_person(&room, person).await?;
+        self.join_call_in(room_id, Some((person, video)), on_update)
+            .await
     }
 
     // One task that hears all that the call is told, in one place: in parts, they would
@@ -322,7 +334,7 @@ impl App {
     async fn join_call_in(
         &self,
         room_id: &str,
-        person: Option<&matrix_sdk::ruma::UserId>,
+        person: Option<(&UserId, bool)>,
         on_update: Callback<CallUpdate>,
     ) -> Result<CallHandle> {
         let room = self.room(room_id)?;
@@ -351,6 +363,13 @@ impl App {
             .map_err(crate::transport::call_error)?;
         config.transports = crate::transport::call_transports(offered)?;
         let mut company = self.beginning(&room, &mut config).await?;
+        if let Some((person, video)) = person {
+            config.upkeep.intent = Some(if video { VIDEO } else { AUDIO }.to_owned());
+            // Someone may have been invited, or parental control locked, while the homeserver
+            // was asked for its SFU.
+            self.check_person(&room, person).await?;
+            self.parental.check_room(&room)?;
+        }
         // Where the homeserver offers no SFU to publish on (the lab Synapse), the call ends
         // here, as it would in vermiculatum: at once (why, in our words: `problem_of`). Not
         // through `join`, which, told of no transports, asks the homeserver for them again
@@ -367,21 +386,6 @@ impl App {
         // Every event of the room reaches the call from here on, also while the room is not
         // open: who joins, a decline of the ring (see `FullRooms`).
         let in_full = self.full_rooms.call(room.room_id()).await;
-        if let Some(person) = person {
-            // Do the call service lookup here, before the last check of who is in
-            // the room. Otherwise join waits for it after we have checked.
-            if config.transports.is_empty() {
-                config.transports = vermiculatum_matrix_sdk::SdkClient::new(self.client.clone())
-                    .ok_or(Error::NotSignedIn)?
-                    .rtc_transports()
-                    .await
-                    .map_err(|e| Error::Call(e.to_string()))?;
-            }
-            if !self.only_with(&room, person).await? || !self.is_current_dm(&room, person) {
-                return Err(Error::NotAPersonCall);
-            }
-            self.parental.check()?;
-        }
         let joined_at = now_ms();
         let mut call = vermiculatum_matrix_sdk::join(&room, Slot::room_call(), Some(config))
             .await
@@ -858,6 +862,7 @@ async fn who_rang(room: &matrix_sdk::Room, mut rung: Rung) -> Rung {
         }
         rung.caller.get_or_insert(heard.caller);
         rung.sent.get_or_insert(heard.sent);
+        rung.video.get_or_insert(heard.video);
     }
     rung
 }
