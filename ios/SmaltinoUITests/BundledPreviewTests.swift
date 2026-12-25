@@ -91,6 +91,17 @@ final class BundledPreviewTests: FurnitureTest {
         XCTAssertTrue(given.waitForExistence(timeout: 30), "the preview sent along")
         XCTAssertTrue(given.label.contains("ware\(run).example.org"), "where the link really leads: \(given.label)")
         shot("preview-sent-along")
+        // A finger held on the card is held on the message: what can be done with it, and the
+        // page is not opened. (The card was a button, which kept that to itself: 2026-12-25.)
+        given.press(forDuration: 1)
+        let actions = element("action-reply")
+        XCTAssertTrue(actions.waitForExistence(timeout: 10), "what can be done with the message, after a finger held on its card")
+        shot("link-card-held")
+        XCTAssertEqual(app.state, .runningForeground, "the page not opened by it")
+        for _ in 0..<3 where actions.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
+            _ = actions.waitForNonExistence(timeout: 5)
+        }
         // One of a link the message does not hold: none.
         try await sem.sendEvent("m.room.message", [
             "msgtype": "m.text", "body": "nothing but https://ware\(run).example.org/real",
