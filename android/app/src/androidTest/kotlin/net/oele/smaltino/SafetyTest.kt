@@ -168,7 +168,7 @@ class SafetyTest : AppTest() {
         waitUntil("the preview closed without copying") { none("diagnostic-preview") }
         assertEquals("before", copied())
         val preview = open()
-        shot("diagnostic-preview")
+        shotInEach("diagnostic-preview")
         app.onNodeWithTag("diagnostic-copy").performClick()
         waitFor("copy feedback", hasTestTag("diagnostic-copy") and hasText(t("Copied")))
         assertEquals(preview, copied())

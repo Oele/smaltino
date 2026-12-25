@@ -271,7 +271,7 @@ class RoomsLookTest : AppTest() {
             instrumentation.runOnMainSync { Appearance.load(context) }
             startAgain()
             dots(folded)
-            shot("unread-reopened")
+            shotInEach("unread-reopened")
             showCounts(true)
             waitFor("the total beside the number of rooms", folded and two and hasText("2"))
             waitFor("the mention counted again", mention and hasText("@1"))
@@ -411,7 +411,7 @@ class RoomsLookTest : AppTest() {
         app.onNodeWithTag("section-Favourites").assertDoesNotExist()
         checkFilters("DMs", "Favourites")
         fullyVisible("Favourites")
-        shot("list-filters-combined")
+        shotInEach("list-filters-combined")
 
         // Rooms replaces DMs but keeps Favourites. Each filter would find
         // a conversation on its own and none matches both.

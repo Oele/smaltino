@@ -160,7 +160,7 @@ class RoomListExtrasTest : AppTest() {
             }
             ask("Rota")
             app.onNodeWithTag("report-room-reason").performTextReplacement("  unsolicited  ")
-            shot("invitation-report")
+            shotInEach("invitation-report")
             app.onNode(confirm).performClick()
             gone(first)
             val reports = requests(report)

@@ -113,7 +113,7 @@ class RoomsTest : AppTest() {
             app.onNodeWithTag("start-$it").fetchSemanticsNode().boundsInWindow.top
         }
         assertTrue("the invitation follows all four existing choices", order.zipWithNext().all { (a, b) -> a < b })
-        shot("app-invite-menu")
+        shotInEach("app-invite-menu")
         // (Only now: Android shows what was copied over the sheet's last row for a while.)
         instrumentation.runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("test", "before")) }
         back()
@@ -554,7 +554,7 @@ class RoomsTest : AppTest() {
         app.onNodeWithText(t("Reported.")).assertDoesNotExist()
 
         ask("Kiln rota", "nothing but noise")
-        shot("report-from-list")
+        shotInEach("report-from-list")
         app.onNodeWithTag("report-room-confirm").performClick()
         waitFor("the server accepted the report", hasText(t("Reported.")) and hasAnyAncestor(hasTestTag("toast")))
         app.onNodeWithTag("room-menu-head").assertDoesNotExist()

@@ -872,7 +872,7 @@ class NotifyTest : AppTest() {
         try {
             assertFalse("the device's ringtone by default", before)
             app.onNodeWithTag("call-ringtone-default").performScrollTo().assertIsSelected()
-            shot("sounds-default")
+            shotInEach("sounds-default")
             // Intercept the request. Never change the emulator's channel settings.
             Intents.init()
             try {
