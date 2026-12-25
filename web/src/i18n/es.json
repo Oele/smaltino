@@ -1077,6 +1077,7 @@
   "Attach": "Adjuntar",
   "Poll": "Encuesta",
   "Edit poll": "Editar encuesta",
+  "This poll can no longer be changed. Nothing was saved.": "Esta encuesta ya no se puede cambiar. No se ha guardado nada.",
   "Gallery": "Galería",
   "Call devices": "Dispositivos de la llamada",
   "Audio output": "Salida de audio",

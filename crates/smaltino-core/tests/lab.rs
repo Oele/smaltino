@@ -7754,6 +7754,250 @@ async fn only_the_author_can_edit_a_poll_before_the_first_vote() {
     }
 }
 
+/// Two people in a room of their own, for a poll of the first's: the room's ID, and the poll's
+/// answers and event ID as it was asked.
+struct PollOfTwo {
+    author: App,
+    other: App,
+    room: String,
+    poll: String,
+    /// The room as it goes on, at the author and at the other.
+    asking: TimelineHandle,
+    mine: watch::Receiver<Vec<TimelineItem>>,
+    choosing: TimelineHandle,
+    theirs: watch::Receiver<Vec<TimelineItem>>,
+    /// What keeps their syncing going.
+    _syncing: [(RoomListHandle, watch::Receiver<Vec<RoomSummary>>); 2],
+}
+
+async fn poll_of_two(
+    lab: &str,
+    store: &StoreConfig,
+    names: (&str, &str),
+    encrypted: bool,
+    answers: &[String],
+) -> PollOfTwo {
+    let run = common::run();
+    let (anna, bert) = (format!("{}{run}", names.0), format!("{}{run}", names.1));
+    register(lab, &anna, "anna-secret-1").await;
+    let voter = register(lab, &bert, "bert-secret-1").await;
+    let (author, author_sub, author_rooms) = syncing(store, lab, &anna, "anna-secret-1").await;
+    let (other, other_sub, mut rooms) = syncing(store, lab, &bert, "bert-secret-1").await;
+    let room = author
+        .create_room(Some("Glazes"), &[voter.to_string()], encrypted, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "the invitation", |list| {
+        find(list, &room).map(|_| ())
+    })
+    .await;
+    other.join_room(&room).await.unwrap();
+    if encrypted {
+        wait_until_known(&author, &other).await;
+    }
+    let (on_author, mut mine) = channel::<Vec<TimelineItem>>();
+    let (on_other, mut theirs) = channel::<Vec<TimelineItem>>();
+    let asking = author.open_timeline(&room, on_author).await.unwrap();
+    let choosing = other.open_timeline(&room, on_other).await.unwrap();
+    asking
+        .send_poll("Which one?", answers, false, false)
+        .await
+        .unwrap();
+    let sent = |items: &[TimelineItem]| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                event_id: Some(event),
+                body: EventBody::Poll { .. },
+                ..
+            } => Some(event.clone()),
+            _ => None,
+        })
+    };
+    let poll = wait_for(&mut mine, "the poll on the server", |items| sent(items)).await;
+    wait_for(&mut theirs, "the poll at the other", |items| sent(items)).await;
+    PollOfTwo {
+        author,
+        other,
+        room,
+        poll,
+        asking,
+        mine,
+        choosing,
+        theirs,
+        _syncing: [(author_sub, author_rooms), (other_sub, rooms)],
+    }
+}
+
+/// How many chose each answer of the poll among these items.
+fn votes_in(items: &[TimelineItem]) -> Option<Vec<(String, usize)>> {
+    let (_, answers, ..) = poll_in(items)?;
+    Some(
+        answers
+            .into_iter()
+            .map(|answer| (answer.text, answer.voters.len()))
+            .collect(),
+    )
+}
+
+/// A conversation opened at a poll far back (from the list of polls, a search, a link) has
+/// only the few events after it, so it does not know of a vote that came later: the server is
+/// asked before the poll is changed. Before that vote the poll can be changed from there. In an
+/// encrypted room too, where the server cannot tell a vote from what else refers to the poll.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poll_opened_at_its_place_is_not_changed_after_a_vote_not_seen_there() {
+    let Some(lab) = lab_url() else { return };
+    for encrypted in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = StoreConfig {
+            base: dir.path().to_str().unwrap().to_owned(),
+            key: None,
+        };
+        let options = ["Blue", "Green"].map(str::to_owned);
+        let names = if encrypted {
+            ("pollfara", "pollfarb")
+        } else {
+            ("pollopena", "pollopenb")
+        };
+        let mut it = Box::pin(poll_of_two(&lab, &store, names, encrypted, &options)).await;
+        // More than such a conversation has after its message.
+        for n in 1..=25 {
+            it.choosing.send_text(&format!("line {n}")).await.unwrap();
+        }
+        wait_for(&mut it.mine, "the last line", |items| {
+            has_text(items, "line 25")
+        })
+        .await;
+        let changeable = |items: &[TimelineItem]| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    id,
+                    body: EventBody::Poll { .. },
+                    editable: true,
+                    ..
+                } => Some(id.clone()),
+                _ => None,
+            })
+        };
+        // The conversation opened at the poll, which can be changed as far as that knows.
+        let there = async || {
+            let (on_at, mut there) = channel::<Vec<TimelineItem>>();
+            let at = it
+                .author
+                .open_timeline_at(&it.room, &it.poll, on_at)
+                .await
+                .unwrap();
+            let id = wait_for(&mut there, "the poll where it stands", |items| {
+                changeable(items)
+            })
+            .await;
+            assert_eq!(has_text(&there.borrow(), "line 25"), None);
+            (at, id)
+        };
+        let (at, id) = there().await;
+        at.edit_poll(&id, "Which glaze?", &options, false, false)
+            .await
+            .unwrap();
+        let asks = async |app: &App| {
+            let listed = app.room_polls(&it.room, None).await.unwrap().polls;
+            assert_eq!(listed.len(), 1);
+            listed[0].question.clone()
+        };
+        let question = |items: &[TimelineItem]| {
+            items.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    body: EventBody::Poll { question, .. },
+                    ..
+                } => Some(question.clone()),
+                _ => None,
+            })
+        };
+        wait_for(&mut it.theirs, "the change made from there", |items| {
+            (question(items)? == "Which glaze?").then_some(())
+        })
+        .await;
+
+        let (vote, answers, ..) = poll_in(&it.theirs.borrow()).unwrap();
+        it.choosing
+            .vote(&vote, vec![answers[0].id.clone()])
+            .await
+            .unwrap();
+        wait_for(&mut it.mine, "the vote, at the room's latest", |items| {
+            (votes_in(items)?[0].1 == 1).then_some(())
+        })
+        .await;
+        // (Open while the vote came, it was told of it. Opened after, it is not.)
+        drop(at);
+        let (at, id) = there().await;
+        let refused = at.edit_poll(&id, "Too late", &options, false, false).await;
+        assert!(
+            matches!(refused, Err(Error::PollNotEditable)),
+            "encrypted {encrypted}: {refused:?}"
+        );
+        assert_eq!(asks(&it.other).await, "Which glaze?");
+    }
+}
+
+/// A vote sent before its voter had the change to the poll counts for the answer that was
+/// chosen, wherever that stands now, and for nothing where it is gone: never for the one that
+/// came in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_vote_that_crosses_a_change_counts_for_what_was_chosen_or_for_nothing() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let options = ["Blue", "Green", "Red"].map(str::to_owned);
+    let names = ("pollcrossa", "pollcrossb");
+    let mut it = Box::pin(poll_of_two(&lab, &store, names, true, &options)).await;
+    let (mine, ..) = poll_in(&it.mine.borrow()).unwrap();
+    let (theirs, before, ..) = poll_in(&it.theirs.borrow()).unwrap();
+    // One in front, and the last one gone.
+    let changed = ["Black", "Blue", "Green"].map(str::to_owned);
+    it.asking
+        .edit_poll(&mine, "Which one?", &changed, false, false)
+        .await
+        .unwrap();
+    for items in [&mut it.mine, &mut it.theirs] {
+        wait_for(items, "the change", |items| {
+            (votes_in(items)?[0].0 == "Black").then_some(())
+        })
+        .await;
+    }
+    let count = |blue: usize| {
+        [("Black", 0), ("Blue", blue), ("Green", 0)].map(|(text, n)| (text.to_owned(), n))
+    };
+    // (As a voter's app sends it that has the poll as it was.)
+    let of = |text: &str| before.iter().find(|a| a.text == text).unwrap().id.clone();
+    for (n, (chosen, counted)) in [("Blue", 1), ("Red", 0), ("Blue", 1)]
+        .into_iter()
+        .enumerate()
+    {
+        it.choosing.vote(&theirs, vec![of(chosen)]).await.unwrap();
+        // (Said after it, so that the vote is there with it.)
+        let said = format!("choice {n}");
+        it.choosing.send_text(&said).await.unwrap();
+        for (whose, items) in [("the author", &mut it.mine), ("the voter", &mut it.theirs)] {
+            wait_for(items, "what was said after the vote", |items| {
+                has_text(items, &said)
+            })
+            .await;
+            assert_eq!(
+                votes_in(&items.borrow()).unwrap(),
+                count(counted),
+                "{chosen}, at {whose}"
+            );
+        }
+    }
+    // And the poll was voted in, whatever the vote was for.
+    let late = it
+        .asking
+        .edit_poll(&mine, "Too late", &options, false, false)
+        .await;
+    assert!(matches!(late, Err(Error::PollNotEditable)), "{late:?}");
+}
+
 /// A poll is asked with a command, shows its answers to everyone, counts each person's
 /// latest vote, and takes no more once it has ended.
 #[tokio::test(flavor = "multi_thread")]

@@ -132,6 +132,7 @@ class RoomInfoRowsTest : AppTest() {
         val edit = hasTestTag("poll-edit") and hasText("Edit poll")
         val save = hasTestTag("poll-save") and hasText("Save")
         val draft = "Keep these words in the box"
+        val gone = "This poll can no longer be changed. Nothing was saved."
         fun actions(question: String) {
             waitFor("the poll $question", hasText(question))
             app.onNodeWithText(question, useUnmergedTree = true).performTouchInput { longClick() }
@@ -188,6 +189,7 @@ class RoomInfoRowsTest : AppTest() {
             waitFor("the form can save", save and isEnabled())
             app.onNode(save).performClick()
             closed()
+            app.onNodeWithText(gone).assertDoesNotExist()
             waitUntil("only the original event, corrected at Ben") {
                 val event = polls().singleOrNull()
                 event != null && event.eventId == original.eventId && event.sender == ann &&
@@ -209,6 +211,7 @@ class RoomInfoRowsTest : AppTest() {
             val answer = (changed.body as EventBody.Poll).answers[1].id
             runBlocking { bens.vote(changed.id, listOf(answer)) }
             waitUntil("Ben sees his vote") { benId in (polls().single().body as EventBody.Poll).answers[1].voters }
+            waitFor("why the form closed", hasText(gone))
             closed()
             noEdit(revised)
             assertEquals(revised, (polls().single().body as EventBody.Poll).question)

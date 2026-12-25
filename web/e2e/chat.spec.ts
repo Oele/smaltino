@@ -32,6 +32,7 @@ import {
   registerOnOauthLab,
   listsPublicRoom,
   rawEvents,
+  redact,
   advertises,
   filesIn,
   register,
@@ -15455,6 +15456,138 @@ test("an author can edit a poll in place until the first vote or the end", async
   await composer(a).press("ArrowUp");
   await expect(form).toHaveCount(0);
   await expect(composer(a)).toHaveValue("");
+});
+
+// What is typed in the form of a poll goes with it when the poll cannot be changed any more: the
+// conversation says so then, once, and not after a change of one's own that went through.
+test("a poll's open form says why it closes, and keeps what is typed where the server does not answer", async ({ browser }) => {
+  const run = runId();
+  const { ann, annToken, benToken, kiln, b } = await twoRooms(browser, run);
+  const a = await openPage(browser);
+  // Everything the conversation says for a moment, in the order it was said.
+  await a.addInitScript(() => {
+    const told: string[] = [];
+    Object.assign(window, { told });
+    let last: Element | null = null;
+    new MutationObserver(() => {
+      const now = document.querySelector(".toast");
+      if (now && now !== last) told.push(now.textContent ?? "");
+      last = now;
+    }).observe(document, { subtree: true, childList: true });
+  });
+  await signIn(a, ann);
+  await openRow(a, `Kiln ${run}`);
+  await openRow(b, `Kiln ${run}`);
+  const told = () => a.evaluate(() => (window as unknown as { told: string[] }).told);
+  const why = "This poll can no longer be changed. Nothing was saved.";
+  const message = (page: Page, question: string) =>
+    messages(page).locator("li.message").filter({ has: page.getByRole("group", { name: `Poll: ${question}`, exact: true }) });
+  const form = a.getByRole("dialog", { name: "Edit poll" });
+  const asks = form.getByLabel("Question", { exact: true });
+  const save = form.getByRole("button", { name: "Save", exact: true });
+  /** Asks a poll, and gives the event it is. */
+  async function ask(question: string): Promise<string> {
+    await say(a, `/poll ${question} | Yes | No`);
+    await expect(message(a, question)).toHaveAttribute("data-event-id", /^\$/);
+    await expect(message(b, question)).toBeVisible();
+    return (await message(a, question).getAttribute("data-event-id"))!;
+  }
+  async function open(question: string) {
+    await message(a, question).locator(".poll strong").hover();
+    await message(a, question).getByRole("button", { name: "Edit poll", exact: true }).click();
+    await expect(asks).toHaveValue(question);
+  }
+
+  // Without an answer from the server about who voted, nothing is changed: said in the form,
+  // which stays as it was filled in. Then the same change goes through, and nothing more is said.
+  await ask("One?");
+  await open("One?");
+  await asks.fill("One more?");
+  const votes = /\/relations\//;
+  await a.context().route(votes, (route) => route.abort());
+  await save.click();
+  await expect(form.getByRole("alert")).toHaveText("Smaltino could not reach your server. Try again.");
+  await expect(asks).toHaveValue("One more?");
+  await expect(message(b, "One?")).toBeVisible();
+  await a.context().unroute(votes);
+  await save.click();
+  await expect(form).toHaveCount(0);
+  await expect(message(b, "One more?")).toBeVisible();
+  await expect(message(a, "One more?")).toBeVisible();
+  expect(await told()).toEqual([]);
+
+  // Somebody votes.
+  await open("One more?");
+  await asks.fill("Too late");
+  await message(b, "One more?").getByRole("button", { name: /^Yes/ }).click();
+  await expect(form).toHaveCount(0);
+  await expect(a.getByRole("status").and(a.locator(".toast"))).toHaveText(why);
+  expect(await told()).toEqual([why]);
+
+  // It is ended, and another is deleted, on another device of the one who asked.
+  const second = await ask("Two?");
+  await open("Two?");
+  await sendRaw(annToken, kiln, {
+    "m.relates_to": { rel_type: "m.reference", event_id: second },
+    "org.matrix.msc3381.poll.end": {},
+    "org.matrix.msc1767.text": "The poll has ended.",
+  }, "org.matrix.msc3381.poll.end");
+  await expect(form).toHaveCount(0);
+  await expect.poll(told).toEqual([why, why]);
+  const third = await ask("Three?");
+  await open("Three?");
+  await redact(annToken, kiln, third);
+  await expect(form).toHaveCount(0);
+  await expect.poll(told).toEqual([why, why, why]);
+
+  // Closed by hand: nothing is said.
+  await ask("Four?");
+  await open("Four?");
+  await a.keyboard.press("Escape");
+  await expect(form).toHaveCount(0);
+  expect(await told()).toHaveLength(3);
+  const questions = (await rawEvents(benToken, kiln)).map((e) => JSON.stringify(e.content));
+  expect(questions.filter((content) => content.includes("Too late"))).toEqual([]);
+});
+
+// A change to a poll does not wait for a video that is being made ready in the same room.
+test("a poll is changed while a file sent before it is still being made ready", async ({ browser }) => {
+  const run = runId();
+  const { ann, b } = await twoRooms(browser, run);
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  await openRow(a, `Kiln ${run}`);
+  await openRow(b, `Kiln ${run}`);
+  await say(a, "/poll Which day? | Friday | Saturday");
+  const poll = (page: Page, question: string) => page.getByRole("group", { name: `Poll: ${question}`, exact: true });
+  await expect(poll(b, "Which day?")).toBeVisible();
+
+  // The file is not read until it is let go of, as a long video takes its time.
+  await a.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    const until = new Promise<void>((letGo) => Object.assign(window, { letGo }));
+    File.prototype.arrayBuffer = async function () {
+      await until;
+      return read.call(this);
+    };
+  });
+  await a.locator('.composer input[type="file"][multiple]').setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Kiln notes.") });
+  await a.getByRole("button", { name: "Send", exact: true }).click();
+  const readying = a.locator(".composer .preparing");
+  await expect(readying).toHaveText("Getting the file ready…");
+
+  await poll(a, "Which day?").locator("strong").hover();
+  await messages(a).getByRole("button", { name: "Edit poll", exact: true }).click();
+  const form = a.getByRole("dialog", { name: "Edit poll" });
+  await form.getByLabel("Question", { exact: true }).fill("Which evening?");
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(form).toHaveCount(0);
+  await expect(poll(b, "Which evening?")).toBeVisible();
+  await expect(readying).toBeVisible();
+
+  await a.evaluate(() => (window as unknown as { letGo: () => void }).letGo());
+  await expect(messages(b).getByText("notes.txt")).toBeVisible();
+  await expect(readying).toHaveCount(0);
 });
 
 // The commands of IRC and of other Matrix clients, written where a message is written.
