@@ -206,7 +206,7 @@ class RoomsLookTest : AppTest() {
         val ada = peer("ada$run", "ada-secret-1")
         val adaToken = token(ada)
         signIn("pia$run", "pia-secret-1")
-        waitFor("an empty room list", hasText("No conversations yet."))
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         val notes = runBlocking { mine.createRoom("My notes", emptyList(), false, null) }
         say(token(mine), notes, "Buy more clay")
@@ -217,13 +217,13 @@ class RoomsLookTest : AppTest() {
         }
         val club = hasText("Kiln club") and hasClickAction()
         val named = hasText("Wheel room") and hasClickAction()
-        val marked = hasText("My notes") and hasContentDescription("Marked as unread")
-        val two = hasContentDescription("2 unread")
-        val mention = named and hasContentDescription("1 unread, with a mention of you")
-        val folded = hasTestTag("section-Low priority") and hasText("Low priority (1)")
+        val marked = hasText("My notes") and hasContentDescription(t("Marked as unread"))
+        val two = hasContentDescription(t("{unread} unread", "unread" to 2))
+        val mention = named and hasContentDescription(t("{unread} unread, with a mention of you", "unread" to 1))
+        val folded = hasTestTag("section-Low priority") and hasText("${t("Low priority")} (1)")
         waitFor("the wheel room", named)
         waitFor("the kiln club", club)
-        waitFor("my own note", hasText("You: Buy more clay"))
+        waitFor("my own note", hasText("${t("You")}: Buy more clay"))
         runBlocking { mine.markRoomUnread(notes, true) }
         waitFor("the marked room", marked)
         say(adaToken, kiln, "Firing on Friday")
@@ -238,7 +238,7 @@ class RoomsLookTest : AppTest() {
         fun showCounts(on: Boolean) {
             app.onNodeWithContentDescription("Account").performClick()
             accountTab("settings")
-            val setting = hasText("Show unread counts") and hasText("Turn off to show dots in the conversation list.") and
+            val setting = hasText(t("Show unread counts")) and hasText(t("Turn off to show dots in the conversation list.")) and
                 SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
             waitFor("the unread counts switch", setting)
             val row = app.onNode(setting).performScrollTo()

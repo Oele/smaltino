@@ -134,7 +134,7 @@ class SafetyTest : AppTest() {
         app.onNodeWithTag("me").performClick()
         accountTab("profile")
         app.onNodeWithTag("about-report").performScrollTo()
-        waitFor("the way to report", hasTestTag("about-report") and hasText("Report a problem"))
+        waitFor("the way to report", hasTestTag("about-report") and hasText(t("Report a problem")))
         shot("diagnostic-entry")
 
         val clipboard = instrumentation.targetContext.getSystemService(ClipboardManager::class.java)!!
@@ -146,9 +146,9 @@ class SafetyTest : AppTest() {
         instrumentation.runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("test", "before")) }
         fun open(): String {
             app.onNodeWithTag("about-report").performClick()
-            waitFor("what is included", hasText("Only the app version and recent sync status changes are included. Nothing is sent automatically."))
-            waitFor("explicit copy", hasTestTag("diagnostic-copy") and hasText("Copy log"))
-            waitFor("close", hasTestTag("diagnostic-close") and hasText("Close"))
+            waitFor("what is included", hasText(t("Only the app version and recent sync status changes are included. Nothing is sent automatically.")))
+            waitFor("explicit copy", hasTestTag("diagnostic-copy") and hasText(t("Copy log")))
+            waitFor("close", hasTestTag("diagnostic-close") and hasText(t("Close")))
             val log = app.onNodeWithTag("diagnostic-preview").fetchSemanticsNode().config[SemanticsProperties.Text].single().text
             val lines = log.lines()
             assertEquals("Smaltino Android ${BuildConfig.VERSION_NAME}", lines.first())
@@ -170,14 +170,14 @@ class SafetyTest : AppTest() {
         val preview = open()
         shot("diagnostic-preview")
         app.onNodeWithTag("diagnostic-copy").performClick()
-        waitFor("copy feedback", hasTestTag("diagnostic-copy") and hasText("Copied"))
+        waitFor("copy feedback", hasTestTag("diagnostic-copy") and hasText(t("Copied")))
         assertEquals(preview, copied())
         shot("diagnostic-copied")
         // Shared: what is shown and nothing else, through the device's own sheet, where the user picks with whom.
         Intents.init()
         try {
             Intents.intending(hasAction(Intent.ACTION_CHOOSER)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null))
-            app.onNode(hasTestTag("diagnostic-share") and hasText("Share")).performClick()
+            app.onNode(hasTestTag("diagnostic-share") and hasText(t("Share"))).performClick()
             app.waitForIdle()
             val send = Intents.getIntents().single().let { @Suppress("DEPRECATION") it.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!! }
             assertEquals(Intent.ACTION_SEND, send.action)

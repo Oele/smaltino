@@ -128,7 +128,7 @@ class RoomHeadTest : AppTest() {
         app.onNodeWithTag("head-unmute").performScrollTo().performClick()
         waitFor("Mute again, in the head", hasTestTag("head-mute"))
         app.onNodeWithTag("hear-default").performScrollTo()
-        waitFor("every message heard again by default", hasTestTag("hear-default") and hasText("Default (All messages)") and isSelected())
+        waitFor("every message heard again by default", hasTestTag("hear-default") and hasText(t("Default ({mode})", "mode" to t("All messages"))) and isSelected())
         waitUntil("unmuted, at the server") { !muted() }
         // Muted from the choice: the head follows.
         app.onNodeWithTag("hear-mute").performScrollTo().performClick()
