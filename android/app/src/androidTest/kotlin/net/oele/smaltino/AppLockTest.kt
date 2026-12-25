@@ -113,6 +113,17 @@ class AppLockTest : AppTest() {
         waitUntil("the dialog gone under the lock") { app.onAllNodes(hasTestTag("own-name")).fetchSemanticsNodes().isEmpty() }
         app.onNodeWithTag("lock-code").performTextReplacement("1234")
         waitFor("the dialog back, once open", hasTestTag("own-name"))
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the dialog closed") { app.onAllNodes(hasTestTag("own-name")).fetchSemanticsNodes().isEmpty() }
+
+        // A whole page in a window of its own.
+        app.onNodeWithTag("about-licences").performScrollTo().performClick()
+        waitFor("the licences", hasTestTag("licences-page"))
+        AppLock.lockNow()
+        waitFor("the lock screen", hasTestTag("app-locked"))
+        waitUntil("the page gone under the lock") { app.onAllNodes(hasTestTag("licences-page")).fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithTag("lock-code").performTextReplacement("1234")
+        waitFor("the page back, once open", hasTestTag("licences-page"))
     }
 
     /**
