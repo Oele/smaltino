@@ -76,8 +76,11 @@ mod tests {
         // English, with no table: as written, with what varies in its place.
         assert_eq!(t("that is not the code"), "that is not the code");
         assert_eq!(
-            t_with("the call: {problem}", &[("problem", &"it rang {out}")]),
-            "the call: it rang {out}"
+            t_with(
+                "invalid identifier: {problem}",
+                &[("problem", &"it rang {out}")]
+            ),
+            "invalid identifier: it rang {out}"
         );
         assert_eq!(
             t_with(

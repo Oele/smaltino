@@ -48,9 +48,9 @@ export interface RoomCallAction {
   onSelect: () => boolean;
 }
 
-/** The calls a room offers, none while in its call: joined where one is going on; in a conversation of two begun by voice or by video; else begun. */
+/** The calls a room offers, none while in its call, nor where the room keeps calls to others: joined where one is going on; in a conversation of two begun by voice or by video; else begun. */
 export function roomCallActions(calls: Calls, room: RoomSummary, suspended: boolean): RoomCallAction[] {
-  if (suspended || room.membership !== "joined" || room.is_space || calls.state?.roomId === room.id) return [];
+  if (suspended || !room.may_call || room.is_space || calls.state?.roomId === room.id) return [];
   const join = () => calls.join(room);
   if (room.in_call.length) return [{ icon: "call", label: t("Join the call"), short: t("Join"), onSelect: join }];
   const other = room.call_partner;

@@ -190,7 +190,8 @@ internal fun roomCallActions(client: Client, room: RoomSummary, join: () -> Unit
 }
 
 /**
- * The way into [room]'s call: joins it, or starts it; null where this account cannot. Android is
+ * The way into [room]'s call: joins it, or starts it; null where this account cannot, or the
+ * room keeps calls to others (a ring is answered all the same: the core knows more). Android is
  * asked for the microphone first where it has not been; refused, the call is joined all the same,
  * to listen. The conversation itself ([answerHere]) also joins it for a ring that was answered.
  */
@@ -247,7 +248,7 @@ fun rememberCallJoining(client: Client, room: RoomSummary, answerHere: Boolean =
             }
         }
         val manual: () -> Unit = { start(null) }
-        manual
+        manual.takeIf { room.mayCall }
     }
 }
 

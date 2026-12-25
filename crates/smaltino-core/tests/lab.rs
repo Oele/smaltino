@@ -13537,6 +13537,70 @@ async fn power_levels_at_server(lab: &str, app: &App, room: &str) -> serde_json:
         .unwrap()
 }
 
+/// Whether the user may call in a room is said before she does (`RoomSummary::may_call`), as
+/// the room's power levels have it: a member may in a room made here, and may not where
+/// another client's room says nothing of calls (state takes 50 there). Told as it changes: a
+/// room that keeps calls to its moderators, and the member made one of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_is_told_before_calling_whether_she_may() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (beller_name, luister_name) = (format!("beller{run}"), format!("luister{run}"));
+    register(&lab, &beller_name, "beller-secret-1").await;
+    let luister_id = register(&lab, &luister_name, "luister-secret-1").await;
+    let (beller, _beller_sub, mut beller_rooms) =
+        syncing(&store, &lab, &beller_name, "beller-secret-1").await;
+    let (luister, _luister_sub, mut luister_rooms) =
+        syncing(&store, &lab, &luister_name, "luister-secret-1").await;
+    let room = beller
+        .create_room(Some("Bells"), &[luister_id.to_string()], true, None)
+        .await
+        .unwrap();
+    let invited = wait_for(&mut luister_rooms, "luister's invitation", |rooms| {
+        find(rooms, &room).cloned()
+    })
+    .await;
+    assert!(!invited.may_call, "not in it yet");
+    luister.join_room(&room).await.unwrap();
+    wait_for(
+        &mut luister_rooms,
+        "a room made here: all may call",
+        |rooms| find(rooms, &room).filter(|r| r.may_call).map(|_| ()),
+    )
+    .await;
+
+    // Another client's room, which says nothing of calls.
+    put_power_levels(&lab, &beller, &room, |levels| {
+        levels["events"]
+            .as_object_mut()
+            .unwrap()
+            .remove("org.matrix.msc3401.call.member");
+    })
+    .await;
+    wait_for(&mut luister_rooms, "kept to the moderators", |rooms| {
+        find(rooms, &room).filter(|r| !r.may_call).map(|_| ())
+    })
+    .await;
+    wait_for(&mut beller_rooms, "who made it still may", |rooms| {
+        find(rooms, &room).filter(|r| r.may_call).map(|_| ())
+    })
+    .await;
+
+    beller
+        .set_role(&room, luister_id.as_str(), Role::Moderator)
+        .await
+        .unwrap();
+    wait_for(&mut luister_rooms, "made a moderator, she may", |rooms| {
+        find(rooms, &room).filter(|r| r.may_call).map(|_| ())
+    })
+    .await;
+}
+
 /// Whether the user may write in a room is said before she writes (`App::subscribe_posting`),
 /// by the level it takes for the kind of event a message goes out as there: a member at 0
 /// is told she may not where every message takes 50 (`events_default`), where a plain

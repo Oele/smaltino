@@ -1,0 +1,4 @@
+platforms = ["web", "android", "ios"]
+en = "In a room where only some members may start a call, the call button is no longer shown to the others; the room's info says why."
+nl = "In een kamer waar maar een deel van de leden een oproep mag starten, zien de anderen de belknop niet meer; bij de info van de kamer staat waarom."
+es = "En una sala donde solo algunos miembros pueden iniciar una llamada, los demás ya no ven el botón de llamar; en la información de la sala se explica por qué."

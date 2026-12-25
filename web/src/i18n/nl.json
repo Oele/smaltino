@@ -1630,7 +1630,6 @@
   "the stored session is not valid: {problem}": "de bewaarde sessie is niet geldig: {problem}",
   "what this device kept of the sign-in is not there any more": "wat dit apparaat van de aanmelding bewaarde, is er niet meer",
   "that address is not the answer to this sign-in": "dat adres is niet het antwoord op deze aanmelding",
-  "the call: {problem}": "de oproep: {problem}",
   "failed to log out: {problem}": "afmelden mislukt: {problem}",
   "the server did not answer in time": "de server antwoordde niet op tijd",
   "this account has no identity to verify against yet": "dit account heeft nog geen identiteit om tegen te verifiëren",

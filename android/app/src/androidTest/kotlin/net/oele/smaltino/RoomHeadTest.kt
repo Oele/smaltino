@@ -117,6 +117,23 @@ class RoomHeadTest : AppTest() {
         assertTrue("no editing for a member", app.onAllNodes(hasTestTag("edit-room")).fetchSemanticsNodes().isEmpty())
         shot("room-head")
 
+        // Jon keeps calls to the moderators: none is offered any more, and it says why. Then
+        // everybody may again.
+        val his = JSONObject(jons.session()).getString("access_token")
+        val levelsAt = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/state/m.room.power_levels/"
+        fun takesToCall(level: Int) {
+            val now = JSONObject(send("GET", levelsAt, "", his))
+            now.getJSONObject("events").put("org.matrix.msc3401.call.member", level)
+            send("PUT", levelsAt, now, his)
+        }
+        takesToCall(50)
+        waitFor("why there is no call", hasTestTag("no-call") and hasText(t("You don’t have permission to start a call in this room.")))
+        assertEquals("no call in the head", listOf("head-mute", "head-invite", "head-share"), shownHeads())
+        shot("room-head-no-call")
+        takesToCall(0)
+        waitFor("the call offered again", hasTestTag("head-call"))
+        app.onNodeWithTag("no-call").assertDoesNotExist()
+
         // Muted from the head: the choice under it follows, and the server keeps it; the
         // button becomes Unmute.
         app.onNodeWithTag("head-mute").performClick()

@@ -597,7 +597,7 @@ export function RoomView({
               text={inCallLine(room.in_call, client.userId) ?? ""}
               icon="call"
               className="call-bar"
-              actions={joined && !suspended ? [{ label: t("Join the call"), main: true, onClick: () => calls.join(room) }] : []}
+              actions={room.may_call && !suspended ? [{ label: t("Join the call"), main: true, onClick: () => calls.join(room) }] : []}
             />
           )}
         </Unfold>
@@ -646,7 +646,7 @@ export function RoomView({
             {joined && <JoinRequests client={client} roomId={room.id} />}
             {/* The way back to an older room this one replaced, where the user is in it. */}
             <Unfold>{joined && room.replaces && known.some((r) => r.id === room.replaces) && <Continues onOlder={() => onOpenRoom(room.replaces!)} />}</Unfold>
-            <JoinTimelineCall.Provider value={joined && !suspended && calls.state?.roomId !== room.id ? () => calls.join(room) : undefined}>
+            <JoinTimelineCall.Provider value={room.may_call && !suspended && calls.state?.roomId !== room.id ? () => calls.join(room) : undefined}>
             <Conversation
               client={client}
               roomId={room.id}
