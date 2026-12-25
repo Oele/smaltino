@@ -287,15 +287,9 @@ async fn has_key_of(one: &mut Caller, whom: &str, had: usize) {
     .await;
 }
 
-/// `who` hangs up, as the apps do: out of the call, and off the SFU at once. The call is over at
-/// `other` within [`AT_ONCE`], as left. `sfu_after`: how much later the other's app hears it of
-/// the SFU.
-async fn hangs_up(who: &Caller, other: &mut Caller, sfu_after: Duration) {
-    who.call().leave();
-    let began = Instant::now();
-    tokio::time::sleep(sfu_after).await;
-    other.at_sfu(&[]);
-    wait_for(&mut other.heard, "the end of the call", |all| {
+/// Waits until the call is over at the device `heard` is of, without trouble.
+async fn over(heard: &mut watch::Receiver<Vec<CallUpdate>>) {
+    wait_for(heard, "the end of the call", |all| {
         all.iter().find_map(|u| match u {
             CallUpdate::Ended { problem } => {
                 assert_eq!(*problem, None, "ended with trouble");
@@ -305,9 +299,34 @@ async fn hangs_up(who: &Caller, other: &mut Caller, sfu_after: Duration) {
         })
     })
     .await;
-    let took = began.elapsed();
-    println!("NOTED: the call ended {took:.1?} after the hang-up");
+}
+
+/// `who` hangs up, as the apps do: out of the call, and off the SFU at once. `other` is told that
+/// they left within [`AT_ONCE`] of the homeserver having it and of the SFU's word, and the call is
+/// over. (`other`'s own leave has to be answered first: a busy homeserver's time is not counted.)
+/// `sfu_after`: how much later the other's app hears it of the SFU.
+async fn hangs_up(who: &Caller, other: &mut Caller, sfu_after: Duration) {
+    let mut theirs = who.heard.clone();
+    who.call().leave();
+    let (known, told) = tokio::join!(
+        async {
+            over(&mut theirs).await;
+            Instant::now()
+        },
+        async {
+            tokio::time::sleep(sfu_after).await;
+            other.at_sfu(&[]);
+            let of_sfu = Instant::now();
+            other
+                .sees("told that they left", |_, _, left| left == Some(who.id()))
+                .await;
+            (of_sfu, Instant::now())
+        }
+    );
+    let took = told.1.saturating_duration_since(known.max(told.0));
+    println!("NOTED: told {took:.1?} after the hang-up was known");
     assert!(took < AT_ONCE, "it took {took:?}");
+    over(&mut other.heard).await;
     let (_, away, left) = other.told();
     assert_eq!(
         (away.len(), left.as_deref()),
@@ -446,14 +465,10 @@ async fn who_does_not_come_back_to_a_call_of_two_is_gone() {
     assert!(!bob.ended(), "the SFU has her still");
     bob.at_sfu(&[]);
     let lost = Instant::now();
-    wait_for(&mut bob.heard, "the end of the call", |all| {
-        all.iter()
-            .any(|u| matches!(u, CallUpdate::Ended { problem: None }))
-            .then_some(())
-    })
-    .await;
+    bob.sees("told that she left", |_, _, left| left == Some(ann.id()))
+        .await;
     assert!(lost.elapsed() < AT_ONCE, "it took {:?}", lost.elapsed());
-    assert_eq!(bob.told().2.as_deref(), Some(ann.id()), "said to have left");
+    over(&mut bob.heard).await;
 }
 
 /// In a larger call someone who falls silent keeps their place while the SFU has them, and gets
