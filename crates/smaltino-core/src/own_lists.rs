@@ -261,9 +261,10 @@ impl OwnLists {
 
     /// What `ask` makes of what is known, once that was read.
     fn ask<T>(&self, ask: impl FnOnce(&Known) -> T) -> T {
-        self.known()
-            .as_ref()
-            .map_or_else(|| ask(&Known::default()), ask)
+        match self.known().as_ref() {
+            Some(known) => ask(known),
+            None => ask(&Known::default()),
+        }
     }
 
     /// Reads from this device's store what is there of them, the first time.
