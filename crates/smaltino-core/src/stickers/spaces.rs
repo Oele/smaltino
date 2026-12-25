@@ -447,6 +447,7 @@ mod tests {
     /// Two spaces, a pack taken along, and the room's own: in that order, each once, and
     /// asked in one request for the spaces, which names no room but them.
     #[tokio::test]
+    #[allow(clippy::too_many_lines)] // one story, told in order
     async fn packs_of_the_spaces_come_after_the_rooms_own_in_one_request() {
         let (server, client) = signed_in().await;
         let mut kiln = vec![
