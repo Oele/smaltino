@@ -241,20 +241,43 @@ async function show(came, room_id, event_id, { title, body }, kind = "message") 
  * Says a missed call as the page does (notify.ts, `announceMissed`): one notification for a
  * room, beside that of its messages, which counts the calls missed there while it stands.
  */
-async function showMissed(came, room_id, body, say) {
+async function showMissed(came, ring, body, say) {
   if (allReadAt > came) return;
-  const tag = `missed ${room_id}`;
-  const account = await kept("pushed-for").catch(() => undefined);
-  const standing = (await self.registration.getNotifications({ tag }))[0]?.data;
+  const { account, counted, last } = await standingMissed(ring.room_id);
   const quiet = await silent("call");
   if (allReadAt > came) return;
-  const missed = 1 + (account && standing?.account === account ? Number(standing.missed) || 0 : 0);
+  // One that went on from the ring counted last is the same call.
+  const missed = ring.goes_on_from && last === ring.goes_on_from ? counted : counted + 1;
+  return sayMissed(ring.room_id, { missed, account, last: ring.event_id }, body, say, quiet);
+}
+
+/** What the notification of missed calls in a room counts for the account pushes come for. */
+async function standingMissed(room_id) {
+  const account = await kept("pushed-for").catch(() => undefined);
+  const standing = (await self.registration.getNotifications({ tag: `missed ${room_id}` }))[0];
+  if (!standing || !account || standing.data?.account !== account) return { account, counted: 0 };
+  return { account, counted: Number(standing.data.missed) || 0, last: standing.data.last, standing };
+}
+
+/**
+ * The ring `ring` goes on from an earlier one, whose caller was gone for a moment: the call
+ * said to be missed then is not, as on the page (notify.ts, `ringsAgain`).
+ */
+async function ringsAgain(ring, say) {
+  const { account, counted, last, standing } = await standingMissed(ring.room_id);
+  if (!standing || last !== ring.goes_on_from) return;
+  if (counted > 1) await sayMissed(ring.room_id, { missed: counted - 1, account }, standing.body, say, true);
+  else standing.close();
+}
+
+function sayMissed(room_id, count, body, say, quiet) {
+  const { missed } = count;
   return self.registration.showNotification(missed > 1 ? filled(say.missedCalls, { n: missed }) : say.missed, {
     body,
-    tag,
+    tag: `missed ${room_id}`,
     icon: new URL("apple-touch-icon.png", self.registration.scope).href,
     silent: quiet,
-    data: { room_id, missed, account },
+    data: { room_id, ...count },
   });
 }
 
@@ -289,7 +312,8 @@ async function pushed(event) {
       return show(came, told.room_id, told.event_id, announced(found.announcement, say, showing));
     case "call": {
       const words = rung(found.ring, say, showing);
-      if (words.missed) return showMissed(came, told.room_id, words.body, say);
+      if (words.missed) return showMissed(came, found.ring, words.body, say);
+      if (found.ring.goes_on_from) await ringsAgain(found.ring, say);
       await show(came, told.room_id, told.event_id, words, "call");
       if (found.ring.rings) await watched(found.ring, came, say, showing);
       return;
@@ -380,7 +404,7 @@ async function watched(ring, came, say, showing) {
   }
   if (over === "Answered" || over === "Declined" || (await pageHoldsStores())) return;
   // (Missed now: news even where everything was read elsewhere since the push came.)
-  return showMissed(Date.now(), ring.room_id, rung({ ...ring, until: 0 }, say, showing).body, say);
+  return showMissed(Date.now(), ring, rung({ ...ring, until: 0 }, say, showing).body, say);
 }
 
 /** Whether a page of smaltino holds the stores (its core runs), rather than nobody or this worker. */

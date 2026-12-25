@@ -24,7 +24,7 @@ import { RailRoom, RoomRow, UnreadBadge } from "./RoomRow";
 import { InvitationAnswers, InvitationReports } from "./Invitation";
 import { SectionHeader } from "./SectionHeader";
 import { NewChat, STARTING, type Starting } from "./NewChat";
-import { announce, announceMissed, attending, notifyDecided, notifyNotNow, type NotifyState, notifyState, onAttention, onNotifyChange, seen, takeMissed, turnOnNotifications } from "./notify";
+import { announce, announceMissed, attending, notifyDecided, notifyNotNow, type NotifyState, notifyState, onAttention, onNotifyChange, ringsAgain, seen, takeMissed, turnOnNotifications } from "./notify";
 import { onNotificationOpen, roomAsked, startWebPush, stopWebPush } from "./webPush";
 import { followed, onOutsideLink, waitingLink } from "./outsideLink";
 import { JoinFailedLater } from "./joins";
@@ -667,6 +667,14 @@ function Conversations({
   );
   // A call that rang here unanswered is said so, as on Android.
   useEffect(() => client.onMissedCall((ring) => void announceMissed(client, ring, () => setSelected(ring.room_id))), [client]);
+  // Unless they were gone for a moment only, and ring again.
+  useEffect(
+    () =>
+      client.onRings((rings) => {
+        for (const ring of rings) if (ring.goes_on_from) void ringsAgain(client, ring, () => setSelected(ring.room_id));
+      }),
+    [client],
+  );
   // The room on screen: the calls missed there are answered for, when it is opened and when
   // the user comes back to the page with it open, as on Android; and what was announced of it
   // is seen.

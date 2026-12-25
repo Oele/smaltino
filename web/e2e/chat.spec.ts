@@ -25040,6 +25040,56 @@ test("a call of two outlasts one of them losing their homeserver for a while", a
   expect((await said()).some((text) => text.includes(`${ben.name} left`)), `her call said he left: ${JSON.stringify(await said())}`).toBe(true);
 });
 
+// The same silence while the call still rings: the homeserver ends the caller's membership, and
+// with it the ring at the other side, "Missed call". The caller called on for somebody whose
+// device was silent. Heard again, their app rings once more, and it is one call.
+test("a ring goes on after its caller lost their homeserver for a while", async ({ browser }) => {
+  test.setTimeout(240_000);
+  const run = runId();
+  const ann = await register(`againann${run}`);
+  const ben = await register(`againben${run}`);
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  await recordNotifications(b);
+  await signIn(a, ann);
+  await signIn(b, ben);
+  await b.getByRole("button", { name: "Turn on" }).click();
+  await startNew(a, "Chat with someone");
+  await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
+  await a.getByRole("button", { name: ben.userId }).click();
+  await expandSection(b, "Invites");
+  await row(b, /Invitation from/).click();
+  await b.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(messages(a).getByText(`${ben.name} joined`)).toBeVisible();
+  await a.locator(".room > header").getByRole("button", { name: "Voice call" }).click();
+  const hers = a.locator(".in-call-bar");
+  await expect(hers).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
+  test.skip(await hers.getByText(/The call ended/).isVisible(), "this homeserver offers no calls");
+  const ringing = b.getByRole("alert").filter({ hasText: `${ann.name} is calling` });
+  await expect(ringing).toBeVisible({ timeout: 30_000 });
+  const missed = async () => (await standingNotifications(b)).filter((one) => one.tag?.startsWith("missed ")).map(({ title }) => title);
+
+  // Nothing Ann's app asks the homeserver arrives: her membership ends, and the ring with it.
+  const homeserver = new URL(LAB).origin;
+  const away = (url: URL) => url.origin === homeserver;
+  await a.context().route(away, (route) => route.abort("connectionrefused"));
+  await expect(ringing).toHaveCount(0, { timeout: 60_000 });
+  await expect.poll(missed).toEqual(["Missed call"]);
+  // Heard again, she rings again, and the call is not missed.
+  await a.context().unroute(away);
+  await expect(ringing).toBeVisible({ timeout: 30_000 });
+  await expect.poll(missed).toEqual([]);
+  await ringing.getByRole("button", { name: "Answer" }).click();
+  await expect(hers).toContainText(`In the call with ${ben.name}.`, { timeout: 30_000 });
+  await expect(b.locator(".in-call-bar")).toContainText(`In the call with ${ann.name}.`, { timeout: 30_000 });
+  // The conversation has no "Missed call" or "No answer" of it on either side.
+  for (const page of [a, b]) {
+    await expect(messages(page).getByText(/Missed call|No answer|[Uu]nanswered/)).toHaveCount(0);
+  }
+  await hers.getByRole("button", { name: "Leave the call" }).click();
+  await expect(b.locator(".in-call-bar")).toHaveCount(0, { timeout: 5_000 });
+});
+
 // What a call does when the homeserver it goes through, with the SFU inside it (as in
 // production since 2026-11-15), goes away for a while:
 // - it restarts while the call is being joined, with the microphone on its way to the SFU:
@@ -25689,13 +25739,21 @@ test("a ring is declined, and one that is given up goes by itself", async ({ bro
  * Rings `user` in `room` as a call app does when it starts a call (MSC4075), from the account
  * of `token`; the call itself is never joined, so the ring is given up after some seconds. No
  * SFU is needed for that: it rings on every lab server. The ring lasts `lifetime` ms at
- * most. Returns the ring's event ID.
+ * most. With `from`, it says that it goes on from that ring, as smaltino's own does when the
+ * homeserver had ended its caller's membership of the call. Returns the ring's event ID.
  */
-async function ringFor(token: string, room: string, user: User, lifetime = 60_000): Promise<string> {
+async function ringFor(token: string, room: string, user: User, lifetime = 60_000, from?: string): Promise<string> {
   const answer = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/org.matrix.msc4075.rtc.notification/ring-${runId()}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ "m.mentions": { user_ids: [user.userId] }, notification_type: "ring", "m.call.intent": "audio", sender_ts: Date.now(), lifetime }),
+    body: JSON.stringify({
+      "m.mentions": { user_ids: [user.userId] },
+      notification_type: "ring",
+      "m.call.intent": "audio",
+      sender_ts: Date.now(),
+      lifetime,
+      "net.oele.smaltino.goes_on_from": from,
+    }),
   });
   expect(answer.ok, String(answer.status)).toBe(true);
   return ((await answer.json()) as { event_id: string }).event_id;
@@ -25888,13 +25946,21 @@ test("calls missed in a room are counted in one notification, which goes when th
   const missed = async () =>
     (await standingNotifications(b)).filter((one) => one.tag === `missed ${wheel}`).map(({ title, body }) => ({ title, body }));
   const inVain = async () => {
-    await ringFor(annToken, wheel, ben);
+    const ring = await ringFor(annToken, wheel, ben);
     await expect(ringing).toBeVisible({ timeout: 30_000 });
     await expect(ringing).toHaveCount(0, { timeout: 30_000 });
+    return ring;
   };
 
   // Ann calls and gives up: a missed call, said so.
-  await inVain();
+  const first = await inVain();
+  await expect.poll(missed, { timeout: 30_000 }).toEqual([{ title: "Missed call", body: `${ann.name} in Wheel` }]);
+  // Her ring goes on, as she was gone for a moment only: not missed after all. Given up, that
+  // is one call missed.
+  await ringFor(annToken, wheel, ben, 60_000, first);
+  await expect(ringing).toBeVisible({ timeout: 30_000 });
+  await expect.poll(missed).toEqual([]);
+  await expect(ringing).toHaveCount(0, { timeout: 30_000 });
   await expect.poll(missed, { timeout: 30_000 }).toEqual([{ title: "Missed call", body: `${ann.name} in Wheel` }]);
   // She calls again: while it rings, the missed call still stands. Given up, the one
   // notification counts both.
@@ -25959,15 +26025,23 @@ test("calls missed in a room are counted in the service worker's notification, f
     const missed = () =>
       b.evaluate(async (tag) => (await (await navigator.serviceWorker.ready).getNotifications({ tag })).map((n) => ({ title: n.title, body: n.body, missed: n.data?.missed })), `missed ${wheel}`);
     const inVain = async () => {
-      await ringFor(annToken, wheel, ben);
+      const ring = await ringFor(annToken, wheel, ben);
       await expect(ringing).toBeVisible({ timeout: 30_000 });
       await expect(ringing).toHaveCount(0, { timeout: 30_000 });
+      return ring;
     };
 
     // Two calls missed: one notification, which counts them.
     await inVain();
     await expect.poll(missed, { timeout: 30_000 }).toEqual([{ title: "Missed call", body: `${ann.name} in Wheel`, missed: 1 }]);
-    await inVain();
+    const second = await inVain();
+    await expect.poll(missed, { timeout: 30_000 }).toEqual([{ title: "2 missed calls", body: `${ann.name} in Wheel`, missed: 2 }]);
+    // The second goes on, as its caller was gone for a moment only: not missed after all, and
+    // counted once when it is given up.
+    await ringFor(annToken, wheel, ben, 60_000, second);
+    await expect(ringing).toBeVisible({ timeout: 30_000 });
+    await expect.poll(missed).toEqual([{ title: "Missed call", body: `${ann.name} in Wheel`, missed: 1 }]);
+    await expect(ringing).toHaveCount(0, { timeout: 30_000 });
     await expect.poll(missed, { timeout: 30_000 }).toEqual([{ title: "2 missed calls", body: `${ann.name} in Wheel`, missed: 2 }]);
     // Ben closes it, as he would on his desktop. The next call missed is one again.
     await b.evaluate(async (tag) => {
