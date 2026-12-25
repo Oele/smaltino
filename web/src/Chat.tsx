@@ -503,7 +503,7 @@ function Conversations({
   const [showingSecurity, setShowingSecurity] = useState(false);
   // Where the account's dialog opens: at the setting of when pictures show, from the offer of
   // that choice by a picture that waits (MediaOffer.tsx); else where it would.
-  const [securityAt, setSecurityAt] = useState<"pictures">();
+  const [securityAt, setSecurityAt] = useState<"pictures" | "devices">();
   const openPictureSetting = useCallback(() => {
     setSecurityAt("pictures");
     setShowingSecurity(true);
@@ -752,7 +752,15 @@ function Conversations({
         verified={security?.device === "verified"}
         onOpen={() => (person ? setVerifyingPerson(true) : setShowingSecurity(true))}
       />
-      {security && <SecurityBanner security={security} onOpen={() => setShowingSecurity(true)} />}
+      {security && (
+        <SecurityBanner
+          security={security}
+          onOpen={(at) => {
+            setSecurityAt(at);
+            setShowingSecurity(true);
+          }}
+        />
+      )}
       <NotifyBanner />
     </>
   );

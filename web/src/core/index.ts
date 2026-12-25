@@ -102,6 +102,7 @@ import type { Reply, Request, SignedIn } from "./worker";
 
 export type { RoomListFilter } from "./generated/RoomListFilter";
 export type { Effect } from "./generated/Effect";
+export type { IdentityReplaced } from "./generated/IdentityReplaced";
 export type { IdentityReset } from "./generated/IdentityReset";
 export type { IdentityChange } from "./generated/IdentityChange";
 export type { Shield } from "./generated/Shield";

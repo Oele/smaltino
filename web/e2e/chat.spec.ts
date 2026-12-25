@@ -1519,6 +1519,137 @@ test("a new identity when nothing is left to verify with", async ({ browser }) =
   await expect(a2.getByRole("button", { name: "Set up recovery" })).toHaveCount(0);
 });
 
+/**
+ * An account whose first device (the page returned first) was confirmed, and whose second then
+ * started over with a new identity, with the recovery key that goes with that one.
+ */
+async function identityReplacedElsewhere(browser: Browser, user: User): Promise<{ first: Page; second: Page; key: string }> {
+  const first = await openPage(browser);
+  await signIn(first, user);
+  await first.getByRole("button", { name: "Set up recovery" }).click();
+  await first.getByRole("button", { name: "Create recovery key" }).click();
+  await first.getByRole("button", { name: "I have saved it" }).click();
+  await first.getByRole("button", { name: "Close" }).click();
+  const second = await openPage(browser);
+  await signInWithoutConfirming(second, user);
+  await second.getByRole("button", { name: "Verify", exact: true }).click();
+  await second.getByRole("button", { name: "Start over with a new identity" }).click();
+  await second.getByRole("alertdialog", { name: "Start over with a new identity?" }).getByRole("button", { name: "Start over" }).click();
+  const confirming = second.getByRole("dialog", { name: "Start over with a new identity" });
+  await confirming.getByLabel("Password").fill(user.password);
+  await confirming.getByRole("button", { name: "Continue" }).click();
+  await second.getByRole("button", { name: "Create recovery key" }).click({ timeout: 30_000 });
+  const key = (await second.getByLabel("Recovery key").innerText()).trim();
+  await second.getByRole("button", { name: "I have saved it" }).click();
+  return { first, second, key };
+}
+
+// Until 25 December 2026 a confirmed device only asked to be confirmed, as if it never was.
+test("a confirmed device says that the account's identity was replaced, and is confirmed again where that was the user", async ({ browser }) => {
+  const olga = await register(`olga${runId()}`);
+  const { first, second, key } = await identityReplacedElsewhere(browser, olga);
+  const banner = first.locator(".security-advice");
+  await expect(banner).toContainText("Your account's identity was replaced", { timeout: 30_000 });
+  await expect(banner).toContainText("Was that you, on “Smaltino web”?");
+  await expect(banner.getByRole("button")).toHaveText(["No", "Yes"]);
+  await expect(first.getByText("Confirm it is you to read your message history on this device.")).toHaveCount(0);
+  await themedShots(first, "identity-replaced");
+  // The device it was done on is told nothing of the kind.
+  await expect(second.locator(".security-advice")).toHaveCount(0);
+
+  // Still so after a reload, and nothing else is said before it.
+  await first.reload();
+  await expect(first.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText("Was that you, on “Smaltino web”?");
+
+  // "Yes": what happened, once more in full, over the ways to confirm this device.
+  await banner.getByRole("button", { name: "Yes" }).click();
+  const security = first.getByRole("tabpanel", { name: "Security" });
+  await expect(security).toContainText("Your account's identity was replaced on another device, probably “Smaltino web”.");
+  await expect(security).toContainText("Noticed on this device: ");
+  await themedShots(first, "identity-replaced-yes");
+  await security.getByLabel("Recovery key").fill(key);
+  await security.getByRole("button", { name: "Verify this device" }).click();
+  await expect(security).toContainText("This device is verified", { timeout: 30_000 });
+  await expect(security).not.toContainText("identity was replaced");
+  await expect(banner).toHaveCount(0);
+});
+
+test("where the account's identity was replaced by somebody else, their device is signed out first and then the password changed", async ({ browser }) => {
+  const otto = await register(`otto${runId()}`);
+  const { first, second } = await identityReplacedElsewhere(browser, otto);
+  const banner = first.locator(".security-advice");
+  await expect(banner).toContainText("Was that you, on “Smaltino web”?", { timeout: 30_000 });
+  await banner.getByRole("button", { name: "No" }).click();
+  const devices = first.getByRole("tabpanel", { name: "Devices" });
+  await expect(devices).toContainText("someone else may be signed in to your account");
+  await expect(devices.locator(".steps li")).toHaveText([
+    "Select “Smaltino web” below and sign it out, with every other device that is not yours.",
+    "Then change your password.",
+  ]);
+  // Never the way of starting over once more, and no letting in of another device.
+  await expect(devices).not.toContainText("Start over");
+  await expect(devices).not.toContainText("Link a new device");
+  // That device stands first, by itself, and nothing is chosen for the user.
+  const groups = devices.locator(".device-group");
+  await expect(groups).toHaveCount(2);
+  await expect(groups.nth(0)).toHaveAccessibleName("Where it was probably done");
+  await expect(groups.nth(1)).toHaveAccessibleName("This device");
+  const box = groups.nth(0).getByRole("checkbox", { name: "Select: Smaltino web" });
+  await expect(box).not.toBeChecked();
+  await themedShots(first, "identity-replaced-no");
+  // Reached from the security page too.
+  await first.getByRole("tab", { name: "Security" }).click();
+  await first.getByRole("button", { name: "That was not me" }).click();
+  await box.check();
+  await devices.getByRole("button", { name: "Sign out 1 device" }).click();
+  const asked = first.getByRole("alertdialog", { name: "Sign out 1 device" });
+  await asked.getByLabel("Your password, to sign this device out").fill(otto.password);
+  await asked.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(asked).toHaveCount(0);
+  await expect(devices.locator(".steps li").first()).toHaveText("“Smaltino web” is signed out. Sign out every other device that is not yours as well.", { timeout: 60_000 });
+  await expect(second.getByRole("navigation", { name: "Rooms" })).toHaveCount(0, { timeout: 60_000 });
+  // Then the password, from the same place.
+  await devices.getByRole("button", { name: "Change password" }).click();
+  const changing = first.getByRole("dialog", { name: "Change password" });
+  await changing.getByLabel("Current password").fill(otto.password);
+  await changing.getByLabel("New password", { exact: true }).fill(`${otto.password}-anew`);
+  await changing.getByLabel("New password again").fill(`${otto.password}-anew`);
+  await changing.getByRole("button", { name: "Change password" }).click();
+  await expect(devices.getByRole("status")).toContainText("Password changed.");
+  // The question stands until this device is confirmed: nothing was settled by itself.
+  await first.getByRole("button", { name: "Close" }).click();
+  await expect(banner).toContainText("Your account's identity was replaced");
+});
+
+// Until 25 December 2026 signing in made the account another identity here, unasked, and every
+// other device of the account had to be confirmed again.
+test("signing in makes no new identity where the server gives none for an account that had one", async ({ browser }) => {
+  const paula = await register(`paula${runId()}`);
+  const first = await openPage(browser);
+  await signIn(first, paula);
+  await expect(first.getByRole("button", { name: "Set up recovery" })).toBeVisible();
+  const second = await openPage(browser);
+  await second.route(/\/keys\/query$/, async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    const answer = await route.fetch();
+    const said = await answer.json();
+    delete said.master_keys;
+    await route.fulfill({ response: answer, json: said });
+  });
+  let made = 0;
+  second.on("request", (request) => {
+    if (request.method() === "POST" && request.url().includes("/keys/device_signing/upload")) made += 1;
+  });
+  // The step after signing in, as for any other device of the account; and the way past it.
+  await signInWithoutConfirming(second, paula);
+  await expect(second.locator(".security-advice")).toContainText("Confirm it is you to read your message history on this device.");
+  expect(made).toBe(0);
+  // The first is as it was.
+  await expect(first.locator(".security-advice")).toContainText("your message history is lost with it");
+});
+
 /** With SHOTS set: the page as it is, in light, dark and black, for the design system. */
 async function themedShots(page: Page, name: string) {
   if (!process.env.SHOTS) return;

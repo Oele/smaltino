@@ -269,6 +269,20 @@ async fn no_device_is_named_for_a_new_identity_that_two_had_signed() {
         ),
         "{told:?}"
     );
+
+    // Starting over is a way to confirm it too, for who chooses that: now the others, which
+    // were confirmed with the identity before, are the ones to be told.
+    start_over(&laptop).await;
+    until(
+        &mut on_laptop,
+        "the laptop confirmed by itself",
+        is_verified,
+    )
+    .await;
+    for (states, whose) in [(&mut in_browser, "browser"), (&mut on_tablet, "tablet")] {
+        let told = until(states, whose, |s| s.replaced.clone()).await;
+        assert_eq!(told.device_id.as_deref(), Some(laptop.device_id()));
+    }
 }
 
 /// What a server answers about the account's keys without its identity, as the rule of a proxy.
