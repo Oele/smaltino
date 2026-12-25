@@ -193,8 +193,10 @@ pub struct App {
     /// What the server said a room keeps pinned, for the rooms whose pinned state this
     /// device did not hold yet when it was asked, and those whose pins it changed
     /// (`pins.rs`).
-    pub(crate) pinned_at_server: std::sync::Mutex<
-        std::collections::HashMap<matrix_sdk::ruma::OwnedRoomId, crate::pins::Said>,
+    pub(crate) pinned_at_server: Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<matrix_sdk::ruma::OwnedRoomId, crate::pins::Said>,
+        >,
     >,
     /// Whose turn it is to change a room's pinned messages: one change at a time in each
     /// room (`pins.rs`), apart from the turns to send in it.
@@ -731,7 +733,7 @@ impl App {
             hearing_changes: tokio::sync::Mutex::new(()),
             mailings: crate::emails::Mailings::default(),
             searched_to_start: std::sync::Mutex::default(),
-            pinned_at_server: std::sync::Mutex::default(),
+            pinned_at_server: Arc::default(),
             pin_turns: crate::turns::Turns::default(),
             emoji_picked_here: crate::recent_emoji::PickedHere::default(),
             versions_asked_again: std::sync::atomic::AtomicBool::default(),
