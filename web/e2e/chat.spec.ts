@@ -1529,7 +1529,6 @@ async function identityReplacedElsewhere(browser: Browser, user: User): Promise<
   await first.getByRole("button", { name: "Set up recovery" }).click();
   await first.getByRole("button", { name: "Create recovery key" }).click();
   await first.getByRole("button", { name: "I have saved it" }).click();
-  await first.getByRole("button", { name: "Close" }).click();
   const second = await openPage(browser);
   await signInWithoutConfirming(second, user);
   await second.getByRole("button", { name: "Verify", exact: true }).click();
