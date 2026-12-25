@@ -401,3 +401,61 @@ export function forgetDrafts(userId?: string) {
   }
   writes = writes.then(finishForgetting).catch((e: unknown) => console.warn("files laid ready could not be removed:", e));
 }
+
+/** A new thing's own key among what is laid ready. */
+export const laidReadyKey = () => `${Date.now()}-${Math.random()}`;
+
+// What was sent from a conversation's box and could not go after all (the conversation could
+// not be opened, or the core did not take it) goes back to where it was written: into the box,
+// where that is on the page, and in any case into what is kept of the conversation, so that
+// nothing is lost where it was left or stands behind the word that it could not be opened.
+
+/** What did not go: its words, the people named in them, the files and stickers. */
+export type Unsent = { words?: string; mentions?: Mention[]; things?: LaidReady[] };
+
+/** The boxes on the page, by conversation. */
+const boxes = new Map<string, (back: Required<Unsent>) => void>();
+/** What came back a moment ago, by conversation, in the order in which it was sent. */
+const cameBack = new Map<string, Unsent[]>();
+
+/** Calls `take` with what comes back to a conversation, for the box that shows it, until the result is called. */
+export function takesBack(userId: string, roomId: string, take: (back: Required<Unsent>) => void): () => void {
+  const conversation = key(userId, roomId);
+  boxes.set(conversation, take);
+  return () => {
+    if (boxes.get(conversation) === take) boxes.delete(conversation);
+  };
+}
+
+/**
+ * The way to give back what is sent now, if it cannot go: to be asked for at the moment of
+ * sending. Nothing comes back for an account that was signed out since.
+ */
+export function toGiveBack(userId: string, roomId: string): (unsent: Unsent) => void {
+  const began = era;
+  const conversation = key(userId, roomId);
+  return (unsent) => {
+    if (began !== era) return;
+    const all = cameBack.get(conversation);
+    if (all) {
+      all.push(unsent);
+      return;
+    }
+    const these = [unsent];
+    cameBack.set(conversation, these);
+    // (A moment later: whatever could not go for the same reason comes back together, in the
+    // order in which it was sent, before what was written since.)
+    setTimeout(() => {
+      cameBack.delete(conversation);
+      if (began !== era) return;
+      const words = these.flatMap((one) => (one.words ? [one.words] : [])).join("\n");
+      const mentions = these.flatMap((one) => one.mentions ?? []);
+      const things = these.flatMap((one) => one.things ?? []);
+      const now = draftOf(userId, roomId);
+      if (words) keepDraft(userId, roomId, now ? `${words}\n${now}` : words);
+      if (mentions.length > 0) keepMentions(userId, roomId, [...mentions, ...mentionsOf(userId, roomId)]);
+      if (things.length > 0) keepLaidReady(userId, roomId, [...things, ...laidReadyIn(userId, roomId)]);
+      boxes.get(conversation)?.({ words, mentions, things });
+    }, 0);
+  };
+}
