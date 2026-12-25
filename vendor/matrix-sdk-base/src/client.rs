@@ -13,7 +13,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-// Changed for smaltino to persist a restored membership under the state-store lock.
+// Changed for smaltino to persist a restored membership under the state-store lock, and to
+// take over the user's own change of what rooms are direct before a sync brings it.
 // See vendor/README.md and vendor/matrix-sdk-base.patch.
 
 #[cfg(feature = "unstable-msc4536")]
@@ -52,13 +53,15 @@ use ruma::{
     OwnedRoomId, OwnedUserId, RoomId, UserId,
     api::client::{self as api, sync::sync_events::msc4186},
     events::{
-        StateEvent, StateEventType,
+        GlobalAccountDataEventType, StateEvent, StateEventType,
+        direct::DirectEventContent,
         ignored_user_list::IgnoredUserListEventContent,
         push_rules::{PushRulesEvent, PushRulesEventContent},
         room::member::SyncRoomMemberEvent,
     },
     profile::UserProfileUpdate,
     push::Ruleset,
+    serde::Raw,
 };
 use tokio::sync::{Mutex, MutexGuard, broadcast};
 #[cfg(feature = "e2e-encryption")]
@@ -654,6 +657,31 @@ impl BaseClient {
     ) -> Result<()> {
         self.state_store.save_changes_with_guard(guard, changes).await?;
         Ok(())
+    }
+
+    /// Take over what the user's own client just wrote down with the homeserver of
+    /// which rooms are direct (`m.direct`), as when a sync brings it: saved among
+    /// the account's data, and applied to the rooms.
+    pub async fn receive_direct_rooms(&self, content: &DirectEventContent) -> Result<()> {
+        let event = Raw::new(&serde_json::json!({
+            "type": GlobalAccountDataEventType::Direct,
+            "content": content,
+        }))
+        .map_err(crate::StoreError::Json)?
+        .cast_unchecked();
+
+        let state_store_guard = self.state_store_lock().lock().await;
+        let mut context = Context::default();
+
+        processors::account_data::global(&[event]).apply(&mut context, &self.state_store).await;
+        processors::changes::save_and_apply(
+            context,
+            &self.state_store,
+            &state_store_guard,
+            &self.ignore_user_list_changes,
+            None,
+        )
+        .await
     }
 
     /// Receive a response from a sync call.

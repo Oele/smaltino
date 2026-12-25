@@ -4053,6 +4053,49 @@ test("a link that a message hides is not named, previewed or asked about until i
   expect(asked).toEqual([at("seen"), at("alone"), at("covered")]);
 });
 
+// A conversation of two that was just made is one at once, not only when a sync brings back
+// that it is: its info offered a room's settings until then, and asking for a conversation
+// with the same person again made a second one. Every answer to a sync is held here from the
+// moment the conversation is asked for.
+test("a conversation of two has no room's settings from the moment it is made", async ({ browser }) => {
+  const run = runId();
+  const [ola, pip] = [await register(`ola${run}`), await register(`pip${run}`)];
+  const page = await openPage(browser);
+  let hold = false;
+  const held: (() => void)[] = [];
+  await page.context().route(/\/_matrix\/client\/.*\/sync(\?|$)/, async (route) => {
+    const response = await route.fetch({ timeout: 0 }).catch(() => undefined);
+    if (hold) await new Promise<void>((go) => held.push(go));
+    // (The page may be gone by then, or have given the request up.)
+    await (response ? route.fulfill({ response }) : route.abort()).catch(() => undefined);
+  });
+  await signIn(page, ola);
+  await startNew(page, "Chat with someone");
+  await page.getByLabel("Who do you want to talk to?").fill(pip.userId);
+  const found = page.getByRole("button", { name: pip.userId });
+  await expect(found).toBeVisible();
+  hold = true;
+  await found.click();
+  await expect(page.locator(".room > header .title-button")).toBeVisible();
+  const info = await roomInfo(page);
+  await expect(info.getByRole("button", { name: /^Files/ })).toBeVisible();
+  await expect(info.getByRole("button", { name: /^(Security & privacy|Roles & permissions)/ })).toHaveCount(0);
+  await page.waitForTimeout(1000);
+  await expect(info.getByRole("button", { name: /^(Security & privacy|Roles & permissions)/ })).toHaveCount(0);
+
+  // Asked for again, it is the same one: one room with Pip, still without a sync.
+  await info.getByRole("button", { name: "Close" }).click();
+  await startNew(page, "Chat with someone");
+  await page.getByLabel("Who do you want to talk to?").fill(pip.userId);
+  await page.getByRole("button", { name: pip.userId }).click();
+  await expect(page.getByLabel("Who do you want to talk to?")).toHaveCount(0);
+  await expect(composer(page)).toBeVisible();
+  await expect.poll(async () => (await joinedRooms(await apiToken(ola))).length).toBe(1);
+  hold = false;
+  for (const go of held) go();
+  await expect(composer(page)).toBeEnabled();
+});
+
 test("naming someone: an @ completes their name, and the message stands out for them", async ({ browser }) => {
   const run = runId();
   const pim = await register(`pim${run}`);

@@ -1862,3 +1862,26 @@ which chats are direct).
 seconds: it failed on both lab servers without the change.
 
 When it can go: when a release of matrix-sdk takes a request configuration for joining a room.
+
+## matrix-sdk-base and matrix-sdk 0.21.0 + a room marked as direct is one at once
+
+`matrix-sdk-base.patch` and `matrix-sdk.patch`, ours, 2026-12-25. When the SDK marks a room as
+a conversation of two (`Account::mark_as_dm` for a room just made with `create_dm`,
+`Room::set_is_direct` after joining one), it writes the account's `m.direct` with the
+homeserver, and the client itself knew of it only once a sync brought that back. Now the same
+content is taken over at once where the server took it: `BaseClient::receive_direct_rooms` in
+`src/client.rs` does with it what a sync does (saves it among the account's data and applies it
+to the rooms), called by `Client::took_direct_rooms` from both places. It is saved too, and not
+only set on the room, because a sync without account data applies what is saved anew: the mark
+would be gone again.
+
+Until then an app showed a conversation of two that it had just made as a room, with the
+settings of one, and `get_dm_room` did not find it: asked for a conversation with the same
+person again, the core made a second one. And `set_is_direct` starts from what is saved: within
+that moment it wrote an `m.direct` without the conversation made just before.
+
+`crates/smaltino-core/tests/direct.rs` tests it without a homeserver, and
+`a_conversation_of_two_is_one_before_sync_says_so` in `crates/smaltino-core/tests/joins.rs` with
+one whose sync is held.
+
+When it can go: when a release of matrix-sdk applies its own change of `m.direct`.
