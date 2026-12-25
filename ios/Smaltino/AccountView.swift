@@ -293,7 +293,7 @@ private struct DiagnosticSheet: View {
         } label: {
             Label(copied ? t("Copied") : t("Copy log"), systemImage: copied ? "checkmark" : "doc.on.doc")
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.filledPrimary)
         .accessibilityIdentifier("report-copy")
         ShareLink(item: report.text) { Label(t("Share"), systemImage: "square.and.arrow.up") }
             .buttonStyle(.borderedPrimary)

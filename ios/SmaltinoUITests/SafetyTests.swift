@@ -183,6 +183,20 @@ final class SafetyTests: AppTest {
         app.buttons["report-share"].tap()
         XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 30), "the device's own sheet to share with")
         shot("report-share")
+
+        // In dark the accent is light: the words on it are not.
+        app.terminate()
+        app.launchArguments = ["--mute", "-brightness", "dark"]
+        app.launch()
+        openAccount()
+        reach(report, "reporting a problem, in dark")
+        tap(report, until: preview, "the preview in dark")
+        settle()
+        shot("report-preview-dark")
+        let scene = AuditScene(app, XCUIScreen.main.screenshot())
+        for button in [copy, app.buttons["report-share"]] {
+            XCTAssertGreaterThanOrEqual(scene.buttonLabelContrast(in: button.frame) ?? 0, 4.5, "\(button.label), readable in dark")
+        }
     }
 
     /// The server's room directory leaves out rooms whose name, topic or address marks them as
