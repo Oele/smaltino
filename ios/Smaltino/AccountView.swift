@@ -24,6 +24,9 @@ struct AccountView: View {
     @State private var busy = false
     @State private var problem: String?
     @State private var securing = false
+    /// Whether the security sheet is to ask at once about starting over with a new identity
+    /// (from what to do where somebody else replaced it: ReplacedView.swift).
+    @State private var startingOver = false
     @State private var weighing = false
     @State private var leaving = false
     /// The page behind this one that is open.
@@ -93,7 +96,11 @@ struct AccountView: View {
             .navigationDestination(item: $page) { page in
                 switch page {
                 case .settings: SettingsView(session: session, sought: atPictures)
-                case .devices: DevicesView(session: session)
+                case .devices:
+                    DevicesView(session: session) {
+                        startingOver = true
+                        securing = true
+                    }
                 case .licences: LicencesView()
                 }
             }
@@ -121,6 +128,7 @@ struct AccountView: View {
             }
             .sheet(isPresented: $securing, onDismiss: {
                 settingUp = false
+                startingOver = false
                 if askAgain {
                     askAgain = false
                     askToSignOut()
@@ -129,7 +137,7 @@ struct AccountView: View {
                 SecurityView(session: session, keySaved: settingUp ? {
                     askAgain = true
                     securing = false
-                } : nil)
+                } : nil, startingOver: startingOver)
             }
             // What signing out would cost, asked as on Android and the web: the two warnings
             // as alerts, the recovery key on a sheet of its own (SignOutKeySheet).

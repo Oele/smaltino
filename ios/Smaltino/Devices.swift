@@ -36,6 +36,8 @@ final class DeviceList {
 /// user stands over them (ReplacedView.swift), and that device before the others.
 struct DevicesView: View {
     let session: Session
+    /// Leads to starting over with a new identity, on the security page: the last of what to do there.
+    let startOver: () -> Void
 
     @State private var list = DeviceList()
     /// The other devices chosen to be signed out together.
@@ -65,7 +67,7 @@ struct DevicesView: View {
                 // Letting a new device in by a QR code (QrSignIn.swift). (Not while the account's identity is in question.)
                 if replaced == nil { LinkDeviceRow(session: session) }
                 if let devices {
-                    if let replaced { NotMe(session: session, replaced: replaced, listed: suspect != nil) }
+                    if let replaced { NotMe(session: session, replaced: replaced, listed: suspect != nil, startOver: startOver) }
                     group("suspect", t("Where it was probably done"), suspect.map { [$0] } ?? [], counted: false)
                     group("current", t("This device"), devices.filter(\.isCurrent), counted: false)
                     group("verified", t("Verified"), rest.filter { $0.trust == .verified })

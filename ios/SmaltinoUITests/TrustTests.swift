@@ -148,8 +148,9 @@ final class TrustTests: AppTest {
 
     /// The account's identity is replaced on another device: this one, confirmed before, says so
     /// and on which device, over the list and after a new start. "No" leads to what to do: that
-    /// device signed out, which stands first, then the password; nothing is chosen or done by
-    /// itself. "Yes" leads to confirming this device again, after which nothing is said any more.
+    /// device signed out, which stands first, then the password, and last starting over with a new
+    /// identity, which is asked about first; nothing is chosen or done by itself. "Yes" leads to
+    /// confirming this device again, after which nothing is said any more.
     func testAConfirmedDeviceSaysThatTheIdentityWasReplaced() async throws {
         let lab = try Lab()
         let name = "oda\(Lab.run)"
@@ -196,6 +197,15 @@ final class TrustTests: AppTest {
         XCTAssertTrue(showing("“test peer” is signed out.").waitForExistence(timeout: 60), "word that it is signed out")
         tap(element("not-me-password"), until: element("password-old"), "the password to be changed")
         element("cancel").tap()
+        XCTAssertTrue(showing("Then start over with a new identity.").exists, "the last step")
+        let last = element("not-me-start-over")
+        if !last.isHittable { reach(last, "the way to it") }
+        tap(last, until: showing("Do this once nobody else is signed in to your account."), "what starting over means here")
+        XCTAssertTrue(app.alerts.buttons["reset-start"].firstMatch.exists)
+        shot("identity-replaced-start-over")
+        app.alerts.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(element("replaced-note").waitForExistence(timeout: 10), "the security page under it")
+        element("security-close").tap()
 
         // (Still asked: signing it out settles nothing by itself.)
         closeAccount()

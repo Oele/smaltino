@@ -10,6 +10,9 @@ struct SecurityView: View {
     /// Told once a new recovery key is saved, where this was opened to make one (on the way
     /// to signing out).
     var keySaved: (() -> Void)? = nil
+    /// Whether starting over with a new identity is asked about at once: for who comes from an
+    /// identity that is not theirs (ReplacedView.swift).
+    @State var startingOver = false
     @Environment(\.dismiss) private var dismiss
 
     /// A recovery key that was just made: shown once.
@@ -35,7 +38,12 @@ struct SecurityView: View {
             .surfaces()
             .navigationTitle(t("Security"))
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(isPresented: $notMe) { DevicesView(session: session) }
+            .navigationDestination(isPresented: $notMe) {
+                DevicesView(session: session) {
+                    notMe = false
+                    startingOver = true
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(t("Close")) { dismiss() }.onGlass().accessibilityIdentifier("security-close")
@@ -60,7 +68,7 @@ struct SecurityView: View {
         } else if let state, state.device != .unknown, state.recovery != .unknown {
             if state.device == .unverified || state.recovery == .incomplete {
                 if let replaced = state.replaced { ReplacedNote(replaced: replaced) { notMe = true } }
-                RecoverView(session: session, busy: busy, attempt: attempt)
+                RecoverView(session: session, busy: busy, startOver: $startingOver, attempt: attempt)
             } else if state.recovery == .disabled {
                 Text(t("Your messages are end-to-end encrypted, and the keys to them are only on this device. A recovery key lets you get your message history back on a new device, and proves there that it is you."))
                 Button(busy ? t("Creating…") : t("Create recovery key")) {
@@ -119,15 +127,19 @@ struct Quiet: View {
 
 /// Verifying this device with the account's recovery key, or asking another device. In the step
 /// after signing in (`onTry`, told as the key is tried: DeviceCheckView.swift), without the way
-/// of starting over: that is not a way to sign in, and the account's own screen has it.
+/// of starting over: that is not a way to sign in, and the account's own screen has it. With
+/// `startOver` that is asked about at once, for who comes from an identity that is not theirs.
 struct RecoverView: View {
     let session: Session
     let busy: Bool
+    var startOver: Binding<Bool> = .constant(false)
     let attempt: (@escaping @MainActor () async throws -> Void) -> Void
     var onTry: (() -> Void)?
     @State private var key = ""
     /// Whether starting over is asked once more (an alert, as Android's and the web's dialog).
     @State private var asking = false
+    /// Whether it is asked because the identity is not theirs: what it means is then something else.
+    @State private var notTheirs = false
     /// What starting over waits for once begun: the password, or an approval at the server.
     @State private var resetting: IdentityReset?
 
@@ -154,16 +166,26 @@ struct RecoverView: View {
         }
         .pageRow()
         .accessibilityIdentifier("verify-with-device")
-        if onTry == nil { startOver }
+        if onTry == nil { anotherIdentity }
     }
 
-    @ViewBuilder private var startOver: some View {
+    @ViewBuilder private var anotherIdentity: some View {
         Quiet(t("Neither of those?"))
         ListRow(t("Start over with a new identity"), leading: .icon("arrow.counterclockwise"), density: .oneLine, danger: true) {
+            notTheirs = false
             asking = true
         }
         .pageRow()
         .accessibilityIdentifier("reset-identity")
+        // (An alert comes only once the sheet or the page before it has come to rest.)
+        .task(id: startOver.wrappedValue) {
+            guard startOver.wrappedValue else { return }
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            notTheirs = true
+            asking = true
+            startOver.wrappedValue = false
+        }
         .alert(t("Start over with a new identity?"), isPresented: $asking) {
             Button(t("Cancel"), role: .cancel) {}
             Button(t("Start over"), role: .destructive) {
@@ -174,7 +196,9 @@ struct RecoverView: View {
             }
             .accessibilityIdentifier("reset-start")
         } message: {
-            Text(t("Only when your recovery key is lost and no other device of yours is signed in. Encrypted messages from before stay unreadable here, and people who verified you are told that your identity changed and asked to verify you again."))
+            Text(notTheirs
+                 ? t("Do this once nobody else is signed in to your account. Your other devices then have to be confirmed again, and people who verified you are told that your identity changed and asked to verify you again.")
+                 : t("Only when your recovery key is lost and no other device of yours is signed in. Encrypted messages from before stay unreadable here, and people who verified you are told that your identity changed and asked to verify you again."))
         }
         if let resetting {
             ResetIdentityView(session: session, step: resetting) { self.resetting = nil }

@@ -3,8 +3,8 @@ import SwiftUI
 // What is said where the account's identity was replaced on another device after this one was
 // confirmed (the core's `Security.replaced`): that it was, on which device it was probably done,
 // and the question whether that was the user. "Yes" leads on to confirming this device, "No" to
-// what to do then: sign that device out, and change the password. As the web's Replaced.tsx and
-// Android's ui/Replaced.kt.
+// what to do then: sign that device out, change the password, and start over with a new identity.
+// As the web's Replaced.tsx and Android's ui/Replaced.kt.
 
 extension IdentityReplaced {
     /// The device it was probably done on, as it is named: what it calls itself, else its ID.
@@ -48,13 +48,15 @@ struct ReplacedNote: View {
 }
 
 /// What to do where it was not the user, over the list of devices: sign that device out
-/// (`listed`: whether it still is among them; where it is, it is the first), then change the
-/// password. Nothing of it is done by itself. Not said: to start over with an identity of their
-/// own, which while somebody else is signed in would only be replaced again.
+/// (`listed`: whether it still is among them; where it is, it is the first), change the password,
+/// and only then start over with an identity of their own: whoever made this one holds its keys,
+/// but while they are signed in another would only be replaced again. Nothing of it is done by
+/// itself. `startOver` leads to the security page, which asks first.
 struct NotMe: View {
     let session: Session
     let replaced: IdentityReplaced
     let listed: Bool
+    let startOver: () -> Void
     @Environment(\.openURL) private var openURL
     /// The server's own page, for an account that signs in there; else the password's way is offered.
     @State private var page: String?
@@ -68,6 +70,7 @@ struct NotMe: View {
                 .task { page = await session.client.accountPage() }
             step(1, signingOut)
             step(2, t("Then change your password."))
+            step(3, t("Then start over with a new identity."))
             if let page {
                 Button(t("Manage account")) {
                     if let address = URL(string: page) { openURL(address) }
@@ -83,6 +86,9 @@ struct NotMe: View {
                     }
                 if let outcome { Quiet(outcome) }
             }
+            ListRow(t("Start over with a new identity"), leading: .icon("arrow.counterclockwise"), density: .oneLine,
+                    highlight: .card, danger: true, wrap: true, action: startOver)
+                .accessibilityIdentifier("not-me-start-over")
         }
     }
 
