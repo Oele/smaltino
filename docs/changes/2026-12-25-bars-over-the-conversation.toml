@@ -1,0 +1,4 @@
+en = "What you are reading stays where it is when something appears above the conversation, such as an ongoing call."
+nl = "Wat je leest blijft staan als er boven het gesprek iets verschijnt, zoals een lopende oproep."
+es = "Lo que lees se queda en su sitio cuando aparece algo encima de la conversación, como una llamada en curso."
+platforms = ["android"]

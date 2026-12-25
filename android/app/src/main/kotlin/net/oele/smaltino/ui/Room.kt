@@ -1441,7 +1441,14 @@ private fun ConversationAt(
         // What the picker under the box measures its height against (PickerSize.kt).
         val pickerRoom = remember { PickerRoom() }
         Column(
-            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).navigationBarsPadding().imePadding()
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
+                .layout { measurable, constraints ->
+                    // (Before what is in it is measured: the list looks at it, [keepingWhatIsRead].)
+                    pickerRoom.given = constraints.maxHeight
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                }
+                .navigationBarsPadding().imePadding()
                 .onGloballyPositioned {
                     val bounds = it.boundsInRoot()
                     pickerRoom.top = bounds.top
@@ -1752,18 +1759,24 @@ private fun rememberKeyboardDownOnDrag(): NestedScrollConnection {
  * shorter, or up by as much as it grew taller, in the list's own measuring, before it is laid out
  * and drawn, so that no frame shows it moved. Not at the end ([atEnd], or there already), where
  * the foot is kept, which the list does by itself; not while it is being moved, by the reader or
- * to a message; and not as the window turns, which lays everything in it out anew. [measured]
- * keeps the width and height it was last measured at.
+ * to a message; and not as the window turns, which lays everything in it out anew. Nor for what
+ * comes or goes over the list (what is pinned, a call that goes on, the connection lost): the foot
+ * the list keeps does not move for that. [given] tells how high the conversation may be, all of it,
+ * the box and the keyboard under the list too, so that what of a change is not that came from above.
+ * [measured] keeps the width and height it was last measured at, and what was given then.
  */
 private fun Modifier.keepingWhatIsRead(
     state: LazyListState,
     measured: IntArray,
+    given: () -> Int,
     atEnd: () -> Boolean,
     rows: () -> ConversationRows,
 ): Modifier = layout { measurable, constraints ->
     val width = constraints.maxWidth
     val height = constraints.maxHeight
-    val shorter = measured[1] - height
+    val now = given()
+    // (Without what of it was taken, or given back, over the list.)
+    val shorter = measured[1] - height - (measured[2] - now)
     if (measured[1] >= 0 && measured[0] == width && shorter != 0) {
         // (Read as it stands, not as something this measuring is to follow.)
         Snapshot.withoutReadObservation {
@@ -1773,15 +1786,16 @@ private fun Modifier.keepingWhatIsRead(
                 // By the message at the foot of what is in sight, as the list itself goes by its
                 // key: what came in at the same moment stands it in another place in the list.
                 val key = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == first }?.key
-                val now = rows().run { shown.indices.firstOrNull { (shown[it]?.id ?: changes[it]?.key) == key } ?: -1 }
+                val place = rows().run { shown.indices.firstOrNull { (shown[it]?.id ?: changes[it]?.key) == key } ?: -1 }
                 // (Asked of this measuring, which comes next: no scroll at once, which Compose
                 // refuses while the list is being measured.)
-                state.requestScrollToItem(if (now >= 0) now else first, offset + shorter)
+                state.requestScrollToItem(if (place >= 0) place else first, offset + shorter)
             }
         }
     }
     measured[0] = width
     measured[1] = height
+    measured[2] = now
     val placeable = measurable.measure(constraints)
     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
 }
@@ -1882,7 +1896,9 @@ private fun Messages(
     // (RoomChanges.kt), open for the one that is gone to. What is counted, and what came last, goes
     // by `visible`; places in the list by `shown`.
     var looking by remember(sought, asks) { mutableStateOf(sought != null) }
-    var openChanges by remember(client, roomId, timeline) { mutableStateOf(emptySet<String>()) }
+    // (Kept as the timeline itself comes to hand, a moment after what it shows: what was opened in
+    // that moment closed again.)
+    var openChanges by remember(client, roomId) { mutableStateOf(emptySet<String>()) }
     val gone = sought.takeIf { looking }
     val rows = remember(visible, openChanges, gone) { foldRoomChanges(visible, openChanges, gone) }
     val shown = rows.shown
@@ -2315,7 +2331,7 @@ private fun Messages(
     // was: everything moved up with the box, a line at a time, as a long answer was written (the
     // owner's report, December 2026). As on the web and iOS, away from the end it is moved down
     // again by as much before it is drawn. At the end the latest stays over the box instead.
-    val measured = remember(state) { IntArray(2) { -1 } }
+    val measured = remember(state) { IntArray(3) { -1 } }
     // Opens a run of changes, or closes it. Its line stays where it stands: the list would keep
     // what is under it, and take the line up by as much as opened, out from under the finger. At the
     // end of the conversation the end stays in sight, as for whatever comes there, up to where the
@@ -2329,8 +2345,11 @@ private fun Messages(
         val index = line.index + if (opens) changes.ids.size else -changes.ids.size
         if (!following) return state.requestScrollToItem(index, -line.offset)
         state.requestScrollToItem(0)
+        if (!opens) return
+        // (Once they are laid out: until then the list says where the line stood before.)
+        val total = state.layoutInfo.totalItemsCount + changes.ids.size
         scope.launch {
-            snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > index }
+            snapshotFlow { state.layoutInfo.totalItemsCount }.first { it >= total }
             val layout = state.layoutInfo
             val now = layout.visibleItemsInfo.firstOrNull { it.key == changes.key }
             val top = layout.viewportEndOffset - layout.afterContentPadding - line.size
@@ -2341,7 +2360,7 @@ private fun Messages(
     }
     LazyColumn(
         Modifier.fillMaxSize()
-            .keepingWhatIsRead(state, measured, atEnd = { following }, rows = { latest })
+            .keepingWhatIsRead(state, measured, given = { pickerRoom?.given ?: 0 }, atEnd = { following }, rows = { latest })
             .nestedScroll(keyboardDown).testTag("messages"),
         state = state,
         reverseLayout = true,
