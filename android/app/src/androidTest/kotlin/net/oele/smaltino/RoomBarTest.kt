@@ -20,6 +20,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import java.net.URLEncoder
 import kotlin.math.abs
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -96,7 +97,7 @@ class RoomBarTest : AppTest() {
         val jon = register("jon$run", "jon-secret-1")
         val other = peer("jon$run", "jon-secret-1")
         signIn("ida$run", "ida-secret-1")
-        waitFor("the empty list", hasText("No conversations yet."))
+        waitFor("the empty list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         runBlocking {
             other.setDisplayName("Jon Potters")
@@ -117,8 +118,8 @@ class RoomBarTest : AppTest() {
             assertTrue("no $tag in the bar", !shown(hasTestTag(tag)))
         }
         app.onNodeWithTag("room-more").performClick()
-        val voice = hasTestTag("room-more-voice-call") and hasText("Voice call")
-        val video = hasTestTag("room-more-video-call") and hasText("Video call")
+        val voice = hasTestTag("room-more-voice-call") and hasText(t("Voice call"))
+        val video = hasTestTag("room-more-video-call") and hasText(t("Video call"))
         waitFor("voice in More", voice)
         waitFor("video in More", video)
         assertTrue("voice before video", at(hasTestTag("room-more-voice-call")).bottom <= at(hasTestTag("room-more-video-call")).top)

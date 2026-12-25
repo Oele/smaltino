@@ -116,14 +116,6 @@ internal class RoomCallAction(
     val start: () -> Unit,
 )
 
-/**
- * The one person this conversation is with, who can be called here by voice or by video. The
- * core looks again at the room and at everyone in it, those invited too, before it joins.
- */
-private fun RoomSummary.callPartner(client: Client) = directWith?.takeIf {
-    isDirect && isEncrypted && !isSpace && membership == Membership.JOINED && memberCount <= 2uL && it != client.userId()
-}
-
 /** Whether [client] is the account on screen, unlocked and past its first steps, and may call. */
 internal fun mayCall(context: Context, client: Client): Boolean {
     val account = (context.applicationContext as SmaltinoApplication).account
@@ -139,7 +131,7 @@ internal fun mayCall(context: Context, client: Client): Boolean {
 @Composable
 internal fun roomCallActions(client: Client, room: RoomSummary, join: () -> Unit, denied: () -> Unit): List<RoomCallAction> {
     if (room.isSpace || room.membership != Membership.JOINED || LocalSuspended.current || appLocked()) return emptyList()
-    val other = room.callPartner(client)
+    val other = room.callPartner
     val going = room.inCall.isNotEmpty()
     if (going || other == null) {
         return listOf(
@@ -164,11 +156,12 @@ internal fun roomCallActions(client: Client, room: RoomSummary, join: () -> Unit
         DisposableEffect(Unit) { onDispose { mounted = false } }
 
         fun current() = mounted && mayCall(context, client) && Calls.canCallPerson() &&
-            latest.inCall.isEmpty() && latest.callPartner(client) == other
+            latest.inCall.isEmpty() && latest.callPartner == other
         fun begin(video: Boolean) {
             if (!current()) return
             if (!callAllowed(context, video)) return denied()
-            // In this conversation and no other: refused here, it becomes no call of the room.
+            // The core looks at the room and at who is in it again before it joins: refused, it
+            // is not begun as a call of the room instead.
             Calls.joinPerson(context, client, latest, other, latest.name, video)
         }
         val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {

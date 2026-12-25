@@ -76,7 +76,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -93,10 +95,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
-import net.oele.smaltino.AppLock
-import net.oele.smaltino.SmaltinoApplication
-import net.oele.smaltino.Stage
-import net.oele.smaltino.core.AccountState
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.HearingListener
 import net.oele.smaltino.InternalException
@@ -1212,7 +1210,6 @@ private fun notHere(space: Boolean, banned: Boolean, reason: String?): String = 
 @Composable
 private fun PersonCalls(client: Client, userId: String, name: String, open: () -> Boolean, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val account = (context.applicationContext as SmaltinoApplication).account
     val call by Calls.state.collectAsStateWithLifecycle()
     val answer by Ringing.answered.collectAsStateWithLifecycle()
     if (call?.over == false || answer != null || userId == client.userId() || LocalSuspended.current) return
@@ -1233,9 +1230,7 @@ private fun PersonCalls(client: Client, userId: String, name: String, open: () -
                 list.list.mapNotNull { update ->
                     // (It may be there before the word that it is the conversation with them,
                     // without which the core does not join.)
-                    update?.rooms?.find {
-                        it.id == id && it.membership == Membership.JOINED && it.isEncrypted && it.directWith == userId
-                    }
+                    update?.rooms?.find { it.id == id && it.callPartner == userId }
                 }.first()
             }
         } finally {

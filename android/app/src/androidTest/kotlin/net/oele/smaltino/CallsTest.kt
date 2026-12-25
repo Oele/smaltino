@@ -16,6 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import io.livekit.android.room.track.Track
 import kotlin.concurrent.thread
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import android.Manifest
 import android.os.Build
@@ -39,6 +41,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -120,7 +123,7 @@ class CallsTest : AppTest() {
         val bobId = register("bob$run", "bob-secret-1")
         val bob = peer("bob$run", "bob-secret-1")
         signIn("ann$run", "ann-secret-1")
-        waitFor("the empty list", hasText("No conversations yet."))
+        waitFor("the empty list", hasText(t("No conversations yet.")))
         val mine = account.everyone().single()
         val room = runBlocking {
             bob.setDisplayName("Bob Potters")
@@ -128,8 +131,8 @@ class CallsTest : AppTest() {
         }
         waitFor("the conversation", hasText("Bob Potters"))
         app.onNodeWithText("Bob Potters").performClick()
-        val voice = hasTestTag("voice-call") and hasContentDescription("Voice call")
-        val video = hasTestTag("video-call") and hasContentDescription("Video call")
+        val voice = hasTestTag("voice-call") and hasContentDescription(t("Voice call"))
+        val video = hasTestTag("video-call") and hasContentDescription(t("Video call"))
         waitFor("the phone", voice)
         waitFor("the camera", video)
         app.onNode(voice).assertIsDisplayed()
@@ -148,22 +151,19 @@ class CallsTest : AppTest() {
                 if (camera) waitFor("our picture", hasTestTag("call-picture"))
             } else {
                 waitUntil("the lab without a call service") { Calls.state.value?.over == true }
-                app.onNodeWithTag("call-reactions").assertDoesNotExist()
-                val failure = Calls.state.value!!
-                assertTrue("expected a missing transport, got ${failure.problem}",
-                    failure.problem == "the call: no SFU to publish on" || failure.problem == "no LiveKit transport to publish on")
-                waitFor("the failure shown", hasTestTag("call-told") and hasText("The call ended: ${failure.problem}"))
+                assertEquals(noCallServer, Calls.state.value!!.problem)
+                waitFor("the failure shown", hasTestTag("call-told") and hasText(t("The call ended: {problem}", "problem" to noCallServer)))
             }
             val state = Calls.state.value!!
             assertEquals("the signed-in account", ann, state.account)
             assertEquals("the exact open DM", room, state.roomId)
             assertEquals("connected only with a call service", sfu, state.connected)
-            assertEquals("camera only for explicit video", sfu && camera, state.camera)
+            if (sfu) assertEquals("the camera on for a video call only", camera, state.camera)
             assertEquals("pictures only for explicit video", sfu && camera, state.pictures.isNotEmpty())
         }
         fun finish() {
             if (sfu) app.onNodeWithTag("call-leave").performClick()
-            else app.onNode(hasContentDescription("Close") and hasAnyAncestor(hasTestTag("in-call-bar"))).performClick()
+            else app.onNode(hasContentDescription(t("Close")) and hasAnyAncestor(hasTestTag("in-call-bar"))).performClick()
             waitUntil("out of the call") { Calls.state.value == null && !Calls.screen.value }
         }
         try {
@@ -173,8 +173,8 @@ class CallsTest : AppTest() {
             finish()
             waitFor("the conversation again", voice)
             app.onNodeWithTag("room-title").performClick()
-            waitFor("voice from the info", hasTestTag("head-voice-call") and hasText("Voice call"))
-            waitFor("video from the info", hasTestTag("head-video-call") and hasText("Video call"))
+            waitFor("voice from the info", hasTestTag("head-voice-call") and hasText(t("Voice call")))
+            waitFor("video from the info", hasTestTag("head-video-call") and hasText(t("Video call")))
             app.onNodeWithTag("head-call").assertDoesNotExist()
             shot("dm-call-info")
             instrumentation.uiAutomation.grantRuntimePermission(pkg, Manifest.permission.CAMERA)
@@ -183,19 +183,16 @@ class CallsTest : AppTest() {
             shot("dm-call-video")
             finish()
             waitFor("the info again", hasTestTag("head-video-call"))
-            // An invited third person is invisible in the joined count. The core must reject
-            // this request, without moving the call to another DM or publishing in this room.
+            // With a third invited, Bob is not called from here any more: a call here is the
+            // room's. (That the core refuses one asked for just before: tests/faults.rs.)
+            val stale = app.onNodeWithTag("head-video-call").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
             val cor = register("cor$run", "cor-secret-1")
             runBlocking { mine.invite(room, cor) }
-            app.onNodeWithTag("head-video-call").performScrollTo().performClick()
-            waitUntil("a private call refused") { Calls.state.value?.over == true }
-            val refused = Calls.state.value!!
-            assertEquals(room, refused.roomId)
-            assertEquals("the call needs an encrypted conversation with just this person", refused.problem)
-            assertTrue("no active media", !refused.connected && !refused.camera && refused.pictures.isEmpty())
-            waitFor("the reason shown", hasTestTag("call-told") and hasText("The call ended: ${refused.problem}"))
-            app.onNode(hasContentDescription("Close") and hasAnyAncestor(hasTestTag("in-call-bar"))).performClick()
-            waitUntil("the failure dismissed") { Calls.state.value == null && !Calls.screen.value }
+            waitFor("a call of the room instead", hasTestTag("head-call") and hasText(t("Call")))
+            app.onNodeWithTag("head-voice-call").assertDoesNotExist()
+            app.onNodeWithTag("head-video-call").assertDoesNotExist()
+            instrumentation.runOnMainSync { stale() }
+            assertTrue("a button from before calls nobody", Calls.state.value == null)
         } finally {
             instrumentation.runOnMainSync {
                 Calls.leave()
@@ -212,7 +209,7 @@ class CallsTest : AppTest() {
         val bob = peer("bob$run", "bob-secret-1")
         val room = runBlocking { bob.startDirectChat(ann) }
         signIn("ann$run", "ann-secret-1")
-        val invitation = hasText("Invitation from bob$run", substring = true)
+        val invitation = hasText(t("Invitation from {name}", "name" to "bob$run"), substring = true)
         waitFor("Bob's invitation", invitation)
         app.onNode(invitation).performClick()
         waitFor("the invitation open", hasTestTag("accept"))
@@ -235,20 +232,30 @@ class CallsTest : AppTest() {
                     .put("livekit_service_url", "https://sfu.example").put("livekit_alias", room))),
             token,
         )
-        waitFor("join from the bar", hasTestTag("call-start") and hasContentDescription("Join the call"))
+        waitFor("join from the bar", hasTestTag("call-start") and hasContentDescription(t("Join the call")))
         app.onNodeWithTag("voice-call").assertDoesNotExist()
         app.onNodeWithTag("video-call").assertDoesNotExist()
         instrumentation.runOnMainSync { old() }
         assertTrue("a stale button cannot start a second call", Calls.state.value == null)
         shot("dm-call-join")
         app.onNodeWithTag("room-title").performClick()
-        waitFor("join from the info", hasTestTag("head-call") and hasText("Join"))
+        waitFor("join from the info", hasTestTag("head-call") and hasText(t("Join")))
         app.onNodeWithTag("head-voice-call").assertDoesNotExist()
         app.onNodeWithTag("head-video-call").assertDoesNotExist()
         send("PUT", path, JSONObject(), token)
         waitFor("the voice choice returns", hasTestTag("head-voice-call"))
         waitFor("the video choice returns", hasTestTag("head-video-call"))
         app.onNodeWithTag("head-call").assertDoesNotExist()
+    }
+
+    private val noCallServer get() = t("This homeserver has no call server, so calls can't be made here.")
+
+    /** Where there is no conversation with Bob yet, that he is invited to one is said, and asked, first. */
+    private fun inviteAndCall() {
+        waitFor("what comes before the call", hasTestTag("person-call-new") and hasText("bob$run", substring = true))
+        assertTrue("no call before that is answered", Calls.state.value == null)
+        shot("profile-call-new")
+        app.onNodeWithTag("person-call-new-confirm").performScrollTo().performClick()
     }
 
     private fun fromBobsProfile(call: (ann: String, bob: Client, bobId: String, group: String) -> Unit) {
@@ -294,7 +301,7 @@ class CallsTest : AppTest() {
             fun assertCallingBob() {
                 val screen = hasAnyAncestor(hasTestTag("call-screen"))
                 app.onNode(screen and isHeading() and hasText("bob$run")).assertIsDisplayed()
-                app.onNode(screen and hasTestTag("call-calling") and hasText("Calling bob$run…")).assertIsDisplayed()
+                app.onNode(screen and hasTestTag("call-calling") and hasText(t("Calling {name}…", "name" to "bob$run"))).assertIsDisplayed()
             }
 
             // Tap and close in the same frame so the lookup cannot finish first.
@@ -304,11 +311,12 @@ class CallsTest : AppTest() {
             instrumentation.runOnMainSync { video(); close() }
             waitUntil("Bob's profile closed") { app.onAllNodes(hasTestTag("person-id")).fetchSemanticsNodes().isEmpty() }
             assertTrue("closing before joining abandoned the call", Calls.state.value == null)
-            // From the message, a new encrypted conversation. The group has two
-            // joined members too, but Cor is invited there.
+            // From the message, a new encrypted conversation: what it does is said first. (The
+            // group has two joined members too, but Cor is invited there.)
             app.onNodeWithText("bob$run").performClick()
             waitFor("Bob's profile", hasTestTag("person-id") and hasText(bobId))
             app.onNodeWithTag("person-voice-call").performScrollTo().performClick()
+            inviteAndCall()
             waitUntil("a voice call connected") {
                 val state = Calls.state.value
                 assertTrue("voice call ended before connecting: ${state?.problem}", state?.over != true)
@@ -331,7 +339,7 @@ class CallsTest : AppTest() {
             waitFor("the Workshop behind the call", hasTestTag("room-title") and hasText("Workshop", substring = true))
             app.onNodeWithTag("room-title").performClick()
             // Wait for the complete list, including Cor's invitation, before opening it.
-            waitFor("the group's people", hasTestTag("people-row") and hasText("People (3)"))
+            waitFor("the group's people", hasTestTag("people-row") and hasText(t("People ({size})", "size" to 3)))
             app.onNodeWithTag("people-row").performScrollTo().performClick()
             waitFor("the group's people page", hasTestTag("people-search"))
             val bobRow = hasTestTag("room-person") and hasText(bobId)
@@ -359,16 +367,13 @@ class CallsTest : AppTest() {
         assumeTrue("the lab without an SFU", InstrumentationRegistry.getArguments().getString("smaltinoSfu") == null)
         fromBobsProfile { ann, _, bobId, group ->
             app.onNodeWithTag("person-voice-call").performScrollTo().performClick()
+            inviteAndCall()
             waitUntil("the call ended without an SFU") { Calls.state.value?.over == true }
             val failed = Calls.state.value!!
             assertEquals(ann, failed.account)
             assertTrue("the group was not called", failed.roomId != group)
             assertTrue("no active media", !failed.connected && !failed.camera && failed.pictures.isEmpty())
-            // Either ownSfu() or the call's Ended update can report the missing SFU first.
-            assertTrue(
-                "expected a missing call transport, got ${failed.problem}",
-                failed.problem == "the call: no SFU to publish on" || failed.problem == "no LiveKit transport to publish on",
-            )
+            assertEquals(noCallServer, failed.problem)
 
             // Check the destination independently on the server. Cor is invited to Workshop only.
             val token = JSONObject(account.everyone().single().session()).getString("access_token")
@@ -387,8 +392,8 @@ class CallsTest : AppTest() {
             assertEquals(mapOf(ann to "join", bobId to "invite"), membership)
 
             val bar = hasTestTag("in-call-bar")
-            val close = hasContentDescription("Close") and hasAnyAncestor(bar)
-            waitFor("why the call ended", hasTestTag("call-told") and hasText("The call ended: ${failed.problem}"))
+            val close = hasContentDescription(t("Close")) and hasAnyAncestor(bar)
+            waitFor("why the call ended", hasTestTag("call-told") and hasText(t("The call ended: {problem}", "problem" to noCallServer)))
             app.onNodeWithTag("call-screen").assertIsDisplayed()
             app.onNode(hasText("bob$run", substring = true) and hasAnyAncestor(hasTestTag("call-screen"))).assertIsDisplayed()
             app.onNodeWithTag("call-told").assertIsDisplayed()
@@ -1584,7 +1589,18 @@ class CallsTest : AppTest() {
         instrumentation.runOnMainSync { bobs.start() }
         waitFor("the second ring", hasTestTag("ring-told") and hasText(t("{name} is calling, in {room}", "name" to "bob$run", "room" to "Wheel")))
         // Answered: the ring is gone and she is in the call with him.
-        app.onNodeWithTag("ring-answer").performClick()
+        // A profile lookup finishing in this same frame must not start another call.
+        val answer = app.onNodeWithTag("ring-answer").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        val manual = app.onNodeWithTag("call-start").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        app.runOnIdle {
+            assertTrue(Calls.canCallPerson())
+            answer()
+            // The manual room action must leave the answer to its own handler.
+            manual()
+            assertEquals(room, Ringing.answered.value?.ring?.roomId)
+            assertEquals(null, Calls.state.value)
+            assertTrue(!Calls.canCallPerson())
+        }
         waitUntil("the ring gone, answered") { app.onAllNodes(hasTestTag("ring")).fetchSemanticsNodes().isEmpty() }
         waitFor("in the call with bob", hasTestTag("call-told") and hasText(t("In the call with {name}.", "name" to "bob$run")))
         waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 }

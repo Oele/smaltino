@@ -49,7 +49,6 @@ import net.oele.smaltino.core.CallMember
 import net.oele.smaltino.core.CallSfu
 import net.oele.smaltino.core.CallStatus
 import net.oele.smaltino.core.CallUpdate
-import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.RoomSummary
 
 /** What a call looks like from outside, for whatever shows it. */
@@ -173,8 +172,7 @@ object Calls {
      * their [name]: a conversation just made may have none until they join.
      */
     fun joinPerson(context: Context, client: Client, room: RoomSummary, userId: String, name: String, video: Boolean) {
-        if (!canCallPerson() || userId == client.userId()) return
-        if (room.membership != Membership.JOINED || !room.isEncrypted) return
+        if (!canCallPerson() || room.callPartner != userId) return
         begin(context, client, room.id, name.ifBlank { userId }, room.isEncrypted, userId, video)
     }
 
@@ -414,10 +412,9 @@ internal class CallSession(
                         told.trySend(update)
                     }
                 }
-                // A direct room may have gained a third member since the button was pressed.
-                // The core checks the intended person again at the point of joining.
+                // (For one person: only where the conversation is with just them still.)
                 val call = if (person == null) client.joinCall(state.roomId, listener)
-                    else client.joinPersonCall(state.roomId, person, listener)
+                    else client.joinPersonCall(state.roomId, person, video, listener)
                 joined = call
                 // Left before it had begun: said to the others now that it can be, and over
                 // when the core says so.
