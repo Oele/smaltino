@@ -97,6 +97,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         println!("stage: Cancelled (by us: {by_us}): {reason}");
                         break;
                     }
+                    Verification::Choosing { .. } => {
+                        // The other side has a camera; this one has no screen to scan.
+                        println!("stage: a code is possible; taking the emoji");
+                        app.compare_emoji_instead().await?;
+                    }
                     other => println!("stage: {other:?}"),
                 }
             }

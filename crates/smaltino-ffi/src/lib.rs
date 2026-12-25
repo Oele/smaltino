@@ -2906,7 +2906,7 @@ impl Client {
         )
     }
 
-    /// Offers to compare emoji with one of the account's other devices.
+    /// Offers to verify one of the account's other devices, by a code or the emoji.
     pub async fn request_verification_of(
         self: Arc<Self>,
         device_id: String,
@@ -2941,13 +2941,19 @@ impl Client {
         )
     }
 
-    /// Asks the account's other devices to compare emoji with this one.
+    /// Whether this device can scan a code that another one shows, that is, has a camera:
+    /// not until the app says so.
+    pub fn set_scans_codes(&self, can: bool) {
+        self.app.set_scans_codes(can);
+    }
+
+    /// Asks the account's other devices to verify this one.
     pub async fn request_verification(self: Arc<Self>) -> Result<(), ClientError> {
         in_runtime(async move { Ok(self.app.request_verification().await?) }).await
     }
 
-    /// Asks another person to verify with this account by comparing emoji; the request
-    /// travels in the direct chat with them, started if there is none.
+    /// Asks another person to verify with this account; the request travels in the direct
+    /// chat with them, started if there is none.
     pub async fn request_verification_of_person(
         self: Arc<Self>,
         user_id: String,
@@ -2956,9 +2962,33 @@ impl Client {
             .await
     }
 
-    /// Accepts another device's request to compare emoji.
+    /// Accepts another device's request to verify.
     pub async fn accept_verification(self: Arc<Self>) -> Result<(), ClientError> {
         in_runtime(async move { Ok(self.app.accept_verification().await?) }).await
+    }
+
+    /// With the choice between a code and the emoji on screen: the emoji, on both devices.
+    pub async fn compare_emoji_instead(self: Arc<Self>) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.compare_emoji_instead().await?) }).await
+    }
+
+    /// A QR code scanned to verify with, as the bytes in it. `false`: it has nothing to do
+    /// with this, go on scanning. `true`: dealt with, and the stage says how.
+    pub async fn scan_verification_code(
+        self: Arc<Self>,
+        code: Vec<u8>,
+    ) -> Result<bool, ClientError> {
+        in_runtime(async move { Ok(self.app.scan_verification_code(&code).await?) }).await
+    }
+
+    /// The other device says it worked, now that it has scanned the code shown here.
+    pub async fn confirm_code_scanned(self: Arc<Self>) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.confirm_code_scanned().await?) }).await
+    }
+
+    /// The other device does not say so: another one may have scanned the code.
+    pub async fn deny_code_scanned(self: Arc<Self>) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.app.deny_code_scanned().await?) }).await
     }
 
     /// The user says both devices show the same.

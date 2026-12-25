@@ -1,5 +1,10 @@
-//! Verifying by comparing emoji on both screens: a device of the same account, or another
-//! person from one of their devices.
+//! Verifying by a QR code that one device shows and the other scans, or by comparing emoji on
+//! both screens: a device of the same account, or another person from one of their devices.
+//!
+//! Emoji only protect somebody who really compares them; a scanned code cannot be waved
+//! through. So where one side can scan what the other shows, both get that choice, with the
+//! emoji a step away; where neither can (two browsers, or an app that has emoji only), the
+//! emoji begin by themselves.
 //!
 //! One flow at a time. The stages are reported as snapshots; the SDK does the cryptography
 //! and, once a flow has succeeded, hands a new device the account's secrets, or signs the
@@ -9,19 +14,24 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     pin::pin,
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::{
+        Arc, Mutex, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use futures_util::{
     StreamExt,
     future::{Either, select},
-    pin_mut,
+    pin_mut, stream,
 };
 use matrix_sdk::{
     Client, Room,
     encryption::verification::{
-        CancelInfo, SasState, SasVerification, VerificationRequest, VerificationRequestState,
+        CancelInfo, QrVerification, QrVerificationData, QrVerificationState, SasState,
+        SasVerification, ScanError, Verification as Begun, VerificationRequest,
+        VerificationRequestState,
     },
     event_cache::RedecryptorReport,
     ruma::{
@@ -35,7 +45,7 @@ use matrix_sdk::{
                 VerificationMethod,
                 cancel::{CancelCode, KeyVerificationCancelEventContent},
                 request::ToDeviceKeyVerificationRequestEvent,
-                start::ToDeviceKeyVerificationStartEvent,
+                start::{StartMethod, ToDeviceKeyVerificationStartEvent},
             },
             macros::EventContent,
             relation::Reference,
@@ -59,6 +69,24 @@ pub struct VerificationEmoji {
     pub symbol: String,
     /// Its English name, such as "Dog".
     pub description: String,
+}
+
+/// The code of a verification under way, for the other device to scan: the bytes a QR code
+/// holds (byte mode). There is a secret in it, which proves to this device that the other
+/// one has scanned it; so it is shown on the screen and written nowhere, and prints as
+/// nothing.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct VerificationCode(pub Vec<u8>);
+
+#[cfg(feature = "uniffi")]
+uniffi::custom_newtype!(VerificationCode, Vec<u8>);
+
+impl std::fmt::Debug for VerificationCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VerificationCode(..)")
+    }
 }
 
 /// Where a verification stands. `is_self` tells a flow between two devices of this
@@ -87,6 +115,26 @@ pub enum Verification {
         user_name: Option<String>,
         is_self: bool,
     },
+    /// Both devices agreed, and one of them can scan a code that the other shows. Nothing
+    /// begins until one of the two does, or the user of either chooses the emoji
+    /// ([`App::compare_emoji_instead`]).
+    Choosing {
+        /// The code to show here; `None` when the other device cannot scan one.
+        code: Option<VerificationCode>,
+        /// Whether this device can scan the code the other one shows
+        /// ([`App::scan_verification_code`]).
+        can_scan: bool,
+    },
+    /// This device scanned the other's code, and it is right: "it worked". The user of the
+    /// other device is asked whether this one says so.
+    WeScanned,
+    /// The other device says it has scanned the code shown here. Does it say that it
+    /// worked? Only the user can tell: [`App::confirm_code_scanned`] or
+    /// [`App::deny_code_scanned`].
+    TheyScanned,
+    /// The user said here that the other device says it worked; that device has yet to
+    /// hear it and end the verification.
+    Finishing,
     /// Both devices agreed and are working out what to show.
     Starting,
     /// Both devices show the same pictures if nobody is in between. Without emoji support
@@ -116,11 +164,64 @@ impl Verification {
     }
 
     fn cancelled(info: &CancelInfo) -> Self {
+        let reason = match info.cancel_code() {
+            // (The emoji differ, the keys in a code do, or its secret does.)
+            CancelCode::MismatchedSas | CancelCode::KeyMismatch => mismatch(),
+            CancelCode::UserMismatch => other_account(),
+            _ => info.reason().to_owned(),
+        };
         Self::Cancelled {
-            reason: info.reason().to_owned(),
+            reason,
             by_us: info.cancelled_by_us(),
         }
     }
+
+    /// The end of a verification that both devices took another way at once.
+    fn collided() -> Self {
+        Self::Cancelled {
+            // (What the user is told when both devices began the comparison in the same
+            // instant and the SDK gave up both beginnings; or when one began it as the
+            // other scanned a code.)
+            reason: crate::words::t("Both devices began comparing at the same moment. Ask again"),
+            by_us: false,
+        }
+    }
+}
+
+/// What a QR code is for, by how it begins: both kinds that these apps show and scan are
+/// told apart here, for each to say what the other is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CodeFor {
+    /// Verifying a device or a person: this module.
+    Verifying,
+    /// Signing in on a new device: `qrlogin.rs`.
+    SigningIn,
+    /// Neither: any other QR code.
+    SomethingElse,
+}
+
+impl CodeFor {
+    pub(crate) fn of(code: &[u8]) -> Self {
+        // (Matrix's codes of version 2: the mode says what for. Verifying has 0 to 2, and
+        // MSC4108, the older kind of signing in, 3 and 4. MSC4388's have a beginning of
+        // their own.)
+        match code {
+            [b'M', b'A', b'T', b'R', b'I', b'X', 2, 0..=2, ..] => Self::Verifying,
+            [b'M', b'A', b'T', b'R', b'I', b'X', 2, 3..=4, ..] => Self::SigningIn,
+            code if code.starts_with(b"IO_ELEMENT_MSC4388") => Self::SigningIn,
+            _ => Self::SomethingElse,
+        }
+    }
+}
+
+/// What the two devices have differs: the emoji, or the keys in a code.
+fn mismatch() -> String {
+    crate::words::t("The two do not match: someone may be in between")
+}
+
+/// A code was scanned that the device of another account showed.
+fn other_account() -> String {
+    crate::words::t("That code belongs to another account")
 }
 
 /// The type of the to-device event this device sends itself in `nudge`.
@@ -226,6 +327,8 @@ struct Flow {
     /// The device that asked, when the request came in from another device.
     asked_by: Option<OwnedDeviceId>,
     sas: Option<SasVerification>,
+    /// The code shown here, or the other device's once it has been scanned here.
+    qr: Option<QrVerification>,
     /// The tasks following the request and the comparison; dropping them stops them.
     watchers: Vec<Subscription>,
     /// Whether the user accepted the request here.
@@ -238,6 +341,18 @@ struct Flow {
     /// How the other side ended this flow, when their saying so could be read only late:
     /// the SDK is then told to end it too, and this is what to show for it.
     told: Option<Verification>,
+}
+
+/// Whether a code can take the place of the emoji in a flow (see [`Verifier::offer_code`]).
+enum Offer {
+    /// It can, and the choice is on screen.
+    Made,
+    /// The two sides cannot scan each other's codes.
+    Impossible,
+    /// The other device could scan a code of ours, and there is none to show it.
+    NoCode,
+    /// The flow is past that: over, or already comparing.
+    Late,
 }
 
 /// What carries over from a flow that could not go on to the one that takes its place.
@@ -272,6 +387,8 @@ pub(crate) struct Verifier {
     /// and the SDK makes a new request of a request it sees again, whatever became of the
     /// first: declined, turned away or done, it would be on screen once more.
     over: Mutex<VecDeque<String>>,
+    /// Whether this device can scan a code: it has a camera, as far as the app knows.
+    scans: AtomicBool,
 }
 
 impl Verifier {
@@ -290,6 +407,7 @@ impl Verifier {
             late: Mutex::default(),
             nudges: watch::Sender::new(0),
             over: Mutex::default(),
+            scans: AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&verifier);
         client.add_event_handler(move |_: ToDeviceEvent<NudgeEventContent>| {
@@ -314,14 +432,14 @@ impl Verifier {
                 }
             }
         });
-        // A beginning of a comparison with no request behind it.
+        // A beginning of a comparison with no request behind it, or one that the SDK leaves
+        // unanswered.
         let weak = Arc::downgrade(&verifier);
         client.add_event_handler(move |event: ToDeviceKeyVerificationStartEvent| {
             let weak = weak.clone();
             async move {
                 if let Some(verifier) = weak.upgrade() {
-                    let flow_id = event.content.transaction_id.as_str();
-                    verifier.drop_stray_start(&event.sender, flow_id).await;
+                    verifier.hear_start(&event).await;
                 }
             }
         });
@@ -373,6 +491,7 @@ impl Verifier {
                 }
                 let Some(verifier) = weak.upgrade() else { return };
                 verifier.hear_reason(&event);
+                verifier.hear_start_in_room(&event).await;
                 let in_this_room = verifier
                     .flow()
                     .request
@@ -552,15 +671,8 @@ impl Verifier {
         );
         if answered {
             tracing::debug!(%sender, flow_id, "accepting the request that replaces an accepted one");
-            match request
-                .accept_with_methods(vec![VerificationMethod::SasV1])
-                .await
-            {
-                Ok(()) => {
-                    self.flow().accepted = true;
-                    self.set(Verification::Starting);
-                }
-                Err(e) => tracing::warn!("could not accept the replacing request: {e}"),
+            if let Err(e) = self.accept(&request).await {
+                tracing::warn!("could not accept the replacing request: {e}");
             }
         }
     }
@@ -589,6 +701,7 @@ impl Verifier {
             request: Some(request),
             asked_by,
             sas: None,
+            qr: None,
             watchers: vec![watcher],
             accepted: false,
             called_off: false,
@@ -689,7 +802,7 @@ impl Verifier {
             .await?
             .ok_or_else(|| Error::NoIdentityOf(user.to_string()))?;
         let request = identity
-            .request_verification_with_methods(vec![VerificationMethod::SasV1])
+            .request_verification_with_methods(self.methods())
             .await?;
         let user_name = match self.client.get_dm_room(user) {
             Some(room) => room
@@ -1000,6 +1113,240 @@ impl Verifier {
         self.set(gave_up());
     }
 
+    /// The ways to verify that this device has, for a request and for an answer to one:
+    /// every device compares emoji and shows a code.
+    pub(crate) fn methods(&self) -> Vec<VerificationMethod> {
+        let mut methods = vec![
+            VerificationMethod::SasV1,
+            VerificationMethod::QrCodeShowV1,
+            VerificationMethod::ReciprocateV1,
+        ];
+        if self.scans.load(Ordering::Relaxed) {
+            methods.push(VerificationMethod::QrCodeScanV1);
+        }
+        methods
+    }
+
+    /// Accepts `request`, and goes on from there: to the choice between a code and the
+    /// emoji, where there is one.
+    async fn accept(self: &Arc<Self>, request: &VerificationRequest) -> Result<()> {
+        request.accept_with_methods(self.methods()).await?;
+        self.flow().accepted = true;
+        match self.offer_code(request).await {
+            Offer::Made => {}
+            Offer::NoCode => self.begin_emoji(request).await?,
+            // The other device begins the emoji, if it has not by now.
+            Offer::Impossible | Offer::Late => {
+                self.stage.send_if_modified(|stage| {
+                    let asked = matches!(stage, Verification::Requested { .. });
+                    if asked {
+                        *stage = Verification::Starting;
+                    }
+                    asked
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Once both sides of `request` are ready: puts the choice between a code and the emoji
+    /// on screen, if one side can scan what the other shows. Both sides see that from the
+    /// same two lists of methods, so that neither begins the emoji while the other shows a
+    /// code.
+    async fn offer_code(self: &Arc<Self>, request: &VerificationRequest) -> Offer {
+        let VerificationRequestState::Ready {
+            their_methods: theirs,
+            our_methods: ours,
+            ..
+        } = request.state()
+        else {
+            return Offer::Late;
+        };
+        let scanned = |shown_by: &[VerificationMethod], by: &[VerificationMethod]| {
+            shown_by.contains(&VerificationMethod::QrCodeShowV1)
+                && by.contains(&VerificationMethod::QrCodeScanV1)
+                && shown_by.contains(&VerificationMethod::ReciprocateV1)
+                && by.contains(&VerificationMethod::ReciprocateV1)
+        };
+        let (they_can, we_can) = (scanned(&ours, &theirs), scanned(&theirs, &ours));
+        if !they_can && !we_can {
+            return Offer::Impossible;
+        }
+        let mut shown = None;
+        if they_can {
+            match request.generate_qr_code().await {
+                Ok(Some(qr)) => match qr.to_bytes() {
+                    Ok(code) => shown = Some((qr, VerificationCode(code))),
+                    Err(e) => tracing::warn!("could not write a verification code: {e}"),
+                },
+                // (The SDK has said why.)
+                Ok(None) => {}
+                Err(e) => tracing::warn!("could not make a verification code: {e}"),
+            }
+        }
+        // Looked at and put on screen in one go: a comparison that the other device began
+        // meanwhile, or the end of the flow, is not covered by a code.
+        let mut flow = self.flow();
+        let on_screen = flow
+            .request
+            .as_ref()
+            .is_some_and(|now| now.flow_id() == request.flow_id());
+        let stands = match request.state() {
+            VerificationRequestState::Ready { .. } => true,
+            VerificationRequestState::Transitioned {
+                verification: Begun::QrV1(qr),
+            } => !qr.is_cancelled(),
+            _ => false,
+        };
+        if !on_screen || !stands || flow.sas.is_some() || self.is_over(request.flow_id()) {
+            return Offer::Late;
+        }
+        if shown.is_none() && !we_can {
+            return Offer::NoCode;
+        }
+        let (qr, code) = shown.unzip();
+        self.set(Verification::Choosing {
+            code,
+            can_scan: we_can,
+        });
+        if let Some(qr) = qr {
+            self.follow_in(&mut flow, request, qr);
+        }
+        Offer::Made
+    }
+
+    /// Follows the code `qr` of `request`, for a caller that holds the flow.
+    fn follow_in(
+        self: &Arc<Self>,
+        flow: &mut Flow,
+        request: &VerificationRequest,
+        qr: QrVerification,
+    ) {
+        flow.watchers.push(Subscription::spawn(Self::follow_code(
+            Arc::downgrade(self),
+            request.clone(),
+            qr.clone(),
+        )));
+        flow.qr = Some(qr);
+    }
+
+    /// Begins the comparison of emoji from this side.
+    async fn begin_emoji(self: &Arc<Self>, request: &VerificationRequest) -> Result<()> {
+        // Not when the other device has begun it, or has scanned the code, in the meantime:
+        // what follows that is on screen in a moment.
+        let can_begin = match request.state() {
+            VerificationRequestState::Ready { .. } => true,
+            VerificationRequestState::Transitioned {
+                verification: Begun::QrV1(qr),
+            } => matches!(qr.state(), QrVerificationState::Started),
+            _ => false,
+        };
+        if !can_begin {
+            return Ok(());
+        }
+        self.leave_the_code();
+        if let Some(sas) = request.start_sas().await? {
+            self.compare(sas);
+        }
+        Ok(())
+    }
+
+    /// The emoji are chosen, here or on the other device: a code leaves the screen at once.
+    fn leave_the_code(&self) {
+        // (With the flow held: `offer_code` puts a code on screen holding it.)
+        let _flow = self.flow();
+        self.set(Verification::Starting);
+    }
+
+    /// Ends the flow over a code scanned here that is not the right one, or that somebody
+    /// else scanned: `reason` for the user here, `code` for the other device.
+    async fn refuse(&self, request: &VerificationRequest, reason: String, code: CancelCode) {
+        tracing::warn!(flow_id = request.flow_id(), %code, "refusing a verification code");
+        self.flow().told = Some(Verification::Cancelled {
+            reason,
+            by_us: true,
+        });
+        if let Err(e) = request.cancel_with_code(code).await {
+            tracing::warn!("could not tell the other device that a code was refused: {e}");
+        }
+    }
+
+    /// Ends the flow when the other device could not be told that its code was scanned, or
+    /// that the user said yes: the SDK does not say either again, and both would wait.
+    async fn unsent(&self, request: &VerificationRequest, e: &matrix_sdk::Error) {
+        tracing::warn!("could not send a message about a verification code: {e}");
+        let reason = crate::words::t("A message of the verification could not be sent. Ask again");
+        self.refuse(request, reason, CancelCode::User).await;
+    }
+
+    /// Whether a code that names another flow was shown by another account than the one
+    /// `request` is with, by the identity in it.
+    async fn of_another_account(
+        &self,
+        request: &VerificationRequest,
+        code: &QrVerificationData,
+    ) -> bool {
+        let shown_by = match code {
+            // (A new device's own code: its own key first, then the account's as it knows it.)
+            QrVerificationData::SelfVerificationNoMasterKey(_) => code.second_key(),
+            _ => code.first_key(),
+        };
+        let encryption = self.client.encryption();
+        let with = encryption.get_user_identity(request.other_user_id()).await;
+        with.ok()
+            .flatten()
+            .and_then(|with| with.master_key().get_first_key())
+            .is_some_and(|with| with != shown_by)
+    }
+
+    /// A device begins a comparison, or says that it scanned a code.
+    async fn hear_start(&self, event: &ToDeviceKeyVerificationStartEvent) {
+        let flow_id = event.content.transaction_id.as_str();
+        self.drop_stray_start(&event.sender, flow_id).await;
+        self.crossed(&event.sender, flow_id, &event.content.method)
+            .await;
+    }
+
+    /// The same of another person's device, whose messages come in the room.
+    async fn hear_start_in_room(&self, event: &AnySyncMessageLikeEvent) {
+        if let AnySyncMessageLikeEvent::KeyVerificationStart(SyncMessageLikeEvent::Original(
+            event,
+        )) = event
+        {
+            let flow_id = event.content.relates_to.event_id.as_str();
+            self.crossed(&event.sender, flow_id, &event.content.method)
+                .await;
+        }
+    }
+
+    /// Ends the flow when the other device says that it scanned our code while this one
+    /// went another way at the same moment: scanned that device's code, or began the
+    /// emoji. The SDK leaves such a word alone, and both devices would wait for good. (The
+    /// other way round, a comparison begun after a code was scanned, the SDK ends itself:
+    /// `follow_request`.)
+    async fn crossed(&self, sender: &UserId, flow_id: &str, method: &StartMethod) {
+        if !matches!(method, StartMethod::ReciprocateV1(_)) {
+            return;
+        }
+        let request = self.flow().request.clone();
+        let Some(request) = request
+            .filter(|request| request.flow_id() == flow_id && request.other_user_id() == sender)
+        else {
+            return;
+        };
+        let VerificationRequestState::Transitioned { verification } = request.state() else {
+            return;
+        };
+        let crossed = match verification {
+            Begun::SasV1(sas) => !sas.is_done() && !sas.is_cancelled(),
+            Begun::QrV1(qr) => matches!(qr.state(), QrVerificationState::Reciprocated),
+            _ => false,
+        };
+        if crossed {
+            self.end_collided(&request).await;
+        }
+    }
+
     /// Ends a flow in which both devices began the comparison and the SDK gave up both
     /// beginnings on this one (see `follow_request`): the user is told why and can ask
     /// again, and the other device hears that it is over.
@@ -1008,12 +1355,7 @@ impl Verifier {
             flow_id = request.flow_id(),
             "both devices began the comparison at once"
         );
-        self.flow().told = Some(Verification::Cancelled {
-            // (What the user is told when both devices began the comparison in the same
-            // instant and the SDK gave up both beginnings.)
-            reason: crate::words::t("Both devices began comparing at the same moment. Ask again"),
-            by_us: false,
-        });
+        self.flow().told = Some(Verification::collided());
         if let Err(e) = request.cancel().await {
             tracing::warn!("could not end a verification in which both devices began: {e}");
         }
@@ -1039,32 +1381,46 @@ impl Verifier {
                 this.mark_over(request.flow_id());
             }
             match state {
-                // The other device accepted what we asked for. Either side may begin the
-                // comparison; the one that asked does it here.
+                // The other device accepted what we asked for. (What this one accepted goes on
+                // in `accept`.) With a code possible the users choose; else either side may
+                // begin the comparison, and the one that asked does it here.
                 VerificationRequestState::Ready { .. } if request.we_started() => {
-                    this.set(Verification::Starting);
-                    // Some apps begin it too, right after accepting (Element X, by what
-                    // was seen of it). Two beginnings that cross on the way are no harm:
-                    // the one of the device that comes first in order stands, and the
-                    // SDK sees to that for a beginning it receives. Not for one it sends:
-                    // made while the other device's is coming in, ours and theirs are
-                    // taken for two verifications at once, and the SDK ends both here
-                    // while the other device waits (see `end_collided`). So theirs gets
-                    // a moment to come: then it is answered and ours is never made, and
-                    // if none comes, the other device is not one that begins.
-                    sleep(THEIR_START_FIRST).await;
-                    if matches!(request.state(), VerificationRequestState::Ready { .. }) {
-                        match request.start_sas().await {
-                            Ok(Some(sas)) => this.compare(sas),
-                            Ok(None) => {}
-                            Err(e) => tracing::warn!("could not start comparing emoji: {e}"),
-                        }
+                    let offer = this.offer_code(&request).await;
+                    if matches!(offer, Offer::Impossible) {
+                        this.set(Verification::Starting);
+                        // Some apps begin it too, right after accepting (Element X, by what
+                        // was seen of it). Two beginnings that cross on the way are no harm:
+                        // the one of the device that comes first in order stands, and the
+                        // SDK sees to that for a beginning it receives. Not for one it sends:
+                        // made while the other device's is coming in, ours and theirs are
+                        // taken for two verifications at once, and the SDK ends both here
+                        // while the other device waits (see `end_collided`). So theirs gets
+                        // a moment to come: then it is answered and ours is never made, and
+                        // if none comes, the other device is not one that begins.
+                        sleep(THEIR_START_FIRST).await;
+                    }
+                    if matches!(offer, Offer::Impossible | Offer::NoCode)
+                        && let Err(e) = this.begin_emoji(&request).await
+                    {
+                        tracing::warn!("could not start comparing emoji: {e}");
                     }
                 }
                 VerificationRequestState::Transitioned { verification } => {
-                    let Some(sas) = verification.sas() else {
-                        tracing::warn!("the other device chose a method this client lacks");
-                        continue;
+                    let sas = match verification {
+                        Begun::SasV1(sas) => sas,
+                        // A code of ours, or one scanned here: `follow_code` has it. But the
+                        // SDK ends one that it made in the instant the other device began
+                        // the comparison, with that comparison.
+                        Begun::QrV1(qr) => {
+                            if qr.is_cancelled() {
+                                this.end_collided(&request).await;
+                            }
+                            continue;
+                        }
+                        _ => {
+                            tracing::warn!("the other device chose a method this client lacks");
+                            continue;
+                        }
                     };
                     match sas.state() {
                         // A beginning of the other device's waits for our answer, also in
@@ -1072,6 +1428,7 @@ impl Verifier {
                         // asked, not who began: taken for the latter, such a beginning
                         // was never answered, and both devices waited).
                         SasState::Started { .. } => {
+                            this.leave_the_code();
                             if let Err(e) = sas.accept().await {
                                 tracing::warn!("could not accept the emoji comparison: {e}");
                             }
@@ -1093,6 +1450,10 @@ impl Verifier {
                         this.set(told);
                     } else if info.cancel_code().as_str() == UNREAD {
                         this.after_unread(&request);
+                    } else if info.cancelled_by_us() && *info.cancel_code() == CancelCode::User {
+                        // Nobody here ended it (that is marked as over before it is done):
+                        // the SDK did, over two beginnings at once.
+                        this.set(Verification::collided());
                     } else {
                         this.set(Verification::cancelled(&info));
                     }
@@ -1105,6 +1466,72 @@ impl Verifier {
             if over {
                 return;
             }
+        }
+    }
+
+    /// Follows a code of `request`: ours, until the other device has scanned it and is done;
+    /// or the other device's, once it has been scanned here.
+    async fn follow_code(weak: Weak<Self>, request: VerificationRequest, qr: QrVerification) {
+        let in_room = request.room_id().is_some();
+        // What has happened to it by now comes first: the changes tell only what follows.
+        let changes = qr.changes();
+        let changes = stream::iter([qr.state()]).chain(changes);
+        pin_mut!(changes);
+        while let Some(state) = changes.next().await {
+            let Some(this) = weak.upgrade() else { return };
+            tracing::debug!(?state, flow_id = request.flow_id(), "verification code");
+            let over = matches!(
+                state,
+                QrVerificationState::Done { .. } | QrVerificationState::Cancelled(_)
+            );
+            // As in `follow_sas`.
+            if !over && this.flow_is_over() {
+                continue;
+            }
+            match state {
+                // On screen since `offer_code`; scanned here since `scan_verification_code`.
+                QrVerificationState::Started | QrVerificationState::Reciprocated => continue,
+                QrVerificationState::Scanned => {
+                    this.set(Verification::TheyScanned);
+                }
+                QrVerificationState::Confirmed => this.set(Verification::Finishing),
+                QrVerificationState::Done { .. } => this.set(Verification::Done),
+                QrVerificationState::Cancelled(info) => this.code_cancelled(&request, &info).await,
+            }
+            if in_room {
+                this.nudge().await;
+            }
+            if over {
+                return;
+            }
+        }
+    }
+
+    /// What follows the end of a code. Most often the request ended with it, and its
+    /// follower says so; the SDK also ends a code by itself.
+    async fn code_cancelled(&self, request: &VerificationRequest, info: &CancelInfo) {
+        if request.is_cancelled() {
+            return;
+        }
+        if info.cancelled_by_us() && *info.cancel_code() == CancelCode::User {
+            // With a comparison that the other device began (see `follow_request`).
+            self.end_collided(request).await;
+            return;
+        }
+        // The other device's word that it scanned the code came without the code's secret,
+        // or in the end there was nothing that it verified: this device ends it, whoever the
+        // SDK says did.
+        let mut said = Verification::cancelled(info);
+        if let Verification::Cancelled { by_us, .. } = &mut said {
+            *by_us = true;
+        }
+        if request.is_done() {
+            self.set(said);
+            return;
+        }
+        self.flow().told = Some(said);
+        if let Err(e) = request.cancel_with_code(info.cancel_code().clone()).await {
+            tracing::warn!("could not end a verification whose code was refused: {e}");
         }
     }
 
@@ -1201,14 +1628,21 @@ impl App {
         };
         self.end_verification().await;
         let request = identity
-            .request_verification_with_methods(vec![VerificationMethod::SasV1])
+            .request_verification_with_methods(self.verifier.methods())
             .await?;
         self.verifier
             .begin(request, None, Verification::self_waiting(&self.client));
         Ok(())
     }
 
-    /// Asks another person to verify with this account by comparing emoji; they accept in
+    /// Says whether this device can scan a code that another one shows: whether it has a
+    /// camera. Not until the app says so. It counts from the next request on, or the next
+    /// answer to one.
+    pub fn set_scans_codes(&self, can: bool) {
+        self.verifier.scans.store(can, Ordering::Relaxed);
+    }
+
+    /// Asks another person to verify with this account; they accept in
     /// their own app. The request travels in the direct chat with them, which is started
     /// if there is none. This device must be verified itself: only then can it vouch.
     pub async fn request_verification_of_person(&self, user_id: &str) -> Result<()> {
@@ -1242,15 +1676,138 @@ impl App {
         self.verifier.ask_person(user).await
     }
 
-    /// Accepts the request of another device to compare emoji.
+    /// Accepts the request of another device to verify.
     pub async fn accept_verification(&self) -> Result<()> {
         let request = self.verifier.flow().request.clone();
         let request = request.ok_or(Error::NoVerification)?;
-        request
-            .accept_with_methods(vec![VerificationMethod::SasV1])
-            .await?;
-        self.verifier.flow().accepted = true;
-        self.verifier.set(Verification::Starting);
+        self.verifier.accept(&request).await
+    }
+
+    /// While the choice is between a code and the emoji ([`Verification::Choosing`]): the
+    /// user takes the emoji, on both devices.
+    pub async fn compare_emoji_instead(&self) -> Result<()> {
+        let request = self.verifier.flow().request.clone();
+        let request = request.ok_or(Error::NoVerification)?;
+        self.verifier.begin_emoji(&request).await
+    }
+
+    /// A QR code was scanned here, as the bytes it holds, to verify with. `false` says that
+    /// it is none to do with this (a shop's, say): go on scanning. `true` that it has been
+    /// dealt with, and the stage says how: [`Verification::WeScanned`] for the right one.
+    /// Another one ends the verification on both devices, and says why.
+    pub async fn scan_verification_code(&self, code: &[u8]) -> Result<bool> {
+        let request = self.verifier.flow().request.clone();
+        let request = request.ok_or(Error::NoVerification)?;
+        // While the camera was looking, the other device can have scanned our code, chosen
+        // the emoji or given up.
+        let wanted = matches!(
+            *self.verifier.stage.borrow(),
+            Verification::Choosing { can_scan: true, .. }
+        );
+        if !wanted {
+            return Ok(true);
+        }
+        let code = match CodeFor::of(code) {
+            CodeFor::Verifying => match QrVerificationData::from_bytes(code) {
+                Ok(code) => code,
+                Err(_) => return Ok(false),
+            },
+            CodeFor::SigningIn => {
+                let reason = crate::words::t("That is a code to sign in with, not to verify with");
+                self.verifier
+                    .refuse(&request, reason, CancelCode::User)
+                    .await;
+                return Ok(true);
+            }
+            CodeFor::SomethingElse => return Ok(false),
+        };
+        let scanned = {
+            let _sending = self.verifier.sending.lock().await;
+            request.scan_qr_code(code.clone()).await
+        };
+        let refused = match scanned {
+            Ok(Some(qr)) => {
+                let mut flow = self.verifier.flow();
+                let on_screen = flow
+                    .request
+                    .as_ref()
+                    .is_some_and(|now| now.flow_id() == request.flow_id());
+                if on_screen && !self.verifier.is_over(request.flow_id()) {
+                    self.verifier.set(Verification::WeScanned);
+                    self.verifier.follow_in(&mut flow, &request, qr);
+                }
+                return Ok(true);
+            }
+            // The flow ended just now.
+            Ok(None) => return Ok(true),
+            Err(matrix_sdk::Error::QrCodeScanError(refused)) => refused,
+            Err(e) => {
+                self.verifier.unsent(&request, &e).await;
+                return Ok(true);
+            }
+        };
+        let (reason, code) = match *refused {
+            ScanError::FlowIdMismatch { .. } => {
+                if self.verifier.of_another_account(&request, &code).await {
+                    (other_account(), CancelCode::UserMismatch)
+                } else {
+                    (
+                        crate::words::t("That code belongs to another verification. Ask again"),
+                        CancelCode::User,
+                    )
+                }
+            }
+            ScanError::KeyMismatch { .. } => (mismatch(), CancelCode::KeyMismatch),
+            other => {
+                tracing::warn!("could not check a verification code: {other}");
+                (
+                    crate::words::t("That code cannot be checked on this device"),
+                    CancelCode::User,
+                )
+            }
+        };
+        self.verifier.refuse(&request, reason, code).await;
+        Ok(true)
+    }
+
+    /// The other device has scanned the code shown here ([`Verification::TheyScanned`]),
+    /// and the user says that it says it worked: it is the other one's, then, and no one
+    /// else's.
+    pub async fn confirm_code_scanned(&self) -> Result<()> {
+        let (request, qr) = {
+            let flow = self.verifier.flow();
+            (flow.request.clone(), flow.qr.clone())
+        };
+        let request = request.ok_or(Error::NoVerification)?;
+        let qr = qr.ok_or(Error::NoVerification)?;
+        // (Nothing but a code that has been scanned can be confirmed.)
+        let confirmed = {
+            let _sending = self.verifier.sending.lock().await;
+            qr.confirm().await
+        };
+        match confirmed {
+            Err(e) if !qr.is_done() => self.verifier.unsent(&request, &e).await,
+            other => other?,
+        }
+        Ok(())
+    }
+
+    /// The user says that the other device does not say it worked: another device than
+    /// theirs may have scanned the code.
+    pub async fn deny_code_scanned(&self) -> Result<()> {
+        let (request, qr) = {
+            let flow = self.verifier.flow();
+            (flow.request.clone(), flow.qr.clone())
+        };
+        let request = request.ok_or(Error::NoVerification)?;
+        if qr.is_some_and(|qr| qr.has_been_scanned()) {
+            let reason = crate::words::t(
+                "The other device does not say that it worked: another one may have scanned the code",
+            );
+            self.verifier
+                .refuse(&request, reason, CancelCode::KeyMismatch)
+                .await;
+        }
         Ok(())
     }
 
@@ -1301,5 +1858,43 @@ impl App {
         if in_room {
             self.verifier.nudge().await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CodeFor, Verification, VerificationCode};
+
+    #[test]
+    fn codes_are_told_apart_by_how_they_begin() {
+        let matrix = |mode: u8| [b"MATRIX\x02".as_slice(), &[mode, 0, 3], b"abc"].concat();
+        for mode in 0..=2 {
+            assert_eq!(CodeFor::of(&matrix(mode)), CodeFor::Verifying);
+        }
+        for mode in 3..=4 {
+            assert_eq!(CodeFor::of(&matrix(mode)), CodeFor::SigningIn);
+        }
+        let newer = b"IO_ELEMENT_MSC4388\x01\x00rest";
+        assert_eq!(CodeFor::of(newer), CodeFor::SigningIn);
+        for other in [
+            b"".as_slice(),
+            b"MATRIX",
+            b"MATRIX\x02",
+            b"MATRIX\x03\x00",
+            &matrix(5),
+            b"https://smaltino.org",
+        ] {
+            assert_eq!(CodeFor::of(other), CodeFor::SomethingElse, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_code_prints_without_what_is_in_it() {
+        let stage = Verification::Choosing {
+            code: Some(VerificationCode(vec![222, 173])),
+            can_scan: true,
+        };
+        let printed = format!("{stage:?}");
+        assert!(!printed.contains("222"), "{printed}");
     }
 }
