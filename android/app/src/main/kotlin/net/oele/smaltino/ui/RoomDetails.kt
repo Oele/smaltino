@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
@@ -377,59 +378,7 @@ fun RoomDetailsScreen(
             contentPadding = PaddingValues(bottom = Space.xl),
         ) {
             if (shown == "people") {
-                val words = sought.trim().lowercase()
-                fun matches(name: String?, id: String) =
-                    words.isEmpty() || name.orEmpty().lowercase().contains(words) || id.lowercase().contains(words)
-                val present = details?.members.orEmpty().filter { matches(it.displayName, it.userId) }
-                val joined = present.filter { it.membership == Membership.JOINED }
-                val groups = listOf(
-                    t("Admins") to joined.filter { it.role == Role.CREATOR || it.role == Role.ADMIN },
-                    t("Moderators") to joined.filter { it.role == Role.MODERATOR },
-                    t("Members") to joined.filter { it.role == Role.MEMBER },
-                    t("Invited") to present.filter { it.membership != Membership.JOINED },
-                )
-                val banned = details?.banned.orEmpty().filter { matches(it.displayName, it.userId) }
-                item {
-                    // On the page's gutter: what is typed begins where the people's names do.
-                    SearchField(
-                        sought,
-                        { sought = it },
-                        t("Find someone in this room"),
-                        "people-search",
-                        Modifier.padding(horizontal = Space.l, vertical = Space.xs),
-                    )
-                    problem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
-                }
-                // Until the room's details have come, as many rows as the room counts people
-                // (at most what a screen holds), in the shape of theirs.
-                if (details == null) {
-                    item(key = "people loading") {
-                        LoadingRows(RowShape.TwoLine, room.memberCount.toInt().coerceIn(1, PEOPLE_WAITING), t("Loading people…"))
-                    }
-                }
-                for ((group, inIt) in groups) {
-                    if (inIt.isEmpty()) continue
-                    item(key = "group $group") { SectionHeader(group, moving(peopleSettled), count = inIt.size) }
-                    items(inIt, key = { it.userId }) { member ->
-                        PersonRow(client, member.asPerson(), member.marks(), moving(peopleSettled).testTag("room-person")) { looking = member.userId }
-                    }
-                }
-                // Those who may not come back; a touch shows the reason and the way to let them.
-                if (banned.isNotEmpty()) {
-                    item(key = "group Banned") { SectionHeader(t("Banned ({size})", "size" to banned.size), moving(peopleSettled)) }
-                    items(banned, key = { "banned ${it.userId}" }) { person ->
-                        PersonRow(client, Person(person.userId, person.displayName, person.avatarUrl), person.reason, moving(peopleSettled)) {
-                            looking = person.userId
-                        }
-                    }
-                }
-                // The partial list says at its end that the rest is on its way.
-                if (details?.membersComplete == false) {
-                    item(key = "people fetching") { LoadingInline(words = t("Fetching the full list…")) }
-                }
-                if (words.isNotEmpty() && groups.all { it.second.isEmpty() } && banned.isEmpty()) {
-                    item { EmptyState(t("Nobody here by that name.")) }
-                }
+                people(client, details, room.memberCount, sought, { sought = it }, t("Find someone in this room"), problem, peopleSettled) { looking = it }
                 return@LazyColumn
             }
             item {
@@ -668,27 +617,11 @@ fun RoomDetailsScreen(
                 },
             )
         }
-        "invite" -> Dialog(onDismissRequest = { asking = null }) {
-            val title = t("Invite to {name}", "name" to name)
-            // A dialog's corners and padding, as Material's AlertDialog has them.
-            Surface(shape = RoundedCornerShape(Radius.xl), tonalElevation = Elevation.overlay, modifier = Modifier.semantics { paneTitle = title }) {
-                // (Scrolled where those found do not all fit over the keyboard.)
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(Space.xl), verticalArrangement = Arrangement.spacedBy(Space.s)) {
-                    // Titled, and said afterwards who was invited, as on the web.
-                    Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
-                    PeoplePicker(
-                        client,
-                        t("Who do you want to invite?"),
-                        exclude = shown?.members.orEmpty().map { it.userId }.toSet(),
-                    ) { person ->
-                        asking = null
-                        attempt {
-                            client.invite(room.id, person.userId)
-                            told.value = Told(t("Invited {who}.", "who" to (person.displayName ?: localpart(person.userId))))
-                        }
-                    }
-                    TextButton(onClick = { asking = null }, modifier = Modifier.align(Alignment.End)) { Text(t("Cancel")) }
-                }
+        "invite" -> InviteDialog(client, name, shown?.members.orEmpty().map { it.userId }.toSet(), onDismiss = { asking = null }) { person ->
+            asking = null
+            attempt {
+                client.invite(room.id, person.userId)
+                told.value = Told(t("Invited {who}.", "who" to (person.displayName ?: localpart(person.userId))))
             }
         }
         "report" -> {
@@ -776,6 +709,78 @@ fun RoomDetailsScreen(
 }
 
 /**
+ * The people of a room (or of a space: SpaceInfo.kt), found by name ([sought]), in groups by
+ * what each may do there; then those invited, and those who may not come back.
+ */
+internal fun LazyListScope.people(
+    client: Client,
+    /** Null until they have come. */
+    details: RoomDetails?,
+    memberCount: ULong,
+    sought: String,
+    onSought: (String) -> Unit,
+    placeholder: String,
+    problem: String?,
+    /** Whether they are there already, so that who comes or goes does so in sight. */
+    settled: Boolean,
+    onLook: (String) -> Unit,
+) {
+    val words = sought.trim().lowercase()
+    fun matches(name: String?, id: String) =
+        words.isEmpty() || name.orEmpty().lowercase().contains(words) || id.lowercase().contains(words)
+    val present = details?.members.orEmpty().filter { matches(it.displayName, it.userId) }
+    val joined = present.filter { it.membership == Membership.JOINED }
+    val groups = listOf(
+        t("Admins") to joined.filter { it.role == Role.CREATOR || it.role == Role.ADMIN },
+        t("Moderators") to joined.filter { it.role == Role.MODERATOR },
+        t("Members") to joined.filter { it.role == Role.MEMBER },
+        t("Invited") to present.filter { it.membership != Membership.JOINED },
+    )
+    val banned = details?.banned.orEmpty().filter { matches(it.displayName, it.userId) }
+    item {
+        // On the page's gutter: what is typed begins where the people's names do.
+        SearchField(
+            sought,
+            onSought,
+            placeholder,
+            "people-search",
+            Modifier.padding(horizontal = Space.l, vertical = Space.xs),
+        )
+        problem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
+    }
+    // Until the room's details have come, as many rows as the room counts people
+    // (at most what a screen holds), in the shape of theirs.
+    if (details == null) {
+        item(key = "people loading") {
+            LoadingRows(RowShape.TwoLine, memberCount.toInt().coerceIn(1, PEOPLE_WAITING), t("Loading people…"))
+        }
+    }
+    for ((group, inIt) in groups) {
+        if (inIt.isEmpty()) continue
+        item(key = "group $group") { SectionHeader(group, moving(settled), count = inIt.size) }
+        items(inIt, key = { it.userId }) { member ->
+            PersonRow(client, member.asPerson(), member.marks(), moving(settled).testTag("room-person")) { onLook(member.userId) }
+        }
+    }
+    // Those who may not come back; a touch shows the reason and the way to let them.
+    if (banned.isNotEmpty()) {
+        item(key = "group Banned") { SectionHeader(t("Banned ({size})", "size" to banned.size), moving(settled)) }
+        items(banned, key = { "banned ${it.userId}" }) { person ->
+            PersonRow(client, Person(person.userId, person.displayName, person.avatarUrl), person.reason, moving(settled)) {
+                onLook(person.userId)
+            }
+        }
+    }
+    // The partial list says at its end that the rest is on its way.
+    if (details?.membersComplete == false) {
+        item(key = "people fetching") { LoadingInline(words = t("Fetching the full list…")) }
+    }
+    if (words.isNotEmpty() && groups.all { it.second.isEmpty() } && banned.isEmpty()) {
+        item { EmptyState(t("Nobody here by that name.")) }
+    }
+}
+
+/**
  * Someone looked at from the conversation: after a touch on their name in a message, or
  * on who sent one. As a member of the room, if they are one; otherwise as the server
  * knows them.
@@ -848,6 +853,7 @@ fun PersonOverlay(
         room.id,
         member,
         inConversationOfTwo = room.isDirect && member.membership == Membership.JOINED,
+        inSpace = room.isSpace,
         ask = ask,
         onDismiss = onDismiss,
         onBan = { reason -> attempt { client.banMember(room.id, userId, reason) } },
@@ -862,18 +868,40 @@ fun PersonOverlay(
     )
 }
 
-/** The room's name and topic, to change. What has not changed is not sent. */
+/** Asks whom to invite to a room or a space: anyone but those [exclude]d, who are in it. */
 @Composable
-private fun EditRoom(details: RoomDetails, onDismiss: () -> Unit, onSave: (String?, String?) -> Unit) {
-    var name by rememberSaveable { mutableStateOf(details.name.orEmpty()) }
-    var topic by rememberSaveable { mutableStateOf(details.topic.orEmpty()) }
+internal fun InviteDialog(client: Client, name: String, exclude: Set<String>, onDismiss: () -> Unit, onInvite: (Person) -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        val title = t("Invite to {name}", "name" to name)
+        // A dialog's corners and padding, as Material's AlertDialog has them.
+        Surface(shape = RoundedCornerShape(Radius.xl), tonalElevation = Elevation.overlay, modifier = Modifier.semantics { paneTitle = title }) {
+            // (Scrolled where those found do not all fit over the keyboard.)
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(Space.xl), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                // Titled, and said afterwards who was invited, as on the web.
+                Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+                PeoplePicker(client, t("Who do you want to invite?"), exclude = exclude, onPick = onInvite)
+                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text(t("Cancel")) }
+            }
+        }
+    }
+}
+
+/** The name and topic of a room or a [space], to change. What has not changed is not sent. */
+@Composable
+internal fun EditRoom(details: RoomDetails, space: Boolean = false, onDismiss: () -> Unit, onSave: (String?, String?) -> Unit) {
+    // What it was when this opened: a field the user leaves alone is not sent, also where
+    // someone else changes it meanwhile.
+    val nameWas = rememberSaveable { details.name.orEmpty() }
+    val topicWas = rememberSaveable { details.topic.orEmpty() }
+    var name by rememberSaveable { mutableStateOf(nameWas) }
+    var topic by rememberSaveable { mutableStateOf(topicWas) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(t("Name and topic")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Space.l)) {
                 // (Ready to type in where there is no name yet: in one, the cursor would stand at its start.)
-                TextInput(name, { name = it }, Modifier.fillMaxWidth().testTag("room-name").focusedAtOnce(details.canRename && name.isEmpty()), label = t("Room name"), enabled = details.canRename)
+                TextInput(name, { name = it }, Modifier.fillMaxWidth().testTag("room-name").focusedAtOnce(details.canRename && name.isEmpty()), label = if (space) t("Space name") else t("Room name"), enabled = details.canRename)
                 TextInput(
                     topic,
                     { topic = it },
@@ -887,8 +915,8 @@ private fun EditRoom(details: RoomDetails, onDismiss: () -> Unit, onSave: (Strin
         confirmButton = {
             TextButton(onClick = {
                 onSave(
-                    name.trim().takeIf { details.canRename && it != details.name.orEmpty() },
-                    topic.trim().takeIf { details.canChangeTopic && it != details.topic.orEmpty() },
+                    name.trim().takeIf { details.canRename && it != nameWas.trim() },
+                    topic.trim().takeIf { details.canChangeTopic && it != topicWas.trim() },
                 )
             }) { Text(t("Save")) }
         },
@@ -903,6 +931,8 @@ private fun PersonDialog(
     roomId: String,
     member: Member,
     inConversationOfTwo: Boolean,
+    /** Whether it is a space they are looked at in, and not a room: it speaks of that, and nobody is slapped there. */
+    inSpace: Boolean = false,
     /** What is asked at once, as the dialog opens: "remove", "ban" or "report". */
     ask: String? = null,
     onDismiss: () -> Unit,
@@ -942,7 +972,11 @@ private fun PersonDialog(
     var reason by rememberSaveable { mutableStateOf("") }
     // Why reporting them failed, said under the question, which stays.
     var reportProblem by remember { mutableStateOf<String?>(null) }
-    val removal = if (invited) t("Take back invitation") else t("Remove from room")
+    val removal = when {
+        invited -> t("Take back invitation")
+        inSpace -> t("Remove from space")
+        else -> t("Remove from room")
+    }
     // Whether the user ignores them, as last heard or as just chosen here.
     var ignoredNow by remember(standing) { mutableStateOf(standing?.ignored) }
     val scope = rememberCoroutineScope()
@@ -987,11 +1021,7 @@ private fun PersonDialog(
                 member.marks()?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
                 if (absent) {
                     Text(
-                        when {
-                            !banned -> t("Not in this room.")
-                            stood?.reason != null -> t("Banned from this room. Reason: {reason}", "reason" to (stood?.reason))
-                            else -> t("Banned from this room.")
-                        },
+                        notHere(inSpace, banned, stood?.reason),
                         textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1039,7 +1069,7 @@ private fun PersonDialog(
                 // and banning them in the error colour, here as there.
                 Column(Modifier.fillMaxWidth()) {
                     // The trout, as mIRC had it, for someone who is in this room to feel it.
-                    if (!member.isOwn && !invited && !absent) {
+                    if (!inSpace && !member.isOwn && !invited && !absent) {
                         PersonAction(Drawing.Emoji, t("Slap"), Modifier.testTag("slap")) {
                             scope.launch {
                                 try {
@@ -1060,7 +1090,7 @@ private fun PersonDialog(
                         }
                         // Also for someone who has left: banned, they cannot come back.
                         if (stood?.canBan == true) {
-                            PersonAction(Drawing.Lock, t("Ban from room"), danger = true) { confirming = "ban" }
+                            PersonAction(Drawing.Lock, if (inSpace) t("Ban from space") else t("Ban from room"), danger = true) { confirming = "ban" }
                         }
                         if (stood?.canUnban == true) {
                             PersonAction(Drawing.Lock, t("Unban"), onClick = onUnban)
@@ -1127,7 +1157,7 @@ private fun PersonDialog(
                         }
                     }
                     "ban" -> {
-                        Text(t("Ban from room: {name}?", "name" to name), textAlign = TextAlign.Center)
+                        Text(if (inSpace) t("Ban from space: {name}?", "name" to name) else t("Ban from room: {name}?", "name" to name), textAlign = TextAlign.Center)
                         TextInput(reason, { reason = it }, Modifier.fillMaxWidth().testTag("ban-reason"), label = t("Reason (optional)"), limit = 200)
                         Answers {
                             TextButton(onClick = { confirming = null }) { Text(t("Cancel")) }
@@ -1141,6 +1171,14 @@ private fun PersonDialog(
             }
         }
     }
+}
+
+/** What is said of someone who is not in the room, or the space. */
+private fun notHere(space: Boolean, banned: Boolean, reason: String?): String = when {
+    !banned -> if (space) t("Not in this space.") else t("Not in this room.")
+    reason == null -> if (space) t("Banned from this space.") else t("Banned from this room.")
+    space -> t("Banned from this space. Reason: {reason}", "reason" to reason)
+    else -> t("Banned from this room. Reason: {reason}", "reason" to reason)
 }
 
 /** One thing that can be done about someone, in the closer look at them: see [PersonDialog]. */
@@ -1192,7 +1230,7 @@ private fun RoomMark(drawing: Drawing, words: String, tag: String, good: Boolean
 }
 
 /** One of the round buttons at the head of a room's info: see [HeadActions]. */
-private class HeadAction(val drawing: Drawing, val label: String, val tag: String, val enabled: Boolean = true, val act: () -> Unit)
+internal class HeadAction(val drawing: Drawing, val label: String, val tag: String, val enabled: Boolean = true, val act: () -> Unit)
 
 /**
  * The round buttons at the head of a room's info, as Element X has them: side by side in equal
@@ -1201,7 +1239,7 @@ private class HeadAction(val drawing: Drawing, val label: String, val tag: Strin
  * its own ([RoundButtons]).
  */
 @Composable
-private fun HeadActions(all: List<HeadAction>) {
+internal fun HeadActions(all: List<HeadAction>) {
     @Composable
     fun rows(perRow: Int) {
         for (row in all.chunked(perRow)) {
@@ -1238,7 +1276,7 @@ private fun HeadActions(all: List<HeadAction>) {
  * and a chevron where it leads, after what is known of that page ([aside]).
  */
 @Composable
-private fun PageRow(drawing: Drawing, label: String, clickLabel: String?, tag: String, aside: String? = null, onClick: () -> Unit) {
+internal fun PageRow(drawing: Drawing, label: String, clickLabel: String?, tag: String, aside: String? = null, onClick: () -> Unit) {
     ListRow(
         label,
         Modifier.testTag(tag),
@@ -1603,7 +1641,7 @@ private const val TOPIC_LINES = 3
  * rest and back under it, as Element X has it. One that fits shows whole, with no way.
  */
 @Composable
-private fun FoldedTopic(topic: String) {
+internal fun FoldedTopic(topic: String) {
     var unfolded by rememberSaveable(topic) { mutableStateOf(false) }
     // Whether it is longer than the lines it is folded to: known once it was laid out folded.
     var long by remember(topic) { mutableStateOf(false) }
