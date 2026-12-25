@@ -640,7 +640,13 @@ async fn a_space_can_be_left_while_the_server_does_not_say_what_it_holds() {
     let room = ria.app.create_room(Some("Kiln"), &[], false, Some(&space));
     let room = room.await.unwrap();
     ria.is_in(&[&room]).await;
-    // (The link to the room comes with sync, as the leave below needs.)
+    // (The link to the room comes with sync, as the leave below needs: waited for with the
+    // server's own answer refused, so that this is what the device knows itself.)
+    let refused = json!({
+        "action": "answer", "method": "GET", "path": HIERARCHY,
+        "status": 403, "json": { "errcode": "M_FORBIDDEN", "error": "Not now" },
+    });
+    let refused = proxy.add(&refused).await;
     let known = async || {
         let leaving = ria.app.space_leaving(&space).await.unwrap();
         leaving.rooms.iter().any(|r| r.id == room)
@@ -648,6 +654,7 @@ async fn a_space_can_be_left_while_the_server_does_not_say_what_it_holds() {
     while !known().await {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    proxy.remove(refused).await;
     let stall = proxy
         .add(&json!({ "action": "stall", "method": "GET", "path": HIERARCHY }))
         .await;
@@ -818,7 +825,15 @@ async fn space_settings_keep_message_levels_and_require_current_membership() {
     potter.is_in(&[&space]).await;
     let app = &potter.app;
 
-    let initial = app.room_settings(&space).await.unwrap().levels;
+    // (Synapse can tell of a room while it is still making it: who may do what comes after.)
+    let mut initial = app.room_settings(&space).await.unwrap().levels;
+    for _ in 0..100 {
+        if initial.say == Role::Admin {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        initial = app.room_settings(&space).await.unwrap().levels;
+    }
     assert_eq!(initial.say, Role::Admin);
     let mut changes = initial;
     changes.invite = if initial.invite == Role::Moderator {
