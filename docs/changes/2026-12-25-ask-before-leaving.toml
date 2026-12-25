@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "Close the page while something you sent is not on its way yet, and the browser asks first. It was lost before."
+nl = "Sluit je de pagina terwijl iets wat je verstuurde nog niet weg is, dan vraagt de browser eerst of je dat wilt. Eerder ging het verloren."
+es = "Si cierras la página cuando algo que enviaste aún no ha salido, el navegador pregunta primero. Antes se perdía."

@@ -4,6 +4,7 @@ import { Chat } from "./Chat";
 import { accounts, adding, Client, NotRestored, setAdding, signInAgain, type SignInAgain, switchTo, type Unread, unreadList } from "./core";
 import { Login } from "./Login";
 import { LoadingView } from "./Loading";
+import { loadAnew } from "./sendOrder";
 import { claimTab, takeOverTab } from "./tab";
 import { stopWebPush } from "./webPush";
 
@@ -41,7 +42,7 @@ async function signOut(client: Client) {
     signingOut = undefined;
     throw error;
   }
-  location.reload();
+  loadAnew();
 }
 
 /** The session, once this tab is the one that may use it; "elsewhere" while another tab is. */
@@ -147,7 +148,7 @@ export function App() {
           onBack={() => {
             if (back) switchTo(back.userId);
             setAdding(false);
-            location.reload();
+            loadAnew();
           }}
           onForget={
             (again &&
@@ -155,17 +156,17 @@ export function App() {
                 // (Where Chat keeps the room that was open: `openKey` there.)
                 localStorage.removeItem(`smaltino.open-room.${again.userId}`);
                 await Client.forgetSignInAgain(again);
-                location.reload();
+                loadAnew();
               })) ||
             (unread &&
               (async () => {
                 if (unread.userId) localStorage.removeItem(`smaltino.open-room.${unread.userId}`);
                 await Client.forgetUnread(unread);
-                location.reload();
+                loadAnew();
               }))
           }
           // Read again, as a new start of the page does: where it may be read now.
-          onReadAgain={unread && !unread.lost ? () => location.reload() : undefined}
+          onReadAgain={unread && !unread.lost ? () => loadAnew() : undefined}
         />
       );
     }
@@ -183,13 +184,13 @@ export function App() {
             sessionStorage.setItem(NOTICE_KEY, t("This device was signed out. Sign in again to go on."));
             // The form says so, also where other accounts stay; with the way back to them.
             if (accounts().length > 0) setAdding(true);
-            location.reload();
+            loadAnew();
           }}
           onSignInAgain={async () => {
             if (signingOut === stage.client) return;
             // Ended but for the device: the same form, for this account, after the reload.
             await stage.client.setAside();
-            location.reload();
+            loadAnew();
           }}
         />
       );

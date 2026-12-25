@@ -9,6 +9,7 @@
 import { createElement, type ReactNode } from "react";
 import es from "./i18n/es.json";
 import nl from "./i18n/nl.json";
+import { loadAnew } from "./sendOrder";
 
 export type Language = "en" | "nl" | "es";
 
@@ -65,7 +66,7 @@ export function chooseLanguage(wanted: Language | undefined) {
     // Without storage the choice cannot be kept, and the page would come back as it was.
     return;
   }
-  location.reload();
+  loadAnew();
 }
 
 /**

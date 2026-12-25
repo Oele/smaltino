@@ -6,10 +6,30 @@
  * picture reached the core first, and the room before the picture (December 2026). So each
  * send in a room waits here until the one sent before it has reached the core; what needs
  * nothing made ready waits only behind what does.
+ *
+ * Until it has reached the core, what is sent is nowhere but in this page: a page closed then
+ * lost it. So the browser asks first whether to leave, for as long as there is such a thing,
+ * and the app does not load its page anew before (`loadAnew`).
  */
 
 /** Per room, the end of the last send asked for: settled once it has reached the core. */
 const last = new Map<string, Promise<void>>();
+
+/** How long the app holds loading its page anew for what is being sent, in milliseconds. */
+const HELD_AT_MOST = 3_000;
+
+const ask = (event: BeforeUnloadEvent) => event.preventDefault();
+
+/** Loads the page anew, as the app itself asks for: once what is being sent has reached the core. */
+export function loadAnew(): void {
+  const load = () => {
+    window.removeEventListener("beforeunload", ask);
+    location.reload();
+  };
+  if (last.size === 0) return load();
+  const held = new Promise((over) => setTimeout(over, HELD_AT_MOST));
+  void Promise.race([Promise.all(last.values()), held]).then(load);
+}
 
 /**
  * Runs `send` once every send asked for before it in `roomId` has reached the core (or
@@ -24,8 +44,10 @@ export function inOrder<T>(roomId: string, send: () => Promise<T>): Promise<T> {
     () => undefined,
   );
   last.set(roomId, settled);
+  window.addEventListener("beforeunload", ask);
   void settled.then(() => {
     if (last.get(roomId) === settled) last.delete(roomId);
+    if (last.size === 0) window.removeEventListener("beforeunload", ask);
   });
   return sending;
 }

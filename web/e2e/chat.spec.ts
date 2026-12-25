@@ -21726,6 +21726,40 @@ test("what a conversation is given while it opens is kept, and goes in order onc
   await expect(composer(a)).toHaveValue("");
 });
 
+// Until it is with the core, what was sent is in the page alone: closed then, it was lost.
+test("the browser asks before leaving while something sent has not gone yet, and only then", async ({ browser }) => {
+  const ann = await register(`ann${runId()}`);
+  const token = await apiToken(ann);
+  const room = await createPlainRoom(token, "Kiln");
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  await openRow(a, "Kiln");
+  await conversationOpen(a);
+  await holdOpening(a);
+  await a.reload();
+  await expect(composer(a)).toBeVisible();
+  /** Whether the page would have the browser ask, were it to be left now. */
+  const asks = () => a.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  // Words that were not sent are kept as they are written: nothing to ask for them.
+  await composer(a).click();
+  await a.keyboard.type("nearly at temperature");
+  expect(await asks()).toBe(false);
+
+  await a.keyboard.press("Enter");
+  await expect(composer(a)).toHaveValue("");
+  const asked = a.waitForEvent("dialog");
+  await a.close({ runBeforeUnload: true });
+  const question = await asked;
+  expect(question.type()).toBe("beforeunload");
+  await question.dismiss();
+
+  // Stayed: it goes once the conversation is open, and the page can be left without a word.
+  await decideOpening(a, "open");
+  await expect(messages(a).getByText("nearly at temperature")).toBeVisible();
+  await expect.poll(async () => (await rawEvents(token, room)).some((event) => event.content.body === "nearly at temperature")).toBe(true);
+  await expect.poll(asks).toBe(false);
+});
+
 test("a reaction pressed while a conversation opens is given once it is open", async ({ browser }) => {
   const ann = await register(`ann${runId()}`);
   const bob = await register(`bob${runId()}`);
