@@ -2345,6 +2345,12 @@ impl Client {
         self.app.cancel_identity_reset().await;
     }
 
+    /// Has the server call this device `name`: see `App::name_device`.
+    #[wasm_bindgen(js_name = nameDevice)]
+    pub async fn name_device(&self, name: String, new: bool) {
+        self.app.name_device(&name, new).await;
+    }
+
     /// `on_update` receives the account's devices as `Device[]`, this one first.
     #[wasm_bindgen(js_name = subscribeDevices)]
     pub fn subscribe_devices(&self, on_update: Function) -> Subscription {

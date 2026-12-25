@@ -5,7 +5,10 @@ use matrix_sdk::{
     Client,
     ruma::{
         OwnedDeviceId,
-        api::client::uiaa::{AuthData, MatrixUserIdentifier, Password, UserIdentifier},
+        api::client::{
+            device::get_device,
+            uiaa::{AuthData, MatrixUserIdentifier, Password, UserIdentifier},
+        },
         events::key::verification::VerificationMethod,
     },
     sleep::sleep,
@@ -31,6 +34,14 @@ const ASK_AGAIN: [Duration; 4] = [
     Duration::from_secs(4),
     Duration::from_secs(8),
 ];
+
+/// Where the store keeps that this device was given its name ([`App::name_device`]).
+const NAMED_KEY: &[u8] = b"smaltino.device_named";
+
+/// What a device of Smaltino is called where nobody chose its name: the name the app gives of
+/// itself when it signs in at a server's own page, which the server then calls the device by
+/// (`oauth.rs`, `qrlogin.rs`), and the one that every browser gave until 25 December 2026.
+const NOBODYS_NAMES: [&str; 2] = ["Smaltino", "Smaltino web"];
 
 /// One sign-in to the account: a phone, a browser, a desktop program.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -164,6 +175,43 @@ impl App {
                 }
             }
         })
+    }
+
+    /// Has the server call this device `name`, so that the account's devices can be told apart:
+    /// one that signs in with a password says its name with that, but one that signs in at the
+    /// server's own page, or by a QR code, has no way to, and is called what the server makes
+    /// of it. To be asked each time the app has its client: it is done once for a device, and
+    /// again at the next start where it did not succeed.
+    ///
+    /// What somebody renamed the device to is left as it is: for a device that has not just
+    /// signed in (`new`), only a name that nobody chose is replaced.
+    pub async fn name_device(&self, name: &str, new: bool) {
+        if let Err(e) = self.named(name, new).await {
+            tracing::warn!("this device could not be given its name: {e}");
+        }
+    }
+
+    async fn named(&self, name: &str, new: bool) -> Result<()> {
+        let store = self.client.state_store();
+        let named = store.get_custom_value(NAMED_KEY).await;
+        if named.map_err(matrix_sdk::Error::from)?.is_some() {
+            return Ok(());
+        }
+        let device = self.client.device_id().ok_or(Error::NotSignedIn)?;
+        let now = self
+            .client
+            .send(get_device::v3::Request::new(device.to_owned()))
+            .await?
+            .device
+            .display_name
+            .unwrap_or_default();
+        if now != name && (new || now.is_empty() || NOBODYS_NAMES.contains(&now.as_str())) {
+            self.client.rename_device(device, name).await?;
+            self.devices_changed.notify_waiters();
+        }
+        let kept = store.set_custom_value(NAMED_KEY, vec![1]).await;
+        kept.map_err(matrix_sdk::Error::from)?;
+        Ok(())
     }
 
     /// Offers to compare emoji with one of the account's other devices. This is how a

@@ -6,6 +6,7 @@ import { basename, resolve } from "node:path";
 import { promisify } from "node:util";
 import { inflateSync } from "node:zlib";
 import { type Browser, type BrowserContext, type BrowserContextOptions, chromium, type ConsoleMessage, expect, type Locator, type Page, type Route, test } from "@playwright/test";
+import { deviceName } from "../src/deviceName";
 import { withoutMetadata } from "../src/metadata";
 import { ACCENTS, THEMES } from "../src/themes";
 import {
@@ -454,6 +455,28 @@ function isGrey(colour: string): boolean {
 // The button to sign in: grey, and not to be pressed, until there is something to sign in
 // with (a server, a name and a password), as on Android and iOS; then the gold of a filled
 // button. It looked ready on an empty form (12 December 2026).
+// Each browser was called "Smaltino web" until 25 December 2026, whichever and wherever it was.
+test("a browser is called by its name and its system's among an account's devices", () => {
+  const called = (system: string, does: string, maxTouchPoints = 0) => deviceName({ userAgent: `Mozilla/5.0 (${system}) ${does}`, maxTouchPoints });
+  const chrome = "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36";
+  const safari = "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15";
+  const windows = "Windows NT 10.0; Win64; x64";
+  const mac = "Macintosh; Intel Mac OS X 10_15_7";
+  const iPhone = "iPhone; CPU iPhone OS 18_7 like Mac OS X";
+  expect(called(`${windows}; rv:148.0`, "Gecko/20100101 Firefox/148.0")).toBe("Smaltino web (Firefox, Windows)");
+  expect(called("X11; Linux x86_64", chrome)).toBe("Smaltino web (Chrome, Linux)");
+  expect(called(windows, `${chrome} Edg/145.0.0.0`)).toBe("Smaltino web (Edge, Windows)");
+  expect(called(mac, `${chrome} OPR/128.0.0.0`)).toBe("Smaltino web (Opera, Mac)");
+  expect(called("Linux; Android 10; K", chrome.replace("Safari", "Mobile Safari"))).toBe("Smaltino web (Chrome, Android)");
+  expect(called("X11; CrOS x86_64 14541.0.0", chrome)).toBe("Smaltino web (Chrome, ChromeOS)");
+  expect(called(mac, safari)).toBe("Smaltino web (Safari, Mac)");
+  expect(called(mac, safari, 5), "an iPad, which says it is a Mac").toBe("Smaltino web (Safari, iPad)");
+  expect(called(iPhone, safari, 5)).toBe("Smaltino web (Safari, iPhone)");
+  expect(called(iPhone, safari.replace("Version/27.0", "CriOS/145.0.0.0"), 5)).toBe("Smaltino web (Chrome, iPhone)");
+  // One that does not say what it is.
+  expect(deviceName({ userAgent: "a browser", maxTouchPoints: 0 })).toBe("Smaltino web");
+});
+
 test("the app is called Smaltino on the sign-in page and in the browser's tab, as on Android and iOS", async ({ browser }) => {
   const page = await openPage(browser);
   await openSignInForm(page);
@@ -1566,7 +1589,7 @@ test("a confirmed device says that the account's identity was replaced, and is c
   const { first, second, key } = await identityReplacedElsewhere(browser, olga);
   const banner = first.locator(".security-advice");
   await expect(banner).toContainText("Your account's identity was replaced", { timeout: 30_000 });
-  await expect(banner).toContainText("Was that you, on “Smaltino web”?");
+  await expect(banner).toContainText("Was that you, on “Smaltino web (Chrome, Windows)”?");
   await expect(banner.getByRole("button")).toHaveText(["No", "Yes"]);
   await expect(first.getByText("Confirm it is you to read your message history on this device.")).toHaveCount(0);
   await themedShots(first, "identity-replaced");
@@ -1577,12 +1600,12 @@ test("a confirmed device says that the account's identity was replaced, and is c
   await first.reload();
   await expect(first.getByRole("navigation", { name: "Rooms" })).toBeVisible();
   await expect(banner).toBeVisible();
-  await expect(banner).toContainText("Was that you, on “Smaltino web”?");
+  await expect(banner).toContainText("Was that you, on “Smaltino web (Chrome, Windows)”?");
 
   // "Yes": what happened, once more in full, over the ways to confirm this device.
   await banner.getByRole("button", { name: "Yes" }).click();
   const security = first.getByRole("tabpanel", { name: "Security" });
-  await expect(security).toContainText("Your account's identity was replaced on another device, probably “Smaltino web”.");
+  await expect(security).toContainText("Your account's identity was replaced on another device, probably “Smaltino web (Chrome, Windows)”.");
   await expect(security).toContainText("Noticed on this device: ");
   await themedShots(first, "identity-replaced-yes");
   await security.getByLabel("Recovery key").fill(key);
@@ -1596,12 +1619,12 @@ test("where the account's identity was replaced by somebody else: their device s
   const otto = await register(`otto${runId()}`);
   const { first, second } = await identityReplacedElsewhere(browser, otto);
   const banner = first.locator(".security-advice");
-  await expect(banner).toContainText("Was that you, on “Smaltino web”?", { timeout: 30_000 });
+  await expect(banner).toContainText("Was that you, on “Smaltino web (Chrome, Windows)”?", { timeout: 30_000 });
   await banner.getByRole("button", { name: "No" }).click();
   const devices = first.getByRole("tabpanel", { name: "Devices" });
   await expect(devices).toContainText("someone else may be signed in to your account");
   await expect(devices.locator(".steps li")).toHaveText([
-    "Select “Smaltino web” below and sign it out, with every other device that is not yours.",
+    "Select “Smaltino web (Chrome, Windows)” below and sign it out, with every other device that is not yours.",
     "Then change your password.",
     "Then start over with a new identity.",
   ]);
@@ -1624,7 +1647,7 @@ test("where the account's identity was replaced by somebody else: their device s
   await asked.getByLabel("Your password, to sign this device out").fill(otto.password);
   await asked.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(asked).toHaveCount(0);
-  await expect(devices.locator(".steps li").first()).toHaveText("“Smaltino web” is signed out. Sign out every other device that is not yours as well.", { timeout: 60_000 });
+  await expect(devices.locator(".steps li").first()).toHaveText("“Smaltino web (Chrome, Windows)” is signed out. Sign out every other device that is not yours as well.", { timeout: 60_000 });
   await expect(second.getByRole("navigation", { name: "Rooms" })).toHaveCount(0, { timeout: 60_000 });
   // Then the password, from the same place.
   await devices.getByRole("button", { name: "Change password" }).click();
@@ -10288,7 +10311,7 @@ test("a room is upgraded, and its members follow", async ({ browser }) => {
 // is signed in, and verified by the keys it was handed.
 test("a new browser signs in by a QR code that a signed-in one scans", async ({ browser }) => {
   test.skip(!OAUTH_LAB, "SMALTINO_OAUTH_LAB_URL is not set: scripts/lab-oauth.sh start");
-  test.setTimeout(90_000);
+  test.setTimeout(130_000);
   const run = runId();
   const ada = await registerOnOauthLab(`ada${run}`);
   const signedIn = await openPage(browser);
@@ -10340,6 +10363,9 @@ test("a new browser signs in by a QR code that a signed-in one scans", async ({ 
   await expect(fresh.getByTitle("Account", { exact: true })).toBeVisible();
   // Verified by what it was handed: nothing asks to confirm it is you.
   await expect(fresh.getByText("Confirm it is you to read your message history on this device.")).toHaveCount(0);
+  // And it says what it is called, which it had no way to as it signed in.
+  await linking.locator("button.filled", { hasText: "Close" }).click();
+  await expect(signedIn.getByRole("list", { name: "Verified devices" })).toContainText("Smaltino web (Chrome, Windows)", { timeout: 40_000 });
 });
 
 // An emoji added from the emoji themselves: a picture, a name to write it by, for oneself
@@ -18754,7 +18780,7 @@ test("settings are rows: a switch the whole row turns, what does something red w
   await expect(here.locator(".list-row-supporting")).toContainText(thisDevice);
   near((await box(here.locator(".list-row-headline"))).x, devicesEdge, "this device's words");
   await expect(here.locator(".list-row-mark.good")).toHaveText("Verified");
-  const second = others.locator(".list-row").filter({ hasText: "Smaltino web" });
+  const second = others.locator(".list-row").filter({ hasText: "Smaltino web (Chrome, Windows)" });
   await choice(second.locator(".list-row-hit"), devicesEdge, 0);
   expect((await box(second)).height, "a device: its three lines").toBeGreaterThan(84 - 1);
   const mark = second.locator(".list-row-mark");

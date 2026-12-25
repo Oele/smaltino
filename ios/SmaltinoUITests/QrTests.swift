@@ -186,6 +186,7 @@ final class QrTests: AppTest {
         try await signedInAndVerified()
         await granted.value
         XCTAssertNil(side.problem, "the device signed in, done without a failure")
+        try await calledAsItIs(among: ann.client)
         XCTAssertTrue(side.steps.contains(.done), "the device signed in, told it is done: \(side.steps)")
     }
 
@@ -227,6 +228,7 @@ final class QrTests: AppTest {
         try await signedInAndVerified()
         await granted.value
         XCTAssertNil(side.problem, "the device signed in, done without a failure")
+        try await calledAsItIs(among: cor.client)
     }
 
     /// As the device signed in: lets a new device in by showing it a code, and another by
@@ -394,6 +396,16 @@ final class QrTests: AppTest {
         return try XCTUnwrap(client, "the new device")
     }
 
+    /// Waits for the app's device to say what it is called, which it had no way to as it signed
+    /// in: as the account's other device, `client`, lists it.
+    private func calledAsItIs(among client: Client) async throws {
+        let heard = QrDevicesKept()
+        let watching = client.subscribeDevices(listener: heard)
+        defer { watching.cancel() }
+        let name = "Smaltino on \(UIDevice.current.model)"
+        try await eventually("the new device, called \(name)", seconds: 60) { heard.devices.contains { !$0.isCurrent && $0.name == name } }
+    }
+
     /// Waits until a new device's own account vouches for it.
     private func verified(_ client: Client, _ what: String) async throws {
         let heard = QrSecurityKept()
@@ -515,4 +527,12 @@ private final class QrSecurityKept: SecurityListener, @unchecked Sendable {
     private var latest: Security?
     var security: Security? { lock.withLock { latest } }
     func onChange(security: Security) { lock.withLock { latest = security } }
+}
+
+/// The account's devices, as one of them lists them.
+private final class QrDevicesKept: DevicesListener, @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest: [Device] = []
+    var devices: [Device] { lock.withLock { latest } }
+    func onUpdate(devices: [Device]) { lock.withLock { latest = devices } }
 }

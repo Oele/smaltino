@@ -734,6 +734,8 @@ class Account(context: Context, private val notifier: Notifier) {
         client.startSync()
         onScreen { follow() }
         Push.register(context, client, deviceName())
+        // (Not waited for: a server that does not answer keeps nobody from their account.)
+        scope.launch { client.nameDevice(deviceName(), fresh) }
     }
 
     /** Catching up is said once it has gone on for a second ([catchingUp]); caught up, at once. */

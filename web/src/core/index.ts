@@ -25,6 +25,7 @@ import {
   type SignInAgain,
   type Unread,
 } from "./accounts";
+import { deviceName } from "../deviceName";
 import { forgetDrafts, forgetLaidReady } from "../drafts";
 import { forgetOwnList } from "../emojiKept";
 import { spokenWords } from "../i18n";
@@ -634,10 +635,15 @@ export async function signInWays(homeserver: string): Promise<SignInWays> {
 }
 
 export class Client {
-  private constructor(private readonly device: SignedIn) {
+  private constructor(
+    private readonly device: SignedIn,
+    { justSignedIn = false }: { justSignedIn?: boolean } = {},
+  ) {
     // A session that was signed in at the server's page has tokens that are renewed as
     // they are used: each renewal is what has to be kept from then on.
     listen<string>("subscribeSession", (session) => renew(device.userId, session));
+    // (Once for a device, and it says itself when it could not be done.)
+    this.call("nameDevice", [deviceName(), justSignedIn]).catch(() => {});
   }
 
   /**
@@ -672,7 +678,7 @@ export class Client {
     let answer: string;
     try {
       const url = await Promise.race([
-        ask<string>({ op: "beginOauth", attempt, homeserver, comesBackTo: `${home}oauth.html`, home, sso, again: again?.session, create }),
+        ask<string>({ op: "beginOauth", attempt, homeserver, comesBackTo: `${home}oauth.html`, home, sso, deviceName: deviceName(), again: again?.session, create }),
         cancelled,
       ]);
       // Any page can send a browser to the page that comes back (a link to it, say), with
@@ -701,7 +707,7 @@ export class Client {
     onFinishing();
     const device = await ask<SignedIn>({ op: "finishOauth", attempt, cameBackWith: answer });
     keepSignedIn(device);
-    return new Client(device);
+    return new Client(device, { justSignedIn: !again });
   }
 
   private call<T = void>(method: string, args: unknown[] = [], transfer: Transferable[] = []): Promise<T> {
@@ -721,7 +727,7 @@ export class Client {
       (device) => {
         listeners.delete(number);
         keepSignedIn(device);
-        return new Client(device);
+        return new Client(device, { justSignedIn: true });
       },
       (e) => {
         listeners.delete(number);
@@ -735,9 +741,9 @@ export class Client {
   static async login(homeserver: string, username: string, password: string): Promise<Client> {
     await loadCore();
     await deleteStaleStores();
-    const device = await ask<SignedIn>({ op: "login", args: [homeserver, username, password, "Smaltino web"] });
+    const device = await ask<SignedIn>({ op: "login", args: [homeserver, username, password, deviceName()] });
     keepSignedIn(device);
-    return new Client(device);
+    return new Client(device, { justSignedIn: true });
   }
 
   /**

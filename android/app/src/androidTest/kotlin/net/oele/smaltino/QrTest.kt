@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.Device
 import net.oele.smaltino.core.DeviceTrust
 import net.oele.smaltino.core.QrStep
 import net.oele.smaltino.core.RecoveryStatus
@@ -123,6 +124,19 @@ class QrTest : AppTest() {
         waitFor("signed in", hasText(t("No conversations yet.")))
         runBlocking { granted.await() }
         assertTrue("told it is done", steps.told.any { it is QrStep.Done })
+
+        // It says what it is called, which it had no way to as it signed in.
+        val listed = AtomicReference<List<Device>>(emptyList())
+        val watching = ann.subscribeDevices(
+            object : DevicesListener {
+                override fun onUpdate(devices: List<Device>) = listed.set(devices)
+            },
+        )
+        try {
+            waitUntil("the phone under its name") { listed.get().any { !it.isCurrent && it.name == account.deviceName() } }
+        } finally {
+            watching.cancel()
+        }
     }
 
     @Test
