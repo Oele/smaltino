@@ -313,6 +313,7 @@ for server in "${servers[@]}"; do
     began=$(date +%s)
     printf -v command '%q ' ./node_modules/.bin/playwright "${args[@]}"
     ssh -o BatchMode=yes "$mac" "cd $copy/web && export PATH=$node_path:$mac_home/.local/bin:\$PATH \
+        LAB_SERVER=$(printf %q "$server") \
         SMALTINO_LAB_URL=$(printf %q "$url") \
         SMALTINO_KNOWN_ISSUES=$(printf %q "$(LAB_SERVER=$server scripts/lab.sh issues)") \
         SMALTINO_LAB_MAIL=$(printf %q "$mail_there") \

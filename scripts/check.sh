@@ -60,6 +60,7 @@ export SMALTINO_OAUTH_LAB_URL
 against() {
     local server=$1
     shift
+    LAB_SERVER=$server \
     SMALTINO_LAB_URL=$(LAB_SERVER=$server scripts/lab.sh url) \
     SMALTINO_KNOWN_ISSUES=$(LAB_SERVER=$server scripts/lab.sh issues) \
     SMALTINO_LAB_MAIL=$(LAB_SERVER=$server scripts/lab.sh mail) \

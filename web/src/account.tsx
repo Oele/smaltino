@@ -6,6 +6,9 @@ import { Dialog } from "./Dialog";
 import { t } from "./i18n";
 import { Icon } from "./Icon";
 
+/** A switch starts before push is disconnected and the page reloads. */
+export const LEAVING_ACCOUNT = "smaltino-leaving-account";
+
 /*
  * An account that the server's admin locked or suspended (the core's `restricted.rs`), as
  * Android's ui/Restricted.kt and iOS's Restricted.swift show it.

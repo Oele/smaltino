@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useSuspended } from "./account";
+import { LEAVING_ACCOUNT, useSuspended } from "./account";
 import { CallsContext } from "./CallBar";
 import { HeadAction } from "./RoomDetails";
 import { OwnPicture } from "./OwnPicture";
@@ -156,8 +156,10 @@ export function PersonPanel({
   // request even if the server is still making the conversation.
   useLayoutEffect(() => {
     const cancel = () => pending.current?.();
+    window.addEventListener(LEAVING_ACCOUNT, cancel);
     window.addEventListener("pagehide", cancel);
     return () => {
+      window.removeEventListener(LEAVING_ACCOUNT, cancel);
       window.removeEventListener("pagehide", cancel);
       cancel();
     };
