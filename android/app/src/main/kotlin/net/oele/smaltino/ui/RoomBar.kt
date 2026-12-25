@@ -9,6 +9,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,12 +61,16 @@ internal fun RoomBarActions(actions: List<BarAction>, large: Boolean, width: Dp,
         else -> emptyList()
     }
     for (action in buttons) {
-        DrawnButton(
-            action.drawing,
-            action.label,
-            onClick = action.onClick,
-            modifier = action.buttonTag?.let { Modifier.testTag(it) } ?: Modifier,
-        )
+        // (Each by what it is, not by its place: a press begun on one that goes, as "Video call"
+        // does once a call is under way, is not that of the button that takes its place.)
+        key(action.tag) {
+            DrawnButton(
+                action.drawing,
+                action.label,
+                onClick = action.onClick,
+                modifier = action.buttonTag?.let { Modifier.testTag(it) } ?: Modifier,
+            )
+        }
     }
     val menu = actions - buttons.toSet()
     if (menu.isEmpty() && (!large || info == null)) return

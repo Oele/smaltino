@@ -2240,6 +2240,9 @@ class ChatTest : AppTest() {
         return laid.first()
     }
 
+    /** The words of a message, found by some of them, as they are read out, with their links: where something is hidden, how it was laid out is not told. */
+    private fun readOut(some: String) = wordsOf(some).fetchSemanticsNode().config[SemanticsProperties.Text].first()
+
     /**
      * A person's or a room's address written out in a message is a link, as it was written: it
      * opens the person, or shows the room. Among a sender's formatting too, but not in code or
@@ -2274,7 +2277,7 @@ class ChatTest : AppTest() {
         say(written)
 
         waitFor("the message, as it was written", hasText(written))
-        fun links(some: String) = laidOut(some).layoutInput.text.let { words ->
+        fun links(some: String) = readOut(some).let { words ->
             words.getLinkAnnotations(0, words.length).sortedBy { it.start }
                 .map { words.text.substring(it.start, it.end) to (it.item as? LinkAnnotation.Clickable)?.tag }
         }

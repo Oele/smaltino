@@ -58,8 +58,12 @@ class OwnListsTest : AppTest() {
 
     private fun row(name: String) = hasText(name) and hasClickAction() and hasAnyAncestor(hasTestTag("conversation-list"))
 
+    /** Whether a conversation is in the list that is shown: also where, in large text, it is below what fits on the screen. */
+    private fun listed(name: String) =
+        !gone(row(name)) || runCatching { app.onNodeWithTag("conversation-list").performScrollToNode(row(name)) }.isSuccess
+
     private fun holds(names: Set<String>, of: List<String>, what: String) = waitUntil("$what: $names") {
-        of.all { gone(row(it)) != (it in names) }
+        of.all { listed(it) == (it in names) }
     }
 
     /** Chooses a list above the conversations, or shows all again. */
@@ -79,6 +83,7 @@ class OwnListsTest : AppTest() {
     private fun listsOf(name: String) {
         repeat(3) {
             if (gone(hasTestTag("room-lists-open"))) {
+                app.onNodeWithTag("conversation-list").performScrollToNode(row(name))
                 app.onAllNodes(row(name)).onFirst().performTouchInput { longClick() }
                 try {
                     app.waitUntil(8_000) { !gone(hasTestTag("room-lists-open")) }

@@ -694,7 +694,10 @@ internal class CallSession(
             else -> Unit
         }
         when (event) {
-            is RoomEvent.ParticipantConnected, is RoomEvent.ParticipantDisconnected, is RoomEvent.Reconnecting, is RoomEvent.Reconnected -> tellAtSfu()
+            // (Connected too: LiveKit's connect may come back before the connection stands, and whom
+            // the SFU had before us comes with no event of theirs.)
+            is RoomEvent.Connected, is RoomEvent.ParticipantConnected, is RoomEvent.ParticipantDisconnected,
+            is RoomEvent.Reconnecting, is RoomEvent.Reconnected -> tellAtSfu()
             else -> Unit
         }
         when (event) {
