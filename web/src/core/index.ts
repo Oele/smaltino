@@ -481,6 +481,11 @@ export class Timeline {
     return this.call("toggleReaction", [id, key]);
   }
 
+  /** A pack emoji chosen in the picker, with its MXC address and name without colons. */
+  toggleCustomReaction(id: string, key: string, shortcode: string): Promise<void> {
+    return this.call("toggleCustomReaction", [id, key, shortcode]);
+  }
+
   /** A `matrix.to` link to a message, to give to others. */
   permalink(id: string): Promise<string> {
     return this.call("permalink", [id]);

@@ -100,7 +100,10 @@ final class PickerTests: RoomTest {
         rocket.tap()
         XCTAssertTrue(reaction("🚀 1").waitForExistence(timeout: 30), "the reaction under the message")
         try await eventually("the rocket at Quin") {
-            try await quin.events(in: roomId).contains { pickerAnnotation($0) == "\(celadon) 🚀" && $0["sender"] as? String == mine.userId }
+            try await quin.events(in: roomId).contains {
+                pickerAnnotation($0) == "\(celadon) 🚀" && $0["sender"] as? String == mine.userId &&
+                    ($0["content"] as? [String: Any])?["com.beeper.reaction.shortcode"] == nil
+            }
         }
         try await eventually("the rocket kept with the account, before the fox: the latest first, each counted") {
             let kept = await mine.accountData("io.element.recent_emoji")?["recent_emoji"] as? [[Any]] ?? []
@@ -215,7 +218,10 @@ final class PickerTests: RoomTest {
         XCTAssertTrue(given.waitForExistence(timeout: 30), "the reaction, as its picture")
         try await eventually("the picture on the reaction") { self.showsColour(.magenta, in: given.frame) }
         try await eventually("the reaction at Sol, by the picture's address") {
-            try await sol.events(in: roomId).contains { pickerAnnotation($0) == "\(sentId) \(blob)" && $0["sender"] as? String == mine.userId }
+            try await sol.events(in: roomId).contains {
+                pickerAnnotation($0) == "\(sentId) \(blob)" && $0["sender"] as? String == mine.userId &&
+                    ($0["content"] as? [String: Any])?["com.beeper.reaction.shortcode"] as? String == ":blobcat:"
+            }
         }
         shot("own-emoji-reaction")
 
@@ -1147,7 +1153,7 @@ let turningGif = Data(base64Encoded: "R0lGODlhIAAYAIEAAMg8HgAAAAAAAAAAACH/C05FVF
 /// A reaction event as "event key"; nil for any other.
 private func pickerAnnotation(_ event: [String: Any]) -> String? {
     let relation = (event["content"] as? [String: Any])?["m.relates_to"] as? [String: Any] ?? [:]
-    guard relation["rel_type"] as? String == "m.annotation",
+    guard event["type"] as? String == "m.reaction", relation["rel_type"] as? String == "m.annotation",
           let target = relation["event_id"] as? String, let key = relation["key"] as? String else { return nil }
     return "\(target) \(key)"
 }

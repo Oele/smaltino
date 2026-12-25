@@ -3375,6 +3375,22 @@ impl Timeline {
         in_runtime(async move { Ok(self.handle.toggle_reaction(&id, &key).await?) }).await
     }
 
+    /// Toggles a reaction chosen from an emoji pack, with its name.
+    pub async fn toggle_custom_reaction(
+        self: Arc<Self>,
+        id: String,
+        key: String,
+        shortcode: String,
+    ) -> Result<(), ClientError> {
+        in_runtime(async move {
+            Ok(self
+                .handle
+                .toggle_custom_reaction(&id, &key, &shortcode)
+                .await?)
+        })
+        .await
+    }
+
     /// Deletes a message for everyone.
     pub async fn delete_message(self: Arc<Self>, id: String) -> Result<(), ClientError> {
         in_runtime(async move { Ok(self.handle.delete(&id).await?) }).await

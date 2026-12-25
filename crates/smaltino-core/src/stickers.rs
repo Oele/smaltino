@@ -540,11 +540,32 @@ fn pack_image_uri(image: &Value) -> Result<OwnedMxcUri> {
         .get("url")
         .and_then(Value::as_str)
         .ok_or(Error::BadMediaSource)?;
+    uploaded_image(url)
+}
+
+fn uploaded_image(url: &str) -> Result<OwnedMxcUri> {
     let uri = OwnedMxcUri::from(url);
     if !uri.is_valid() || uri.server_name().is_ok_and(|s| s == "send-queue.localhost") {
         return Err(Error::BadMediaSource);
     }
     Ok(uri)
+}
+
+/// MSC4027 puts the optional name beside `m.relates_to`. The picker supplies
+/// the name it showed, since one image can have different names in different
+/// packs. Keep the MXC key even if a foreign name cannot be sent verbatim.
+pub(crate) fn reaction_content(url: &str, name: &str) -> Result<Option<Map<String, Value>>> {
+    uploaded_image(url)?;
+    // The 100-byte limit includes both colons. Don't send a truncated alias.
+    if name.len() > 98 || !pack_name(name).is_ok_and(|clean| clean == name) {
+        return Ok(None);
+    }
+    let mut extra = Map::new();
+    extra.insert(
+        "com.beeper.reaction.shortcode".into(),
+        Value::String(format!(":{name}:")),
+    );
+    Ok(Some(extra))
 }
 
 impl App {
@@ -1140,6 +1161,39 @@ mod tests {
                 .as_str(),
             remote
         );
+    }
+
+    #[test]
+    fn custom_reactions_name_only_the_chosen_emoji() {
+        let url = "mxc://example.org/cat";
+        for name in ["Party-cat_2", "wave", &"x".repeat(98)] {
+            let extra = super::reaction_content(url, name).unwrap().unwrap();
+            assert_eq!(
+                serde_json::Value::Object(extra),
+                json!({"com.beeper.reaction.shortcode": format!(":{name}:")})
+            );
+        }
+    }
+
+    #[test]
+    fn custom_reactions_skip_unsuitable_names_and_reject_local_images() {
+        for name in ["", "___", "a\nb", ":cat:", " cat", "a/b", &"x".repeat(99)] {
+            assert_eq!(
+                super::reaction_content("mxc://example.org/cat", name).unwrap(),
+                None
+            );
+        }
+        for key in [
+            "👍",
+            "https://example.org/cat",
+            "mxc://bad host/cat",
+            "mxc://send-queue.localhost/draft",
+        ] {
+            assert!(matches!(
+                super::reaction_content(key, "cat"),
+                Err(crate::Error::BadMediaSource)
+            ));
+        }
     }
 
     #[test]

@@ -47,6 +47,15 @@ On Android 9 and later, animated GIFs play in the picker, messages and
 reactions. Existing packs work after updating the app. Older Android
 versions show a still frame.
 
+## Custom emoji as reactions
+
+When you react to a message with a custom emoji from the picker, Smaltino
+sends the emoji's name with it, such as `:party-cat:`, so that other apps can
+show the name where they can't show the picture. The server can read that
+name, as it can read which picture it is, **also in an encrypted room**:
+reactions are not encrypted. A name that is no valid shortcode is left out.
+Touching a reaction that is there already sends the picture's address only.
+
 ## If the import buttons are missing on the web
 
 Open **Add emoji** with the **+** beside the emoji search field. Wait for

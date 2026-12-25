@@ -1123,12 +1123,12 @@ class FilesTest : AppTest() {
         waitUntil("its picture in the message") {
             app.onAllNodes(hasTestTag("emoji-picture"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
-        waitUntil("the picture at lea") {
-            seen.get().filterIsInstance<TimelineItem.Event>().any {
-                val body = it.body as? EventBody.Text
-                body?.text == ":blobcat: fresh glaze" && body.html?.contains("data-mxc=") == true
-            }
-        }
+        fun sentId() = seen.get().filterIsInstance<TimelineItem.Event>().firstOrNull {
+            val body = it.body as? EventBody.Text
+            body?.text == ":blobcat: fresh glaze" && body.html?.contains("data-mxc=") == true
+        }?.eventId
+        waitUntil("the picture at lea") { sentId() != null }
+        val target = checkNotNull(sentId())
         shot("own-emoji")
 
         // A reaction with it.
@@ -1140,6 +1140,21 @@ class FilesTest : AppTest() {
         waitFor("the reaction", hasContentDescription("${t("Custom emoji")} 1"))
         waitUntil("with its picture") {
             app.onAllNodes(hasTestTag("custom-emoji"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        // Even in an encrypted room, the reaction reaches Lea as an annotation with the MXC key.
+        val blob = runBlocking { lea.emoticonPacks(room) }.single { it.roomId == room }.images.single { it.name == "blobcat" }.url
+        val token = JSONObject(lea.session()).getString("access_token")
+        val path = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/messages?dir=b&limit=20"
+        waitUntil("the picture's address and shortcode at Lea") {
+            val events = JSONObject(send("GET", path, "", token)).getJSONArray("chunk")
+            (0 until events.length()).any { i ->
+                val event = events.getJSONObject(i)
+                val content = event.optJSONObject("content") ?: return@any false
+                val relation = content.optJSONObject("m.relates_to") ?: return@any false
+                event.optString("type") == "m.reaction" && event.optString("sender") == kai &&
+                    relation.optString("rel_type") == "m.annotation" && relation.optString("event_id") == target &&
+                    relation.optString("key") == blob && content.optString("com.beeper.reaction.shortcode") == ":blobcat:"
+            }
         }
         leas.close()
     }

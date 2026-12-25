@@ -512,12 +512,13 @@ struct EmojiBody: View {
 /// Every emoji there is, to pick one from, coming up from below: for a reaction.
 struct EmojiPickerSheet: View {
     let home: EmojiHome?
-    /// Called with what was picked: an emoji, or the address of one of the room's own.
-    let pick: (String) -> Void
+    /// Only a picture chosen from a pack has a shortcode alongside its address.
+    let pick: (String, String?) -> Void
     @State private var height = PresentationDetent.medium
 
     var body: some View {
-        EmojiBody(home: home, pick: pick, pickOwn: { pick($0.url) }, searching: { if $0 { height = .large } })
+        EmojiBody(home: home, pick: { pick($0, nil) }, pickOwn: { pick($0.url, $0.name) },
+                  searching: { if $0 { height = .large } })
             .padding(.horizontal, Space.m)
             .padding(.top, Space.l)
             // (A sheet that is no list: its ground, out to the sheet's edges.)

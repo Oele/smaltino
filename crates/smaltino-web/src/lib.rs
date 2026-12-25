@@ -2846,6 +2846,20 @@ impl Timeline {
             .map_err(js_error)
     }
 
+    /// Toggles a reaction chosen from an emoji pack, with its name.
+    #[wasm_bindgen(js_name = toggleCustomReaction)]
+    pub async fn toggle_custom_reaction(
+        &self,
+        id: String,
+        key: String,
+        shortcode: String,
+    ) -> Result<(), JsError> {
+        self.handle()?
+            .toggle_custom_reaction(&id, &key, &shortcode)
+            .await
+            .map_err(js_error)
+    }
+
     /// Deletes a message for everyone.
     #[wasm_bindgen(js_name = deleteMessage)]
     pub async fn delete_message(&self, id: String) -> Result<(), JsError> {

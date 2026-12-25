@@ -12467,16 +12467,35 @@ test("the room's own emoji are written and reacted with", async ({ browser }) =>
   await expect(pictured).toBeVisible();
   await expect(pictured).toHaveAttribute("src", /^blob:/);
 
-  // A reaction with it.
-  await sent.locator(".text").first().hover();
-  await sent.getByRole("button", { name: "React", exact: true }).click();
-  await sent.getByRole("button", { name: "More reactions" }).click();
-  const emoji = a.getByRole("dialog", { name: "Emoji" });
-  await emoji.getByLabel("Search emoji").fill("pict");
-  await emoji.getByRole("button", { name: ":picture:" }).click();
-  await expect(emoji).toHaveCount(0);
+  // The key stays the picture's address. A client without the pack can read the
+  // name alongside the annotation (MSC4027).
+  await expect(sent).toHaveAttribute("data-event-id", /^\$/);
+  const eventId = await sent.getAttribute("data-event-id");
+  const key = await pictured.getAttribute("data-mxc");
+  expect(key).toMatch(/^mxc:\/\//);
+  const token = await apiToken(coen);
+  const [room] = await joinedRooms(token);
+  const latest = async () => (await rawEvents(token, room!)).find((e) => e.type === "m.reaction" || e.type === "m.room.redaction");
+  const added = {
+    type: "m.reaction",
+    content: {
+      "m.relates_to": { rel_type: "m.annotation", event_id: eventId, key },
+      "com.beeper.reaction.shortcode": ":picture:",
+    },
+  };
+  const pick = async () => {
+    await sent.locator(".text").first().hover();
+    await sent.getByRole("button", { name: "React", exact: true }).click();
+    await sent.getByRole("button", { name: "More reactions" }).click();
+    const emoji = a.getByRole("dialog", { name: "Emoji" });
+    await emoji.getByLabel("Search emoji").fill("pict");
+    await emoji.getByRole("button", { name: ":picture:" }).click();
+    await expect(emoji).toHaveCount(0);
+  };
+  await pick();
   const reaction = sent.getByRole("button", { name: "Custom emoji, 1" });
   await expect(reaction.locator("img")).toBeVisible();
+  await expect.poll(latest).toMatchObject(added);
   // Who gave it: its tab shows its picture, named by its name; in "All" the picture is as
   // large as a person's, and its name is under the name of who gave it.
   await reaction.click({ button: "right" });
@@ -12494,6 +12513,17 @@ test("the room's own emoji are written and reacted with", async ({ browser }) =>
   await expect(who.getByRole("tabpanel", { name: ":picture:" }).getByRole("button").filter({ hasText: coen.userId })).toHaveCount(1);
   await who.getByRole("button", { name: "Close" }).click();
   await expect(who).toHaveCount(0);
+
+  // Picking the same picture again and clicking the existing reaction both take it back.
+  await pick();
+  await expect(reaction).toHaveCount(0);
+  await expect.poll(latest).toMatchObject({ type: "m.room.redaction" });
+  await pick();
+  await expect(reaction).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(latest).toMatchObject(added);
+  await reaction.click();
+  await expect(reaction).toHaveCount(0);
+  await expect.poll(latest).toMatchObject({ type: "m.room.redaction" });
 });
 
 // A pack of one's own goes along to every room, and the stickers that come with the app

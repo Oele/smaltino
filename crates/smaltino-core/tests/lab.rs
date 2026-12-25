@@ -10570,19 +10570,79 @@ async fn emoji_of_a_rooms_own_are_written_and_reacted_with() {
         )
     );
 
-    // A reaction with it.
-    let at_hilde = wait_for(&mut hilde_items, "ivo's message sent", |items| {
-        sent_message(items, said)
+    // The picture identifies the reaction. Its name travels alongside the annotation.
+    let (at_hilde, target) = wait_for(&mut hilde_items, "ivo's message sent", |items| {
+        Some((sent_message(items, said)?, event_id_of(items, said)?))
     })
     .await;
     hilde_timeline
-        .toggle_reaction(&at_hilde, &blobcat.url)
+        .toggle_custom_reaction(&at_hilde, &blobcat.url, &blobcat.name)
         .await
         .unwrap();
     wait_for(&mut ivo_items, "hilde's reaction at ivo", |items| {
         (reaction(items, said, &blobcat.url) == Some((1, false))).then_some(())
     })
     .await;
+    let reader = token(&ivo);
+    let custom = in_history(&lab, &reader, &room, "the picture reaction", |event| {
+        event["type"] == "m.reaction"
+    })
+    .await;
+    let reaction_id = custom["event_id"].as_str().unwrap();
+    assert_eq!(custom["sender"], hilde.user_id());
+    let content = &custom["content"];
+    let relation = &content["m.relates_to"];
+    assert_eq!(relation["rel_type"], "m.annotation");
+    assert_eq!(relation["event_id"], target);
+    assert!(blobcat.url.starts_with("mxc://"));
+    assert_eq!(relation["key"], blobcat.url);
+    assert_eq!(content["com.beeper.reaction.shortcode"], ":blobcat:");
+
+    // A normal emoji from the same person on the same message carries no pack name.
+    hilde_timeline
+        .toggle_reaction(&at_hilde, "👍")
+        .await
+        .unwrap();
+    wait_for(&mut ivo_items, "both reactions at ivo", |items| {
+        (reaction(items, said, &blobcat.url) == Some((1, false))
+            && reaction(items, said, "👍") == Some((1, false)))
+        .then_some(())
+    })
+    .await;
+    let plain = in_history(&lab, &reader, &room, "the ordinary reaction", |event| {
+        event["type"] == "m.reaction" && event["event_id"] != reaction_id
+    })
+    .await;
+    assert_eq!(plain["content"]["m.relates_to"]["key"], "👍");
+    assert!(
+        plain["content"]
+            .get("com.beeper.reaction.shortcode")
+            .is_none()
+    );
+
+    // Tapping the picture again needs only its MXC key. The other reaction stays.
+    hilde_timeline
+        .toggle_reaction(&at_hilde, &blobcat.url)
+        .await
+        .unwrap();
+    wait_for(&mut ivo_items, "only the thumb remains at ivo", |items| {
+        (reaction(items, said, &blobcat.url).is_none()
+            && reaction(items, said, "👍") == Some((1, false)))
+        .then_some(())
+    })
+    .await;
+    let removed = in_history(&lab, &reader, &room, "the reaction redacted", |event| {
+        event["type"] == "m.room.redaction"
+    })
+    .await;
+    assert_eq!(removed["sender"], hilde.user_id());
+    // Room version 11 moved the target into the content.
+    assert_eq!(
+        removed["content"]["redacts"]
+            .as_str()
+            .or_else(|| removed["redacts"].as_str()),
+        Some(reaction_id)
+    );
 }
 
 /// The message with this text among these items, once the server has it: its event ID and
