@@ -240,9 +240,11 @@ test("a sticker pack of Signal's is shown by its link, and taken along", async (
   // (No test asks Signal: this answers in its place, with a pack locked as Signal's are.)
   const id = "0123456789abcdef0123456789abcdef";
   const asked: string[] = [];
-  await page.context().route("https://cdn-ca.signal.org/**", (route) => {
+  let held: Promise<void> | undefined;
+  await page.context().route("https://cdn-ca.signal.org/**", async (route) => {
     const { pathname, search } = new URL(route.request().url());
     asked.push(pathname + search);
+    await held;
     const file = pathname.replace(`/stickers/${id}/`, "").replace("full/", "");
     if (!/^(manifest\.proto|[012])$/.test(file)) return route.fulfill({ status: 404 });
     return route.fulfill({ contentType: "application/octet-stream", body: readFileSync(new URL(`../../tests/fixtures/signal/${file}`, import.meta.url)) });
@@ -286,11 +288,20 @@ test("a sticker pack of Signal's is shown by its link, and taken along", async (
   await page.keyboard.press("Escape");
   picker = await openPicker(page, "Stickers");
   await picker.getByRole("button", { name: "Stickers from Signal" }).click();
+  // Another link written while the first is asked about changes nothing: the pictures shown and
+  // taken along are those of the pack that was asked for, and no other is asked for.
+  let answer = () => {};
+  held = new Promise((done) => (answer = done));
   await link.fill(whole);
   await show.click();
+  await expect(dialog).toContainText("Asking the server…");
+  await link.fill(whole.replace(id, "f".repeat(32)));
+  answer();
+  await expect(dialog.getByRole("listitem", { name: "🐱" }).locator("img")).toBeVisible();
   await dialog.getByRole("radio", { name: "Everyone in this room" }).check();
   await expect(dialog.getByLabel("Pack name")).toHaveValue("Clay cups");
   await dialog.getByRole("button", { name: "Add", exact: true }).click();
   await dialog.getByRole("button", { name: "Close" }).last().click();
   await expect(picker.getByRole("group", { name: "Clay cups" }).getByRole("button", { name: "Send sticker: ☕" })).toBeVisible();
+  for (const one of asked) expect(one).toContain(id);
 });

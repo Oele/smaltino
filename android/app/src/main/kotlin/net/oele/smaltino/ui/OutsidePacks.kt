@@ -23,7 +23,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -481,11 +480,12 @@ internal fun SignalStickersDialog(client: Client, roomId: String, onAdded: () ->
     val scope = rememberCoroutineScope()
     val asking = remember { Asking(scope) }
     var link by rememberSaveable { mutableStateOf("") }
-    var pack by remember { mutableStateOf<SignalPack?>(null) }
+    // What came, with the link it was asked by: the field may say another by then.
+    var pack by remember { mutableStateOf<Pair<SignalPack, String>?>(null) }
     var brought by remember { mutableStateOf<Brought?>(null) }
     val title = t("Stickers from Signal")
-    val seen = pack
-    if (seen == null) {
+    val shown = pack
+    if (shown == null) {
         AskOutside(
             title = title,
             label = t("Link to a sticker pack"),
@@ -504,13 +504,14 @@ internal fun SignalStickersDialog(client: Client, roomId: String, onAdded: () ->
                 val asked = link
                 asking.attempt {
                     val told = client.signalPack(asked)
-                    backOnMain { pack = told }
+                    backOnMain { pack = told to asked }
                 }
             },
             onDismiss = onDismiss,
         )
         return
     }
+    val (seen, from) = shown
     val name = seen.title ?: t("Stickers")
     val target = rememberTarget(client, roomId, name)
     val done = brought
@@ -534,7 +535,7 @@ internal fun SignalStickersDialog(client: Client, roomId: String, onAdded: () ->
             val room = if (target.inRoom) roomId else null
             val called = target.title
             asking.attempt {
-                val done = client.bringSignalPack(room, called, link)
+                val done = client.bringSignalPack(room, called, from)
                 backOnMain { if (done.leftOut > 0u) brought = done else onAdded() }
             }
         },
@@ -556,7 +557,7 @@ internal fun SignalStickersDialog(client: Client, roomId: String, onAdded: () ->
                 Modifier.aspectRatio(1f).semantics { contentDescription = sticker.emoji ?: t("Sticker") }.testTag("signal-sticker"),
                 contentAlignment = Alignment.Center,
             ) {
-                OutsidePicture("$link ${sticker.id}", Modifier.fillMaxSize().padding(Space.xxs)) { client.signalSticker(link, sticker.id) }
+                OutsidePicture("$from ${sticker.id}", Modifier.fillMaxSize().padding(Space.xxs)) { client.signalSticker(from, sticker.id) }
             }
         }
     }

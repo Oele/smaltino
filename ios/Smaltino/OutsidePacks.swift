@@ -329,6 +329,8 @@ struct AddSignalStickers: View {
     @Environment(\.dismiss) private var dismiss
     @State private var link = ""
     @State private var pack: SignalPack?
+    /// The link `pack` was asked by: the field may say another by the time it comes.
+    @State private var from = ""
     @State private var target = Target(name: "")
     @State private var busy = false
     @State private var problem: String?
@@ -383,7 +385,7 @@ struct AddSignalStickers: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: Space.xs)], spacing: Space.xs) {
                     ForEach(pack.stickers, id: \.id) { sticker in
-                        OutsidePicture(address: "\(sticker.id)") { [client = session.client, link] in try await client.signalSticker(link: link, id: sticker.id) }
+                        OutsidePicture(address: "\(sticker.id)") { [client = session.client, from] in try await client.signalSticker(link: from, id: sticker.id) }
                             .frame(height: 64)
                             .accessibilityElement()
                             .accessibilityLabel(sticker.emoji ?? t("Sticker"))
@@ -423,13 +425,14 @@ struct AddSignalStickers: View {
         attempt {
             let told = try await session.client.signalPack(link: asked)
             target.name = told.title ?? t("Stickers")
+            from = asked
             pack = told
         }
     }
 
     private func bring() {
         attempt {
-            let done = try await session.client.bringSignalPack(roomId: target.inRoom ? roomId : nil, title: target.title, link: link)
+            let done = try await session.client.bringSignalPack(roomId: target.inRoom ? roomId : nil, title: target.title, link: from)
             if done.leftOut > 0 { brought = done } else { dismiss() }
         }
     }

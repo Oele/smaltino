@@ -303,15 +303,16 @@ function ChooseServerEmoji({ client, roomId, list, onAgain, onAdded, onClose }: 
 /** A sticker pack of Signal's, by the link that shares it: shown first, and made a pack here once that is wanted. */
 export function SignalStickersDialog({ client, roomId, onAdded, onClose }: Outside) {
   const [link, setLink] = useState("");
-  const { answer, asking, problem, ask, again, typing } = useAsking<SignalPack>();
-  if (answer) return <TakeSignalPack client={client} roomId={roomId} pack={answer} link={link} onAgain={again} onAdded={onAdded} onClose={onClose} />;
+  const { answer, asking, problem, ask, again, typing } = useAsking<{ pack: SignalPack; from: string }>();
+  if (answer) return <TakeSignalPack client={client} roomId={roomId} pack={answer.pack} link={answer.from} onAgain={again} onAdded={onAdded} onClose={onClose} />;
   return (
     <Dialog title={t("Stickers from Signal")} onClose={onClose}>
       <form
         className="stack add-emoji-form"
         onSubmit={(e) => {
           e.preventDefault();
-          if (link.trim() && !asking) void ask(() => client.signalPack(link));
+          // (With the link it was asked by: the field may say another by the time it comes.)
+          if (link.trim() && !asking) void ask(async () => ({ pack: await client.signalPack(link), from: link }));
         }}
       >
         <TextInput label={t("Link to a sticker pack")} value={link} onChange={typing(setLink)} autoFocus autoComplete="off" placeholder="https://signal.art/addstickers/#pack_id=…" />
