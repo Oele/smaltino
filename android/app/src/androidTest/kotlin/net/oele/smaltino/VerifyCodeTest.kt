@@ -3,6 +3,7 @@ package net.oele.smaltino
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -131,16 +132,30 @@ class VerifyCodeTest : AppTest() {
     @Test
     fun theFirstDeviceScansTheCodeOfTheApp() {
         val (first, stage) = firstDevice("dex$run", scans = true)
-        choice("dex$run", first, stage)
-        waitFor("the code, by its name", hasTestTag("qr-code") and hasContentDescription(t("QR code to verify with")))
-        shotInEach("verify-code")
+        signIn("dex$run", "code-secret-1")
+        waitFor("the step before the conversations", hasTestTag("cannot-confirm"))
+        // Once in large text, for which the app starts again, and called off by the first device.
+        val named = hasTestTag("qr-code") and hasContentDescription(t("QR code to verify with"))
         fontScale(1.8f)
         try {
-            waitFor("the code in large text", hasTestTag("qr-code"))
+            startAgain()
+            waitFor("the step, in large text", hasTestTag("cannot-confirm"))
+            ask(first, stage)
+            waitFor("the code in large text", named)
+            app.onNode(named).performScrollTo()
             shot("verify-code-large")
+            runBlocking { first.endVerification() }
+            waitFor("that it was called off", hasText(t("Close")) and hasClickAction())
+            app.onNodeWithText(t("Close")).performScrollTo().performClick()
+            waitFor("the step again", hasTestTag("cannot-confirm"))
         } finally {
             fontScale(1f)
         }
+        startAgain()
+        waitFor("the step, in text of the usual size", hasTestTag("cannot-confirm"))
+        ask(first, stage)
+        waitFor("the code, by its name", named)
+        shotInEach("verify-code")
 
         // "No" to the question: it ends for both, and says why.
         val before = codeOnScreen()
