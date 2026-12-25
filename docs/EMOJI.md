@@ -106,7 +106,9 @@ outside the space as well, for as long as you are in the space.
 
 Which space a room belongs to is what the room itself says, as Matrix has it
 (MSC2545, in Matrix since 1.19). A room made in a space says so. A room that
-was added to a space later does not, and doesn't offer the space's packs.
+was added to a space later often names none: it then offers the packs of a
+space you are in that lists it. If several do, it is the one with the lowest
+ID. Other apps may show the packs of the named space only.
 
 The pickers show the emoji and stickers you have in every room first, then the
 room's, then those of its spaces. If two have the same name, writing `:name:`

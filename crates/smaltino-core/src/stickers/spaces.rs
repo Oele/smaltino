@@ -3,9 +3,13 @@
 //!
 //! Which space that is, is what the room itself says: its canonical one (`m.space.parent`),
 //! where the user is in that space too; and then the canonical one of that space, and so on
-//! upwards, no further than [`SPACES_AT_MOST`]. A room that is only listed by a space, and
-//! does not name it, gets nothing from it; nor does one that names a space whose people did
-//! not put it there ([`belongs`]), as Matrix has it for `m.space.parent`.
+//! upwards, no further than [`SPACES_AT_MOST`]. One that names a space whose people did not
+//! put it there ([`belongs`]) gets nothing from it, as Matrix has it for `m.space.parent`.
+//!
+//! Most rooms that were added to a space later name none: a room says so to all its people,
+//! also those outside the space, and few apps have it do that. Such a room gets the packs of
+//! a space the user is in that lists it, which is where they see the room as well (our own
+//! addition: MSC2545 speaks of the canonical space only).
 //!
 //! All of that this device knows by itself: sync brings both links of every room. What the
 //! packs hold is asked of the server, as a room's own are, in one request for all those
@@ -69,10 +73,9 @@ async fn canonical_spaces(room: &Room) -> Vec<(OwnedRoomId, OwnedUserId)> {
     named
 }
 
-/// Whether a room that names `space` belongs there: the space lists it, or `sender`, who had
-/// the room name it, may have the space do so.
-async fn belongs(room: &RoomId, space: &Room, sender: &OwnedUserId) -> bool {
-    let listed = space
+/// Whether `space` has `room` among its rooms. A link without servers is one taken away.
+async fn lists(space: &Room, room: &RoomId) -> bool {
+    space
         .get_state_event_static_for_key::<SpaceChildEventContent, _>(room)
         .await
         .ok()
@@ -83,8 +86,13 @@ async fn belongs(room: &RoomId, space: &Room, sender: &OwnedUserId) -> bool {
                 !link.content.via.is_empty()
             }
             _ => false,
-        });
-    listed
+        })
+}
+
+/// Whether a room that names `space` belongs there: the space lists it, or `sender`, who had
+/// the room name it, may have the space do so.
+async fn belongs(room: &RoomId, space: &Room, sender: &OwnedUserId) -> bool {
+    lists(space, room).await
         || space
             .power_levels_or_default()
             .await
@@ -96,19 +104,35 @@ async fn spaces_above(room: &Room) -> Vec<Room> {
     let mut above: Vec<Room> = Vec::new();
     let mut at = room.clone();
     'up: while above.len() < SPACES_AT_MOST {
-        for (id, sender) in canonical_spaces(&at).await {
-            // (In a circle: every space of it has been looked at.)
-            if id == room.room_id() || above.iter().any(|space| space.room_id() == id) {
+        // (In a circle: every space of it has been looked at.)
+        let seen = |id: &RoomId, above: &[Room]| {
+            id == room.room_id() || above.iter().any(|space| space.room_id() == id)
+        };
+        let named = canonical_spaces(&at).await;
+        for (id, sender) in &named {
+            if seen(id, &above) {
                 continue;
             }
-            if let Some(space) = room.client().get_room(&id)
+            if let Some(space) = room.client().get_room(id)
                 && space.state() == RoomState::Joined
                 && space.is_space()
-                && belongs(at.room_id(), &space, &sender).await
+                && belongs(at.room_id(), &space, sender).await
             {
                 above.push(space.clone());
                 at = space;
                 continue 'up;
+            }
+        }
+        // One that names a space has said where it belongs, also where the user is not.
+        if named.is_empty() {
+            let mut joined = room.client().joined_space_rooms();
+            joined.sort_by(|a, b| a.room_id().cmp(b.room_id()));
+            for space in joined {
+                if !seen(space.room_id(), &above) && lists(&space, at.room_id()).await {
+                    above.push(space.clone());
+                    at = space;
+                    continue 'up;
+                }
             }
         }
         break;
@@ -416,6 +440,55 @@ mod tests {
         // A space the user is no longer in does not count.
         let rooms = json!({"leave": {"!d:example.org": {"state": {"events": []}}}});
         sync(&server, &client, &rooms, &json!([])).await;
+        assert_eq!(above(&client).await, [""; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_room_that_names_no_space_belongs_to_one_that_lists_it() {
+        let (server, client) = signed_in().await;
+        // Two list the room: the lower ID counts. The guild lists the kiln, and the kiln the
+        // guild: a circle ends.
+        let kiln = |shelf: Value| {
+            (
+                "!kiln:example.org",
+                vec![created(true), shelf, child("!guild:example.org")],
+            )
+        };
+        let guild = (
+            "!guild:example.org",
+            vec![created(true), child("!kiln:example.org")],
+        );
+        let attic = (
+            "!workshop:example.org",
+            vec![created(true), child("!shelf:example.org")],
+        );
+        let shelf = |more: Vec<Value>| {
+            let mut state = vec![created(false)];
+            state.extend(more);
+            ("!shelf:example.org", state)
+        };
+        let rooms = [
+            shelf(vec![]),
+            kiln(child("!shelf:example.org")),
+            guild.clone(),
+            attic.clone(),
+        ];
+        sync(&server, &client, &joined(&rooms), &json!([])).await;
+        assert_eq!(
+            above(&client).await,
+            ["!kiln:example.org", "!guild:example.org"]
+        );
+
+        // Taken out of the kiln: the workshop is left.
+        let gone = event("m.space.child", "!shelf:example.org", &json!({}));
+        let rooms = [shelf(vec![]), kiln(gone), guild.clone(), attic.clone()];
+        sync(&server, &client, &joined(&rooms), &json!([])).await;
+        assert_eq!(above(&client).await, ["!workshop:example.org"]);
+
+        // Named by the room, a space the user is not in: that is where it belongs.
+        let named = shelf(vec![parent("!elsewhere:example.org")]);
+        let rooms = [named, attic];
+        sync(&server, &client, &joined(&rooms), &json!([])).await;
         assert_eq!(above(&client).await, [""; 0]);
     }
 

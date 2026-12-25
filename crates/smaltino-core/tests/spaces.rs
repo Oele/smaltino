@@ -988,7 +988,8 @@ async fn offered(app: &App, room: &str) -> Vec<(String, Option<String>)> {
 }
 
 /// The packs of a room's space, and of that space's space, are offered in the room to who is
-/// in those too: after the room's own, saying where they come from, and nowhere else.
+/// in those too: after the room's own, saying where they come from. In a room made in the
+/// space, and in one added to it.
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, told in order
 async fn the_packs_of_a_rooms_spaces_are_offered_in_it() {
@@ -1004,7 +1005,7 @@ async fn the_packs_of_a_rooms_spaces_are_offered_in_it() {
         .create_room(Some("Shelf"), &[], false, Some(&kiln))
         .await
         .unwrap();
-    // One that the space lists, but that says nothing of a space itself.
+    // One that was added to the space, and says nothing of a space itself.
     let attic = ada.app.create_room(Some("Attic"), &[], false, None);
     let attic = attic.await.unwrap();
     ada.is_in(&[&shelf, &attic]).await;
@@ -1050,7 +1051,7 @@ async fn the_packs_of_a_rooms_spaces_are_offered_in_it() {
         assert_eq!(offered(app, room).await, expected);
     };
     until(&ada.app, &shelf, &all).await;
-    assert_eq!(offered(&ada.app, &attic).await, []);
+    until(&ada.app, &attic, &all[1..]).await;
 
     // Ben is in the room alone; then in its space; then in the space above it as well.
     ben.invited_by(&ada, &shelf).await;
