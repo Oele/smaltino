@@ -69,6 +69,14 @@ function checkConsole(message: ConsoleMessage) {
   if (text.includes("Content Security Policy") || text.includes("did not fit what changed")) pageErrors.push(text);
 }
 
+// LiveKit's worker for encryption, telling its page of someone who has just left the call,
+// throws in the page. Nothing is amiss in the call then, nor in the app.
+const LEFT_MEANWHILE = "couldn't set encryption status, participant not found";
+
+function checkError({ message }: Error) {
+  if (!message.startsWith(LEFT_MEANWHILE)) pageErrors.push(message);
+}
+
 /** A page in a browser profile of its own, or a further tab of the profile of `sibling`. */
 async function openPage(browser: Browser, sibling?: Page, options?: BrowserContextOptions): Promise<Page> {
   // Without the small movements the app makes where the user has not asked to be spared
@@ -78,7 +86,7 @@ async function openPage(browser: Browser, sibling?: Page, options?: BrowserConte
   // them from the test server; this is for whatever would slip through).
   if (!sibling) await context.route(/openstreetmap\.org/, (route) => route.abort());
   const page = await context.newPage();
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("pageerror", checkError);
   page.on("console", checkConsole);
   opened.push(page);
   return page;
@@ -802,7 +810,7 @@ test("the attach panel offers the camera on a phone, in a sheet from below", asy
   const tom = await register(`tom${run}`);
   const context = await browser.newContext({ reducedMotion: "reduce", hasTouch: true, isMobile: true, viewport: { width: 400, height: 800 } });
   const page = await context.newPage();
-  page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("pageerror", checkError);
   opened.push(page);
   await signIn(page, tom);
   await startNew(page, "New room");
@@ -19810,7 +19818,7 @@ test("the app speaks the browser's language, or the one chosen in the settings",
   const ann = await register(`ann${runId()}`);
   // A browser set to Dutch gets Dutch, from the first screen on.
   const a = await (await browser.newContext({ locale: "nl-NL" })).newPage();
-  a.on("pageerror", (error) => pageErrors.push(error.message));
+  a.on("pageerror", checkError);
   opened.push(a);
   await openSignInForm(a);
   await a.getByLabel("Server").fill(LAB);
@@ -19855,7 +19863,7 @@ test("the app speaks the browser's language, or the one chosen in the settings",
   const mixed = await browser.newContext({ locale: "en-US", reducedMotion: "reduce" });
   await mixed.addInitScript(() => Object.defineProperty(navigator, "languages", { get: () => ["nl", "en-US"] }));
   const m = await mixed.newPage();
-  m.on("pageerror", (error) => pageErrors.push(error.message));
+  m.on("pageerror", checkError);
   opened.push(m);
   await openSignInForm(m);
   await m.getByLabel("Server").fill(LAB);
@@ -21740,7 +21748,7 @@ for (const [code, locale] of [
     const L = (english: string) => words[english] ?? english;
     const ann = await register(`ann${runId()}`);
     const a = await (await browser.newContext({ locale, reducedMotion: "reduce" })).newPage();
-    a.on("pageerror", (error) => pageErrors.push(error.message));
+    a.on("pageerror", checkError);
     opened.push(a);
     // GIFs without Giphy: a key, and answers of our own.
     await a.addInitScript(() => localStorage.setItem("smaltino.giphy-key", "test-key"));
