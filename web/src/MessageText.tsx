@@ -34,9 +34,9 @@ function trimmed(url: string): string {
   return url.slice(0, end);
 }
 
-/** A server as an address of Matrix ends in one: a name or an address literal, and a port. */
+/** A server as an address of Matrix ends in one: a name (of as many labels as an ID has room for) or an address literal, and a port. */
 const SERVER_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
-const SERVER = `(?<host>${SERVER_LABEL}(?:\\.${SERVER_LABEL})*|\\[[a-f0-9:.]+\\])(?::(?<port>\\d{1,5}))?`;
+const SERVER = `(?<host>${SERVER_LABEL}(?:\\.${SERVER_LABEL}){0,126}|\\[[a-f0-9:.]+\\])(?::(?<port>\\d{1,5}))?`;
 /**
  * A person's or a room's address written out, "@ada:example.org" or "#kiln:example.org", with
  * nothing against it but what words are put between. Web addresses and code between backticks

@@ -7,13 +7,14 @@ private const val LABEL = "[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 /**
  * A person's or a room's address written out, "@ada:example.org" or "#kiln:example.org", with
  * nothing against it but what words are put between. Web addresses and code between backticks
- * are taken whole first, so that nothing in them is one. (Never more than once over the same
- * words: a server's labels are not tried again in another way, `*+`.)
+ * are taken whole first, so that nothing in them is one. (A server's labels are counted, no
+ * more than an ID has room for, and not tried again in another way, `+`: Android's search has a
+ * limit to what it can go back over, and a message can have tens of thousands of them.)
  */
 private val TYPED = Regex(
     """(?i:${ADDRESS.pattern})|(?s:```.*?(?:```|\z)|``.*?``)|`[^`\n]*`""" +
         """|(?<![^\s\p{Z}(\[{<"'“‘«,;$TABLE_MARKS])([@#][A-Za-z0-9._=+/-]+:""" +
-        """($LABEL(?:\.$LABEL)*+|\[[0-9A-Fa-f:.]+])(?::([0-9]{1,5}))?)""" +
+        """($LABEL(?:\.$LABEL){0,126}+|\[[0-9A-Fa-f:.]+])(?::([0-9]{1,5}))?)""" +
         """(?=[.:]*(?:$|[\s\p{Z})\]}>"'”’»,;!?…$TABLE_MARKS]))""",
 )
 

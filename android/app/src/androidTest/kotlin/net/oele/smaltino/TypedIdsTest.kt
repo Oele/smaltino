@@ -37,7 +37,7 @@ class TypedIdsTest {
                     "\n```\n@b:foo.org\n#y:bar.org\n``` #yes:valid.org. #a:ex.org/path @b:ex.org:123456 @c:a.-b.url @d:a..b " +
                     "@n:b.org:65536 @e:123.345.456.789 @a:[::zz] @x:bad- @c:host.org:no @d:host.org:+80 " +
                     "@hint:https://example.com #12:30 @media:print #1:2.0 @${"a".repeat(253)}:h.org " +
-                    "#x:${"a".repeat(64)}.example @a:${"h.".repeat(12000)}org",
+                    "#x:${"a".repeat(64)}.example @a:${"h.".repeat(30_000)}org",
             ),
         )
     }

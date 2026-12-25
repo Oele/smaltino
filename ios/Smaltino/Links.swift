@@ -32,11 +32,12 @@ func addresses(in text: String) -> [(range: Range<String.Index>, url: URL)] {
 private let serverLabel = #"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"#
 /// A person's or a room's address written out, "@ada:example.org" or "#kiln:example.org", with
 /// nothing against it but what words are put between. Web addresses and code between backticks
-/// are taken whole first, so that nothing in them is one.
+/// are taken whole first, so that nothing in them is one. (As many labels in a server's name
+/// as an ID has room for.)
 private let typedId = try! NSRegularExpression(pattern:
     "(?i:" + address.pattern + ")|" + #"(?s:```.*?(?:```|\z)|``.*?``)|`[^`\n]*`|"#
         + #"(?<![^\s(\[{<"'“‘«,;])([@#][A-Za-z0-9._=+/-]+:("#
-        + serverLabel + #"(?:\."# + serverLabel + #")*+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?)"#
+        + serverLabel + #"(?:\."# + serverLabel + #"){0,126}+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1,5}))?)"#
         + #"(?=[.:]*(?:\z|[\s)\]}>"'”’»,;!?…]))"#)
 
 /// Where the addresses of people and rooms stand that are written out in `text`, and the links
