@@ -551,7 +551,7 @@ class RoomsTest : AppTest() {
         app.onNodeWithTag("report-room-list").performScrollTo().assertIsDisplayed()
         fun sheetGone() = app.onAllNodes(hasTestTag("room-menu-head")).fetchSemanticsNodes().isEmpty()
         back()
-        // (The keyboard of the question's field may still be on its way out, and take the first for itself.)
+        // (Drawn all the way up, as here, Material's sheet comes down to halfway first.)
         if (runCatching { app.waitUntil(5_000) { sheetGone() } }.isFailure) back()
         waitUntil("the sheet gone") { sheetGone() }
         app.onNodeWithText(t("Reported.")).assertDoesNotExist()
@@ -873,8 +873,10 @@ class RoomsTest : AppTest() {
         app.onNodeWithTag("create-room").performScrollTo().performClick()
         waitFor("the new room", hasTestTag("composer"))
 
-        // Its settings: anyone may join, by that address.
+        // Its settings: anyone may join, by that address. (Read once, as the page opens: the room
+        // is all there first, which its address in the info tells.)
         app.onNodeWithTag("room-title").performClick()
+        waitFor("its address in the info", hasTestTag("info-address") and hasText("#kiln-room-$run:$server"))
         waitFor("the room's info", hasTestTag("room-settings"))
         app.onNodeWithTag("room-settings").performScrollTo().performClick()
         waitFor("anyone may join", hasTestTag("joining-anyone") and isSelected())
