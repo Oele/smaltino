@@ -9,6 +9,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import android.Manifest
 import android.os.Build
+import android.util.Log
 import android.app.NotificationManager
 import android.app.Notification
 import android.content.Intent
@@ -1223,6 +1225,43 @@ class CallsTest : AppTest() {
         waitFor("the call, with bob in it by his name", hasTestTag("call-told") and hasText(named))
         waitUntil("ann in the call, at bob") { atBob.get()?.members?.size == 2 && atBob.get()?.connected == true }
         return bobs to named
+    }
+
+    /**
+     * Android gives a frame of the screen only where something on it changes. While ann's stands
+     * still bob goes on getting frames of it all the same, a few in ten seconds: who comes into
+     * the call then sees it by the next, and so does everybody where it stood still before the
+     * SFU was ready for it.
+     */
+    @Test
+    fun aScreenThatStandsStillGoesOnBeingSent() {
+        assumeTrue("asked for with -e smaltinoSfu PORT", InstrumentationRegistry.getArguments().getString("smaltinoSfu") != null)
+        val atBob = AtomicReference<CallState?>(null)
+        val (bobs, _) = inACallWithBobLark("Kiln", atBob::set)
+        app.onNodeWithTag("call-share-screen").performClick()
+        allowScreenCapture()
+        waitFor("her screen shown", hasTestTag("call-share-screen") and hasContentDescription(t("Stop showing your screen")))
+        waitUntil("her screen, at bob") { atBob.get()?.pictures?.any { it.screen } == true }
+        val picture = atBob.get()!!.pictures.first { it.screen }
+        framesOf("her screen, at bob", picture)
+        // What moves as it begins (the button's new face, Android's own mark in the bar over the
+        // screen) comes to rest first.
+        Thread.sleep(5_000)
+        val frames = AtomicInteger()
+        val counting = VideoSink { frames.incrementAndGet() }
+        picture.track.addRenderer(counting)
+        Thread.sleep(10_000)
+        picture.track.removeRenderer(counting)
+        assertTrue("frames of a screen that stands still, in ten seconds: ${frames.get()}", frames.get() >= 3)
+        Log.i("smaltino-test", "frames of a screen that stands still, in ten seconds: ${frames.get()}")
+        // And stopped, it is gone, and does not come back.
+        app.onNodeWithTag("call-share-screen").performClick()
+        waitUntil("her screen gone, at bob") { atBob.get()?.pictures?.none { it.screen } == true }
+        Thread.sleep(3_000)
+        assertTrue("still gone, and the call goes on", atBob.get()!!.let { bob -> !bob.over && bob.pictures.none { it.screen } })
+        app.onNodeWithTag("call-leave").performClick()
+        instrumentation.runOnMainSync { bobs.leave() }
+        waitUntil("bob out of the call") { atBob.get()?.over == true }
     }
 
     /**
