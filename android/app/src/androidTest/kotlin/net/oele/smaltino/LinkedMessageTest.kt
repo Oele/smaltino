@@ -326,6 +326,8 @@ class LinkedMessageTest : AppTest() {
         // leaves the room, in one touch as well.)
         follow(toWord, linked)
         waitUntil("marked once more") { marked() == listOf("a word to come back to") }
+        // (On a busy machine the mark can be there a moment before the box is.)
+        waitFor("the box to write in", hasTestTag("composer"))
         app.onNodeWithTag("composer").performTextInput("o")
         waitUntil("the mark gone as she writes") { marked().isEmpty() }
         assertTrue("the message still in sight", inSight("a word to come back to"))
