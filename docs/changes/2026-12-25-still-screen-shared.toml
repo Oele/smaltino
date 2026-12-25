@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "A screen you show in a call reaches everybody, also while nothing on it moves and for who joins later."
+nl = "Een scherm dat je in een oproep deelt komt bij iedereen aan, ook als er niets op beweegt en bij wie later aansluit."
+es = "La pantalla que compartes en una llamada les llega a todos, también cuando nada se mueve en ella y a quien se une más tarde."

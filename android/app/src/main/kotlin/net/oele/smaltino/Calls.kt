@@ -7,7 +7,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import io.livekit.android.LiveKit
 import io.livekit.android.LiveKitOverrides
@@ -32,6 +34,7 @@ import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoTrack
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -40,9 +43,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import livekit.org.webrtc.FrameCryptor
 import livekit.org.webrtc.FrameCryptorKeyDerivationAlgorithm
 import livekit.org.webrtc.FrameCryptorKeyProvider
+import livekit.org.webrtc.ScreenCapturerAndroid
 import net.oele.smaltino.core.CallKey
 import net.oele.smaltino.core.CallLeaver
 import net.oele.smaltino.core.CallEmoji
@@ -926,9 +931,10 @@ internal class CallSession(
                     onStop = { scope.launch { if (ownConnection() === own && state.screen) change { copy(screen = false) } } },
                 )
                 me.setScreenShareEnabled(true, params)
-                val shown = me.getTrackPublication(Track.Source.SCREEN_SHARE)?.track != null
-                if (!shown) error(t("Something went wrong"))
+                val shown = me.getTrackPublication(Track.Source.SCREEN_SHARE)?.track as? LocalVideoTrack
+                    ?: error(t("Something went wrong"))
                 change { copy(screen = true, problem = null) }
+                scope.launch { drawStill(own, shown) }
             } else {
                 me.setScreenShareEnabled(false)
                 change { copy(screen = false, problem = null) }
@@ -936,6 +942,39 @@ internal class CallSession(
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             change { copy(screen = false, problem = t("The screen could not be shown: {problem}", "problem" to (e.message ?: e.toString()))) }
+        }
+    }
+
+    /**
+     * Goes on giving frames of our screen, `shown` to the others, while nothing on it changes.
+     * Android gives one only where something does: who came into the call while the screen
+     * stood still saw nothing of it until something moved, and nobody saw anything where it had
+     * come to rest before the SFU was ready for it. So where no frame came for a while, the
+     * capture is given the size it has once more, for which Android draws the screen anew.
+     */
+    private suspend fun drawStill(own: Connection, shown: LocalVideoTrack) {
+        val capturer = shown.capturer as? ScreenCapturerAndroid ?: return
+        var before = -1L
+        while (own.room.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track === shown) {
+            val now = capturer.numCapturedFrames
+            if (now == before) {
+                // (As LiveKit's library measures it, which gives the capture the screen's own
+                // size and a new one as the device is turned.)
+                val size = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                context.getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(size)
+                try {
+                    // (It waits for the thread that captures.)
+                    withContext(Dispatchers.Default) { capturer.changeCaptureFormat(size.widthPixels, size.heightPixels, SCREEN_FPS) }
+                } catch (e: RuntimeException) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    // Stopped just then.
+                    Log.i(TAG, "the screen was not drawn anew: $e")
+                    return
+                }
+            }
+            before = now
+            delay(STILL_MS)
         }
     }
 
@@ -994,6 +1033,10 @@ internal class CallSession(
         private const val TAG = "smaltino-call"
         private const val OWN_CAMERA = "own camera"
         private const val RELEASE_AFTER_MS = 1000L
+        private const val SCREEN_FPS = 15
+
+        /** How long our screen may stand still before a frame of it is asked for ([drawStill]). */
+        private const val STILL_MS = 1000L
 
         /**
          * A screen as the web sends one (LiveKit's 1080p at 15 frames a second, 2.5 Mbit/s),
@@ -1003,9 +1046,9 @@ internal class CallSession(
         private val OPTIONS = RoomOptions(
             screenShareTrackCaptureDefaults = LocalVideoTrackOptions(
                 isScreencast = true,
-                captureParams = VideoCaptureParameter(0, 0, 15, adaptOutputToDimensions = false),
+                captureParams = VideoCaptureParameter(0, 0, SCREEN_FPS, adaptOutputToDimensions = false),
             ),
-            screenShareTrackPublishDefaults = VideoTrackPublishDefaults(videoEncoding = VideoEncoding(2_500_000, 15)),
+            screenShareTrackPublishDefaults = VideoTrackPublishDefaults(videoEncoding = VideoEncoding(2_500_000, SCREEN_FPS)),
         )
 
         /**
