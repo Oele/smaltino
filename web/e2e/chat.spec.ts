@@ -3151,6 +3151,9 @@ test("a voice message is listened to before it goes, and leaving does not lose i
   await expect(voice.locator(".bars span")).toHaveCount(100);
   await expect(box.getByRole("group", { name: /^Replying to/ })).toHaveCount(0);
   await expect.poll(async () => (await laidReadyKept(page)).files).toHaveLength(0);
+  await expect(voice).toHaveCount(1);
+  expect(await audio(here)).toHaveLength(1);
+  expect(uploads).toBe(1);
 });
 
 // As another member of the room sees it. In older rooms, redacts is outside content.
@@ -3384,6 +3387,9 @@ test("replies, edits, reactions and deleting", async ({ browser }) => {
   await deleting.getByRole("button", { name: "Cancel" }).click();
   await expect(deleting).toHaveCount(0);
   await expect(message(a, "too hot for the blue")).toBeVisible();
+  // (Off the message first: Chromium shows nothing under a pointer that stays on what a dialog
+  // was opened from and taken out of.)
+  await b.mouse.move(5, 5);
   await reply.hover();
   await reply.getByRole("button", { name: "Delete" }).click();
   await expect(why).toHaveValue("");

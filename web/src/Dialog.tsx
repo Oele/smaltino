@@ -124,6 +124,8 @@ export function ConfirmDialog({
   children?: ReactNode;
 }) {
   const [busy, setBusy] = useState(false);
+  // (Known at once: a second click can come before the button that is off is drawn.)
+  const confirming = useRef(false);
   const [problem, setProblem] = useState<string>();
   // The first field has the focus once the dialog is open. (A field's own autoFocus comes
   // too early: React gives it while the dialog is still shut, and opening it then gives the
@@ -134,11 +136,13 @@ export function ConfirmDialog({
     fields.current?.querySelector<HTMLElement>("input:not([type=checkbox]):not([type=radio]), textarea, select")?.focus();
   }, []);
   const confirm = () => {
-    if (busy || !ready) return;
+    if (confirming.current || !ready) return;
+    confirming.current = true;
     setBusy(true);
     setProblem(undefined);
     onConfirm().catch((e) => {
       setProblem(errorWords(e));
+      confirming.current = false;
       setBusy(false);
     });
   };

@@ -4937,8 +4937,11 @@ function Composer({
   }
 
   /** Sends the voice message that was listened to, by itself: as an answer, where one is being given. */
+  const sentRecorded = useRef<string>(undefined);
   function sendRecorded(one: Picked) {
-    if (!picked.some((other) => other.key === one.key)) return;
+    // (Once, also where a second click comes before the first has taken it from the screen.)
+    if (sentRecorded.current === one.key) return;
+    sentRecorded.current = one.key;
     const writing = draft;
     const open = opened();
     const giveBack = toGiveBack(client.userId, kept);
@@ -4947,7 +4950,8 @@ function Composer({
     // Sent, it brings the reader to the latest, as what is written does.
     toLatest();
     void inOrder(roomId, () => sendOne(open, one, undefined, replyTo, giveBack, [])).then((accepted) => {
-      if (accepted && writing.kind === "reply") onDone(writing);
+      if (!accepted) sentRecorded.current = undefined;
+      else if (writing.kind === "reply") onDone(writing);
     });
   }
 
