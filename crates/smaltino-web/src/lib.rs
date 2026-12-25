@@ -1740,12 +1740,19 @@ impl Client {
         self.app.encrypt_room(&room_id).await.map_err(js_error)
     }
 
-    /// Says which role it takes to do each thing in a room: a `Levels`.
+    /// Says which role it takes to do each thing in a room: a `Levels`, of which what differs
+    /// from `before`, the `Levels` as they were shown, is written.
     #[wasm_bindgen(js_name = setLevels)]
-    pub async fn set_levels(&self, room_id: String, levels: JsValue) -> Result<(), JsError> {
+    pub async fn set_levels(
+        &self,
+        room_id: String,
+        before: JsValue,
+        levels: JsValue,
+    ) -> Result<(), JsError> {
+        let before = serde_wasm_bindgen::from_value(before).map_err(shape_error)?;
         let levels = serde_wasm_bindgen::from_value(levels).map_err(shape_error)?;
         self.app
-            .set_levels(&room_id, levels)
+            .set_levels(&room_id, before, levels)
             .await
             .map_err(js_error)
     }
@@ -2080,6 +2087,64 @@ impl Client {
     #[wasm_bindgen(js_name = spaceRooms)]
     pub async fn space_rooms(&self, space_id: String) -> Result<JsValue, JsError> {
         to_js(&self.app.space_rooms(&space_id).await.map_err(js_error)?)
+    }
+
+    /// Resolves to a `SpaceHome`: what a space holds itself, a part at a time; the next one
+    /// with `more` of the one before.
+    #[wasm_bindgen(js_name = spaceHome)]
+    pub async fn space_home(
+        &self,
+        space_id: String,
+        more: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        let home = self.app.space_home(&space_id, more.as_deref()).await;
+        Ok(to_js(&home.map_err(account_js_error)?)?)
+    }
+
+    /// Lists a room the user is in already in a space, where they may.
+    #[wasm_bindgen(js_name = addRoomToSpace)]
+    pub async fn add_room_to_space(
+        &self,
+        space_id: String,
+        room_id: String,
+    ) -> Result<(), JsValue> {
+        self.app
+            .add_room_to_space(&space_id, &room_id)
+            .await
+            .map_err(account_js_error)
+    }
+
+    /// Takes a room or a space out of a space, where the user may; it stays as it is.
+    #[wasm_bindgen(js_name = removeRoomFromSpace)]
+    pub async fn remove_room_from_space(
+        &self,
+        space_id: String,
+        room_id: String,
+    ) -> Result<(), JsValue> {
+        self.app
+            .remove_room_from_space(&space_id, &room_id)
+            .await
+            .map_err(account_js_error)
+    }
+
+    /// Resolves to a `SpaceLeaving`: what leaving a space would mean, and what can be left
+    /// along with it.
+    #[wasm_bindgen(js_name = spaceLeaving)]
+    pub async fn space_leaving(&self, space_id: String) -> Result<JsValue, JsValue> {
+        let leaving = self.app.space_leaving(&space_id).await;
+        Ok(to_js(&leaving.map_err(account_js_error)?)?)
+    }
+
+    /// Leaves a space, and with it exactly the rooms given. Resolves to a `SpaceDeparture`:
+    /// which were left, and which could not be.
+    #[wasm_bindgen(js_name = leaveSpace)]
+    pub async fn leave_space(
+        &self,
+        space_id: String,
+        room_ids: Vec<String>,
+    ) -> Result<JsValue, JsValue> {
+        let gone = self.app.leave_space(&space_id, &room_ids).await;
+        Ok(to_js(&gone.map_err(account_js_error)?)?)
     }
 
     /// Joins a room by its address or ID, and resolves to its ID.

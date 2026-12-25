@@ -20,6 +20,8 @@ struct RoomPeoplePage: View {
     /// Shows someone on a page behind this one as a value of the stack's path, where this
     /// page is one (`InfoPageView`); without it, the page presents theirs itself.
     var show: ((InfoPage) -> Void)?
+    /// Whether they are the people of a space (SpaceInfo.swift), in words that do not speak of a room.
+    var inSpace = false
 
     /// The name sought among the people.
     @State private var sought = ""
@@ -48,7 +50,7 @@ struct RoomPeoplePage: View {
             Group {
                 Section {
                     // (A field to search in that is not a row: its own capsule, over the rows.)
-                    SearchField(t("Find someone in this room"), text: $sought, id: "people-search")
+                    SearchField(inSpace ? t("Find someone") : t("Find someone in this room"), text: $sought, id: "people-search")
                         .padding(.vertical, Space.s)
                         .listRowInsets(EdgeInsets(top: 0, leading: Space.l, bottom: 0, trailing: Space.l))
                         .listRowSeparator(.hidden)

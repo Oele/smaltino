@@ -574,7 +574,7 @@ class ChatTest : AppTest() {
                 val rules = org.json.JSONArray(send("GET", "/_proxy/rules", "", null, to = proxy))
                 (0 until rules.length()).map(rules::getJSONObject).any { it.getInt("id") == held && it.getInt("holding") > 0 }
             }
-            runBlocking { jon.setLevels(hall, jon.roomSettings(hall).levels.copy(say = Role.MODERATOR)) }
+            runBlocking { jon.roomSettings(hall).levels.let { jon.setLevels(hall, it, it.copy(say = Role.MODERATOR)) } }
             waitFor("the line in the box's place", hasTestTag("may-not-post"))
         } finally {
             send("DELETE", "/_proxy/rules/$held", "", null, to = proxy)
@@ -624,7 +624,7 @@ class ChatTest : AppTest() {
             herself.joinRoom(kiln)
             herself.joinRoom(shed)
             herself.joinRoom(hall)
-            jon.setLevels(hall, jon.roomSettings(hall).levels.copy(say = Role.MODERATOR))
+            jon.roomSettings(hall).levels.let { jon.setLevels(hall, it, it.copy(say = Role.MODERATOR)) }
         }
         signInAnotherDevice("ida$run", "ida-secret-1")
         waitFor("the rooms", hasText("Kiln"))

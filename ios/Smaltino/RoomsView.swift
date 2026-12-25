@@ -185,6 +185,15 @@ struct RoomsView: View {
         .sheet(item: $starting) { kind in
             NewChatView(session: session, kind: kind) { roomId in path.wrappedValue = [roomId] }
         }
+        // A space looked at closely, from the chips over the list (SpaceInfo.swift).
+        .sheet(item: Bindable(session.listState).looking) { looked in
+            SpaceInfoSheet(session: session, root: looked.room) { roomId in
+                searching = false
+                path.wrappedValue = [roomId]
+            } left: { departure in
+                if let now = path.wrappedValue.last, departure.left.contains(now) { path.wrappedValue = [] }
+            }
+        }
         // A notification that was touched opens its room, whatever was open.
         .onChange(of: Push.shared.opened, initial: true) { _, roomId in
             guard let roomId else { return }
@@ -192,6 +201,7 @@ struct RoomsView: View {
             securing = false
             accounting = false
             starting = nil
+            session.listState.looking = nil
             searching = false
             path.wrappedValue = [roomId]
         }
@@ -202,6 +212,7 @@ struct RoomsView: View {
             securing = false
             accounting = false
             starting = nil
+            session.listState.looking = nil
             searching = false
             path.wrappedValue = []
         }
@@ -226,7 +237,12 @@ struct RoomsView: View {
             Text(t("This link does not lead to a room, a message or a person."))
         }
         // Parental control holds (again): back to the list of what it allows.
-        .onChange(of: ParentalControl.shared.locked) { _, locked in if locked { path.wrappedValue = [] } }
+        .onChange(of: ParentalControl.shared.locked) { _, locked in
+            if locked {
+                session.listState.looking = nil
+                path.wrappedValue = []
+            }
+        }
         .modifier(UnreadOnIcon(session: session))
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -262,10 +278,11 @@ struct RoomsView: View {
     /// first: the account's screen, the security, a form for something new.
     private func followOutside(_ link: String) async {
         let target = try? await session.client.linkTarget(link: link)
-        let covered = securing || accounting || starting != nil || linkJoining != nil || linkedPerson != nil || nowhere
+        let covered = securing || accounting || starting != nil || session.listState.looking != nil || linkJoining != nil || linkedPerson != nil || nowhere
         securing = false
         accounting = false
         starting = nil
+        session.listState.looking = nil
         linkJoining = nil
         linkedPerson = nil
         nowhere = false

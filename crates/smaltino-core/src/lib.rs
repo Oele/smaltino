@@ -79,6 +79,7 @@ mod session_end;
 mod settings;
 mod several;
 mod sources;
+mod spaces;
 mod status;
 mod stickers;
 mod subscription;
@@ -145,6 +146,7 @@ pub use session::Session;
 pub use settings::{History, Joining, Levels, RoomSettings};
 pub use several::{NotSent, NotSentSaid, Outgoing, SentTo};
 pub use sources::{AccountDataSource, EventSource, RoomSources, StateSource};
+pub use spaces::{LeavingRoom, NotLeft, SpaceDeparture, SpaceHome, SpaceLeaving, WayBack};
 pub use status::Status;
 pub use stickers::{
     EmojiPermissions, EmojiZipImage, EmojiZipPreview, ImagePack, PackImage, PackUse,

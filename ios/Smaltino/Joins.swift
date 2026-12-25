@@ -66,15 +66,16 @@ final class RoomJoin {
     }
 }
 
-/// Why a join failed that nothing on the screen waits for any more, said for four seconds over
-/// the list or the conversation (RoomsView.swift).
+/// Why a join failed that nothing on the screen waits for any more, or that a space was left
+/// whose page is gone with it (LeaveSpace.swift), said for four seconds over the list or the
+/// conversation (RoomsView.swift).
 @MainActor @Observable
 final class JoinsFailed {
     static let shared = JoinsFailed()
     private(set) var told: String?
     @ObservationIgnored private var tellings = 0
 
-    fileprivate func tell(_ words: String) {
+    func tell(_ words: String) {
         told = words
         announce(words)
         tellings += 1

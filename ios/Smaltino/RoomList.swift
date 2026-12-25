@@ -46,6 +46,8 @@ final class ListState {
         result = nil
     }
 
+    /// The space looked at closely, over the list (SpaceInfo.swift).
+    var looking: LookedAtSpace?
     /// A space that was made or joined here: chosen above the list once the list has it.
     var awaited: String?
     /// How many rooms were made from here: the chosen space's rooms are asked again after
@@ -612,7 +614,9 @@ struct RoomListView<Notices: View>: View {
         let join = Button(joining.joining ? t("Joining…") : t("Join")) {
             spaceProblem = nil
             spaceFailed = false
-            joining.join(name, ask: { try await session.client.join(address: room.alias ?? room.id) },
+            // (By its ID, for which the core has the ways in: its address is what the room says of
+            // itself, and may lead elsewhere.)
+            joining.join(name, ask: { try await session.client.join(address: room.id) },
                          failed: { spaceProblem = $0 }, joined: { path = [$0] })
         }
         .buttonStyle(.filledPrimary)
@@ -629,18 +633,34 @@ struct RoomListView<Notices: View>: View {
 
     /// The spaces the user is in, to choose one from: the list then holds its rooms only.
     private var spacesBar: some View {
-        // (Each touched over 44 points, without moving: `SidewaysRow`.)
-        SidewaysRow {
-            HStack(spacing: Space.s) {
-                Chip(t("All spaces"), chosen: state.space == nil) { state.space = nil }
-                    .accessibilityIdentifier("space-all")
-                ForEach(spaces) { one in
-                    let name = one.name.isEmpty ? t("Unnamed space") : one.name
-                    Chip(name, chosen: state.space == one.id) { state.space = one.id }
+        // (Parental control: a space is not looked at more closely while it holds.)
+        let locked = ParentalControl.shared.locked
+        return HStack(spacing: 0) {
+            // (Each touched over 44 points, without moving: `SidewaysRow`.)
+            SidewaysRow {
+                HStack(spacing: Space.s) {
+                    Chip(t("All spaces"), chosen: state.space == nil) { state.space = nil }
+                        .accessibilityIdentifier("space-all")
+                    ForEach(spaces) { one in
+                        let name = one.name.isEmpty ? t("Unnamed space") : one.name
+                        // (The one that is chosen: a second touch shows it closely.)
+                        Chip(name, chosen: state.space == one.id) {
+                            if state.space == one.id && !locked { state.looking = LookedAtSpace(room: one) } else { state.space = one.id }
+                        }
                         .accessibilityIdentifier("space \(name)")
+                    }
                 }
+                .padding(.horizontal, Space.l)
             }
-            .padding(.horizontal, Space.l)
+            if let one = spaces.first(where: { $0.id == state.space }), !locked {
+                Button { state.looking = LookedAtSpace(room: one) } label: {
+                    Image(systemName: "info.circle").font(.titleLarge).frame(minWidth: Touch.least).touchArea()
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(t("Space info"))
+                .accessibilityIdentifier("space-info")
+                .padding(.trailing, Space.xs)
+            }
         }
         // While the chosen space's rooms are asked for, a loading bar along the row's foot,
         // over what is under it (after a moment; at once when asked again).

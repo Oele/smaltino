@@ -155,6 +155,8 @@ pub struct App {
             Vec<matrix_sdk::ruma::OwnedServerName>,
         >,
     >,
+    /// The spaces half read, for their next rooms: see `spaces.rs`.
+    pub(crate) space_walks: std::sync::Mutex<crate::spaces::Walks>,
     /// A reset of the account's identity that waits for the password or an approval: see
     /// `security.rs`.
     pub(crate) identity_reset:
@@ -687,6 +689,7 @@ impl App {
             previews: std::sync::Mutex::default(),
             previews_made: tokio::sync::OnceCell::new(),
             ways_in: std::sync::Mutex::default(),
+            space_walks: std::sync::Mutex::default(),
             identity_reset: std::sync::Mutex::default(),
             identity_reset_finishing: tokio::sync::Mutex::new(()),
             identity_reset_unfinished: std::sync::atomic::AtomicBool::new(false),

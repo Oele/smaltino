@@ -10,6 +10,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,10 +123,14 @@ fun JoiningLong(join: RoomJoin, modifier: Modifier = Modifier) {
 
 /** Says over whatever is on the screen why a join failed that nothing there waits for any more. */
 @Composable
-fun JoinFailedToast() {
+fun JoinFailedToast() = ToastOverAll(failedLater)
+
+/** A [Toast] over whatever is on the screen, for what was done on a screen that is gone. */
+@Composable
+fun ToastOverAll(told: MutableState<Told?>) {
     Box(Modifier.fillMaxSize().navigationBarsPadding()) {
         // (Clear of the list's "+" and of a conversation's box.)
-        Toast(failedLater, Modifier.align(Alignment.BottomCenter).padding(bottom = UNDER_FAB))
+        Toast(told, Modifier.align(Alignment.BottomCenter).padding(bottom = UNDER_FAB))
     }
 }
 

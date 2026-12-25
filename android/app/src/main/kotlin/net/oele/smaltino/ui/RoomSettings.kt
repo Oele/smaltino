@@ -44,14 +44,21 @@ private val JOINING = listOf(
     Triple(Joining.ASKING, "asking", t("Anyone may ask; someone in the room lets them in")),
 )
 
+/** Who may join, of a space: in words that do not speak of a room. */
+private val SPACE_JOINING = listOf(
+    Triple(Joining.INVITED, "invited", t("Only people who are invited")),
+    Triple(Joining.ANYONE, "anyone", t("Anyone who has the address or finds the space")),
+    Triple(Joining.ASKING, "asking", t("Anyone may ask; someone in the space lets them in")),
+)
+
 /**
  * The choices of who may join that the room is offered (the core says which: those for the
  * members of a space where there is a space to name and the room's version knows the rule),
  * the one it has among them, each with the space it names.
  */
-private fun joiningChoices(now: RoomSettings): List<Triple<Joining, String, String>> {
+private fun joiningChoices(now: RoomSettings, isSpace: Boolean): List<Triple<Joining, String, String>> {
     val space = now.joiningSpace.orEmpty()
-    val all = JOINING + listOf(
+    val all = (if (isSpace) SPACE_JOINING else JOINING) + listOf(
         Triple(Joining.SPACE_MEMBERS, "space-members", t("Members of {space}", "space" to space)),
         Triple(Joining.ASKING_OR_SPACE_MEMBERS, "asking-space-members", t("Members of {space}; anyone else may ask", "space" to space)),
     )
@@ -115,7 +122,8 @@ enum class SettingsPart { SECURITY, ROLES }
  * encryption ("Security & privacy"); or what it takes to do each thing ("Roles &
  * permissions"), as [part] says. Each choice is made at once; what the user may not change
  * is shown and cannot be touched. A page of the room's info, behind it as its people and
- * files are.
+ * files are; and so of a space ([isSpace]: SpaceInfo.kt), which has no messages: what is
+ * about those is left out.
  */
 @Composable
 fun RoomSettingsPage(
@@ -123,6 +131,7 @@ fun RoomSettingsPage(
     roomId: String,
     modifier: Modifier = Modifier,
     part: SettingsPart = SettingsPart.SECURITY,
+    isSpace: Boolean = false,
     onOpenRoom: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -178,25 +187,27 @@ fun RoomSettingsPage(
             return@Column
         }
         if (part == SettingsPart.ROLES) {
-            Levels(client, roomId, now, busy) { chosen, what -> change(chosen, what) }
+            Levels(client, roomId, now, busy, isSpace) { chosen, what -> change(chosen, what) }
             return@Column
         }
         // Who may join and who may read what was said: each choice a sentence, so radio rows
         // under their headers, all of them seen at once, as on iOS and the web.
         Column {
             SectionHeader(t("Who may join"), Modifier.outset(), tone = HeaderTone.Primary, atTop = true)
-            Rows(joiningChoices(now), now.joining, !busy && now.maySetJoining, "joining") { change(now.copy(joining = it)) { client.setJoining(roomId, it) } }
+            Rows(joiningChoices(now, isSpace), now.joining, !busy && now.maySetJoining, "joining") { change(now.copy(joining = it)) { client.setJoining(roomId, it) } }
             // (A rule set elsewhere is said, and cannot be chosen here.)
             if (now.joining == Joining.OTHER) {
                 ListRow(t("A rule of another kind, set elsewhere"), Modifier.outset(), leading = Leading.Radio(true) {}, enabled = false, wrap = true)
             }
-            SectionHeader(t("Who may read what was said before"), Modifier.outset(), tone = HeaderTone.Primary)
-            Rows(HISTORY, now.history, !busy && now.maySetHistory, "history") { change(now.copy(history = it)) { client.setHistory(roomId, it) } }
-            Text(
-                t("A change holds for what is said from now on."),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (!isSpace) {
+                SectionHeader(t("Who may read what was said before"), Modifier.outset(), tone = HeaderTone.Primary)
+                Rows(HISTORY, now.history, !busy && now.maySetHistory, "history") { change(now.copy(history = it)) { client.setHistory(roomId, it) } }
+                Text(
+                    t("A change holds for what is said from now on."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         TextInput(
             address,
@@ -221,6 +232,7 @@ fun RoomSettingsPage(
             enabled = !busy && now.maySetAddress,
             wrap = true,
         )
+        if (isSpace) return@Column
         when {
             now.encrypted -> Text(t("Encrypted end to end. That cannot be switched off."))
             !now.mayEncrypt -> Text(t("Not encrypted."))
@@ -309,17 +321,17 @@ fun RoomSettingsPage(
  * [change] makes a change as the settings' page makes one, showing [RoomSettings] as chosen meanwhile.
  */
 @Composable
-private fun Levels(client: Client, roomId: String, now: RoomSettings, busy: Boolean, change: (RoomSettings, suspend () -> Unit) -> Unit) {
+private fun Levels(client: Client, roomId: String, now: RoomSettings, busy: Boolean, isSpace: Boolean, change: (RoomSettings, suspend () -> Unit) -> Unit) {
     SectionHeader(t("Who may…"), Modifier.outset(), tone = HeaderTone.Primary, atTop = true)
     val levels = now.levels
     val may = !busy && now.maySetLevels
-    fun set(changed: Levels) = change(now.copy(levels = changed)) { client.setLevels(roomId, changed) }
+    fun set(changed: Levels) = change(now.copy(levels = changed)) { client.setLevels(roomId, levels, changed) }
     // Each a select: three values, each a few words, in a form (as on the web).
-    Level(t("Write messages"), levels.say, may, "level-say") { set(levels.copy(say = it)) }
+    if (!isSpace) Level(t("Write messages"), levels.say, may, "level-say") { set(levels.copy(say = it)) }
     Level(t("Invite people"), levels.invite, may, "level-invite") { set(levels.copy(invite = it)) }
     Level(t("Remove people"), levels.remove, may, "level-remove") { set(levels.copy(remove = it)) }
     Level(t("Ban people"), levels.ban, may, "level-ban") { set(levels.copy(ban = it)) }
-    Level(t("Delete what others wrote"), levels.delete, may, "level-delete") { set(levels.copy(delete = it)) }
+    if (!isSpace) Level(t("Delete what others wrote"), levels.delete, may, "level-delete") { set(levels.copy(delete = it)) }
     Level(t("Change name, topic and picture"), levels.describe, may, "level-describe") { set(levels.copy(describe = it)) }
     Level(t("Change these settings"), levels.settings, may, "level-settings") { set(levels.copy(settings = it)) }
 }

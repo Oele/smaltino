@@ -13,12 +13,21 @@ import { ErrorText, errorWords } from "./ErrorText";
 export function Dialog({
   title,
   onClose,
+  back,
+  page,
   busy = false,
   role,
   children,
 }: {
   title: string;
   onClose: () => void;
+  /** On a page behind another: the way back to that, before the title. Escape goes there too. */
+  back?: { label: string; onClick: () => void };
+  /**
+   * Of a dialog with pages or steps: which one shows. On another one the focus goes to its
+   * title, from what was pressed on the page before, which is gone; a screen reader says it.
+   */
+  page?: string;
   /** While a write is in flight that cannot be cancelled, keep its progress visible. */
   busy?: boolean;
   /** `alertdialog` for a question that wants an answer before anything else. */
@@ -36,13 +45,24 @@ export function Dialog({
     // dialog that is open, has it from React itself.)
     dialog.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   }, []);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const shown = useRef(page);
+  useEffect(() => {
+    if (shown.current === page) return;
+    shown.current = page;
+    ref.current?.scrollTo(0, 0);
+    heading.current?.focus();
+  }, [page]);
   return (
     <dialog
       ref={ref}
       role={role}
       aria-label={title}
       onCancel={(event) => {
-        if (busy) event.preventDefault();
+        // (Only its own, as below.)
+        if (event.target !== ref.current) return;
+        if (busy || back) event.preventDefault();
+        if (!busy) back?.onClick();
       }}
       // Only its own closing: that of a dialog opened from within it (a picture by itself)
       // passes by here as well.
@@ -50,13 +70,15 @@ export function Dialog({
         if (!busy && event.target === ref.current) onClose();
       }}
       onClick={(event) => {
-        // A click on the backdrop lands on the dialog element itself.
-        if (!busy && event.target === ref.current) onClose();
+        // A click on the backdrop lands on the dialog element itself. (Not the second of a double
+        // one: a dialog that got lower at the first has the backdrop where its button was.)
+        if (!busy && event.target === ref.current && event.detail < 2) onClose();
       }}
     >
       <div className="dialog-body">
         <header>
-          <h2>{title}</h2>
+          {back && <IconButton icon="back" label={back.label} className="dialog-back" onClick={back.onClick} disabled={busy} />}
+          <h2 ref={heading} tabIndex={page === undefined ? undefined : -1}>{title}</h2>
           <IconButton icon="close" label={t("Close")} onClick={onClose} disabled={busy} />
         </header>
         {children}

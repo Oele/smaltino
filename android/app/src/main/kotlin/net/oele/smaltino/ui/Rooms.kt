@@ -217,6 +217,8 @@ fun RoomsScreen(
     /** The space chosen above the list, if one is (kept by who shows this screen). */
     space: String?,
     onSpace: (String?) -> Unit,
+    /** Shows a space closely (SpaceInfo.kt). */
+    onSpaceInfo: (String) -> Unit,
     /** How many rooms were made from here: the space's rooms are asked again after each. */
     made: Int,
     /** The room that is open beside the list, on a wide window: lit in the list, as on the web. */
@@ -361,10 +363,19 @@ fun RoomsScreen(
             val askingSpace = space != null && (inSpace?.space != space || askingAgain)
             // (The rail shows the rooms of the space and the filter chosen here, in full.)
             if (spaces.isNotEmpty() && !compact) {
-                ChipSet(Modifier.fillMaxWidth().semantics { contentDescription = t("Spaces") }, scroll = true, inset = Space.m) {
-                    Chip(t("All spaces"), onClick = { onSpace(null) }, chosen = space == null)
-                    for (one in spaces) {
-                        Chip(one.name.ifEmpty { t("Unnamed space") }, onClick = { onSpace(one.id) }, chosen = space == one.id)
+                // (Parental control: a space is not looked at more closely while it holds.)
+                val locked = LocalParentalLock.current
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ChipSet(Modifier.weight(1f).semantics { contentDescription = t("Spaces") }, scroll = true, inset = Space.m) {
+                        Chip(t("All spaces"), onClick = { onSpace(null) }, chosen = space == null)
+                        for (one in spaces) {
+                            // (The one that is chosen: a second touch shows it closely.)
+                            val again = space == one.id && !locked
+                            Chip(one.name.ifEmpty { t("Unnamed space") }, onClick = { if (again) onSpaceInfo(one.id) else onSpace(one.id) }, chosen = space == one.id)
+                        }
+                    }
+                    if (space != null && !locked && spaces.any { it.id == space }) {
+                        DrawnButton(Drawing.Info, t("Space info"), onClick = { onSpaceInfo(space) }, modifier = Modifier.testTag("space-info"))
                     }
                 }
             }
@@ -606,8 +617,10 @@ fun RoomsScreen(
                                     leading = Leading.Picture(client, room.id, room.avatarUrl, name),
                                     // Joining, the main thing to do here: filled, wherever a room is offered to join.
                                     trailing = Trailing.Control {
+                                        // (By its ID, for which the core has the ways in: its address is what
+                                        // the room says of itself, and may lead elsewhere.)
                                         Button(enabled = !join.joining && !LocalSuspended.current, onClick = {
-                                            join.join(name, ask = { client.join(room.alias ?: room.id) }, onFailed = { spaceProblem = it }, onJoined = onOpen)
+                                            join.join(name, ask = { client.join(room.id) }, onFailed = { spaceProblem = it }, onJoined = onOpen)
                                         }) { Text(if (join.joining) t("Joining…") else t("Join")) }
                                     },
                                 )

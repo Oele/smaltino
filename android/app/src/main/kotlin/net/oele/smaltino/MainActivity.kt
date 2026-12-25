@@ -4,6 +4,9 @@ import android.app.KeyguardManager
 import androidx.core.content.IntentCompat
 import android.net.Uri
 import net.oele.smaltino.ui.JoinFailedToast
+import net.oele.smaltino.ui.SpaceInfoScreen
+import net.oele.smaltino.ui.ToastOverAll
+import net.oele.smaltino.ui.Told
 import net.oele.smaltino.ui.LinkJoining
 import net.oele.smaltino.ui.LinkedPerson
 import net.oele.smaltino.ui.ShareToRooms
@@ -413,6 +416,9 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
     // here, after each of which the space's rooms are asked again.
     var space by rememberSaveable(client) { mutableStateOf<String?>(null) }
     var made by remember(client) { mutableStateOf(0) }
+    // The space looked at closely, over the list (ui/SpaceInfo.kt); and that one was left.
+    var spaceInfo by rememberSaveable(client) { mutableStateOf<String?>(null) }
+    val spaceTold = remember(client) { mutableStateOf<Told?>(null) }
     var details by rememberSaveable(client) { mutableStateOf(false) }
     // The page of them it opens on: the info, or the people or settings behind it (RoomLock.kt).
     var detailsPage by rememberSaveable(client) { mutableStateOf("info") }
@@ -444,6 +450,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
         awaited = roomId
         open = roomId
         starting = null
+        spaceInfo = null
         details = false
     }
     // A touched notification leads to its room, whatever is on screen; and what was said
@@ -458,6 +465,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
         searching = false
         found = null
         starting = null
+        spaceInfo = null
         details = false
         open = null
     }
@@ -523,11 +531,20 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
         id != null && id == awaited -> Showing(Kind.OPENING)
         else -> Showing(Kind.LIST)
     }
+    // The space looked at closely, as the list has it; as it was while the list is narrowed by a
+    // search. Left, there is nothing more to look at.
+    val lastSpace = remember(client) { LastShown() }
+    val spaceListed = spaceInfo?.let { asked -> list?.rooms?.find { it.id == asked && it.isSpace && it.membership == Membership.JOINED } }
+    if (spaceListed != null) lastSpace.room = spaceListed
+    val spaceUnsure = list == null || list?.hasMore == true || rooms.sought.isNotBlank()
+    val spaceShown = spaceListed ?: lastSpace.room?.takeIf { it.id == spaceInfo && spaceUnsure }
+    LaunchedEffect(spaceInfo, spaceShown == null, spaceUnsure) { if (spaceInfo != null && spaceShown == null && !spaceUnsure) spaceInfo = null }
     // What is on screen, of all that could be; and with it the room it is about, so that a
     // screen on its way out can still be drawn after the room is no longer the open one.
     val showing = when {
         account -> Showing(Kind.ACCOUNT)
         starting != null -> Showing(Kind.STARTING)
+        spaceShown != null && !parental.locked -> Showing(Kind.SPACE, spaceShown)
         else -> inPane
     }
     // The list beside the conversation, on a window wide enough for both; one screen at a
@@ -595,6 +612,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
         account = false
         searching = false
         starting = null
+        spaceInfo = null
         details = false
         followLink(link, fromOutside = true)
     }
@@ -676,6 +694,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
             },
             space = space,
             onSpace = { space = it },
+            onSpaceInfo = { spaceInfo = it },
             made = made,
             selected = open.takeIf { wide },
         )
@@ -716,6 +735,27 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                 onSpace = {
                     starting = null
                     space = it
+                },
+            )
+            Kind.SPACE -> SpaceInfoScreen(
+                client,
+                showing.room!!,
+                spaces = list?.rooms.orEmpty().filter { it.isSpace && it.membership == Membership.JOINED },
+                onBack = { spaceInfo = null },
+                onOpenRoom = {
+                    searching = false
+                    found = null
+                    go(it)
+                },
+                onVerifying = { openAccount() },
+                onChanged = { made += 1 },
+                onLeft = { left, departure ->
+                    if (open in departure.left) open = null
+                    if (departure.spaceLeft) {
+                        if (space == left.id) space = null
+                        if (spaceInfo == left.id) spaceInfo = null
+                        spaceTold.value = Told(t("You left {name}.", "name" to left.name.ifEmpty { t("Unnamed space") }))
+                    }
                 },
             )
             Kind.DETAILS -> RoomDetailsScreen(
@@ -832,9 +872,9 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
             Kind.LIST -> if (wide) NothingOpen(foldedNotices) else roomsScreen()
         }
     }
-    // On a wide window the account's screen and the one that starts something lie over both
-    // panes, the whole window, as their dialogs do on the web.
-    val over = showing.takeIf { wide && (it.kind == Kind.ACCOUNT || it.kind == Kind.STARTING) }
+    // On a wide window the account's screen, the one that starts something and a space's lie over
+    // both panes, the whole window, as their dialogs do on the web.
+    val over = showing.takeIf { wide && (it.kind == Kind.ACCOUNT || it.kind == Kind.STARTING || it.kind == Kind.SPACE) }
     ListBeside(wide, list = roomsScreen, covered = over != null) {
         AnimatedContent(
             // (On a wide window, what is beside the list: the rest lies over both, below.)
@@ -887,6 +927,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
         BackHandler(onBack = back)
         CallScreen(client, inCall, list?.rooms?.find { it.id == inCall.roomId }, known = list != null, onBack = back)
     }
+    ToastOverAll(spaceTold)
     JoinFailedToast()
 }
 
@@ -894,7 +935,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
 private data class Joining(val address: String, val eventId: String?)
 
 /** The screens of a signed-in app, and how far in each lies from the list of conversations. */
-private enum class Kind(val depth: Int) { LIST(0), OPENING(1), ROOM(1), SEARCH(2), DETAILS(4), STARTING(5), ACCOUNT(6) }
+private enum class Kind(val depth: Int) { LIST(0), OPENING(1), ROOM(1), SEARCH(2), DETAILS(4), SPACE(5), STARTING(5), ACCOUNT(6) }
 
 private data class Showing(val kind: Kind, val room: RoomSummary? = null, val depth: Int = kind.depth)
 

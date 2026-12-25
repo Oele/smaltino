@@ -29,6 +29,7 @@ use matrix_sdk::{
                 power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent, UserPowerLevel},
             },
         },
+        int,
     },
     sleep::sleep,
 };
@@ -114,6 +115,53 @@ pub struct Levels {
     pub settings: Role,
 }
 
+/// One of the things [`Levels`] says the role for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Doing {
+    Say,
+    Invite,
+    Remove,
+    Ban,
+    Delete,
+    Describe,
+    Settings,
+}
+
+impl Doing {
+    fn of(self, levels: Levels) -> Role {
+        match self {
+            Self::Say => levels.say,
+            Self::Invite => levels.invite,
+            Self::Remove => levels.remove,
+            Self::Ban => levels.ban,
+            Self::Delete => levels.delete,
+            Self::Describe => levels.describe,
+            Self::Settings => levels.settings,
+        }
+    }
+}
+
+impl Levels {
+    /// What differs from `before`, with the role it is to take now. (Nothing is written in a
+    /// space, nor deleted.)
+    fn edits_from(self, before: Self, space: bool) -> Vec<(Doing, Role)> {
+        [
+            Doing::Say,
+            Doing::Invite,
+            Doing::Remove,
+            Doing::Ban,
+            Doing::Delete,
+            Doing::Describe,
+            Doing::Settings,
+        ]
+        .into_iter()
+        .filter(|what| !space || !matches!(what, Doing::Say | Doing::Delete))
+        .filter(|what| what.of(self) != what.of(before))
+        .map(|what| (what, what.of(self)))
+        .collect()
+    }
+}
+
 /// How a room is run, and what of that the user may change.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -190,11 +238,44 @@ fn set_say_level(levels: &mut RoomPowerLevels, encrypted: bool, say: Int) {
 }
 
 /// The power level a role stands for.
-fn level_of(role: Role) -> i64 {
+fn level_of(role: Role) -> Int {
     match role {
-        Role::Member => 0,
-        Role::Moderator => 50,
-        Role::Admin | Role::Creator => 100,
+        Role::Member => int!(0),
+        Role::Moderator => int!(50),
+        Role::Admin | Role::Creator => int!(100),
+    }
+}
+
+/// What describes a room, each an event of its own.
+const DESCRIBING: [StateEventType; 3] = [
+    StateEventType::RoomName,
+    StateEventType::RoomTopic,
+    StateEventType::RoomAvatar,
+];
+
+/// Puts the levels of what was edited where the room keeps them, and leaves the rest.
+fn set_edited(levels: &mut RoomPowerLevels, edits: &[(Doing, Role)], encrypted: bool) {
+    // A room that names no level for its name takes the one for every change: that one
+    // moved, the name's stays where it was, unless it is among what was edited.
+    let describing = DESCRIBING.map(|what| (levels.for_state(what.clone()), what));
+    for (what, role) in edits {
+        let level = level_of(*role);
+        match what {
+            Doing::Say => set_say_level(levels, encrypted, level),
+            Doing::Invite => levels.invite = level,
+            Doing::Remove => levels.kick = level,
+            Doing::Ban => levels.ban = level,
+            Doing::Delete => levels.redact = level,
+            Doing::Describe => {}
+            Doing::Settings => levels.state_default = level,
+        }
+    }
+    let described = edits.iter().find(|(what, _)| *what == Doing::Describe);
+    for (was, what) in describing {
+        let level = described.map_or(was, |(_, role)| level_of(*role));
+        if levels.for_state(what.clone()) != level {
+            levels.events.insert(what.into(), level);
+        }
     }
 }
 
@@ -349,15 +430,11 @@ impl App {
         let levels = room.power_levels_or_default().await;
         let own = room.own_user_id();
         let may = |what: StateEventType| levels.user_can_send_state(own, what);
-        let describe = [
-            StateEventType::RoomName,
-            StateEventType::RoomTopic,
-            StateEventType::RoomAvatar,
-        ]
-        .into_iter()
-        .map(|what| levels.for_state(what))
-        .max()
-        .unwrap_or(levels.state_default);
+        let describe = DESCRIBING
+            .into_iter()
+            .map(|what| levels.for_state(what))
+            .max()
+            .unwrap_or(levels.state_default);
         let encrypted = room.encryption_state().is_encrypted();
         // The space whose members may join, or would, by what the room says of it.
         let spaces = spaces_in(&space_allow(&room).await);
@@ -421,7 +498,7 @@ impl App {
     /// of the space the room's rule names already, where it names one, else of the space
     /// the room is in.
     pub async fn set_joining(&self, room_id: &str, joining: Joining) -> Result<()> {
-        let room = self.room(room_id)?;
+        let room = self.room_to_manage(room_id)?;
         let rule = match joining {
             Joining::Invited => JoinRule::Invite,
             Joining::Anyone => JoinRule::Public,
@@ -466,7 +543,7 @@ impl App {
     /// Gives a room an address, such as `#pottery:example.org` on the user's own server,
     /// or takes its address away with none. The address it had is given up.
     pub async fn set_address(&self, room_id: &str, address: Option<&str>) -> Result<()> {
-        let room = self.room(room_id)?;
+        let room = self.room_to_manage(room_id)?;
         let settings = room.privacy_settings();
         let before = room.canonical_alias();
         let wanted = match address.map(str::trim).filter(|a| !a.is_empty()) {
@@ -482,11 +559,13 @@ impl App {
         }
         if let Some(alias) = &wanted {
             settings.publish_room_alias_in_room_directory(alias).await?;
+            self.room_to_manage(room_id)?;
         }
         settings
             .update_canonical_alias(wanted.clone(), Vec::new())
             .await?;
         if let Some(old) = before {
+            self.room_to_manage(room_id)?;
             // Best effort: the address no longer names the room either way.
             if let Err(e) = settings.remove_room_alias_from_room_directory(&old).await {
                 tracing::warn!("the old address {old} could not be given up: {e}");
@@ -505,7 +584,7 @@ impl App {
         } else {
             Visibility::Private
         };
-        self.room(room_id)?
+        self.room_to_manage(room_id)?
             .privacy_settings()
             .update_room_visibility(visibility)
             .await?;
@@ -519,36 +598,33 @@ impl App {
         Ok(())
     }
 
-    /// Says which role it takes to do each thing in a room. What it takes to write goes
-    /// where the room keeps it ([`set_say_level`]); the rest of the power levels stay as
-    /// they are.
-    pub async fn set_levels(&self, room_id: &str, levels: Levels) -> Result<()> {
-        let room = self.room(room_id)?;
-        let level = |role| Int::try_from(level_of(role)).map_err(|_| Error::NotASetting);
-        let describe = level(levels.describe)?;
-        let mut power_levels = room.power_levels().await.map_err(matrix_sdk::Error::from)?;
-        set_say_level(
-            &mut power_levels,
-            room.encryption_state().is_encrypted(),
-            level(levels.say)?,
-        );
-        power_levels.invite = level(levels.invite)?;
-        power_levels.kick = level(levels.remove)?;
-        power_levels.ban = level(levels.ban)?;
-        power_levels.redact = level(levels.delete)?;
-        for what in [
-            StateEventType::RoomName,
-            StateEventType::RoomTopic,
-            StateEventType::RoomAvatar,
-        ] {
-            power_levels.events.insert(what.into(), describe);
+    /// Says which role it takes to do each thing in a room: only what differs between
+    /// `before`, the roles as they were shown, and `levels`. A role says less than the level
+    /// behind it (kick at 75 and at 100 both read as admin), so what was not changed is not
+    /// written, nor is what another device changed meanwhile undone. What it takes to write
+    /// goes where the room keeps it ([`set_say_level`]); in a space, where nothing is
+    /// written, that and deleting stay as they are.
+    pub async fn set_levels(&self, room_id: &str, before: Levels, levels: Levels) -> Result<()> {
+        let room = self.room_to_manage(room_id)?;
+        let edits = levels.edits_from(before, room.is_space());
+        if edits.is_empty() {
+            return Ok(());
         }
-        power_levels.state_default = level(levels.settings)?;
+        let mut power_levels = room.power_levels().await.map_err(matrix_sdk::Error::from)?;
+        set_edited(
+            &mut power_levels,
+            &edits,
+            room.encryption_state().is_encrypted(),
+        );
         let content =
             RoomPowerLevelsEventContent::try_from(power_levels).map_err(matrix_sdk::Error::from)?;
         room.send_state_event(content).await?;
-        self.settings_settled(room_id, |now| now.levels == levels)
-            .await;
+        self.settings_settled(room_id, |now| {
+            edits
+                .iter()
+                .all(|(what, role)| what.of(now.levels) == *role)
+        })
+        .await;
         Ok(())
     }
 
@@ -559,8 +635,8 @@ impl App {
             return Err(Error::NotASetting);
         }
         let user = <&UserId>::try_from(user_id)?;
-        let room = self.room(room_id)?;
-        let level = Int::try_from(level_of(role)).map_err(|_| Error::NotASetting)?;
+        let room = self.room_to_manage(room_id)?;
+        let level = level_of(role);
         room.update_power_levels(vec![(user, level)]).await?;
         for _ in 0..KNOWN_CHECKS {
             let now = room.power_levels_or_default().await;
@@ -577,14 +653,15 @@ impl App {
 mod tests {
     use matrix_sdk::ruma::{
         RoomVersionId,
+        events::StateEventType,
         events::room::power_levels::{
             RoomPowerLevels, RoomPowerLevelsEventContent, RoomPowerLevelsSource,
         },
         int, owned_user_id,
     };
 
-    use super::{level_of, role_for, say_level, set_say_level};
-    use crate::Role;
+    use super::{DESCRIBING, Doing, level_of, role_for, say_level, set_edited, set_say_level};
+    use crate::{Levels, Role};
 
     /// The power levels of a room of version 11, from their JSON.
     fn levels(json: &serde_json::Value) -> RoomPowerLevels {
@@ -647,6 +724,62 @@ mod tests {
     }
 
     #[test]
+    fn only_what_was_edited_is_written() {
+        let before = Levels {
+            say: Role::Member,
+            invite: Role::Member,
+            remove: Role::Admin,
+            ban: Role::Moderator,
+            delete: Role::Moderator,
+            describe: Role::Moderator,
+            settings: Role::Moderator,
+        };
+        // Kick at 75 reads as admin, and the topic has a level of its own.
+        let json = serde_json::json!({ "kick": 75, "events": { "m.room.topic": 60 } });
+        let mut room = levels(&json);
+        let edited = Levels {
+            invite: Role::Moderator,
+            settings: Role::Admin,
+            ..before
+        };
+        let edits = edited.edits_from(before, false);
+        assert_eq!(
+            edits,
+            [
+                (Doing::Invite, Role::Moderator),
+                (Doing::Settings, Role::Admin)
+            ]
+        );
+        set_edited(&mut room, &edits, false);
+        assert_eq!((room.invite, room.kick), (int!(50), int!(75)));
+        assert_eq!(room.state_default, int!(100));
+        // What took the level for every change keeps it; what had one of its own, that.
+        assert_eq!(room.for_state(StateEventType::RoomName), int!(50));
+        assert_eq!(room.for_state(StateEventType::RoomTopic), int!(60));
+        assert_eq!(room.for_state(StateEventType::RoomJoinRules), int!(100));
+
+        let described = Levels {
+            describe: Role::Member,
+            ..before
+        };
+        set_edited(&mut room, &described.edits_from(before, false), false);
+        for what in DESCRIBING {
+            assert_eq!(room.for_state(what), int!(0));
+        }
+        assert_eq!(before.edits_from(before, false), Vec::new());
+
+        // A space has no messages: what goes for them is not touched there.
+        let talk = Levels {
+            say: Role::Admin,
+            delete: Role::Admin,
+            ban: Role::Admin,
+            ..before
+        };
+        assert_eq!(talk.edits_from(before, true), [(Doing::Ban, Role::Admin)]);
+        assert_eq!(talk.edits_from(before, false).len(), 3);
+    }
+
+    #[test]
     fn a_level_amounts_to_the_least_role_that_has_it() {
         assert_eq!(role_for(int!(-5)), Role::Member);
         assert_eq!(role_for(int!(0)), Role::Member);
@@ -655,7 +788,7 @@ mod tests {
         assert_eq!(role_for(int!(51)), Role::Admin);
         assert_eq!(role_for(int!(100)), Role::Admin);
         for role in [Role::Member, Role::Moderator, Role::Admin] {
-            assert_eq!(role_for(level_of(role).try_into().unwrap()), role);
+            assert_eq!(role_for(level_of(role)), role);
         }
     }
 }

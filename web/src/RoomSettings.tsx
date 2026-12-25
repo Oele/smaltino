@@ -16,15 +16,22 @@ const JOINING: [Joining, string][] = [
   ["asking", t("Anyone may ask; someone in the room lets them in")],
 ];
 
+/** Who may join, of a space: in words that do not speak of a room. */
+const SPACE_JOINING: [Joining, string][] = [
+  ["invited", t("Only people who are invited")],
+  ["anyone", t("Anyone who has the address or finds the space")],
+  ["asking", t("Anyone may ask; someone in the space lets them in")],
+];
+
 /**
  * The choices of who may join that the room is offered (the core says which: those for the
  * members of a space where there is a space to name and the room's version knows the rule),
  * the one it has among them, each with the space it names.
  */
-function joiningChoices(settings: RoomSettings): [Joining, string][] {
+function joiningChoices(settings: RoomSettings, isSpace: boolean): [Joining, string][] {
   const space = settings.joining_space ?? "";
   const all: [Joining, string][] = [
-    ...JOINING,
+    ...(isSpace ? SPACE_JOINING : JOINING),
     ["space_members", t("Members of {space}", { space })],
     ["asking_or_space_members", t("Members of {space}; anyone else may ask", { space })],
   ];
@@ -54,6 +61,9 @@ const LEVELS: [keyof Levels, string][] = [
   ["settings", t("Change these settings")],
 ];
 
+/** Nobody writes in a space: what goes for messages says nothing there. */
+const OF_MESSAGES: (keyof Levels)[] = ["say", "delete"];
+
 /**
  * The two pages a room's settings are on, as Element X has them: who may come in and read,
  * its address, encryption and version ("security"); and what it takes to do each thing ("roles").
@@ -64,17 +74,20 @@ export type SettingsPart = "security" | "roles";
  * How a room is run: who may come in, who may read what was said before, its address,
  * encryption ("Security & privacy"); or what it takes to do each thing ("Roles &
  * permissions"), as `part` says. Each choice is made at once; what the user may not change
- * is shown and cannot be touched.
+ * is shown and cannot be touched. A space has no messages: what is about those is left out.
  */
 export function RoomSettingsSection({
   client,
   roomId,
   part = "security",
+  space = false,
   onOpenRoom,
 }: {
   client: Client;
   roomId: string;
   part?: SettingsPart;
+  /** Whether it is a space. */
+  space?: boolean;
   onOpenRoom?: (roomId: string) => void;
 }) {
   const [settings, setSettings] = useState<RoomSettings>();
@@ -136,7 +149,7 @@ export function RoomSettingsSection({
         <fieldset disabled={busy || !settings.may_set_levels} aria-labelledby={levels}>
           <SectionHeader className="outset" id={levels} title={t("Who may…")} tone="primary" atTop />
           {/* Each a select (Choices.tsx): three values, each a few words, in a form. */}
-          {LEVELS.map(([what, label]) => (
+          {LEVELS.filter(([what]) => !space || !OF_MESSAGES.includes(what)).map(([what, label]) => (
             <Select
               key={what}
               label={label}
@@ -145,7 +158,7 @@ export function RoomSettingsSection({
               disabled={busy || !settings.may_set_levels}
               onChange={(role) => {
                 const levels = { ...settings.levels, [what]: role };
-                change(client.setLevels(roomId, levels), { levels });
+                change(client.setLevels(roomId, settings.levels, levels), { levels });
               }}
             />
           ))}
@@ -161,7 +174,7 @@ export function RoomSettingsSection({
           three); a menu would hide them. The arrows go through them, choosing, as radios do. */}
       <fieldset className="choices" disabled={busy || !settings.may_set_joining} aria-labelledby={joiningHead}>
         <SectionHeader className="outset" id={joiningHead} title={t("Who may join")} tone="primary" atTop />
-        {joiningChoices(settings).map(([value, label]) => (
+        {joiningChoices(settings, space).map(([value, label]) => (
           <Choice
             key={value}
             name={joiningHead}
@@ -174,7 +187,7 @@ export function RoomSettingsSection({
         {/* (A rule set elsewhere is said, and cannot be chosen here.) */}
         {settings.joining === "other" && <Choice name={joiningHead} checked={shown.joining === "other"} disabled onChoose={() => undefined} label={t("A rule of another kind, set elsewhere")} />}
       </fieldset>
-      <fieldset className="choices" disabled={busy || !settings.may_set_history} aria-labelledby={historyHead} aria-describedby={`${historyHead}-holds`}>
+      {!space && <fieldset className="choices" disabled={busy || !settings.may_set_history} aria-labelledby={historyHead} aria-describedby={`${historyHead}-holds`}>
         <SectionHeader className="outset" id={historyHead} title={t("Who may read what was said before")} tone="primary" />
         {HISTORY.map(([value, label]) => (
           <Choice
@@ -189,7 +202,7 @@ export function RoomSettingsSection({
         <p id={`${historyHead}-holds`} className="muted small">
           {t("A change holds for what is said from now on.")}
         </p>
-      </fieldset>
+      </fieldset>}
       <form
         className="room-address"
         onSubmit={(e) => {
@@ -203,7 +216,7 @@ export function RoomSettingsSection({
           onChange={setAddress}
           placeholder={t("#name:your.server")}
           disabled={busy || !settings.may_set_address}
-          aria-label={t("Room address")}
+          aria-label={space ? t("Address") : t("Room address")}
         />
         {settings.may_set_address && typed !== (settings.address ?? "") && (
           // Not why the page is there: outlined, as on Android.
@@ -220,7 +233,7 @@ export function RoomSettingsSection({
         disabled={busy || !settings.may_set_address}
         headline={t("Listed in the server's room directory")}
       />
-      <div className="room-encryption">
+      {!space && <div className="room-encryption">
         {settings.encrypted ? (
           <p>{t("Encrypted end to end. That cannot be switched off.")}</p>
         ) : !settings.may_encrypt ? (
@@ -231,7 +244,7 @@ export function RoomSettingsSection({
             <ListRow className="outset" leading={{ icon: "lock" }} headline={t("Switch encryption on…")} disabled={busy} onClick={() => setEncrypting(true)} />
           </>
         )}
-      </div>
+      </div>}
       {/* Asked in a dialog, as upgrading is and as on Android and iOS (it was asked in the page,
           its answer first and filled). It cannot be undone, but takes nothing away: a plain
           answer. */}
@@ -251,7 +264,7 @@ export function RoomSettingsSection({
         />
       )}
       {/* Its version, and the way to a newer one for those who may: a new room in its place. */}
-      <div className="room-version">
+      {!space && <div className="room-version">
         {settings.version && <p>{t("Room version {version}.", { version: settings.version })}</p>}
         {settings.upgrade_to && settings.may_upgrade && (
           <ListRow
@@ -262,7 +275,7 @@ export function RoomSettingsSection({
             onClick={() => setUpgrading(true)}
           />
         )}
-      </div>
+      </div>}
       {/* Asked in a dialog, as on Android and iOS; a plain answer, as it takes nothing away. */}
       {upgrading && settings.upgrade_to && settings.may_upgrade && (
         <ConfirmDialog

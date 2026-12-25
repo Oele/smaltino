@@ -21,25 +21,28 @@ const ROLES = { creator: t("Creator"), admin: t("Admin"), moderator: t("Moderato
  * are, what they are in this room, and what can be done about them from here. Talking to
  * them and verifying them are buttons; the rest are rows with the drawings of their menu
  * (PersonMenu.tsx), as on Android, taking them out, banning them and reporting them in the
- * error colour.
+ * error colour. Of someone in a space (`space`) it is a page of that space's dialog
+ * (SpaceInfo.tsx), which has the way to close it, and it speaks of the space.
  */
 export function PersonPanel({
   client,
   room,
   userId,
+  space = false,
   ask,
   onClose,
   onOpenRoom,
 }: {
   client: Client;
-  room: RoomSummary;
+  room: Pick<RoomSummary, "id" | "is_direct">;
   userId: string;
+  space?: boolean;
   /**
    * What is asked about them as the panel opens, from their menu in the conversation
    * (PersonMenu.tsx): a new object every time it is asked for.
    */
   ask?: { what: PersonAsk };
-  onClose: () => void;
+  onClose?: () => void;
   /** Called with the room to talk to this person in, once "Message" has found or made it. */
   onOpenRoom: (roomId: string) => void;
 }) {
@@ -144,10 +147,11 @@ export function PersonPanel({
   const isInvited = member?.membership === "invited";
   // In a few words on one line, as on Android: "You · Admin · Verified".
   const marks = [isOwn ? t("You") : undefined, member && ROLES[member.role], isInvited ? t("Invited") : undefined, member?.verified ? t("Verified") : undefined].filter(Boolean);
-  const removal = isInvited ? t("Take back invitation") : t("Remove from room");
+  const removal = isInvited ? t("Take back invitation") : space ? t("Remove from space") : t("Remove from room");
+  const Frame = space ? "section" : "aside";
   return (
-    <aside className="side person" aria-label={t("About {name}", { name })}>
-      <IconButton icon="close" label={t("Close")} className="side-close" onClick={onClose} />
+    <Frame className={space ? "person-page" : "side person"} aria-label={t("About {name}", { name })}>
+      {onClose && <IconButton icon="close" label={t("Close")} className="side-close" onClick={onClose} />}
       <OwnPicture client={client} id={userId} url={person?.avatar_url} name={name} />
       <h3>{name}</h3>
       <p className="muted small person-id">{userId}</p>
@@ -158,7 +162,7 @@ export function PersonPanel({
         !banned && found === undefined ? (
           <LoadingInline words={t("Looking them up…")} />
         ) : (
-          <p className="muted small">{banned ? (standing?.reason ? t("Banned from this room. Reason: {reason}", { reason: standing.reason }) : t("Banned from this room.")) : t("Not in this room.")}</p>
+          <p className="muted small">{notHere(space, banned, standing?.reason)}</p>
         )
       )}
       {problem && <ErrorText text={problem} assertive />}
@@ -197,12 +201,12 @@ export function PersonPanel({
       {/* (Reaching over the panel's padding, as the room's lists do.) */}
       <div className="person-rows outset">
         {/* The trout, for someone who is in this room to feel it. */}
-        {!isOwn && member && !isInvited && (
+        {!space && !isOwn && member && !isInvited && (
           <ListRow headline={t("Slap")} leading={{ icon: "react" }} disabled={busy !== undefined} onClick={() => attempt("slap", inOrder(room.id, () => client.slap(room.id, userId)))} />
         )}
         {member?.removable && <ListRow headline={removal} leading={{ icon: "leave" }} danger onClick={() => setAsking("remove")} />}
         {/* Also for someone who has left: banned, they cannot come back. */}
-        {standing?.can_ban && <ListRow headline={t("Ban from room")} leading={{ icon: "lock" }} danger onClick={() => setAsking("ban")} />}
+        {standing?.can_ban && <ListRow headline={space ? t("Ban from space") : t("Ban from room")} leading={{ icon: "lock" }} danger onClick={() => setAsking("ban")} />}
         {standing?.can_unban && (
           <ListRow
             headline={busy === "unban" ? t("Lifting the ban…") : t("Unban")}
@@ -256,7 +260,7 @@ export function PersonPanel({
           (the question stood in the panel, its red answer filled and first). */}
       {asking === "ban" && (
         <ConfirmDialog
-          title={t("Ban from room: {name}?", { name })}
+          title={space ? t("Ban from space: {name}?", { name }) : t("Ban from room: {name}?", { name })}
           action={t("Ban")}
           busyAction={t("Banning…")}
           onConfirm={() =>
@@ -280,6 +284,13 @@ export function PersonPanel({
           onCancel={() => setAsking(undefined)}
         />
       )}
-    </aside>
+    </Frame>
   );
+}
+
+/** What is said of someone who is not in the room, or the space. */
+function notHere(space: boolean, banned: boolean, reason?: string | null): string {
+  if (!banned) return space ? t("Not in this space.") : t("Not in this room.");
+  if (reason) return space ? t("Banned from this space. Reason: {reason}", { reason }) : t("Banned from this room. Reason: {reason}", { reason });
+  return space ? t("Banned from this space.") : t("Banned from this room.");
 }

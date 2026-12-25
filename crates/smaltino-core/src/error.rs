@@ -72,6 +72,10 @@ pub enum Error {
     EncryptionUnconfirmed(String),
     UnknownRoom(String),
     NotInRoom,
+    /// A space, or what it holds, is no longer as the page that asks shows it (`spaces.rs`).
+    SpaceChanged,
+    /// The server gave the same part of a space's rooms again (`spaces.rs`).
+    RepeatedSpacePage,
     NothingToSend,
     UnknownCommand(String),
     Notifications(#[from] matrix_sdk::NotificationSettingsError),
@@ -232,6 +236,10 @@ impl std::fmt::Display for Error {
                 t_with("room {room} is not known to this client", &[("room", room)])
             }
             Self::NotInRoom => t("you are not in this room"),
+            Self::SpaceChanged => {
+                t("the rooms in this space have changed: check the list and try again")
+            }
+            Self::RepeatedSpacePage => t("the server repeated a page of rooms in this space"),
             Self::NothingToSend => t("there is nothing to send"),
             Self::UnknownCommand(command) => t_with(
                 "/{command} is not a command here. To send it as a message, start it with two slashes: //{command}",

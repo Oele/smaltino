@@ -338,7 +338,9 @@ final class RoomsLookTests: RoomListTest {
         let pottery = app.buttons["space Pottery club"]
         for _ in 0..<4 where !pottery.exists || !pottery.isHittable { app.swipeDown() }
         XCTAssertTrue(pottery.isHittable, "the space picker is visible")
-        tap(pottery, until: app.buttons["join Throwing"], "the space's room to join")
+        // (Chosen, a second touch would show the space closely: so until it is chosen, not longer.)
+        tap(pottery, until: app.buttons["space-info"], "the space, chosen")
+        XCTAssertTrue(app.buttons["join Throwing"].waitForExistence(timeout: 60), "the space's room to join")
         XCTAssertTrue(app.buttons["room Raku"].waitForExistence(timeout: 30), "the space's room she is in")
         settle()
         shot("rooms-space")
@@ -469,7 +471,8 @@ final class RoomsLookTests: RoomListTest {
             checkRoomAnswer("accept Glaze swap", label: "Accept: Glaze swap")
 
             // The space chosen: its rooms, and the one to join.
-            tap(app.buttons["space Pottery club"], until: app.buttons["join Throwing"], "\(look): the space's room to join")
+            tap(app.buttons["space Pottery club"], until: app.buttons["space-info"], "\(look): the space, chosen")
+            XCTAssertTrue(app.buttons["join Throwing"].waitForExistence(timeout: 60), "\(look): the space's room to join")
             settle()
             shot("step9c-rooms-space-\(look)")
             checkRoomAnswer("join Throwing", label: "Join: Throwing")

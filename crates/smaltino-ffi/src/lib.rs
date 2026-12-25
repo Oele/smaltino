@@ -22,8 +22,8 @@ use smaltino_core::{
     Posting, Presence, Privacy, PublicRoom, QrStep, Ring, RingEnd, Role, RoomDetails, RoomFiles,
     RoomList, RoomListFilter, RoomPolls, RoomPreview, RoomSettings, RoomSources, RoomThread,
     SearchAbilities, SearchFilter, SearchResults, Security, Session, SessionKeeper, SignInWays,
-    SignOutRisk, Standing, Status, StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle,
-    TimelineItem, Verification,
+    SignOutRisk, SpaceDeparture, SpaceHome, SpaceLeaving, Standing, Status, StoreConfig, SyncState,
+    Tending, TimelineChange, TimelineHandle, TimelineItem, Verification,
 };
 use tokio::{runtime::Runtime, task::JoinHandle};
 
@@ -2143,13 +2143,15 @@ impl Client {
         in_runtime(async move { Ok(self.app.encrypt_room(&room_id).await?) }).await
     }
 
-    /// Says which role it takes to do each thing in a room.
+    /// Says which role it takes to do each thing in a room: what differs from `before`, the
+    /// roles as they were shown.
     pub async fn set_levels(
         self: Arc<Self>,
         room_id: String,
+        before: Levels,
         levels: Levels,
     ) -> Result<(), ClientError> {
-        in_runtime(async move { Ok(self.app.set_levels(&room_id, levels).await?) }).await
+        in_runtime(async move { Ok(self.app.set_levels(&room_id, before, levels).await?) }).await
     }
 
     /// Gives someone in a room a role.
@@ -2661,6 +2663,80 @@ impl Client {
         space_id: String,
     ) -> Result<Vec<PublicRoom>, ClientError> {
         in_runtime(async move { Ok(self.app.space_rooms(&space_id).await?) }).await
+    }
+
+    /// What a space holds itself, a part at a time: see `App::space_home`.
+    pub async fn space_home(
+        self: Arc<Self>,
+        space_id: String,
+        more: Option<String>,
+    ) -> Result<SpaceHome, ClientError> {
+        in_runtime(async move {
+            self.app
+                .space_home(&space_id, more.as_deref())
+                .await
+                .map_err(account_error)
+        })
+        .await
+    }
+
+    /// Lists a room the user is in already in a space: see `App::add_room_to_space`.
+    pub async fn add_room_to_space(
+        self: Arc<Self>,
+        space_id: String,
+        room_id: String,
+    ) -> Result<(), ClientError> {
+        in_runtime(async move {
+            self.app
+                .add_room_to_space(&space_id, &room_id)
+                .await
+                .map_err(account_error)
+        })
+        .await
+    }
+
+    /// Takes a room or a space out of a space: see `App::remove_room_from_space`.
+    pub async fn remove_room_from_space(
+        self: Arc<Self>,
+        space_id: String,
+        room_id: String,
+    ) -> Result<(), ClientError> {
+        in_runtime(async move {
+            self.app
+                .remove_room_from_space(&space_id, &room_id)
+                .await
+                .map_err(account_error)
+        })
+        .await
+    }
+
+    /// What leaving a space would mean, and what can be left along with it.
+    pub async fn space_leaving(
+        self: Arc<Self>,
+        space_id: String,
+    ) -> Result<SpaceLeaving, ClientError> {
+        in_runtime(async move {
+            self.app
+                .space_leaving(&space_id)
+                .await
+                .map_err(account_error)
+        })
+        .await
+    }
+
+    /// Leaves a space, and with it exactly the rooms given: see `App::leave_space`.
+    pub async fn leave_space(
+        self: Arc<Self>,
+        space_id: String,
+        room_ids: Vec<String>,
+    ) -> Result<SpaceDeparture, ClientError> {
+        in_runtime(async move {
+            self.app
+                .leave_space(&space_id, &room_ids)
+                .await
+                .map_err(account_error)
+        })
+        .await
     }
 
     /// Joins a room by its address or ID, and returns its ID.
