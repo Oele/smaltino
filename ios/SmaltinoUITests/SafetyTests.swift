@@ -176,7 +176,7 @@ final class SafetyTests: AppTest {
         XCTAssertTrue(question.waitForNonExistence(timeout: 10))
 
         // Shared only through the device's own sheet, where the user picks with whom.
-        back()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         openAccount()
         reach(report, "reporting a problem once more")
         tap(report, until: preview, "the preview once more")
