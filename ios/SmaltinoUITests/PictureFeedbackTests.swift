@@ -165,7 +165,11 @@ final class PictureFeedbackTests: FurnitureTest {
         // screen; what the device keeps is put right (fetched once more).
         try await dropRule(proxy, late)
         try await eventually("the first download answered") { try await downloads(proxy, download).allSatisfy { $0["state"] as? String != "held" } }
-        try await eventually("what is kept, put right", seconds: 30) { try await downloads(proxy, download).count == 5 }
+        // (Answered, not only asked for: the app is stopped below, and what it had not got yet
+        // would not be kept.)
+        try await eventually("what is kept, put right", seconds: 30) {
+            try await downloads(proxy, download).filter { $0["state"] as? String == "done" }.count == 5
+        }
         try await Task.sleep(for: .seconds(2))
         XCTAssertFalse(again.exists, "nothing to try again after the late download")
         XCTAssertEqual(media.count, 2, "both pictures still shown")

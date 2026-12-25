@@ -112,10 +112,14 @@ struct Someone {
 
     /// Makes a room, without encryption (a person acting through the API has no keys),
     /// and invites `invite` to it. With `anyoneInvites`, whoever is in it may invite others.
-    func createRoom(named name: String, invite: [String], topic: String? = nil, anyoneInvites: Bool = false) async throws -> String {
+    func createRoom(named name: String, invite: [String], topic: String? = nil, anyoneInvites: Bool = false,
+                    anyoneCalls: Bool = false) async throws -> String {
         var asked: [String: Any] = ["name": name, "preset": "private_chat", "invite": invite]
         if let topic { asked["topic"] = topic }
-        if anyoneInvites { asked["power_level_content_override"] = ["invite": 0] }
+        var levels: [String: Any] = [:]
+        if anyoneInvites { levels["invite"] = 0 }
+        if anyoneCalls { levels["events"] = ["org.matrix.msc3401.call.member": 0] }
+        if !levels.isEmpty { asked["power_level_content_override"] = levels }
         let answer = try await lab.call("POST", "/_matrix/client/v3/createRoom", asked, token: token)
         return answer["room_id"] as! String
     }

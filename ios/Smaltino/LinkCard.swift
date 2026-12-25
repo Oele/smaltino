@@ -160,7 +160,7 @@ struct LinkCarded: ViewModifier {
     }
 
     /// What opens the link a card is of: the link itself, never an address its preview gives.
-    private func opening<Label: View>(_ shown: LinkPreview, @ViewBuilder _ label: () -> Label) -> some View {
+    private func opening<Label: View>(_ shown: LinkPreview, @ViewBuilder _ label: @escaping () -> Label) -> some View {
         HeldButton(held: held) {
             if let url = URL(string: shown.url) { openURL(url) }
         } label: {

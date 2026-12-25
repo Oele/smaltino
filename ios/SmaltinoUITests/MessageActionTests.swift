@@ -279,7 +279,8 @@ final class MessageActionTests: RoomTest {
         let rulesId = try await fay.createRoom(named: rules, invite: [me.userId])
         try await me.join(rulesId)
         let rule = try await fay.send("never open it hot", to: rulesId)
-        for n in 1...120 { try await fay.send("small talk \(n)", to: rulesId) }
+        // (Further back than the conversation looks for it itself, Found.swift: 120 was at the edge.)
+        for n in 1...200 { try await fay.send("small talk \(n)", to: rulesId) }
         try await fay.setState("m.room.pinned_events", ["pinned": [rule]], in: rulesId)
         // And one she runs beside Fay: its first message is a little way back.
         let shelfId = try await fay.createRoom(named: shelf, invite: [me.userId])
@@ -290,7 +291,7 @@ final class MessageActionTests: RoomTest {
         let green = try await fay.send("then the green", to: shelfId)
 
         signIn(lab, "eve\(run)", "eve-secret-1")
-        touch(app.buttons["room \(rules)"], until: message("small talk 120"), "the conversation")
+        touch(app.buttons["room \(rules)"], until: message("small talk 200"), "the conversation")
 
         // Listed for everyone: a bar over the conversation says how many, a touch lists them.
         let bar = app.buttons["pinned-open"]
@@ -311,7 +312,7 @@ final class MessageActionTests: RoomTest {
         let found = message("never open it hot")
         XCTAssertTrue(found.waitForExistence(timeout: 30), "the pinned message")
         try await eventually("the pinned message in sight") { found.isHittable }
-        XCTAssertFalse(message("small talk 120").exists, "the latest is not there")
+        XCTAssertFalse(message("small talk 200").exists, "the latest is not there")
         shot("pinned-gone-to")
         // Nor is pinning offered to her here.
         press(found, until: element("action-permalink"), "what can be done with it")
@@ -321,8 +322,8 @@ final class MessageActionTests: RoomTest {
         XCTAssertTrue(element("composer").waitForExistence(timeout: 30), "the conversation as it goes on")
         // Corrected, it is listed as it reads now, marked as corrected as in the conversation.
         try await fay.correct(rule, to: "never open it while hot", in: rulesId)
-        try await fay.send("small talk 121", to: rulesId)
-        XCTAssertTrue(message("small talk 121").waitForExistence(timeout: 30), "the room as it goes on")
+        try await fay.send("small talk 201", to: rulesId)
+        XCTAssertTrue(message("small talk 201").waitForExistence(timeout: 30), "the room as it goes on")
         bar.tap()
         try await eventually("the pinned message as it reads now") {
             listed.firstMatch.exists && listed.firstMatch.label.contains("never open it while hot")
