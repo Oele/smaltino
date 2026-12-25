@@ -202,7 +202,7 @@ export function PersonPanel({
           onClose?.();
           onOpenRoom(id);
         }
-      }, "all", [id]);
+      }, ["all"], [id]);
     }).catch((e) => {
       if (pending.current !== finish) return;
       finish();
