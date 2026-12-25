@@ -12,6 +12,7 @@
 
 import type { Client } from "./core";
 import { keepNotificationShows, setPushedFor } from "./core/kept";
+import { deviceName } from "./deviceName";
 import { language, t } from "./i18n";
 import { notificationShows } from "./notify";
 
@@ -220,7 +221,7 @@ async function start(client: Client): Promise<PushSubscription | undefined> {
   }
   const p256dh = encoded(subscription.getKey("p256dh"));
   if (!(await client.hasPusher(WEB_APP_ID, p256dh))) {
-    await client.setWebPusher(address, WEB_APP_ID, subscription.endpoint, p256dh, encoded(subscription.getKey("auth")), "Smaltino web", language);
+    await client.setWebPusher(address, WEB_APP_ID, subscription.endpoint, p256dh, encoded(subscription.getKey("auth")), deviceName(), language);
   }
   // Whose session the service worker reads a message with, while no page is open; and how
   // much its notifications show (chosen in the settings before Web Push started, or since

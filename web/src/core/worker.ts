@@ -35,7 +35,7 @@ export type Request = { id: number } & (
   | { op: "loginAgain"; session: string; password: string }
   | { op: "signInWays"; homeserver: string }
   // `again`: the kept session of a device to sign in again as (see `Client.loginAgain`).
-  | { op: "beginOauth"; attempt: number; create: boolean; homeserver: string; comesBackTo: string; home: string; sso: boolean; again?: string }
+  | { op: "beginOauth"; attempt: number; create: boolean; homeserver: string; comesBackTo: string; home: string; sso: boolean; deviceName: string; again?: string }
   | { op: "cancelOauth"; attempt: number }
   | { op: "answersOauth"; attempt: number; cameBackWith: string }
   | { op: "finishOauth"; attempt: number; cameBackWith: string }
@@ -201,7 +201,7 @@ async function handle(request: Request): Promise<unknown> {
         flow = await beginSignup(request.homeserver, request.comesBackTo, request.home);
       } else {
         flow = request.sso
-          ? await beginSso(request.homeserver, request.comesBackTo, "Smaltino web")
+          ? await beginSso(request.homeserver, request.comesBackTo, request.deviceName)
           : await beginOauth(request.homeserver, request.comesBackTo, request.home);
       }
       if (signingIn?.attempt !== request.attempt) {

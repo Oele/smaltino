@@ -2898,6 +2898,11 @@ impl Client {
         in_runtime(async move { self.app.cancel_identity_reset().await }).await;
     }
 
+    /// Has the server call this device `name`: see `App::name_device`.
+    pub async fn name_device(self: Arc<Self>, name: String, new: bool) {
+        in_runtime(async move { self.app.name_device(&name, new).await }).await;
+    }
+
     pub fn subscribe_devices(&self, listener: Arc<dyn DevicesListener>) -> Arc<Subscription> {
         let _runtime = RUNTIME.enter();
         Subscription::new(

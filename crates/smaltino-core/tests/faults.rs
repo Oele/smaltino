@@ -2765,6 +2765,65 @@ async fn a_new_device_is_listed_with_its_keys_without_news_of_it() {
     .await;
 }
 
+/// What the server calls the device of `app`.
+async fn called(app: &App) -> Option<String> {
+    let devices = app.client().devices().await.unwrap().devices;
+    let own = devices
+        .into_iter()
+        .find(|d| d.device_id == app.device_id())
+        .expect("the device on the server");
+    own.display_name
+}
+
+/// A device is given a name of its own, also where it had no way to say it when it signed in;
+/// at the next start where the server did not take it at first; and only once, and never in
+/// the place of a name that somebody chose.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_is_given_its_name_once_and_no_chosen_name_is_replaced() {
+    const NAME: &str = "Smaltino web (Firefox, Windows)";
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let (user, password) = (format!("noor{}", common::run()), "noor-secret-1");
+    register(&lab, &user, password).await;
+    let signed_in = async |name: &str| {
+        App::login(&store, proxy.url(), &user, password, name)
+            .await
+            .unwrap()
+    };
+
+    // One that is called what every browser was called before.
+    let browser = signed_in("Smaltino web").await;
+    let refused = proxy
+        .add(&json!({
+            "path": "/devices/", "method": "PUT", "action": "fail", "status": 403,
+            "json": { "errcode": "M_FORBIDDEN", "error": "not now" },
+        }))
+        .await;
+    browser.name_device(NAME, false).await;
+    assert_eq!(called(&browser).await.as_deref(), Some("Smaltino web"));
+    proxy.remove(refused).await;
+    browser.name_device(NAME, false).await;
+    assert_eq!(called(&browser).await.as_deref(), Some(NAME));
+    // Renamed with another app since: it keeps that, whatever the app would call it.
+    let id = browser.client().device_id().unwrap().to_owned();
+    let renamed = browser.client().rename_device(&id, "Smaltino web").await;
+    renamed.unwrap();
+    browser.name_device(NAME, false).await;
+    assert_eq!(called(&browser).await.as_deref(), Some("Smaltino web"));
+
+    // One that was renamed before the app gave names: that was somebody's choice.
+    let kitchen = signed_in("Kitchen").await;
+    kitchen.name_device(NAME, false).await;
+    assert_eq!(called(&kitchen).await.as_deref(), Some("Kitchen"));
+
+    // One that has just signed in, under what the server made of the app's name.
+    let new = signed_in("Smaltino on some system").await;
+    new.name_device(NAME, true).await;
+    assert_eq!(called(&new).await.as_deref(), Some(NAME));
+}
+
 /// What is searched for in an encrypted room is not for the homeserver to know: the
 /// search happens on the device, and no request carries the words. The proxy, which sees
 /// every request, is the witness; a search in an unencrypted room shows that it would

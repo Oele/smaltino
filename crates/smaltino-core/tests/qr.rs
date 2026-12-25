@@ -857,8 +857,16 @@ async fn new_device_shows(offered: Offered, who: &str) {
         base: dir.path().to_str().unwrap().to_owned(),
         key: None,
     };
-    Box::pin(new_device_signed_in(&lab, &server, &store, who, None)).await;
+    let (new, _old) = Box::pin(new_device_signed_in(&lab, &server, &store, who, None)).await;
     server.met_by_msc4108().await;
+    // It had no way to say what it is called; now it can.
+    new.name_device("Smaltino on a test's device", true).await;
+    let devices = new.client().devices().await.unwrap().devices;
+    let named = devices.iter().find(|d| d.device_id == new.device_id());
+    assert_eq!(
+        named.and_then(|d| d.display_name.as_deref()),
+        Some("Smaltino on a test's device")
+    );
 }
 
 /// A new device signs in by showing a code, which the device signed in scans, at `server`

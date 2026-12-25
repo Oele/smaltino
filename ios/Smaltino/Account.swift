@@ -831,9 +831,12 @@ final class Account {
         // they are open.) Its session begins the first time it is shown.
         let begins = started.insert(userId).inserted
         let client = session.client
+        let new = session.confirming
         Task {
             try? await client.resume()
-            if begins { session.start() }
+            guard begins else { return }
+            session.start()
+            await client.nameDevice(name: Self.deviceName, new: new)
         }
         Push.shared.begin(session)
         Background.shared.begin(session)
