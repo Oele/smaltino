@@ -2,7 +2,8 @@ import XCTest
 
 /// The files of a room, on a page behind its info: what was sent into it, latest first, each
 /// shown by itself at a touch; also in an encrypted room, where the device looks through
-/// what it holds.
+/// what it holds. By the month they were sent in, all in a list or the pictures and videos
+/// alone as squares.
 final class RoomFilesTests: RoomTest {
     func testTheFilesOfARoomLatestFirstAlsoInAnEncryptedRoom() async throws {
         let lab = try Lab()
@@ -22,12 +23,18 @@ final class RoomFilesTests: RoomTest {
         touch(app.buttons["room-title"], until: element("files-row"), "the room's info")
         touch(element("files-row"), until: element("files-none"), "the room's files, none yet")
         XCTAssertEqual(element("files-none").label, "Nothing has been shared here yet.")
+        let which = app.segmentedControls["files-which"]
+        let all = which.buttons["All"], seen = which.buttons["Pictures and videos"]
+        XCTAssertTrue(all.isSelected)
         back()
 
         // Lou sends a picture, and then a file.
-        try await lou.sendFile(pngOf(.orange), named: "celadon.png", mime: "image/png", as: "m.image", to: roomId)
+        let imageId = try await lou.sendFile(pngOf(.orange), named: "celadon.png", mime: "image/png", as: "m.image", to: roomId)
         try await lou.sendFile(Data("3 parts feldspar, 1 part ash".utf8), named: "recipe.txt", mime: "text/plain", as: "m.file", to: roomId)
         try await lou.send("that is all", to: roomId)
+        let sent = try await lou.events(in: roomId).first { $0["event_id"] as? String == imageId }
+        let stamp = try XCTUnwrap(sent?["origin_server_ts"] as? NSNumber).doubleValue / 1000
+        let month = Date(timeIntervalSince1970: stamp).formatted(Date.FormatStyle().month(.wide).year().locale(Locale(identifier: "en")))
         back()
         XCTAssertTrue(message("that is all").waitForExistence(timeout: 30), "word that they came")
 
@@ -40,12 +47,33 @@ final class RoomFilesTests: RoomTest {
         XCTAssertTrue(listed[0].contains("recipe.txt") && listed[0].contains("File") && listed[0].contains("lou\(run)"),
                       "the file first, as the latest: \(listed)")
         XCTAssertTrue(listed[1].contains("celadon.png") && listed[1].contains("Picture"), "the picture after it: \(listed)")
+        let heading = element("files-month")
+        XCTAssertEqual(heading.label, month, "the month over them")
+        XCTAssertLessThan(heading.frame.maxY, files.firstMatch.frame.minY + 1)
         shot("files")
+
+        // The picture alone, as a square under the same month; from there by itself, and back.
+        let whole = element("picture-alone")
+        let squares = app.buttons.matching(identifier: "file-square")
+        touch(seen, until: squares.firstMatch, "the pictures and videos")
+        XCTAssertEqual(squares.count, 1)
+        XCTAssertTrue(squares.firstMatch.label.contains("celadon.png"))
+        XCTAssertEqual(squares.firstMatch.frame.width, squares.firstMatch.frame.height, accuracy: 1)
+        XCTAssertFalse(files.firstMatch.exists, "no file that is neither")
+        XCTAssertEqual(heading.label, month, "the month over it")
+        settle()
+        shot("files-squares")
+        touch(squares.firstMatch, until: whole, "the picture from its square")
+        XCTAssertEqual(whole.label, "celadon.png, full size")
+        element("picture-close").tap()
+        XCTAssertTrue(whole.waitForNonExistence(timeout: 15), "the squares again")
+        XCTAssertTrue(seen.isSelected)
+        touch(all, until: files.element(boundBy: 1), "both files again")
+        XCTAssertEqual(files.allElementsBoundByIndex.map(\.label), listed)
 
         // A touch shows the picture by itself, in the app's own viewer, as from its message;
         // back leads to the files again.
         files.element(boundBy: 1).tap()
-        let whole = element("picture-alone")
         XCTAssertTrue(whole.waitForExistence(timeout: 30), "the picture by itself")
         XCTAssertEqual(whole.label, "celadon.png, full size")
         try await Task.sleep(for: .seconds(2))

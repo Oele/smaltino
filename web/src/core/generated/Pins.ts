@@ -10,6 +10,7 @@ export type Pins = {
  */
 may_change: boolean, 
 /**
- * The pinned messages, the one pinned last first.
+ * The pinned messages, the one pinned last first; not those deleted since, which say
+ * nothing any more.
  */
 messages: Array<Pinned>, };

@@ -81,6 +81,7 @@ struct MessageActions: View {
         case versions([MessageVersion])
         case forwarding
         case reporting
+        case polling
         case details
         case source(EventSource)
     }
@@ -104,6 +105,12 @@ struct MessageActions: View {
     private var more: MessageWork? { message.actionable ? work : nil }
     /// Whether it can be sent on: there is another conversation to send it to.
     private var forwards: Bool { more?.elsewhere.isEmpty == false && forwardable(message) }
+    private var editsPoll: Bool { !suspended && more?.mayEditPoll(message) == true }
+    /// What is said in it, in the box; a poll has a form of its own.
+    private var edits: Bool {
+        if case .poll = message.body { return false }
+        return message.editable && !suspended && posting.mayPost
+    }
     private var versioned: Bool { more != nil && message.edited }
     /// Whether it is pinned, for those who may change that; nil for everyone else.
     private var pinned: Bool? {
@@ -129,7 +136,7 @@ struct MessageActions: View {
     private var fitting: PresentationDetent {
         // (Choosing and forwarding come together; replying in a thread is offered with
         // replying, where there is a thread to reply in.)
-        let count = [message.actionable, message.editable, copiesText, onlyCode != nil, more != nil, forwards, forwards, versioned,
+        let count = [message.actionable, edits || editsPoll, copiesText, onlyCode != nil, more != nil, forwards, forwards, versioned,
                      pinned != nil, detailed, sourced, reports, deletes, message.actionable && work != nil].filter { $0 }.count + links.count
         let row = UIFontMetrics.default.scaledValue(for: RowDensity.oneLine.height)
         // (Under them, room for the sheet's round corners.)
@@ -169,6 +176,8 @@ struct MessageActions: View {
                     work?.report(message, reason: reason, ignore: ignore)
                     dismiss()
                 }
+            case .polling:
+                if let work { PollSheet(changing: message, work: work) }
             case .details:
                 NavigationStack {
                     MediaDetails(session: work?.session, sender: message.who, sent: message.timestamp, media: message.body)
@@ -249,11 +258,13 @@ struct MessageActions: View {
                         dismiss()
                     }
                 }
-                if message.editable && !suspended && posting.mayPost {
+                if edits {
                     action(t("Edit"), "pencil", "action-edit") {
                         edit()
                         dismiss()
                     }
+                } else if editsPoll {
+                    action(t("Edit poll"), "pencil", "action-edit-poll") { further = .polling }
                 }
                 if copiesText {
                     action(t("Copy text"), "doc.on.doc", "action-copy") {

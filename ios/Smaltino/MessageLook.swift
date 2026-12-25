@@ -265,6 +265,7 @@ struct NarrationLine: View {
     let line: String
     @Environment(\.showPerson) private var showPerson
     @Environment(\.joinCall) private var joinCall
+    @Environment(\.foundHere) private var found
 
     var body: some View {
         HStack(alignment: .center, spacing: Space.s) {
@@ -272,9 +273,12 @@ struct NarrationLine: View {
                 Avatar(session: session, id: message.sender, name: message.who, mxc: message.senderAvatar, size: 14)
                 Text(line)
                     .font(.bodySmall)
-                    .foregroundStyle(InChat.onSurfaceVariant)
+                    .foregroundStyle(found ? Theme.onTertiaryContainer : InChat.onSurfaceVariant)
                     .multilineTextAlignment(.leading)
             }
+            // (Gone to, it is marked as a message is.)
+            .background(found ? Theme.tertiaryContainer : .clear, in: RoundedRectangle(cornerRadius: Radius.xs))
+            .overlay(alignment: .topLeading) { if found { FoundSaid() } }
             .contentShape(Rectangle())
             .onTapGesture { showPerson(about) }
             .accessibilityElement(children: .combine)

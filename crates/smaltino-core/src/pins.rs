@@ -2,7 +2,10 @@
 //! Which ones is part of the room's state, and those who may change that may pin and
 //! unpin.
 
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    future,
+};
 
 use futures_util::{StreamExt, stream};
 use matrix_sdk::{
@@ -69,7 +72,8 @@ pub(crate) struct Said {
 pub struct Pins {
     /// Whether the user may pin and unpin here.
     pub may_change: bool,
-    /// The pinned messages, the one pinned last first.
+    /// The pinned messages, the one pinned last first; not those deleted since, which say
+    /// nothing any more.
     pub messages: Vec<Pinned>,
 }
 
@@ -135,11 +139,12 @@ impl App {
 
     /// What a room keeps pinned, and whether the user may change that. Each message is
     /// fetched if this device does not hold it, with its corrections, those on their way
-    /// to the server too; one that cannot be is listed without its words.
+    /// to the server too; one that cannot be is listed without its words, and one that was
+    /// deleted is not listed.
     pub async fn pins(&self, room_id: &str) -> Result<Pins> {
         let room = self.room(room_id)?;
-        // (Asked first: a correction that leaves the queue after this is in what it says,
-        // and one that left before has reached the server.)
+        // (Asked first: a correction or a deletion that leaves the queue after this is in what
+        // it says, and one that left before has reached the server.)
         let on_their_way = on_their_way(&room).await;
         let may_change = room
             .power_levels_or_default()
@@ -147,9 +152,11 @@ impl App {
             .user_can_send_state(room.own_user_id(), StateEventType::RoomPinnedEvents);
         // Where the server cannot be asked, as far as this device knows nothing is pinned.
         let pinned = self.pinned_ids(room_id).await.unwrap_or_default();
-        let messages = stream::iter(pinned.into_iter().rev().take(LISTED))
-            .map(|id| listed(&room, id, &on_their_way, &self.ignored))
+        let left = (pinned.into_iter().rev()).filter(|id| !on_their_way.deleted.contains(id));
+        let messages = stream::iter(left.take(LISTED))
+            .map(|id| listed(&room, id, &on_their_way.corrections, &self.ignored))
             .buffered(AT_ONCE)
+            .filter_map(future::ready)
             .collect()
             .await;
         Ok(Pins {
@@ -205,13 +212,13 @@ impl App {
 /// the conversation. The message
 /// and its corrections are those this device holds, or else the server's; a correction of
 /// the user's own that is still `on_their_way` goes before those, as it does in the
-/// conversation.
+/// conversation. `None` for a message that was deleted.
 async fn listed(
     room: &Room,
     id: OwnedEventId,
     on_their_way: &Corrections,
     ignored: &Ignored,
-) -> Pinned {
+) -> Option<Pinned> {
     let fetched = room
         .load_or_fetch_event_with_relations(&id, Some(vec![RelationType::Replacement]), None)
         .await
@@ -222,14 +229,17 @@ async fn listed(
         // pin itself, so someone allowed to remove it can still do so.
         ignored.shows(&event).then_some((event, corrections))
     }) else {
-        return Pinned {
+        return Some(Pinned {
             event_id: id.to_string(),
             sender: None,
             text: None,
             timestamp: None,
             edited: false,
-        };
+        });
     };
+    if event.is_redacted() {
+        return None;
+    }
     let sender = match room.get_member_no_sync(event.sender()).await {
         Ok(Some(member)) => member.name().to_owned(),
         _ => event.sender().to_string(),
@@ -238,13 +248,13 @@ async fn listed(
         .then(|| on_their_way.get(&id))
         .flatten();
     let now = said_now(&event, &corrections, on_its_way.map(String::as_str));
-    Pinned {
+    Some(Pinned {
         event_id: id.to_string(),
         sender: Some(sender),
         edited: now.is_some(),
         text: Some(now.unwrap_or_else(|| preview(&event))),
         timestamp: Some(event.origin_server_ts().0.into()),
-    }
+    })
 }
 
 /// What a message says after the latest of `corrections`, in one line, where its sender
@@ -280,30 +290,49 @@ fn said_now(
 /// What messages say after a correction, by the message it corrects.
 type Corrections = HashMap<OwnedEventId, String>;
 
-/// The user's corrections in `room` that are still on their way to the server: what each
-/// message corrected says after the latest of them. The conversation shows a correction at
-/// once, from the queue it is sent from; the server has it only once it is sent, and what
-/// this device holds of the room a moment after that, which on a slow server was after the
-/// list was asked (the web's list, asked again as the conversation showed the correction,
-/// kept the words from before). One the server refused for good is left out: the message
-/// still says what the server has.
-async fn on_their_way(room: &Room) -> Corrections {
+/// What the user changed in a room that the server does not have yet.
+#[derive(Default)]
+struct OnTheirWay {
+    /// What each message corrected says after the latest of its corrections.
+    corrections: Corrections,
+    /// The messages deleted.
+    deleted: HashSet<OwnedEventId>,
+}
+
+/// The user's corrections and deletions in `room` that are still on their way to the server.
+/// The conversation shows them at once, from the queue they are sent from; the server has one
+/// only once it is sent, and what this device holds of the room a moment after that, which on a
+/// slow server was after the list was asked (the web's list, asked again as the conversation
+/// showed the correction, kept the words from before). One the server refused for good is left
+/// out: the message still says what the server has.
+async fn on_their_way(room: &Room) -> OnTheirWay {
+    let mut found = OnTheirWay::default();
     let Ok((queued, _)) = room.send_queue().subscribe().await else {
-        return Corrections::new();
+        return found;
     };
-    queued
-        .into_iter()
-        .filter_map(|echo| match echo.content {
+    // (In the order they were queued in: a later correction goes over an earlier.)
+    for echo in queued {
+        match echo.content {
             LocalEchoContent::Event {
                 serialized_event,
                 send_error: None,
                 ..
-            } => match serialized_event.deserialize().ok()? {
-                AnyMessageLikeEventContent::RoomMessage(content) => correction_in(&content),
-                _ => None,
-            },
-            _ => None,
-        })
-        // (In the order they were queued in: a later one goes over an earlier.)
-        .collect()
+            } => {
+                if let Ok(AnyMessageLikeEventContent::RoomMessage(content)) =
+                    serialized_event.deserialize()
+                {
+                    found.corrections.extend(correction_in(&content));
+                }
+            }
+            LocalEchoContent::Redaction {
+                redacts,
+                send_error: None,
+                ..
+            } => {
+                found.deleted.insert(redacts);
+            }
+            _ => {}
+        }
+    }
+    found
 }

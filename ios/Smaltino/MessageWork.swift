@@ -17,8 +17,16 @@ final class MessageWork {
     private(set) var told: String?
     /// A refusal while the pinned list is open must appear over the sheet covering the room.
     private(set) var toldOnPins: String?
-    /// What the room keeps pinned, as last asked (PinnedPage.swift).
-    private(set) var pins: Pins?
+    /// What the room keeps pinned (PinnedPage.swift), as last asked, without what was deleted
+    /// since.
+    var pins: Pins? {
+        guard let asked = askedPins, asked.messages.contains(where: { deletedPins.contains($0.eventId) }) else { return askedPins }
+        return Pins(mayChange: asked.mayChange, messages: asked.messages.filter { !deletedPins.contains($0.eventId) })
+    }
+    private var askedPins: Pins?
+    /// The messages deleted while the conversation was open: an answer asked for before one of
+    /// them was may still name it.
+    private var deletedPins: Set<String> = []
     /// Whether the list of what is pinned is shown. A refusal said over it goes with it.
     var showingPinned = false {
         didSet { if !showingPinned { toldOnPins = nil } }
@@ -54,7 +62,7 @@ final class MessageWork {
 
     /// The account the conversation is open in; none before it came on screen.
     @ObservationIgnored private(set) var session: Session?
-    @ObservationIgnored private var roomId = ""
+    @ObservationIgnored private(set) var roomId = ""
     @ObservationIgnored private var conversation: Conversation?
     @ObservationIgnored private var tellings = 0
     /// When the conversation came on screen.
@@ -151,8 +159,9 @@ final class MessageWork {
     /// Sends messages on to other conversations, in the order they were said, to each as
     /// one written there goes (SendTo.swift). To one, it says so: as one message that was
     /// sent on, or (`together`) as so many that were chosen; to several, or where it did not
-    /// go, how it went in each (`sending`).
-    func forward(_ ids: Set<String>, to rooms: [RoomSummary], together: Bool = false) {
+    /// go, how it went in each (`sending`). `summed`: so to one as well, where the words said
+    /// for a moment would be out of sight (over a picture that is looked at).
+    func forward(_ ids: Set<String>, to rooms: [RoomSummary], together: Bool = false, summed: Bool = false) {
         guard let conversation, !rooms.isEmpty else { return }
         // In the order they were said, whatever the order they were chosen in.
         let ordered = conversation.items.compactMap(\.message).enumerated()
@@ -169,7 +178,7 @@ final class MessageWork {
             }
             return again?.first ?? was
         }
-        if rooms.count > 1 { sending = run }
+        if summed || rooms.count > 1 { sending = run }
         Task {
             let all = await conversation.asking { open in
                 try await open.forwardToRooms(ids: ordered, roomIds: rooms.map(\.id), listener: run.listener)
@@ -177,7 +186,7 @@ final class MessageWork {
             all?.forEach(run.heard)
             // (Why it could not be sent at all was said in the toast.)
             run.failRest(.other, nil)
-            guard rooms.count == 1, let room = rooms.first else { return }
+            guard !summed, rooms.count == 1, let room = rooms.first else { return }
             if all?.first?.sent == true {
                 let name = room.name.isEmpty ? t("Unnamed room") : room.name
                 tell(together ? t("{n} forwarded to {room}.", ["n": ordered.count, "room": name])
@@ -215,6 +224,26 @@ final class MessageWork {
 
     /// Whether the user is in the room, not only looking at one they left.
     var inRoom: Bool { session?.watch(roomId).room?.membership == .joined }
+
+    /// Whether the user may change this poll now: their own, with the server, not ended, and
+    /// still what was pressed; and nobody voted, which `editable` counts also where the poll
+    /// keeps who chose what until its end. The core asks the same again as it is changed.
+    func mayEditPoll(_ message: Message) -> Bool {
+        guard case let .poll(_, _, _, _, ended) = message.body, !ended, let eventId = message.eventId,
+              let session, let conversation, inRoom, conversation.posting.mayPost, session.account == .usable,
+              session.watch(roomId).room?.replacedBy == nil,
+              let now = conversation.items.lazy.compactMap(\.message).first(where: { $0.eventId == eventId })
+        else { return false }
+        return now.isOwn && now.actionable && now.editable && now.body == message.body
+    }
+
+    /// Changes it, behind what is still being sent in the room; false where it may not be
+    /// changed any more by then, and nothing goes.
+    func editPoll(_ message: Message, _ question: String, _ answers: [String], several: Bool, hidden: Bool) async throws -> Bool {
+        guard mayEditPoll(message), let timeline = conversation?.timeline else { return false }
+        try await timeline.editPoll(id: message.id, question: question, answers: answers, several: several, hidden: hidden)
+        return true
+    }
 
     /// Reports a message to those who run the server, with why if that was said; and, where that
     /// was chosen too, ignores who wrote it from then on. Two requests, the second only once the
@@ -261,7 +290,7 @@ final class MessageWork {
         guard pinVisibility != revision else { return }
         if pinVisibility != nil {
             pinChanges += 1
-            pins = nil
+            askedPins = nil
         }
         pinVisibility = revision
     }
@@ -272,8 +301,13 @@ final class MessageWork {
     func askPins() async -> Pins? {
         guard let session else { return pins }
         let change = pinChanges
-        if let now = try? await session.client.pins(roomId: roomId), change == pinChanges { pins = now }
+        if let now = try? await session.client.pins(roomId: roomId), change == pinChanges { askedPins = now }
         return pins
+    }
+
+    /// Messages were deleted: they are pinned no more, though the room's list may name them still.
+    func pinsDeleted(_ events: Set<String>) {
+        if deletedPins != events { deletedPins = events }
     }
 
     /// Pins a message, or takes it off the pinned ones: one change at a time.
@@ -401,6 +435,7 @@ private struct PinsAsked: ViewModifier {
                     work.updatePinVisibility(revision)
                 }
             }
+            .onChange(of: conversation.deleted, initial: true) { _, events in work.pinsDeleted(events) }
             .task(id: pinsKey) {
                 work.open(session, roomId: roomId, conversation: conversation)
                 guard work.pinVisibility != nil, watch.room?.membership == .joined else { return }

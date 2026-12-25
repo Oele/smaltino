@@ -1,7 +1,10 @@
 import { t } from "./i18n";
-import { type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Client, EventBody } from "./core";
-import { download, mediaBlob, useMedia, usePictureMedia } from "./media";
+import { download, mediaBlob, opensInTab, useMedia, usePictureMedia } from "./media";
+import { KnownRooms } from "./known-rooms";
+import { LEAVING_ACCOUNT, useSuspended } from "./account";
+import { destinations } from "./SendTo";
 import { isSvg } from "./svg";
 import { duration, lessMotion } from "./motion";
 import { LoadingView } from "./Loading";
@@ -13,28 +16,46 @@ type MediaBody = Extract<EventBody, { type: "media" }>;
 /** An avatar or a message attachment. Only messages have a filename. */
 type Picture = Detailed & { thumbnail?: string | null; label: string };
 
-export type GalleryItem = { id: string; body: MediaBody; label: string; from: From };
+/** `id` is the list's own; `eventId`, of a message that is at the server, is the same in every list. */
+export type GalleryItem = { id: string; eventId?: string; body: MediaBody; label: string; from: From };
 
 /** Oldest to newest in the loaded conversation or files list. Keep the selection by
  * message ID, even when history moves or two messages contain the same attachment.
  * Only the selected file is opened. One dialog stays open while the reader moves, so
  * that the keyboard focus stays in it; each file starts with its own zoom and turn. */
 export function Gallery({
-  client, items, current, onChange, backTo,
+  client, roomId, items, current, onChange, backTo, onMessage,
 }: {
   client: Client;
+  roomId: string;
   items: GalleryItem[];
   current: string;
   onChange: (id?: string) => void;
   backTo: string;
+  /** Called to go to the message a file came with, or, with `forward`, to choose where it goes. */
+  onMessage: (eventId: string, forward?: GalleryItem) => void;
 }) {
+  const rooms = useContext(KnownRooms);
+  const suspended = useSuspended();
   const at = items.findIndex((entry) => entry.id === current);
   const selected = items[at];
   useEffect(() => {
     if (!selected) onChange();
   }, [selected, onChange]);
+  // (Another account comes on screen: nothing of this one's stays over it.)
+  useEffect(() => {
+    const cancel = () => onChange();
+    window.addEventListener(LEAVING_ACCOUNT, cancel);
+    return () => window.removeEventListener(LEAVING_ACCOUNT, cancel);
+  }, [onChange]);
   if (!selected) return null;
-  const { body, label, from } = selected;
+  const { body, label, from, eventId } = selected;
+  const act = eventId && rooms.some((r) => r.id === roomId && r.membership === "joined")
+    ? (forward: boolean) => {
+        onChange();
+        onMessage(eventId, forward ? selected : undefined);
+      }
+    : undefined;
   return (
     <Viewer
       client={client}
@@ -42,6 +63,9 @@ export function Gallery({
       picture={{ ...detailedOf(body), thumbnail: body.thumbnail, label }}
       from={from}
       backTo={backTo}
+      opens={act !== undefined}
+      onShow={act && (() => act(false))}
+      onForward={act && !suspended && destinations(rooms, roomId).length > 0 ? () => act(true) : undefined}
       previous={at > 0 ? () => onChange(items[at - 1]!.id) : undefined}
       next={at + 1 < items.length ? () => onChange(items[at + 1]!.id) : undefined}
       onClose={() => onChange()}
@@ -95,6 +119,9 @@ export function Viewer({
   shows,
   from,
   backTo,
+  opens = false,
+  onShow,
+  onForward,
   previous,
   next,
   onClose,
@@ -105,6 +132,11 @@ export function Viewer({
   shows?: string;
   from?: From;
   backTo?: string;
+  /** Whether it may be opened in a tab of its own. */
+  opens?: boolean;
+  /** Shows the message it came with in the conversation. */
+  onShow?: () => void;
+  onForward?: () => void;
   previous?: () => void;
   next?: () => void;
   onClose: () => void;
@@ -126,6 +158,7 @@ export function Viewer({
   const { picture: full, retry } = usePictureMedia(client, picture.video ? undefined : picture.source, picture.mime, true);
   const video = useMedia(client, picture.video ? picture.source : undefined, picture.mime);
   const [unplayable, setUnplayable] = useState(false);
+  const [playable, setPlayable] = useState(false);
   const fullUrl = video && video !== "failed" ? video : full.state === "ready" ? full.url : undefined;
   const shown = fullUrl ?? (small.state === "ready" ? small.url : undefined);
   const delayed = full.state === "slow" || full.state === "failed";
@@ -182,6 +215,20 @@ export function Viewer({
 
   const label = picture.label;
   const filename = picture.filename;
+  // In a tab of its own only the file itself, never the small version, once it is shown here and
+  // found to be what it says it is (`opensInTab`): looked at before the click, in which the
+  // browser opens the tab.
+  const [checked, setChecked] = useState<string>();
+  const whole = opens && (!picture.video || (playable && !unplayable)) ? fullUrl : undefined;
+  useEffect(() => {
+    if (!whole) return;
+    let current = true;
+    opensInTab(client, picture.source, whole, picture.mime).then(
+      (safe) => { if (current && safe) setChecked(whole); },
+      () => undefined,
+    );
+    return () => { current = false; };
+  }, [client, picture.source, picture.mime, whole]);
   const [problem, setProblem] = useState(false);
   const [unshared, setUnshared] = useState(false);
   // Its details, coming up from below as Android's do: who sent it and when, its name,
@@ -201,6 +248,7 @@ export function Viewer({
     setSwiped({ x: 0, y: 0 });
     setGliding(false);
     setUnplayable(false);
+    setPlayable(false);
     setProblem(false);
     setUnshared(false);
     setDetailing(false);
@@ -333,6 +381,21 @@ export function Viewer({
                 <path d="M12.4 8.4a4.5 4.5 0 1 1-1.3-3.6L13 6.6M13 3.2v3.4H9.6" />
               </Tool>
             </>
+          )}
+          {onShow && (
+            <Tool label={t("Show in conversation")} onClick={() => !closing && !leaving && onShow()}>
+              <path d="M2 3h12v8H7l-4 3v-3H2zM5 6h6M5 8h4" />
+            </Tool>
+          )}
+          {onForward && (
+            <Tool label={t("Forward")} onClick={() => !closing && !leaving && onForward()}>
+              <path d="m10 3 4 4-4 4M14 7H6a4 4 0 0 0-4 4v2" />
+            </Tool>
+          )}
+          {whole && checked === whole && (
+            <Tool label={t("Open in new tab")} onClick={() => window.open(whole, "_blank", "noopener,noreferrer")}>
+              <path d="M12 9v4H3V4h4M10 2h4v4M7 9l7-7" />
+            </Tool>
           )}
           {shareable && shareTaken && (
             <Tool label={t("Share")} disabled={!file} onClick={share}>
@@ -490,6 +553,7 @@ export function Viewer({
               aria-label={label}
               controls
               playsInline
+              onLoadedMetadata={(event) => setPlayable(event.currentTarget.videoWidth > 0)}
               onError={() => setUnplayable(true)}
             />
           ) : (

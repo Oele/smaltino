@@ -74,6 +74,152 @@ final class MediaTests: AppTest {
         picture.swipeDown()
         XCTAssertTrue(picture.waitForNonExistence(timeout: 10), "a vertical swipe still closes the viewer")
         XCTAssertTrue(oldest.exists, "back on the files page")
+
+        // As squares, without the document between them, the latest first; from the first the
+        // viewer has the earlier picture on its left and nothing on its right.
+        let squares = app.buttons.matching(identifier: "file-square")
+        tap(app.segmentedControls["files-which"].buttons["Pictures and videos"], until: squares.element(boundBy: 1), "both squares")
+        XCTAssertEqual(squares.count, 2)
+        let movie = squares.element(boundBy: 0), still = squares.element(boundBy: 1)
+        XCTAssertTrue(movie.label.contains("Video") && movie.label.contains("kiln.mp4"), movie.label)
+        XCTAssertTrue(still.label.contains("Picture") && still.label.contains("tile.png"), still.label)
+        XCTAssertEqual(movie.frame.midY, still.frame.midY, accuracy: 1)
+        settle()
+        shot("files-squares-video")
+        tap(movie, until: clip, "the video from its square")
+        XCTAssertTrue(previous.isEnabled)
+        XCTAssertFalse(next.isEnabled)
+        previous.tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 30))
+        XCTAssertEqual(picture.label, "tile.png, full size")
+    }
+
+    /// What can be done with a picture or video that is looked at, under "More" on its bar: it
+    /// is about the one in sight, also after moving on, and from the room's files, which are
+    /// known by their messages alone. Forwarded, from both; shown in the conversation; opened
+    /// with another app. Deleted while it is asked where to, it goes nowhere.
+    func testWhatIsLookedAtIsForwardedShownAndOpened() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "vera\(run)"
+        let mine = try await lab.register(me, "vera-secret-1", signedIn: true)
+        let ben = try await lab.register("bas\(run)", "bas-secret-1", signedIn: true)
+        let notes = "Glaze notes \(run)", room = "Clay films \(run)"
+        let notesId = try await ben.createRoom(named: notes, invite: [mine.userId])
+        let roomId = try await ben.createRoom(named: room, invite: [mine.userId])
+        for id in [notesId, roomId] { try await mine.join(id) }
+        let tile = try await ben.sendFile(pngOf(.orange, width: 64, height: 48), named: "tile.png", mime: "image/png", as: "m.image",
+                                          info: ["w": 64, "h": 48], to: roomId)
+        // (Enough said since for it to be out of sight.)
+        for n in 1 ... 12 { try await ben.send("a word on the glaze, \(n)", to: roomId) }
+        try await ben.sendFile(glazeFilm, named: "kiln.mp4", mime: "video/mp4", as: "m.video",
+                               info: ["w": 64, "h": 48, "duration": 1000], caption: ("the kiln film", "the kiln film", []), to: roomId)
+        func forwarded() async throws -> [String] {
+            // (In the order they were sent: the server gives the newest first.)
+            try await ben.events(in: notesId).reversed().filter { $0["type"] as? String == "m.room.message" }
+                .compactMap { content($0)["filename"] as? String ?? content($0)["body"] as? String }
+        }
+        func linked(_ words: String = "Linked message") -> XCUIElement {
+            app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == 'message' AND label CONTAINS 'Linked message' AND label CONTAINS %@", words)).firstMatch
+        }
+        signIn(lab, me, "vera-secret-1")
+        tap(app.buttons["room \(room)"], until: app.buttons["room-title"], "the conversation")
+        let video = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'media' AND label CONTAINS '0:01'")).firstMatch
+        let clip = element("video-alone"), picture = element("picture-alone")
+        let more = element("picture-more"), forward = element("picture-forward"), show = element("picture-in-conversation")
+        let there = element("forward-to \(notes)"), send = element("send-to")
+        XCTAssertTrue(video.waitForExistence(timeout: 30))
+        video.tap()
+        XCTAssertTrue(clip.waitForExistence(timeout: 30), "the video")
+
+        // From the conversation, after moving on to the picture.
+        element("media-previous").tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 30))
+        try await eventually("the picture's file is here") { self.element("picture-share").isEnabled }
+        more.tap()
+        XCTAssertTrue(forward.waitForExistence(timeout: 10))
+        XCTAssertTrue(show.exists)
+        XCTAssertTrue(element("picture-open-with").isEnabled)
+        shot("viewer-more")
+        forward.tap()
+        XCTAssertTrue(there.waitForExistence(timeout: 15))
+        XCTAssertFalse(element("forward-to \(room)").exists, "not to where it is already")
+        XCTAssertFalse(send.isEnabled)
+        there.tap()
+        shot("viewer-forward")
+        element("forward-cancel").tap()
+        XCTAssertTrue(there.waitForNonExistence(timeout: 10))
+        let nothing = try await forwarded()
+        XCTAssertEqual(nothing, [], "nothing went by choosing alone")
+        XCTAssertEqual(picture.label, "tile.png, full size")
+        more.tap()
+        tap(forward, until: there, "where to")
+        there.tap()
+        send.tap()
+        XCTAssertTrue(element("sent-done").waitForExistence(timeout: 15))
+        try await eventually("the picture alone went there") { try await forwarded() == ["tile.png"] }
+        element("sent-done").tap()
+        XCTAssertTrue(element("sent-done").waitForNonExistence(timeout: 10))
+
+        // Its message, far above, in the conversation.
+        more.tap()
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        show.tap()
+        // (A picture without words of its own has none here either: it is none of those that have.)
+        let marked = linked()
+        XCTAssertTrue(marked.waitForExistence(timeout: 30), "the picture's message is marked")
+        XCTAssertFalse(marked.label.contains("a word on the glaze") || marked.label.contains("the kiln film"), marked.label)
+        XCTAssertFalse(picture.exists)
+
+        // From the room's files.
+        tap(app.buttons["room-title"], until: element("files-row"), "the room's info")
+        let files = app.descendants(matching: .any).matching(identifier: "room-file")
+        tap(element("files-row"), until: files.firstMatch, "the files")
+        let oldest = files.element(boundBy: 1)
+        XCTAssertTrue(oldest.waitForExistence(timeout: 30))
+        oldest.tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 30))
+        element("media-next").tap()
+        XCTAssertTrue(clip.waitForExistence(timeout: 30))
+        more.tap()
+        tap(forward, until: there, "where to, from the files")
+        there.tap()
+        send.tap()
+        XCTAssertTrue(element("sent-done").waitForExistence(timeout: 15))
+        try await eventually("and the video after it") { try await forwarded() == ["tile.png", "kiln.mp4"] }
+        element("sent-done").tap()
+        XCTAssertTrue(element("sent-done").waitForNonExistence(timeout: 10))
+
+        // Deleted while it is asked where to.
+        element("media-previous").tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 30))
+        more.tap()
+        tap(forward, until: there, "where to, once more")
+        try await ben.delete(tile, in: roomId)
+        XCTAssertTrue(element("media-forward-problem").waitForExistence(timeout: 30), "nothing to forward any more")
+        XCTAssertFalse(send.exists)
+        element("forward-cancel").tap()
+        XCTAssertTrue(element("media-forward-problem").waitForNonExistence(timeout: 10))
+
+        // The video's message, from the files; and at last iOS's own list of apps, or that there is none.
+        element("media-next").tap()
+        XCTAssertTrue(clip.waitForExistence(timeout: 30))
+        more.tap()
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        show.tap()
+        XCTAssertTrue(linked("the kiln film").waitForExistence(timeout: 30), "the video's message is marked")
+        XCTAssertTrue(app.buttons["room-title"].label.contains(room))
+        video.tap()
+        XCTAssertTrue(clip.waitForExistence(timeout: 30))
+        try await eventually("the video's file is here") { self.element("picture-share").isEnabled }
+        more.tap()
+        XCTAssertTrue(element("picture-open-with").waitForExistence(timeout: 10))
+        element("picture-open-with").tap()
+        let none = app.alerts["No app on this device opens this file."], list = app.otherElements["ActivityListView"]
+        try await eventually("the apps that open it, or that there is none") { none.exists || list.exists }
+        shot("viewer-open-with")
     }
 
     func testAPhotoGoesSmallerWithWordsAndIsShown() async throws {
@@ -284,8 +430,7 @@ final class MediaTests: AppTest {
     }
 
     /// A picture and a video someone sent each tell their details, from "Details" among what
-    /// can be done with the message (a video by itself is Quick Look's, which has no room for
-    /// a button of the app's; a picture's are on its bar as well): who sent it and when, its file name, kind, size, width and
+    /// can be done with the message (they are on the bar over it by itself as well): who sent it and when, its file name, kind, size, width and
     /// height; the video also its length and how its picture and sound are coded, as
     /// AVFoundation reads its file. In the words and order of Android's, from the "i" on its
     /// viewer's bar (FilesTest). Pictures of the video's in light, dark and black
@@ -378,8 +523,7 @@ final class MediaTests: AppTest {
     }
 
     /// The same details from the room's files, on the page behind its info: a long press on a
-    /// picture or a video there offers them, as what can be done with its message does (Quick
-    /// Look, which shows a video by itself at a touch, has no room for them). A picture of the
+    /// picture or a video there offers them, as what can be done with its message does. A picture of the
     /// video's (`details-files`) and of what the press offers (`details-files-menu`).
     func testAPictureAndAVideoTellTheirDetailsFromTheRoomsFiles() async throws {
         let lab = try Lab()

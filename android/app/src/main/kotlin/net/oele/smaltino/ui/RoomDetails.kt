@@ -3,9 +3,11 @@ package net.oele.smaltino.ui
 import androidx.compose.animation.AnimatedContent
 import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.t
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.text.format.DateFormat
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.draw.alpha
@@ -61,9 +63,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.mutableStateOf
@@ -87,7 +91,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.TimeZone
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
@@ -123,6 +136,7 @@ import net.oele.smaltino.core.RoomPoll
 import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.Standing
 import net.oele.smaltino.onMain
+import net.oele.smaltino.Language
 
 /** What someone is in a room besides a member, in a word; nothing for most. */
 private fun Member.marks(): String? = listOfNotNull(
@@ -356,7 +370,7 @@ fun RoomDetailsScreen(
         label = "room info page",
       ) { shown ->
         if (shown == "files") {
-            RoomFiles(client, room, Modifier.padding(inner).consumeWindowInsets(inner), onJump)
+            RoomFiles(client, room, Modifier.padding(inner).consumeWindowInsets(inner), onJump, onOpenRoom, told)
             return@AnimatedContent
         }
         if (shown == "settings" || shown == "roles") {
@@ -1126,7 +1140,7 @@ private fun PersonDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(Space.s),
             ) {
-                OwnPicture(client, member.userId, member.avatarUrl ?: stood?.avatarUrl, name)
+                PersonLinkRow(member.userId, { open }) { OwnPicture(client, member.userId, member.avatarUrl ?: stood?.avatarUrl, name) }
                 Text(name, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
                 // Their Matrix ID, which a long press selects to copy: as the account's own
                 // facts are (Account.kt), and as the web and iOS have it. In a container of
@@ -1313,6 +1327,43 @@ private fun notHere(space: Boolean, banned: Boolean, reason: String?): String = 
     reason == null -> if (space) t("Banned from this space.") else t("Banned from this room.")
     space -> t("Banned from this space. Reason: {reason}", "reason" to reason)
     else -> t("Banned from this room. Reason: {reason}", "reason" to reason)
+}
+
+/**
+ * Someone's picture between the two ways to share who they are: the link to them copied, or
+ * handed to what the device offers for it. Their Matrix ID and nothing else, not the room nor
+ * the words they were opened from. Not while parental control holds. As on iOS
+ * (`PersonSharing`) and the web (personShare.tsx).
+ */
+@Composable
+internal fun PersonLinkRow(userId: String, open: () -> Boolean, picture: @Composable () -> Unit) {
+    if (LocalParentalLock.current) return picture()
+    val context = LocalContext.current
+    val link = remember(userId) { personLink(userId) }
+    val told = remember(userId) { mutableStateOf<Told?>(null) }
+    fun copy() {
+        if (!open()) return
+        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(t("Link"), link))
+        told.value = Told(t("Link copied."))
+    }
+    fun share() {
+        if (!open()) return
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
+        try {
+            context.startActivity(Intent.createChooser(send, null))
+        } catch (_: ActivityNotFoundException) {
+            told.value = Told(t("That did not work."), failed = true)
+        }
+    }
+    // (What was done is said over the picture's foot: nothing moves for it.)
+    Box(contentAlignment = Alignment.BottomCenter) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            DrawnButton(Drawing.Link, t("Copy link"), ::copy, Modifier.testTag("person-copy-link"))
+            picture()
+            DrawnButton(Drawing.Share, t("Share"), ::share, Modifier.testTag("person-share"))
+        }
+        Toast(told)
+    }
 }
 
 /**
@@ -1726,11 +1777,6 @@ private fun RoomHearing(heard: HeardOfRoom) {
 }
 
 /**
- * Every picture, video, sound and file sent into the room, latest first, as the core finds
- * them: a page of history at a time, and further back when asked. A picture or a video is
- * looked at by itself, anything else kept; each leads to its message as well.
- */
-/**
  * The room's threads, those with the latest answers first, as Element has them: each by the
  * message it hangs under, with how many answers it holds and the latest of them where that
  * can be read. A touch opens it in the conversation.
@@ -1786,8 +1832,21 @@ private fun RoomThreads(client: Client, room: RoomSummary, modifier: Modifier, o
     }
 }
 
+/**
+ * Every picture, video, sound and file sent into the room, latest first, as the core finds
+ * them: a page of history at a time, and further back when asked. By the month they were sent
+ * in; all of them in a list, or the pictures and videos alone in a grid. A picture or a video
+ * is looked at by itself, anything else kept; each leads to its message as well.
+ */
 @Composable
-private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJump: (String) -> Unit) {
+private fun RoomFiles(
+    client: Client,
+    room: RoomSummary,
+    modifier: Modifier,
+    onJump: (String) -> Unit,
+    onOpenRoom: (String) -> Unit,
+    told: MutableState<Told?>,
+) {
     var files by remember(client, room.id) { mutableStateOf<List<RoomFile>?>(null) }
     var more by remember(client, room.id) { mutableStateOf<String?>(null) }
     var busy by remember(client, room.id) { mutableStateOf(false) }
@@ -1819,22 +1878,49 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
         asked[(file.body as? EventBody.Media)?.source.orEmpty()] != true && mediaHidden(rules, room.isPublic, file.sender.userId == me)
     // The choice of when pictures show, offered by the latest picture or video listed that
     // waits, until it is made (MediaOffer.kt), as in the conversation.
-    val offerBy = if (mediaOffered()) {
-        files?.firstOrNull { file ->
-            val media = (file.body as? EventBody.Media)?.media
-            (media == MediaKind.IMAGE || media == MediaKind.VIDEO) && waits(file)
-        }?.eventId
-    } else {
-        null
-    }
+    val offerBy = if (mediaOffered()) files?.firstOrNull { it.lookedAt && waits(it) }?.eventId else null
     val save = rememberSaver(client) { problem = it }
     val share = rememberSharer(client) { problem = it }
     val shown = files
+    var mediaOnly by rememberSaveable(room.id) { mutableStateOf(false) }
+    // Each month once, over all that was found, also where a message reached the server late;
+    // within it, as the server has them.
+    val locale = Language.locale
+    val zone = TimeZone.getDefault()
+    val months = remember(shown, mediaOnly, locale, zone) {
+        val month = SimpleDateFormat(DateFormat.getBestDateTimePattern(locale, "yMMMM"), locale).apply { timeZone = zone }
+        shown.orEmpty().filter { !mediaOnly || it.lookedAt }.groupBy { month.format(Date(it.timestamp.toLong())) }
+    }
     // Once the first files are there, those from further back come in sight.
-    val settled = filled(!shown.isNullOrEmpty())
-    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = Space.xs, bottom = Space.xl)) {
+    val settled = filled(months.isNotEmpty())
+    fun open(file: RoomFile) {
+        val media = file.body as? EventBody.Media ?: return
+        if (file.lookedAt) {
+            asked[media.source] = true
+            viewing = file.eventId
+        } else {
+            save(media)
+        }
+    }
+    val across: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
+    LazyVerticalGrid(
+        columns = if (mediaOnly) GridCells.Adaptive(96.dp) else GridCells.Fixed(1),
+        modifier = modifier.fillMaxSize().testTag("room-files"),
+        contentPadding = PaddingValues(top = Space.xs, bottom = Space.xl),
+    ) {
+        // (It goes up with the files, so that its words have room at large text.)
+        item(key = "which", span = across) {
+            Segmented(
+                mediaOnly,
+                listOf(false to t("All"), true to t("Pictures and videos")),
+                { mediaOnly = it },
+                Modifier.padding(horizontal = Space.l),
+                label = t("Files"),
+                tag = { if (it) "files-media" else "files-all" },
+            )
+        }
         problem?.let {
-            item {
+            item(span = across) {
                 // (What could not be fetched at first is fetched again; further back, from where it was.)
                 ErrorText(
                     it,
@@ -1845,41 +1931,50 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
             }
         }
         if (shown == null && problem == null) {
-            item { LoadingRows(RowShape.Thumbnail, LIST_WAITING, t("Looking for files…")) }
+            item(span = across) {
+                Column {
+                    // (The first month's place, so that the rows do not move as they come.)
+                    SectionHeader(" ", Modifier.clearAndSetSemantics {})
+                    LoadingRows(RowShape.Thumbnail, LIST_WAITING, t("Looking for files…"))
+                }
+            }
         }
-        if (shown != null && shown.isEmpty()) {
-            item {
+        if (shown != null && months.isEmpty()) {
+            item(span = across) {
                 EmptyState(
-                    if (more != null) t("No files among the latest messages.") else t("Nothing has been shared here yet."),
+                    when {
+                        shown.isEmpty() && more == null -> t("Nothing has been shared here yet.")
+                        mediaOnly -> t("No pictures or videos among the latest messages.")
+                        else -> t("No files among the latest messages.")
+                    },
                     size = EmptySize.Page,
-                    icon = Drawing.File,
+                    icon = if (mediaOnly) Drawing.Photo else Drawing.File,
                     action = more?.let { from -> (if (busy) t("Looking…") else t("Look further back")) to { if (!busy) load(from) } },
                 )
             }
         }
-        items(shown.orEmpty(), key = { it.eventId }) { file ->
-            Column(moving(settled)) {
-                FileRow(
-                    client,
-                    file,
-                    Modifier,
-                    hidden = waits(file),
-                    onOpen = { media ->
-                        if (media.media == MediaKind.IMAGE || media.media == MediaKind.VIDEO) {
-                            asked[media.source] = true
-                            viewing = file.eventId
-                        } else {
-                            save(media)
+        for ((month, sent) in months) {
+            item(key = "month $month", span = across) { SectionHeader(month, moving(settled).testTag("files-month")) }
+            for (file in sent) {
+                item(key = file.eventId) {
+                    if (mediaOnly) {
+                        FileTile(client, file, moving(settled), hidden = waits(file)) { open(file) }
+                    } else {
+                        Column(moving(settled)) {
+                            FileRow(client, file, Modifier, hidden = waits(file), onOpen = { open(file) }, onJump = { onJump(file.eventId) })
+                            // Under what waits, within the list's edges.
+                            if (file.eventId == offerBy) MediaOffer(client, Modifier.padding(horizontal = Space.l, vertical = Space.xs))
                         }
-                    },
-                    onJump = { onJump(file.eventId) },
-                )
-                // Under what waits, within the list's edges.
-                if (file.eventId == offerBy) MediaOffer(client, Modifier.padding(horizontal = Space.l, vertical = Space.xs))
+                    }
+                }
+                // (Among the squares, on a row of its own under the one that waits.)
+                if (mediaOnly && file.eventId == offerBy) {
+                    item(key = "offer", span = across) { MediaOffer(client, moving(settled).padding(horizontal = Space.l, vertical = Space.xs)) }
+                }
             }
         }
-        if (!shown.isNullOrEmpty() && more != null) {
-            item {
+        if (months.isNotEmpty() && more != null) {
+            item(span = across) {
                 TextButton(onClick = { load(more) }, enabled = !busy, modifier = Modifier.padding(horizontal = Space.m).testTag("files-further")) {
                     Text(if (busy) t("Looking…") else t("Look further back"))
                 }
@@ -1888,17 +1983,52 @@ private fun RoomFiles(client: Client, room: RoomSummary, modifier: Modifier, onJ
     }
     // Back from one by itself leads to the files, which are the room's.
     val backTo = room.name.ifEmpty { t("Unnamed room") }
+    // A file is known by its message's event ID alone. What the viewer's menu does is done to
+    // the message, so the conversation is opened at it once that menu is asked for, and stays
+    // open until what is forwarded from it has gone, or was given up.
+    var inspecting by remember(client, room.id) { mutableStateOf<String?>(null) }
+    val forwarding = remember(client, room.id) { mutableStateListOf<String>() }
+    var sending by remember(client, room.id) { mutableStateOf<Pair<String, SendingTo>?>(null) }
+    val around = mutableMapOf<String, OpenTimeline>()
+    for (event in (forwarding + listOfNotNull(inspecting, sending?.first)).distinct()) {
+        around[event] = key(event) { openTimeline(client, room.id, null, event) }
+    }
     viewing?.let { opened ->
         // Files are listed newest first. A left swipe still goes towards newer messages.
         val entries = remember(shown, rules, room.isPublic, me, opened, asked.toMap()) {
             shown.orEmpty().asReversed().mapNotNull { file ->
                 val media = file.body as? EventBody.Media ?: return@mapNotNull null
-                if (media.media != MediaKind.IMAGE && media.media != MediaKind.VIDEO) return@mapNotNull null
-                if (file.eventId != opened && waits(file)) return@mapNotNull null
-                Viewed(file.eventId, media, fileTitle(media, file.words), file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
+                if (!file.lookedAt || file.eventId != opened && waits(file)) return@mapNotNull null
+                Viewed(file.eventId, file.eventId, media, fileTitle(media, file.words), file.sender.displayName ?: localpart(file.sender.userId), file.timestamp.toLong())
             }
         }
-        MediaViewer(client, entries, opened, backTo, share, save) { viewing = null }
+        MediaViewer(
+            client, room.id, entries, opened, backTo, share, save, inspecting?.let { around[it] },
+            inspect = { inspecting = it },
+            onShow = onJump,
+            onForward = { item, to ->
+                val event = item.eventId
+                val timeline = event?.let { around[it]?.timeline }
+                if (event != null && timeline != null) {
+                    forwarding.add(event)
+                    forwardMessages(
+                        client, timeline, listOf(item.id), to, scope, told,
+                        onSummary = { sending = event to it },
+                        onFinished = { forwarding.remove(event) },
+                    )
+                }
+            },
+            onProblem = { problem = it },
+        ) {
+            viewing = null
+            inspecting = null
+        }
+    }
+    sending?.second?.let { run ->
+        SentSummary(client, run, onOpen = { id ->
+            sending = null
+            onOpenRoom(id)
+        }, onDismiss = { sending = null })
     }
 }
 
@@ -2019,17 +2149,80 @@ private const val LIST_WAITING = 3
 /** How many placeholder rows stand for a room's people at most: what a screen holds. */
 private const val PEOPLE_WAITING = 8
 
-/** One file of the room: a small picture of it or a drawing, its name, and what else is known. */
+/** Whether it is looked at by itself: a picture or a video. */
+private val RoomFile.lookedAt: Boolean
+    get() = (body as? EventBody.Media)?.media.let { it == MediaKind.IMAGE || it == MediaKind.VIDEO }
+
+/**
+ * What a file shows of itself, in its row and as a square: its small picture, or a drawing of
+ * what it is; and nothing of what waits to be asked for ([hidden]).
+ */
 @Composable
-private fun FileRow(client: Client, file: RoomFile, modifier: Modifier, hidden: Boolean, onOpen: (EventBody.Media) -> Unit, onJump: () -> Unit) {
-    val body = file.body as? EventBody.Media ?: return
-    val context = LocalContext.current
+private fun FilePreview(client: Client, body: EventBody.Media, hidden: Boolean, square: Boolean = false) {
     val small = if (hidden) null else body.thumbnail ?: body.source.takeIf { body.media == MediaKind.IMAGE }
     // (An SVG drawing without a small version is drawn here: [Svg].)
     val drawing = body.mime.takeIf { small == body.source }
-    val picture by produceState(small?.let { Pictures.mediaAtHand(it, drawing) }, client, small) {
-        if (small != null) value = Pictures.mediaAtHand(small, drawing) ?: Pictures.media(client, small, mime = drawing)
+    val picture = small?.let { source ->
+        key(client, source) {
+            produceState(Pictures.mediaAtHand(source, drawing)) {
+                if (value == null) value = Pictures.media(client, source, mime = drawing)
+            }.value
+        }
     }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+        if (picture != null) {
+            Image(picture, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize().testTag("file-thumbnail"))
+        }
+        if (square && body.media == MediaKind.VIDEO && !hidden) {
+            Icon(
+                Drawing.Play.image,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.inverseOnSurface,
+                modifier = Modifier.background(MaterialTheme.colorScheme.inverseSurface, CircleShape).padding(Space.s).size(24.dp),
+            )
+        } else if (picture == null) {
+            val mark = when {
+                body.media == MediaKind.AUDIO -> Drawing.Speaker
+                square && hidden -> Drawing.EyeOff
+                square -> Drawing.Photo
+                else -> Drawing.File
+            }
+            Icon(mark.image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+        }
+    }
+}
+
+/** A picture or video of the room as a square among the others; from the viewer the way goes on to its message. */
+@Composable
+private fun FileTile(client: Client, file: RoomFile, modifier: Modifier, hidden: Boolean, onOpen: () -> Unit) {
+    val body = file.body as? EventBody.Media ?: return
+    val video = body.media == MediaKind.VIDEO
+    val name = when {
+        hidden && video -> t("Show video: {label}", "label" to body.filename)
+        hidden -> t("Show picture: {label}", "label" to body.filename)
+        video -> t("Video: {name}", "name" to body.filename)
+        else -> t("Picture: {name}", "name" to body.filename)
+    }
+    val sender = file.sender.displayName ?: localpart(file.sender.userId)
+    val day = dayLabel(LocalContext.current, file.timestamp.toLong())
+    Box(
+        modifier
+            .padding(Space.xxs)
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(Radius.xs))
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = if (video) t("Play") else t("Look at it by itself"), onClick = onOpen)
+            .semantics { contentDescription = "$name · $sender · $day" }
+            .testTag("file-tile"),
+    ) {
+        FilePreview(client, body, hidden, square = true)
+    }
+}
+
+/** One file of the room: a small picture of it or a drawing, its name, and what else is known. */
+@Composable
+private fun FileRow(client: Client, file: RoomFile, modifier: Modifier, hidden: Boolean, onOpen: () -> Unit, onJump: () -> Unit) {
+    val body = file.body as? EventBody.Media ?: return
+    val context = LocalContext.current
     val sender = file.sender.displayName ?: localpart(file.sender.userId)
     val kind = when (body.media) {
         MediaKind.IMAGE -> t("Picture")
@@ -2038,7 +2231,6 @@ private fun FileRow(client: Client, file: RoomFile, modifier: Modifier, hidden: 
         MediaKind.FILE -> t("File")
     }
     val size = body.size?.let { ", ${fileSize(it.toLong())}" }.orEmpty()
-    val looked = body.media == MediaKind.IMAGE || body.media == MediaKind.VIDEO
     Column(modifier.fillMaxWidth()) {
         // A row of two lines with a small picture of it, as a list's rows are: what it is
         // called, and what else is known of it.
@@ -2046,19 +2238,9 @@ private fun FileRow(client: Client, file: RoomFile, modifier: Modifier, hidden: 
             body.filename,
             Modifier.testTag("room-file"),
             supporting = "$kind$size · $sender · ${dayLabel(context, file.timestamp.toLong())}",
-            leading = Leading.Thumbnail {
-                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                    val shown = if (hidden) null else picture
-                    if (shown != null) {
-                        Image(shown, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize().testTag("file-thumbnail"))
-                    } else {
-                        val drawing = if (body.media == MediaKind.AUDIO) Drawing.Speaker else Drawing.File
-                        Icon(drawing.image, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
-                    }
-                }
-            },
-            onClickLabel = if (looked) t("Look at it by itself") else t("Save"),
-            onClick = { onOpen(body) },
+            leading = Leading.Thumbnail { FilePreview(client, body, hidden) },
+            onClickLabel = if (file.lookedAt) t("Look at it by itself") else t("Save"),
+            onClick = onOpen,
         )
         // The way to its message: under the row, in line with its words (as the rooms left
         // have what can be done about them).

@@ -544,6 +544,9 @@ final class AuditScene {
         ("pinned-unpin", "touchArea"),
         ("file-in-conversation", "touchArea"),
         ("change-picture", "touchArea"),
+        // The line that stands for several changes of the room (RoomChanges.swift).
+        ("room-changes", "touchArea"),
+        ("room-changes-open", "touchArea"),
         // The cross that empties a search ("search-clear", "<id>-clear"), or takes a file or a
         // person away (Fields.swift, Attachments.swift, NewChat.swift).
         ("-clear", "touchArea"),

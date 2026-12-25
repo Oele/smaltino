@@ -34,6 +34,8 @@ final class PersonTests: RoomTest {
         touch(element("member \(me)"), until: element("person-name"), "my own page")
         XCTAssertFalse(element("person-voice-call").exists, "no calling myself")
         XCTAssertFalse(element("person-video-call").exists)
+        XCTAssertTrue(element("person-share").waitForExistence(timeout: 10), "my own address can be shared too")
+        XCTAssertEqual(element("person-copy-link").label, "Copy link")
         back()
         XCTAssertTrue(element("people-search").waitForExistence(timeout: 30), "the people again")
 
@@ -101,7 +103,7 @@ final class PersonTests: RoomTest {
                              ("You removed dot\(run)", "Dot taken out"),
                              ("You removed and banned cy\(run): glaze thief", "Cy banned, and why"),
                              ("You unbanned cy\(run)", "the ban lifted")] {
-            XCTAssertTrue(showing(line).waitForExistence(timeout: 30), "\(what): \(line)")
+            reveal(showing(line), "\(what): \(line)")
         }
         try await bea.ban(dot.userId, saying: "fired the kiln\nempty", in: roomId)
         let byBea = "bea\(run) banned dot\(run): fired the kiln empty"

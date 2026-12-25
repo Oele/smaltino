@@ -8,7 +8,7 @@ import SwiftUI
 extension TimelineItem {
     /// The people who have read up to this message and no further, and when: the latest first.
     var readBy: [Reader] {
-        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, readBy, _, _, _, _, _, _, _, _, _) = self else { return [] }
+        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, readBy, _, _, _, _, _, _, _, _, _, _) = self else { return [] }
         return readBy
     }
 }

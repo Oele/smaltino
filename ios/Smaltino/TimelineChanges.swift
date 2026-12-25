@@ -106,7 +106,7 @@ private func showsAlike(_ old: TimelineItem, _ new: TimelineItem) -> Bool {
 /// Whether an event is shown at all (`shown`). (By its body alone: not all it holds made into
 /// a `Message` for it.)
 private func isShown(_ item: TimelineItem) -> Bool {
-    guard case let .event(_, _, _, _, _, _, _, _, body, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = item else { return false }
+    guard case let .event(_, _, _, _, _, _, _, _, body, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = item else { return false }
     return isVisible(body)
 }
 
@@ -132,5 +132,11 @@ extension TimelineChange {
     /// Whether this sets the line above what is new.
     var setsReadMarker: Bool {
         if case let .set(_, item) = self, case .readMarker = item { true } else { false }
+    }
+
+    /// The message this sets that is deleted, by its event ID.
+    var deletes: String? {
+        guard case let .set(_, item) = self, let message = item.message, case .redacted = message.body else { return nil }
+        return message.eventId
     }
 }

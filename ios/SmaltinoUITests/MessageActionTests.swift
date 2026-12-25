@@ -5,6 +5,63 @@ import XCTest
 /// that was not sent; and links to rooms and messages, followed in the app. Each as the
 /// server has it afterwards. As Android's ChatTest and the web's chat.spec.ts have them.
 final class MessageActionTests: RoomTest {
+    /// The system sheet can be put away without choosing a destination. Copy
+    /// the very same link into the composer and check it without sending it.
+    func testSharingAPersonGivesOnlyTheirMatrixLink() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("sia\(run)", "sia-secret-1", signedIn: true)
+        let rex = try await lab.register("rex\(run)", "rex-secret-1", signedIn: true)
+        let room = "Clay links \(run)"
+        let roomId = try await rex.createRoom(named: room, invite: [me.userId])
+        try await me.join(roomId)
+        try await rex.send("first firing", to: roomId)
+        // A link in the room can name someone who never joined. The slash is
+        // part of this address and the literal %2F must survive one decoding.
+        let escaped = "kiln%2Bblue%2Fclay%252F\(run):\(rex.server)"
+        // Follow a shared URL as plain text, then copy it without the routing hint.
+        let words = "https://matrix.to/#/@\(escaped)?via=\(rex.server)"
+        try await rex.send(words, to: roomId)
+
+        signIn(lab, "sia\(run)", "sia-secret-1")
+        touch(app.buttons["room \(room)"], until: message(words), "the conversation")
+        touchSender(of: "first firing")
+        let person = element("person-id"), share = element("person-share"), copy = element("person-copy-link")
+        XCTAssertTrue(share.waitForExistence(timeout: 30))
+        XCTAssertEqual(person.label, rex.userId)
+        XCTAssertEqual(share.label, "Share")
+        XCTAssertEqual(copy.label, "Copy link")
+        XCTAssertTrue(share.isHittable && copy.isHittable)
+        shot("person-share")
+        share.tap()
+        let sheet = app.otherElements["ActivityListView"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 30), "the system sheet")
+        shot("person-share-sheet")
+        let close = app.buttons.matching(NSPredicate(
+            format: "label == 'Close' AND identifier != 'person-close'")).firstMatch
+        if close.exists && close.isHittable {
+            close.tap()
+        } else {
+            // This popover hangs from the top toolbar. Tap the empty area below
+            // it, away from the link preview and the suggested destinations.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)).tap()
+        }
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 30), "the profile share sheet closed")
+        XCTAssertEqual(person.label, rex.userId, "still on the same page")
+        func checkCopied(_ link: String) {
+            copy.tap()
+            XCTAssertTrue(element("person-link-copied").waitForExistence(timeout: 10))
+            element("person-close").tap()
+            XCTAssertTrue(person.waitForNonExistence(timeout: 15))
+            XCTAssertEqual(pasted(), link)
+        }
+        checkCopied("https://matrix.to/#/\(rex.userId)")
+
+        follow(message(words), "the address in the link") { person.exists }
+        XCTAssertEqual(person.label, "@kiln+blue/clay%2F\(run):\(rex.server)")
+        checkCopied("https://matrix.to/#/@\(escaped)")
+    }
+
     /// A message sent on to another conversation; then several chosen and sent on together,
     /// in the order they were said.
     func testAMessageIsSentOnAndSeveralTogether() async throws {
@@ -402,6 +459,35 @@ final class MessageActionTests: RoomTest {
         app.buttons["pinned-unpin"].tap()
         XCTAssertTrue(showing("Nothing is pinned here any more.").waitForExistence(timeout: 30))
         try await eventually("the room keeps nothing pinned") { try await me.pinnedEvents(in: roomId).isEmpty }
+    }
+
+    /// A pinned message that is deleted, with nothing said after it, leaves the count and the open
+    /// list at once, and the bar with the last of them.
+    func testADeletedPinLeavesTheBarAndTheListAtOnce() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("eve\(run)", "eve-secret-1", signedIn: true)
+        let name = "Shelf \(run)"
+        let roomId = try await me.createRoom(named: name, invite: [])
+        let old = try await me.send("the old firing schedule", to: roomId)
+        let rule = try await me.send("never open it hot", to: roomId)
+        try await me.setState("m.room.pinned_events", ["pinned": [old, rule]], in: roomId)
+        try await me.send("the kiln is cooling", to: roomId)
+        signIn(lab, "eve\(run)", "eve-secret-1")
+        touch(app.buttons["room \(name)"], until: message("the kiln is cooling"), "the conversation")
+        let bar = app.buttons["pinned-open"]
+        try await eventually("two of them") { bar.exists && bar.label == "2 pinned messages" }
+        let listed = app.buttons.matching(identifier: "pinned-message")
+        touch(bar, until: listed.firstMatch, "the list of pinned messages")
+        try await eventually("both listed") { listed.count == 2 }
+        try await me.delete(old, in: roomId)
+        try await eventually("only the other listed") { listed.count == 1 && listed.firstMatch.label.contains("never open it hot") }
+        app.buttons["pinned-close"].tap()
+        XCTAssertTrue(listed.firstMatch.waitForNonExistence(timeout: 15))
+        try await eventually("one of them") { bar.exists && bar.label == "1 pinned message" }
+        try await me.delete(rule, in: roomId)
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 20), "the bar gone with the last of them")
+        XCTAssertTrue(message("the kiln is cooling").isHittable, "the conversation as it was")
     }
 
     /// What a room keeps pinned is listed for everyone, and gone to from the list, however

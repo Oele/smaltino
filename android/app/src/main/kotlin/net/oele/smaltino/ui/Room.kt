@@ -199,6 +199,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import java.io.IOException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -360,6 +361,10 @@ fun RoomScreen(
     val pinning = remember(client, room.id) { Pinning(client, room.id, pinScope) }
     val pins = pinning.pins
     var showPinned by remember(room.id) { mutableStateOf(false) }
+    // Which of them the bar shows, counted in touches on it: kept over a look at a thread and
+    // as one of them is corrected; from the one pinned last again where others are pinned.
+    val pinIds = pins?.messages.orEmpty().map { it.eventId }
+    var pinStep by remember(client, room.id, pinIds) { mutableIntStateOf(0) }
     LaunchedEffect(pinnedAsked) {
         if (pinnedAsked) {
             showPinned = true
@@ -611,6 +616,20 @@ fun RoomScreen(
                     JoinRequestsBar(client, room.id)
                     SharingHereBar(client, room.id)
                     BandOf(room.replaces) { older -> ContinuesBar { onOpenRoom(older) } }
+                    // (Of this room: another's do not fold away over it.)
+                    key(client, room.id) {
+                        BandOf(pins?.takeIf { joined && pinsToShow(it).isNotEmpty() }) { kept ->
+                            PinnedBar(
+                                kept,
+                                pinStep,
+                                onOpen = { event ->
+                                    goToMessage(event)
+                                    pinStep++
+                                },
+                                onViewAll = { showPinned = true },
+                            )
+                        }
+                    }
                 }
                 val people = roomPeople(client, room.id)
                 CompositionLocalProvider(
@@ -1024,9 +1043,12 @@ private fun Conversation(
     // asks for: it goes before what was asked for from outside, until that changes. That,
     // as a day gone to, is a place, which is not marked as a message asked for is.
     var jump by remember(client, roomId, thread, sought, asks) { mutableStateOf<String?>(null) }
+    // (How often: the same day again is gone to again, and the changes of the room there are open.)
+    var jumps by remember(client, roomId, thread) { mutableIntStateOf(0) }
+    val visit = asks + jumps
     val wanted = jump ?: sought
-    var at by remember(client, roomId, thread, wanted, asks) { mutableStateOf<String?>(null) }
-    var gone by remember(client, roomId, thread, asks) { mutableStateOf<String?>(null) }
+    var at by remember(client, roomId, thread, wanted, visit) { mutableStateOf<String?>(null) }
+    var gone by remember(client, roomId, thread, visit) { mutableStateOf<String?>(null) }
     // The room as it goes on (or the thread), open for as long as the conversation is: also
     // while a part of it around an older message is looked at, so that the way back to the
     // latest is there at once, with what was loaded and what came meanwhile. (It was closed for
@@ -1040,7 +1062,7 @@ private fun Conversation(
             roomId,
             wanted.takeIf { it != gone },
             jump == null,
-            asks,
+            visit,
             told,
             onPerson,
             onCommanded,
@@ -1053,7 +1075,10 @@ private fun Conversation(
                 if (event == null) gone = wanted
                 at = event
             },
-            onJumpTo = { jump = it },
+            onJumpTo = {
+                jump = it
+                jumps++
+            },
             replacedBy = replacedBy,
             onOpenRoom = onOpenRoom,
         )
@@ -1065,7 +1090,7 @@ private enum class Foot { Older, Replaced, Choosing, Suspended, MayNotPost }
 
 /** A timeline of a room that is open (`openTimeline`), and what the conversation keeps of it. */
 @Stable
-private class OpenTimeline {
+internal class OpenTimeline {
     /** What the core says changed in the room, made to the items here (Changes.kt). */
     val changes = Changes()
     var timeline by mutableStateOf<Timeline?>(null)
@@ -1102,7 +1127,7 @@ fun openingFailure(reason: String?, around: Boolean): String = when (reason) {
  * room moves nothing).
  */
 @Composable
-private fun openTimeline(client: Client, roomId: String, thread: String?, at: String?): OpenTimeline {
+internal fun openTimeline(client: Client, roomId: String, thread: String?, at: String?): OpenTimeline {
     val open = remember(client, roomId, thread, at) { OpenTimeline() }
     LaunchedEffect(open, open.attempts) {
         val opened = try {
@@ -1138,6 +1163,58 @@ private fun openTimeline(client: Client, roomId: String, thread: String?, at: St
     return open
 }
 
+/**
+ * Forwards the messages [ids] of the conversation [open] to the rooms [to]: from the
+ * conversation itself, and from a picture opened in the room's info. To one, a toast says
+ * where it went ([told]), unless it did not; to several, or then, how it went in each is
+ * handed over to be shown ([onSummary], SendTo.kt).
+ */
+internal fun forwardMessages(
+    client: Client,
+    open: Timeline,
+    ids: List<String>,
+    to: List<RoomSummary>,
+    scope: CoroutineScope,
+    told: MutableState<Told?>,
+    onSummary: (SendingTo) -> Unit,
+    onFinished: () -> Unit = {},
+) {
+    if (ids.isEmpty() || to.isEmpty()) return onFinished()
+    val quiet = object : SentToListener {
+        override fun onSent(sent: SentTo) {}
+    }
+    val run = SendingTo(to) { room, was ->
+        if (was.waiting.isNotEmpty()) client.sendAgain(room.id, was.waiting) else open.forwardToRooms(ids, listOf(room.id), quiet).first()
+    }
+    val one = to.singleOrNull()
+    if (one == null) onSummary(run)
+    // In its place among what is sent in each of the rooms (SendOrder.kt).
+    SendOrder.launchAfter(scope, to.map { it.id }) {
+        try {
+            val all = open.forwardToRooms(ids, to.map { it.id }, run.listener)
+            val first = all.firstOrNull()
+            if (one != null && first != null) {
+                val name = one.name.ifEmpty { t("Unnamed room") }
+                if (first.sent) {
+                    told.value = Told(if (ids.size == 1) t("Forwarded to {room}.", "room" to name) else t("{n} forwarded to {room}.", "n" to ids.size, "room" to name))
+                } else {
+                    run.outcomes[first.roomId] = first
+                    onSummary(run)
+                }
+            }
+        } catch (e: ClientException) {
+            // (To several: said in each that was not heard of yet.)
+            if (one != null) {
+                told.value = Told(e.message ?: t("That did not work."), failed = true)
+            } else {
+                to.filter { it.id !in run.outcomes }.forEach { run.outcomes[it.id] = SentTo(it.id, false, NotSent.OTHER, e.message, emptyList()) }
+            }
+        } finally {
+            onFinished()
+        }
+    }
+}
+
 @Composable
 private fun ConversationAt(
     client: Client,
@@ -1167,6 +1244,7 @@ private fun ConversationAt(
     // The room as it goes on, or the part of it around [at], which is open while this is.
     val here = live ?: openTimeline(client, roomId, thread, at)
     val items by here.changes.items
+    if (pinning != null) FollowPinned(pinning, here.changes.items)
     val timeline = here.timeline
     // Messages chosen to be forwarded together, while some are being chosen.
     var chosen by remember(client, roomId, thread) { mutableStateOf<Set<String>?>(null) }
@@ -1308,38 +1386,7 @@ private fun ConversationAt(
     var sending by remember(client, roomId, thread) { mutableStateOf<SendingTo?>(null) }
     fun forwardTo(ids: List<String>, to: List<RoomSummary>) {
         val open = timeline ?: return
-        if (ids.isEmpty() || to.isEmpty()) return
-        val quiet = object : SentToListener {
-            override fun onSent(sent: SentTo) {}
-        }
-        val run = SendingTo(to) { room, was ->
-            if (was.waiting.isNotEmpty()) client.sendAgain(room.id, was.waiting) else open.forwardToRooms(ids, listOf(room.id), quiet).first()
-        }
-        val one = to.singleOrNull()
-        if (one == null) sending = run
-        // In its place among what is sent in each of the rooms (SendOrder.kt).
-        SendOrder.launchAfter(scope, to.map { it.id }) {
-            try {
-                val all = open.forwardToRooms(ids, to.map { it.id }, run.listener)
-                val first = all.firstOrNull()
-                if (one != null && first != null) {
-                    val name = one.name.ifEmpty { t("Unnamed room") }
-                    if (first.sent) {
-                        told.value = Told(if (ids.size == 1) t("Forwarded to {room}.", "room" to name) else t("{n} forwarded to {room}.", "n" to ids.size, "room" to name))
-                    } else {
-                        run.outcomes[first.roomId] = first
-                        sending = run
-                    }
-                }
-            } catch (e: ClientException) {
-                // (To several: said in each that was not heard of yet.)
-                if (one != null) {
-                    refuse(e.message)
-                } else {
-                    to.filter { it.id !in run.outcomes }.forEach { run.outcomes[it.id] = SentTo(it.id, false, NotSent.OTHER, e.message, emptyList()) }
-                }
-            }
-        }
+        forwardMessages(client, open, ids, to, scope, told, onSummary = { sending = it })
     }
     // A reaction given, from under the message or from its actions, is felt; one taken back
     // is not (Tokens.kt, Haptics).
@@ -1564,10 +1611,15 @@ private fun ConversationAt(
                 if (media.media != MediaKind.IMAGE && media.media != MediaKind.VIDEO) return@mapNotNull null
                 // A request to reveal one picture does not reveal the rest of the room.
                 if (item.id != opened && asked[media.source] != true && mediaHidden(rules, publicRoom, item.isOwn)) return@mapNotNull null
-                Viewed(item.id, media, fileTitle(media, item.words), item.senderName ?: localpart(item.sender), item.timestamp.toLong())
+                Viewed(item.id, item.eventId, media, fileTitle(media, item.words), item.senderName ?: localpart(item.sender), item.timestamp.toLong())
             }
         }
-        MediaViewer(client, entries, opened, backTo, share, save) { viewing = null }
+        MediaViewer(
+            client, roomId, entries, opened, backTo, share, save, here,
+            onShow = LocalGoToMessage.current,
+            onForward = { item, to -> forwardTo(listOf(item.id), to) },
+            onProblem = ::refuse,
+        ) { viewing = null }
     }
     // What is pinned, asked again as a message's menu opens; the menu follows a change while
     // it is open.
@@ -1582,6 +1634,15 @@ private fun ConversationAt(
     }
     val inRoom = LocalInRoom.current
     acting?.let { item ->
+        // The poll as it was pressed, while it still is that: nobody voted, which `editable`
+        // counts also where a poll keeps who chose what until its end, nor has it ended or been
+        // changed elsewhere. The core asks the same again as it is changed.
+        fun changeable(): Timeline? {
+            val open = timeline?.takeIf { inRoom && replacedBy == null && mayAdd.mayPost } ?: return null
+            if ((item.body as? EventBody.Poll)?.ended != false || item.eventId == null || !item.isOwn) return null
+            val now = items.firstOrNull { it is TimelineItem.Event && it.eventId == item.eventId } as? TimelineItem.Event
+            return open.takeIf { now != null && now.editable && now.actionable && now.body == item.body }
+        }
         MessageActions(
             client,
             item,
@@ -1590,6 +1651,10 @@ private fun ConversationAt(
             onReact = { key, shortcode -> react(item, key, shortcode) },
             onReply = { draft = Draft.Reply(item) },
             onEdit = { draft = Draft.Edit(item) },
+            onEditPoll = if (changeable() == null) null else { question, answers, several, hidden ->
+                // (Asked again: it can have waited behind what was still being sent.)
+                changeable()?.editPoll(item.id, question, answers, several, hidden)
+            },
             onDelete = { reason -> ask { it.deleteMessageWithReason(item.id, reason) } },
             permalink = timeline?.let { open -> suspend { open.permalink(item.id) } },
             versions = timeline?.let { open -> suspend { open.editHistory(item.id) } },
@@ -1694,7 +1759,7 @@ private fun Modifier.keepingWhatIsRead(
     state: LazyListState,
     measured: IntArray,
     atEnd: () -> Boolean,
-    items: () -> List<TimelineItem>,
+    rows: () -> ConversationRows,
 ): Modifier = layout { measurable, constraints ->
     val width = constraints.maxWidth
     val height = constraints.maxHeight
@@ -1708,7 +1773,7 @@ private fun Modifier.keepingWhatIsRead(
                 // By the message at the foot of what is in sight, as the list itself goes by its
                 // key: what came in at the same moment stands it in another place in the list.
                 val key = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == first }?.key
-                val now = items().indexOfFirst { it.id == key }
+                val now = rows().run { shown.indices.firstOrNull { (shown[it]?.id ?: changes[it]?.key) == key } ?: -1 }
                 // (Asked of this measuring, which comes next: no scroll at once, which Compose
                 // refuses while the list is being measured.)
                 state.requestScrollToItem(if (now >= 0) now else first, offset + shorter)
@@ -1812,17 +1877,25 @@ private fun Messages(
     // Newest first: the list is laid out from the bottom, so it opens at the latest message
     // and stays there as new ones arrive, unless the user has scrolled away.
     // (And without the line of a day of which nothing is shown.)
-    val shown = remember(items) { withoutEmptyDays(items.filter { it !is TimelineItem.Event || isVisible(it.body) }).asReversed() }
+    val visible = remember(items) { withoutEmptyDays(items.filter { it !is TimelineItem.Event || isVisible(it.body) }).asReversed() }
+    // The rows it is drawn in: changes of the room that follow each other fold into one line
+    // (RoomChanges.kt), open for the one that is gone to. What is counted, and what came last, goes
+    // by `visible`; places in the list by `shown`.
+    var looking by remember(sought, asks) { mutableStateOf(sought != null) }
+    var openChanges by remember(client, roomId, timeline) { mutableStateOf(emptySet<String>()) }
+    val gone = sought.takeIf { looking }
+    val rows = remember(visible, openChanges, gone) { foldRoomChanges(visible, openChanges, gone) }
+    val shown = rows.shown
     // What comes in at the newest end while the conversation is open (a message received or
     // sent, the line of a new day) fades in and rises into its place; not what it opened
     // with, nor what going back brings in above, nor a part of the room around an older
     // message. (Told before the list lays out what came, which happens after this.)
     val arrivals = remember(timeline) { Arrivals() }
-    SideEffect { if (!around) arrivals.saw(shown) }
+    SideEffect { if (!around) arrivals.saw(visible) }
     val atStart = items.any { it is TimelineItem.TimelineStart }
     // The latest message that the server has: if it is the user's own, it carries the mark
     // that says so, as in Element.
-    val latestWithServer = shown.firstOrNull {
+    val latestWithServer = visible.firstOrNull {
         it is TimelineItem.Event && it.eventId != null && it.sendState !is SendState.Sending && it.sendState !is SendState.Failed
     }?.id
     val state = rememberLazyListState()
@@ -1871,7 +1944,7 @@ private fun Messages(
             if (!moving) following = state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0
         }
     }
-    val newest = shown.firstOrNull()?.id
+    val newest = visible.firstOrNull()?.id
     LaunchedEffect(newest) {
         // Asked of the list's next measuring, not scrolled at once: this can run while the
         // room's screen is measuring, as its Scaffold composes what it holds then (as the
@@ -1925,7 +1998,7 @@ private fun Messages(
     // until it is among them, then it is brought into view and marked. Until then that is
     // said at the top: in a long conversation it takes a few seconds, which should not look
     // like nothing happening.
-    val latest by rememberUpdatedState(shown)
+    val latest by rememberUpdatedState(rows)
     // The message being answered or changed stays in sight as the box (with its card) and the
     // keyboard come up under the messages, which grow shorter from below: once they stop
     // changing, it is brought a third of the way up from the box where it is not wholly in sight.
@@ -1948,7 +2021,7 @@ private fun Messages(
             if (now == looked) return@collectLatest
             looked = now
             val layout = state.layoutInfo
-            val index = latest.indexOfFirst { it.id == id }
+            val index = latest.shown.indexOfFirst { it?.id == id }
             val seen = layout.visibleItemsInfo.firstOrNull { it.index == index }
             val whole = seen != null && seen.offset >= layout.viewportStartOffset && seen.offset + seen.size <= layout.viewportEndOffset
             if (index >= 0 && !whole) {
@@ -1958,11 +2031,10 @@ private fun Messages(
         }
     }
     var marked by mark
-    var looking by remember(sought, asks) { mutableStateOf(sought != null) }
     LaunchedEffect(sought, asks, timeline) {
         val wanted = sought ?: return@LaunchedEffect
         val open = timeline ?: return@LaunchedEffect
-        fun where() = latest.indexOfFirst { it is TimelineItem.Event && it.eventId == wanted }
+        fun where() = latest.shown.indexOfFirst { it is TimelineItem.Event && it.eventId == wanted }
         var loads = 0
         var atStart = false
         // A room can reopen at the target. A thread has to page back to it in this timeline.
@@ -1991,6 +2063,8 @@ private fun Messages(
             onMissing()
             return@LaunchedEffect
         }
+        // (A change of the room: its run stays open once it is found.)
+        if ((latest.shown[index] as TimelineItem.Event).folds) openChanges += wanted
         looking = false
         // A third of the way up from the box, with what follows it below.
         following = false
@@ -2005,7 +2079,7 @@ private fun Messages(
     LaunchedEffect(state, markedNow) {
         val event = markedNow ?: return@LaunchedEffect
         fun inSight(): Boolean {
-            val key = latest.firstOrNull { it is TimelineItem.Event && it.eventId == event }?.id ?: return false
+            val key = latest.shown.firstOrNull { it is TimelineItem.Event && it.eventId == event }?.id ?: return false
             return state.layoutInfo.visibleItemsInfo.any { it.key == key }
         }
         snapshotFlow { inSight() }.first { it }
@@ -2065,7 +2139,7 @@ private fun Messages(
     var dayShown by remember { mutableStateOf(false) }
     LaunchedEffect(state) {
         fun dayAtTop(): Long? {
-            val items = latest
+            val items = latest.shown
             if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) return null
             // The newest is at the bottom: what is at the top is the furthest one in.
             val top = state.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: return null
@@ -2075,6 +2149,7 @@ private fun Messages(
                 when (val item = items[index]) {
                     is TimelineItem.Event -> item.timestamp.toLong()
                     is TimelineItem.DateDivider -> item.timestamp.toLong()
+                    null -> latest.changes[index]?.timestamp?.toLong()
                     else -> null
                 }
             }
@@ -2118,9 +2193,9 @@ private fun Messages(
     // The last message that was there while the reader was at the end: what others have
     // said after it has come in below the edge, and is counted on that button.
     var lastAtEnd by remember { mutableStateOf<String?>(null) }
-    val newestEvent = shown.firstOrNull { it is TimelineItem.Event }?.id
+    val newestEvent = visible.firstOrNull { it is TimelineItem.Event }?.id
     if (following || state.firstVisibleItemIndex == 0) lastAtEnd = newestEvent
-    val newBelow = if (!away || shown.none { it.id == lastAtEnd }) 0 else shown.takeWhile { it.id != lastAtEnd }.count { it is TimelineItem.Event && !it.isOwn }
+    val newBelow = if (!away || visible.none { it.id == lastAtEnd }) 0 else visible.takeWhile { it.id != lastAtEnd }.count { it is TimelineItem.Event && !it.isOwn }
     if ((away && !around) || downInstead) {
         // (Around the button a touch is the button's, not the conversation's under it.)
         Box(Modifier.align(Alignment.BottomEnd).padding(end = Space.m, bottom = Space.m).zIndex(1f).keepsTouches()) {
@@ -2230,7 +2305,7 @@ private fun Messages(
     // to be asked for, until it is made (MediaOffer.kt).
     val asked = LocalMediaAsked.current
     val offerBy = if (mediaOffered() && mediaHidden(LocalPictureRules.current, LocalRoomPublic.current, own = false)) {
-        shown.firstOrNull { item -> item is TimelineItem.Event && waitsInMessage(item, asked) }?.id
+        visible.firstOrNull { item -> item is TimelineItem.Event && waitsInMessage(item, asked) }?.id
     } else {
         null
     }
@@ -2241,15 +2316,43 @@ private fun Messages(
     // owner's report, December 2026). As on the web and iOS, away from the end it is moved down
     // again by as much before it is drawn. At the end the latest stays over the box instead.
     val measured = remember(state) { IntArray(2) { -1 } }
+    // Opens a run of changes, or closes it. Its line stays where it stands: the list would keep
+    // what is under it, and take the line up by as much as opened, out from under the finger. At the
+    // end of the conversation the end stays in sight, as for whatever comes there, up to where the
+    // line is at the top.
+    fun turn(changes: RoomChanges) {
+        val line = state.layoutInfo.visibleItemsInfo.firstOrNull { it.key == changes.key }
+        val opens = !changes.expanded
+        openChanges = changes.turned(openChanges)
+        if (changes.ids.any { it == marked }) marked = null
+        if (line == null) return
+        val index = line.index + if (opens) changes.ids.size else -changes.ids.size
+        if (!following) return state.requestScrollToItem(index, -line.offset)
+        state.requestScrollToItem(0)
+        scope.launch {
+            snapshotFlow { state.layoutInfo.totalItemsCount }.first { it > index }
+            val layout = state.layoutInfo
+            val now = layout.visibleItemsInfo.firstOrNull { it.key == changes.key }
+            val top = layout.viewportEndOffset - layout.afterContentPadding - line.size
+            if (now != null && now.offset <= top) return@launch
+            following = false
+            state.scrollToItem(index, -top)
+        }
+    }
     LazyColumn(
         Modifier.fillMaxSize()
-            .keepingWhatIsRead(state, measured, atEnd = { following }, items = { latest })
+            .keepingWhatIsRead(state, measured, atEnd = { following }, rows = { latest })
             .nestedScroll(keyboardDown).testTag("messages"),
         state = state,
         reverseLayout = true,
         contentPadding = PaddingValues(start = Space.m, end = Space.l, top = Space.m, bottom = maxOf(Space.s, foot)),
     ) {
-        itemsIndexed(shown, key = { _, item -> item.id }) { index, item ->
+        itemsIndexed(shown, key = { index, item -> item?.id ?: rows.changes.getValue(index).key }) { index, item ->
+            if (item == null) {
+                val changes = rows.changes.getValue(index)
+                InChatType { RoomChangesLine(changes) { turn(changes) } }
+                return@itemsIndexed
+            }
             // (Decided as the row is first drawn, and kept for as long as it is.)
             val coming = remember { arrivals.justCame(item.id) }
             // What is said, in the typeface chosen for conversations.
@@ -2493,7 +2596,7 @@ private val PICTURE = 32.dp
  * text starts 2 dp inside the picture's edge and 3 dp below it, its name 6 dp past it, the
  * top of its letters 5 dp below the picture's top.
  */
-private val GUTTER = 29.dp
+internal val GUTTER = 29.dp
 
 /** How much further in the name beside the picture starts than the text under it. */
 private val NAME_CLEAR = 7.5.dp
@@ -2666,6 +2769,8 @@ private fun EventRow(
                 Modifier
                     .padding(start = GUTTER - Space.xs)
                     .clip(RoundedCornerShape(Radius.xs))
+                    // (Gone to, it is marked as a message is.)
+                    .then(if (found) Modifier.background(foundColor()).semantics { foundMessage() } else Modifier)
                     .clickable(onClickLabel = t("About this person")) { onPerson(about) }
                     // Its words are its own, not only its text's: where a toast lies over the line
                     // (Toast.kt), a screen reader is no longer given the text under it, while the
@@ -4607,7 +4712,12 @@ private fun Composer(
             if (reply != null && drafting === reply) onDone()
             toLatest()
         }
-        if (polling) timeline?.let { PollDialog(roomId, it, reply?.to?.id, onSent = sentFromSheet) { polling = false } }
+        if (polling) timeline?.let { open ->
+            PollDialog(roomId, onDone = { polling = false }) { question, answers, several, hidden ->
+                open.sendPoll(question, answers, several, hidden, reply?.to?.id)
+                sentFromSheet()
+            }
+        }
         if (locating) timeline?.let { LocationSheet(client, roomId, it, reply?.to?.id, onSent = sentFromSheet) { locating = false } }
         // The people named in what is written as pills, as in the messages (and as Element has
         // them): their words in the colour for that, on a ground drawn behind them.
@@ -5017,31 +5127,45 @@ fun OpeningScreen(onBack: () -> Unit, backToRooms: Boolean = true) {
 }
 
 /**
- * A poll asked from the attach panel, as Element X has it and as on the web: the question,
- * two to twenty answers (one more field whenever the last is filled in), and whether
- * several may be chosen and whether who chose what is kept until it has ended.
+ * A poll asked from the attach panel, as Element X has it and as on the web, or one's own
+ * ([original]) changed from its message before anyone voted: the question, two to twenty
+ * answers (one more field whenever the last is filled in), and whether several may be chosen
+ * and whether who chose what is kept until it has ended.
  */
 @Composable
-private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onSent: () -> Unit, onDone: () -> Unit) {
-    var question by rememberSaveable { mutableStateOf("") }
-    var answers by remember { mutableStateOf(listOf("", "")) }
-    var several by rememberSaveable { mutableStateOf(false) }
-    var hidden by rememberSaveable { mutableStateOf(false) }
+internal fun PollDialog(
+    roomId: String,
+    original: EventBody.Poll? = null,
+    onDone: () -> Unit,
+    submit: suspend (question: String, answers: List<String>, several: Boolean, hidden: Boolean) -> Unit,
+) {
+    val before = remember(original) { original?.answers?.map { it.text } }
+    val wasSeveral = original != null && original.maxSelections > 1u
+    val wasHidden = original != null && !original.showsVotes
+    var question by rememberSaveable { mutableStateOf(original?.question.orEmpty()) }
+    var answers by remember { mutableStateOf(before?.let { if (it.size < 20) it + "" else it } ?: listOf("", "")) }
+    var several by rememberSaveable { mutableStateOf(wasSeveral) }
+    var hidden by rememberSaveable { mutableStateOf(wasHidden) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val filled = answers.map(String::trim).filter(String::isNotEmpty)
+    // (Nothing changed: nothing to save.)
+    val changed = original == null || question.trim() != original.question || filled != before || several != wasSeveral || hidden != wasHidden
+    // A change that is on its way cannot be taken back: the form stays until it is known how it went.
+    val saving = original != null && busy
     AlertDialog(
-        onDismissRequest = onDone,
-        title = { Text(t("Poll")) },
+        onDismissRequest = { if (!saving) onDone() },
+        title = { Text(if (original == null) t("Poll") else t("Edit poll")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.s)) {
                 TextInput(
                     question,
                     { question = it },
-                    Modifier.fillMaxWidth().testTag("poll-question").focusedAtOnce(),
+                    Modifier.fillMaxWidth().testTag("poll-question").focusedAtOnce(original == null),
                     label = t("Question"),
                     kind = FieldKind.Lines(4),
+                    enabled = !saving,
                 )
                 answers.forEachIndexed { n, answer ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -5056,10 +5180,13 @@ private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onS
                             },
                             Modifier.weight(1f).testTag("poll-answer-$n"),
                             label = t("Answer {n}", "n" to n + 1),
+                            enabled = !saving,
                         )
                         if (answers.size > 2) {
-                            DrawnButton(Drawing.Close, t("Remove answer {n}", "n" to n + 1), onClick = {
+                            DrawnButton(Drawing.Close, t("Remove answer {n}", "n" to n + 1), enabled = !saving, onClick = {
                                 answers = answers.filterIndexed { m, _ -> m != n }
+                                // (Out of the full twenty: again a field to fill in.)
+                                if (answer.isNotBlank() && answers.last().isNotBlank()) answers = answers + ""
                             })
                         }
                     }
@@ -5069,6 +5196,7 @@ private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onS
                     t("Several answers may be chosen"),
                     Modifier.outset(),
                     leading = Leading.Check(several) { several = it },
+                    enabled = !saving,
                     density = RowDensity.Compact,
                     wrap = true,
                 )
@@ -5077,6 +5205,7 @@ private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onS
                     Modifier.outset(),
                     supporting = t("Until then everyone sees only their own choice."),
                     leading = Leading.Check(hidden) { hidden = it },
+                    enabled = !saving,
                     density = RowDensity.Compact,
                     wrap = true,
                 )
@@ -5085,14 +5214,13 @@ private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onS
         },
         confirmButton = {
             TextButton(
-                enabled = !busy && question.isNotBlank() && filled.size >= 2,
+                enabled = !busy && changed && question.isNotBlank() && filled.size >= 2,
                 onClick = {
                     busy = true
                     problem = null
                     SendOrder.launch(scope, roomId) {
                         try {
-                            timeline.sendPoll(question, filled, several, hidden, replyTo)
-                            onSent()
+                            submit(question, filled, several, hidden)
                             onDone()
                         } catch (e: ClientException) {
                             problem = e.message
@@ -5100,9 +5228,17 @@ private fun PollDialog(roomId: String, timeline: Timeline, replyTo: String?, onS
                         }
                     }
                 },
-                modifier = Modifier.testTag("poll-ask"),
-            ) { Text(if (busy) t("Asking…") else t("Ask")) }
+                modifier = Modifier.testTag(if (original == null) "poll-ask" else "poll-save"),
+            ) {
+                Text(
+                    when {
+                        original != null -> if (busy) t("Saving…") else t("Save")
+                        busy -> t("Asking…")
+                        else -> t("Ask")
+                    },
+                )
+            }
         },
-        dismissButton = { TextButton(onClick = onDone) { Text(t("Cancel")) } },
+        dismissButton = { TextButton(onClick = onDone, enabled = !saving) { Text(t("Cancel")) } },
     )
 }

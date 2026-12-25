@@ -409,6 +409,7 @@ class RoomsTest : AppTest() {
         app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the conversation again", hasTestTag("composer"))
         val line = hasText(t("You invited {who}", "who" to "fay$run"))
+        revealRoomChange(line)
         waitFor("the line about fay's invitation", line)
         waitFor("the line about taking it back", hasText(t("You withdrew {who}'s invitation", "who" to "fay$run")))
         app.onNode(line).performClick()
@@ -504,7 +505,9 @@ class RoomsTest : AppTest() {
         waitFor("the room", hasText("Glaze shed"))
         app.onNodeWithText("Glaze shed").performClick()
         waitFor("the conversation", hasTestTag("composer"))
+        revealRoomChange(hasText(t("{actor} invited {who}", "actor" to "Ida Kiln", "who" to "hal$run")))
         waitFor("who invited the user, by her name", hasText(t("{actor} invited {who}", "actor" to "Ida Kiln", "who" to "hal$run")))
+        revealRoomChange(hasText(t("{who} joined", "who" to "jon$run")))
         waitFor("what jon did himself", hasText(t("{who} joined", "who" to "jon$run")))
         runBlocking { idas.banMember(shed, jon, "glaze in\nthe sink") }
         waitFor("jon banned by Ida, and why", hasText("${t("{actor} removed and banned {who}", "actor" to "Ida Kiln", "who" to "jon$run")}: glaze in the sink"))

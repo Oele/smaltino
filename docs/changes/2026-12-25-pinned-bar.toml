@@ -1,0 +1,4 @@
+platforms = ["android", "web"]
+en = "Pinned messages show in a bar over the conversation: touch it to go through them one by one."
+nl = "Vastgemaakte berichten staan in een balk boven het gesprek: raak hem aan om ze een voor een langs te gaan."
+es = "Los mensajes fijados aparecen en una barra sobre la conversación: tócala para recorrerlos uno a uno."

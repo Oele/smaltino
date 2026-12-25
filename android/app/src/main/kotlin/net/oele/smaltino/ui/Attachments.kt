@@ -63,6 +63,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -131,6 +132,17 @@ import androidx.media3.transformer.VideoEncoderSettings
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
+import android.content.ActivityNotFoundException
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.UUID
+import net.oele.smaltino.AppLock
+import net.oele.smaltino.SmaltinoApplication
+import net.oele.smaltino.Stage
+import net.oele.smaltino.core.AccountState
+import net.oele.smaltino.core.Membership
+import net.oele.smaltino.core.RoomListFilter
+import net.oele.smaltino.core.RoomSummary
+import net.oele.smaltino.core.TimelineItem
 
 /** The longer side, in pixels, of the small version that goes along with a large picture. */
 private const val THUMBNAIL_SIDE = 800
@@ -592,11 +604,20 @@ fun rememberSaver(client: Client, onProblem: (String) -> Unit): (EventBody.Media
 /**
  * Sharing the file of a message with another app: the result is called with the message's
  * file, fetches it (and decrypts it), keeps it among the app's passing files under its
- * name, and offers it through Android's share sheet. `onProblem`
- * hears what went wrong, if anything did.
+ * name, and offers it through Android's share sheet. With [open], it is a picture or video
+ * that the app chosen shows. `onProblem` hears what went wrong, if anything did.
+ *
+ * [current] says whether it is still wanted once it is here; [finished] is called when it was
+ * offered, or was not.
  */
 @Composable
-fun rememberSharer(client: Client, onProblem: (String) -> Unit): (EventBody.Media) -> Unit {
+fun rememberSharer(
+    client: Client,
+    open: Boolean = false,
+    current: () -> Boolean = { true },
+    finished: () -> Unit = {},
+    onProblem: (String) -> Unit,
+): (EventBody.Media) -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     return { file ->
@@ -604,22 +625,36 @@ fun rememberSharer(client: Client, onProblem: (String) -> Unit): (EventBody.Medi
             try {
                 val bytes = client.media(file.source)
                 val kept = withContext(Dispatchers.IO) {
-                    val shared = File(context.cacheDir, "shared").apply { mkdirs() }
+                    // A folder of its own for each: another app is let in to one file by its
+                    // address, and a later one of the same name, of another account even,
+                    // would be read by who was let in to the first.
+                    val shared = File(context.cacheDir, "shared/${UUID.randomUUID()}").apply { mkdirs() }
                     // (Its own name, without what would make it a path.)
-                    val name = file.filename.replace('/', '_').trim().ifEmpty { "file" }
+                    val name = file.filename.replace('/', '_').replace('\\', '_').replace('\u0000', '_').trim().trim('.').ifEmpty { "file" }
                     File(shared, name).apply { writeBytes(bytes) }
                 }
+                // Not once the app was locked meanwhile, or the account is no longer the one here.
+                val account = (context.applicationContext as SmaltinoApplication).account
+                if (!current() || AppLock.locked.value || (account.stage.value as? Stage.SignedIn)?.client !== client) return@launch
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", kept)
-                val send = Intent(Intent.ACTION_SEND)
-                    .setType(file.mime ?: "application/octet-stream")
-                    .putExtra(Intent.EXTRA_STREAM, uri)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val send = if (open) {
+                    // (What its sender says it is, only as far as the app shows it as that.)
+                    val kind = if (file.media == MediaKind.IMAGE) "image/" else "video/"
+                    Intent(Intent.ACTION_VIEW).setDataAndType(uri, file.mime?.lowercase()?.takeIf { it.startsWith(kind) } ?: "$kind*")
+                } else {
+                    Intent(Intent.ACTION_SEND).setType(file.mime ?: "application/octet-stream").putExtra(Intent.EXTRA_STREAM, uri)
+                }
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 send.clipData = ClipData.newRawUri(file.filename, uri)
                 context.startActivity(Intent.createChooser(send, null))
             } catch (e: ClientException) {
                 onProblem(e.message ?: t("The file could not be fetched."))
             } catch (_: IOException) {
                 onProblem(t("The file could not be shared."))
+            } catch (_: ActivityNotFoundException) {
+                onProblem(t("The file could not be shared."))
+            } finally {
+                finished()
             }
         }
     }
@@ -653,22 +688,34 @@ private const val NEARLY_FITS = 1.12f
 /** How large a double tap makes a picture that was at the size that fits. */
 private const val TAPPED_LARGE = 2.5f
 
-/** An entry in the open room's viewer, called [title]. The same file can occur in more than one message. */
-class Viewed(val id: String, val media: EventBody.Media, val title: String, val sender: String, val sent: Long)
+/**
+ * An entry in the open room's viewer, called [title], of the message [eventId] once the server
+ * has it. The same file can occur in more than one message.
+ */
+class Viewed(val id: String, val eventId: String?, val media: EventBody.Media, val title: String, val sender: String, val sent: Long)
 
 /**
  * The pictures and videos already in the conversation or files list, oldest first.
  * Only the selected one is opened. Follow its message as the list changes, and close
  * the viewer if it goes away (for example, when the message is removed).
+ *
+ * [here] is the conversation the one in sight is found in, where it is open ([inspect] asks
+ * for that): from the bar's menu it is shown there ([onShow]) and forwarded ([onForward]).
  */
 @Composable
-fun MediaViewer(
+internal fun MediaViewer(
     client: Client,
+    roomId: String,
     entries: List<Viewed>,
     opened: String,
     backTo: String,
     share: (EventBody.Media) -> Unit,
     save: (EventBody.Media) -> Unit,
+    here: OpenTimeline?,
+    inspect: (String) -> Unit = {},
+    onShow: (String) -> Unit,
+    onForward: (TimelineItem.Event, List<RoomSummary>) -> Unit,
+    onProblem: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     var selected by remember(client, opened) { mutableStateOf(opened) }
@@ -692,10 +739,15 @@ fun MediaViewer(
     // One window for all of them, so that moving on is not closing one and opening another,
     // and TalkBack stays on the button that moved; each file gets its own zoom, rotation,
     // details, download and player.
-    ViewerWindow(onClose) { here, close ->
+    ViewerWindow(onClose) { arriving, close ->
         key(viewed.id, media.source) {
+            val actions = @Composable {
+                ViewerActions(client, roomId, viewed, here, inspect, { selected == viewed.id }, onShow, onForward, onProblem, onClose) {
+                    rememberRooms(client)
+                }
+            }
             if (media.media == MediaKind.VIDEO) {
-                VideoViewer(client, viewed, backTo, pages, here, onShare = { share(media) }, onSave = { save(media) }, onBack = close)
+                VideoViewer(client, viewed, backTo, pages, arriving, onShare = { share(media) }, onSave = { save(media) }, actions = actions, onBack = close)
             } else {
                 PictureViewer(
                     client,
@@ -703,7 +755,7 @@ fun MediaViewer(
                     media.thumbnail,
                     name,
                     onSave = { save(media) },
-                    here = here,
+                    here = arriving,
                     onBack = close,
                     onGone = onClose,
                     mime = media.mime,
@@ -711,6 +763,7 @@ fun MediaViewer(
                     onShare = { share(media) },
                     details = { whole -> detailsOf(context, viewed, whole?.let { it.width to it.height }) },
                     pages = pages,
+                    actions = actions,
                 )
             }
         }
@@ -742,6 +795,126 @@ private fun ViewerWindow(
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize()) { content(here, close) }
+    }
+}
+
+/** Whether [body] still holds the very file [seen]: another put in its place is not the one looked at. */
+private fun sameFile(body: EventBody, seen: EventBody.Media): Boolean =
+    body is EventBody.Media && body.source == seen.source && body.media == seen.media && body.filename == seen.filename && body.mime == seen.mime
+
+/**
+ * What else can be done with the picture or video in sight, in a menu at the end of its bar:
+ * forwarded (where it can be, to where one may send), found back in the conversation, and
+ * opened with another app of the device. It is about this one alone: moved on to another,
+ * its chooser and the fetching of its file are over.
+ *
+ * What is on screen can be an older list (the room's files), so the message itself is looked
+ * at ([here], opened by [inspect] where it was not), as a way is offered and again as it is
+ * taken: one that was deleted or changed meanwhile has none.
+ */
+@Composable
+internal fun ViewerActions(
+    client: Client,
+    roomId: String,
+    viewed: Viewed,
+    here: OpenTimeline?,
+    inspect: (String) -> Unit,
+    selected: () -> Boolean,
+    onShow: (String) -> Unit,
+    onForward: (TimelineItem.Event, List<RoomSummary>) -> Unit,
+    onProblem: (String) -> Unit,
+    onClose: () -> Unit,
+    destinationPage: @Composable () -> Rooms,
+) {
+    val event = viewed.eventId ?: return
+    var menu by remember { mutableStateOf(false) }
+    var choosing by remember { mutableStateOf(false) }
+    var opening by remember { mutableStateOf(false) }
+    Box {
+        DrawnButton(Drawing.More, t("More"), onClick = {
+            inspect(event)
+            menu = true
+        }, enabled = !opening, modifier = Modifier.testTag("viewer-more"))
+        if (!menu && !choosing && !opening) return@Box
+
+        val account = (LocalContext.current.applicationContext as SmaltinoApplication).account
+        // (The room it is in can be past the first page of the rooms to send to: asked for by
+        // its ID.)
+        val source = rememberRooms(client, RoomListFilter.ALL, listOf(roomId)).list
+        val sourceList = source.collectAsStateWithLifecycle().value
+        val listed = destinationPage().list
+        val list = listed.collectAsStateWithLifecycle().value
+        fun current(): TimelineItem.Event? {
+            if (!selected() || AppLock.locked.value || here?.timeline == null) return null
+            if ((account.stage.value as? Stage.SignedIn)?.client !== client || account.accountState.value is AccountState.Locked) return null
+            if (source.value?.rooms?.any { it.id == roomId && it.membership == Membership.JOINED } != true) return null
+            // (Read from state, so that the menu follows what happens to the message.)
+            return here.changes.items.value.firstOrNull {
+                if (it !is TimelineItem.Event || it.eventId != event) return@firstOrNull false
+                sameFile(it.body, viewed.media)
+            } as? TimelineItem.Event
+        }
+        val item = current()
+        val suspended = LocalSuspended.current
+        val rooms = if (item != null && forwardable(item) && !suspended) destinations(list?.rooms.orEmpty(), roomId) else emptyList()
+        val open = rememberSharer(client, open = true, current = { current() != null }, finished = { opening = false }) { words ->
+            onClose()
+            onProblem(words)
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.testTag("viewer-menu")) {
+            if (item == null) {
+                val loading = sourceList == null || (here?.timeline == null && here?.problem == null)
+                DropdownMenuItem(text = { Text(if (loading) t("Loading…") else t("That message cannot be shown.")) }, enabled = false, onClick = {})
+            } else {
+                if (rooms.isNotEmpty()) DropdownMenuItem(
+                    text = { Text(t("Forward")) },
+                    leadingIcon = { Icon(Drawing.Forward.image, null) },
+                    modifier = Modifier.testTag("viewer-forward"),
+                    onClick = {
+                        menu = false
+                        choosing = current()?.let(::forwardable) == true && !suspended
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(t("Show in conversation")) },
+                    leadingIcon = { Icon(Drawing.Chat.image, null) },
+                    modifier = Modifier.testTag("viewer-show"),
+                    onClick = {
+                        if (current() != null) {
+                            onClose()
+                            onShow(event)
+                        }
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(t("Open with another app")) },
+                    leadingIcon = { Icon(Drawing.Open.image, null) },
+                    modifier = Modifier.testTag("viewer-open"),
+                    onClick = {
+                        menu = false
+                        if (current() != null) {
+                            opening = true
+                            open(viewed.media)
+                        }
+                    },
+                )
+            }
+        }
+        if (choosing) {
+            if (rooms.isEmpty()) {
+                LaunchedEffect(Unit) { choosing = false }
+            } else ChooseRooms(client, rooms, SendingWay.FORWARD, onChosen = { to ->
+                val target = current()
+                val available = destinations(listed.value?.rooms.orEmpty(), roomId)
+                if (choosing && target != null && forwardable(target) && !suspended && account.accountState.value is AccountState.Usable &&
+                    to.isNotEmpty() && to.all { room -> available.any { it.id == room.id } }
+                ) {
+                    choosing = false
+                    onForward(target, to)
+                    onClose()
+                }
+            }, onDismiss = { choosing = false })
+        }
     }
 }
 
@@ -851,6 +1024,7 @@ private fun PictureViewer(
     onShare: (() -> Unit)? = null,
     details: ((ImageBitmap?) -> List<Pair<String, String>>)? = null,
     pages: Pages? = null,
+    actions: (@Composable () -> Unit)? = null,
 ) {
     val latestPages by rememberUpdatedState(pages)
     // Slow to come or not to be had, the whole picture can be tried again from here (as on
@@ -1032,6 +1206,7 @@ private fun PictureViewer(
             onShare = onShare,
             onDetails = details?.let { { detailing = true } },
             onSave = onSave,
+            actions = actions,
             modifier = Modifier.align(Alignment.TopCenter).graphicsLayer { alpha = fade },
         )
         if (detailing && details != null) MediaDetails(details(whole), onDismiss = { detailing = false })
@@ -1079,6 +1254,7 @@ private fun VideoViewer(
     here: Animatable<Float, AnimationVector1D>,
     onShare: () -> Unit,
     onSave: () -> Unit,
+    actions: @Composable () -> Unit,
     onBack: () -> Unit,
 ) {
     val video = viewed.media
@@ -1146,6 +1322,7 @@ private fun VideoViewer(
             onShare = onShare,
             onDetails = { detailing = true },
             onSave = onSave,
+            actions = actions,
             modifier = Modifier.align(Alignment.TopCenter),
         )
         if (detailing) MediaDetails(detailsOf(context, viewed, null) + inside, onDismiss = { detailing = false })
@@ -1156,7 +1333,8 @@ private fun VideoViewer(
  * The bar over a picture or a video by itself, as Element X has it:
  * on the left, back, named after where it leads ([backTo], the conversation), as Android's
  * own back is; on the right, what can be done with it, where it can: turn it a quarter left
- * or right ([onTurn], given -1 or 1: a picture), share it, look at its details, keep it.
+ * or right ([onTurn], given -1 or 1: a picture), share it, look at its details, keep it, and
+ * what else there is behind the menu at its end ([actions]).
  */
 @Composable
 private fun ViewerBar(
@@ -1166,6 +1344,7 @@ private fun ViewerBar(
     onShare: (() -> Unit)?,
     onDetails: (() -> Unit)?,
     onSave: (() -> Unit)?,
+    actions: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     CompositionLocalProvider(LocalContentColor provides Color.White) {
@@ -1213,6 +1392,7 @@ private fun ViewerBar(
             onShare?.let { DrawnButton(Drawing.Share, t("Share"), onClick = it) }
             onDetails?.let { DrawnButton(Drawing.Info, t("Details"), onClick = it) }
             onSave?.let { DrawnButton(Drawing.Download, t("Download"), onClick = it) }
+            actions?.invoke()
         }
     }
 }

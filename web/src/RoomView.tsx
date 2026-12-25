@@ -1,5 +1,5 @@
 import { t, tx } from "./i18n";
-import { SuspendedBanner, suspendedWords, useSuspended } from "./account";
+import { LEAVING_ACCOUNT, SuspendedBanner, suspendedWords, useSuspended } from "./account";
 import { KnownRooms } from "./known-rooms";
 import { type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject, createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
@@ -40,6 +40,7 @@ import { marked } from "./formatting";
 import { MediaAskedContext, PictureRulesContext, useMediaHidden, waitsInMessage } from "./pictures";
 import { MediaOffer, useMediaOffered } from "./MediaOffer";
 import { presenceLine, statusLine, usePresence, useStatus } from "./presence";
+import { changeId, folds, foldRoomChanges, type RoomChanges } from "./room-changes";
 import { AskedToJoin, JoinRequests } from "./Knocking";
 import { Invitation } from "./Invitation";
 import { Continues, Replaced } from "./Upgrades";
@@ -47,6 +48,7 @@ import { attending, onAttention } from "./notify";
 import { effectsWanted, playEffect, stopEffect } from "./effects";
 import { PeoplePicker } from "./PeoplePicker";
 import { PersonPanel } from "./PersonPanel";
+import { PinnedBar, pinsToShow } from "./PinnedBar";
 import { type PersonAsk, PersonMenu, PersonWays } from "./PersonMenu";
 import { type InfoStart, RoomInfoPanel } from "./RoomDetails";
 import { RoomLock, warnsUnencrypted } from "./RoomLock";
@@ -76,6 +78,20 @@ import { windowAtMost } from "./textSize";
 
 type EventItem = Extract<TimelineItem, { kind: "event" }>;
 type MediaBody = Extract<EventBody, { type: "media" }>;
+type PollItem = EventItem & { body: Extract<EventBody, { type: "poll" }>; event_id: string };
+
+/** The core's `editable` counts any response, also in a poll that keeps its results hidden. */
+function editablePoll(item: EventItem, client: Client): item is PollItem {
+  return item.body.type === "poll" && item.is_own && item.sender === client.userId &&
+    !!item.event_id && item.actionable && item.editable && !item.body.ended;
+}
+
+/**
+ * A message to go to. `takeFile` gives the file that is to be forwarded once the message is
+ * found, once: the room's files know it only by its event, and the conversation or the thread
+ * that finds that has the message itself.
+ */
+type SoughtMessage = { eventId: string; takeFile?: () => GalleryItem | undefined };
 
 /** Something laid ready to send: a file, or a sticker from a pack; `url` shows a picture. */
 type Picked = LaidReady;
@@ -266,7 +282,7 @@ export function RoomView({
   // What is shown beside the conversation: someone, by Matrix ID, or the search. A search
   // across all conversations comes along from the room it was last looked at in, unless
   // the panel would cover the found message it has just led to.
-  const [panel, setSide] = useState<{ person: string; ask?: { what: PersonAsk } } | { thread: string; sought?: { eventId: string } } | "search" | "search-result" | "pinned" | "info" | undefined>(() => {
+  const [panel, setSide] = useState<{ person: string; ask?: { what: PersonAsk } } | { thread: string; sought?: SoughtMessage } | "search" | "search-result" | "pinned" | "info" | undefined>(() => {
     if (!searching?.everywhere) return undefined;
     return found && isNarrow() ? "search-result" : "search";
   });
@@ -279,11 +295,20 @@ export function RoomView({
     if (everywhere) setSide((now) => (now === "search" || (found && isNarrow()) ? now : "search"));
   }, [everywhere]);
   // The found message to go to in the conversation; a new object for every time it is asked.
-  const [sought, setSought] = useState<{ eventId: string } | undefined>(() => (found ? { eventId: found.eventId } : undefined));
+  const [sought, setSought] = useState<SoughtMessage | undefined>(() => (found ? { eventId: found.eventId } : undefined));
   // What the room keeps pinned, asked again when something happens in the room (pinning
   // is one of the things that happen), when the list of them is opened, as on Android and
   // iOS, and when one of them is corrected (`Pinning.reload`).
-  const [pins, setPins] = useState<Pins>();
+  const [listedPins, setPins] = useState<Pins>();
+  // A pinned message that the conversation shows as deleted is pinned no more from that very
+  // moment: deleting an older one is nothing that happens in the room (`happened`), and a list
+  // asked for before it must not bring its words back. (The core leaves it out of the next.)
+  const [deletedPins, setDeletedPins] = useState<ReadonlySet<string>>(() => new Set());
+  const pinsDeleted = useCallback((ids: string[]) => setDeletedPins((before) => new Set([...before, ...ids])), []);
+  const pins = useMemo(
+    () => listedPins && { ...listedPins, messages: listedPins.messages.filter((pinned) => !deletedPins.has(pinned.event_id)) },
+    [listedPins, deletedPins],
+  );
   const happened = room.latest?.timestamp;
   const pinnedOpen = side === "pinned";
   // How many changes of the pins made here were answered: a list asked for before one of
@@ -359,8 +384,9 @@ export function RoomView({
       changing: changingPins,
       set: setPinned,
       reload: reloadPins,
+      deleted: pinsDeleted,
     }),
-    [pins, changingPins, setPinned, reloadPins],
+    [pins, changingPins, setPinned, reloadPins, pinsDeleted],
   );
 
   // A link followed while this room is open names a message of it too.
@@ -388,9 +414,15 @@ export function RoomView({
   }, [client, room.id, sought]);
   // The one that was asked for and turned out to be out of reach.
   const [missing, setMissing] = useState<string>();
-  const goToMessage = useCallback((eventId: string) => {
+  const goToMessage = useCallback((eventId: string, forward?: GalleryItem) => {
     setMissing(undefined);
-    setSought({ eventId });
+    let file = forward;
+    const takeFile = forward && (() => {
+      const taken = file;
+      file = undefined;
+      return taken;
+    });
+    setSought({ eventId, takeFile });
     if (isNarrow()) setSide((side) => side === "search" || side === "search-result" ? "search-result" : undefined);
   }, []);
   // What was done here ("Invited …"), said for a moment: at the foot of the conversation,
@@ -646,6 +678,19 @@ export function RoomView({
             {joined && <JoinRequests client={client} roomId={room.id} />}
             {/* The way back to an older room this one replaced, where the user is in it. */}
             <Unfold>{joined && room.replaces && known.some((r) => r.id === room.replaces) && <Continues onOlder={() => onOpenRoom(room.replaces!)} />}</Unfold>
+            <Unfold>
+              {joined && pinsToShow(pins) && (
+                <PinnedBar
+                  // From the one pinned last again where other messages are pinned; the place
+                  // and the focus are kept as one of them is corrected.
+                  key={pins!.messages.map((pinned) => pinned.event_id).join(" ")}
+                  messages={pins!.messages}
+                  onJump={goToMessage}
+                  expanded={pinnedOpen}
+                  onViewAll={() => setSide(pinnedOpen ? undefined : "pinned")}
+                />
+              )}
+            </Unfold>
             <JoinTimelineCall.Provider value={room.may_call && !suspended && calls.state?.roomId !== room.id ? () => calls.join(room) : undefined}>
             <Conversation
               client={client}
@@ -1019,7 +1064,7 @@ function Conversation({
   /** Called with the event ID of a message to open the thread under it. Absent in a thread. */
   onThread?: (eventId: string) => void;
   /** A message to go to, by event ID; a new object every time it is asked for. */
-  sought?: { eventId: string };
+  sought?: SoughtMessage;
   /** Called when that message is on screen, with true, or cannot be reached, with false. */
   onSought: (found: boolean) => void;
   /** Shows someone beside the conversation, with a question asked about them there for `ask`. */
@@ -1050,7 +1095,9 @@ function Conversation({
   whichOpens.current = at === undefined ? "live" : "around";
   const [whenOpen] = useState(() => () => openings.current[whichOpens.current] ?? Promise.reject<Timeline>(new Error("the conversation is not being opened")));
   // The room that replaced this one, if one did.
-  const replacedBy = useContext(KnownRooms).find((r) => r.id === roomId)?.replaced_by ?? undefined;
+  const rooms = useContext(KnownRooms);
+  const here = rooms.find((r) => r.id === roomId);
+  const replacedBy = here?.replaced_by ?? undefined;
   const [problem, setProblem] = useState<string>();
   const [draft, setDraft] = useState<Draft>({ kind: "new" });
   // The way to the latest message, which the messages keep here for the box: a message
@@ -1069,6 +1116,14 @@ function Conversation({
     // (Asked when what they say changes; not again for each new `pinning` that brings.)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pinnedCorrected]);
+  // And one deleted: gone from the bar and the list in the drawing that shows it so here.
+  const pinnedDeleted = items
+    .flatMap((item) => (item.kind === "event" && item.body.type === "redacted" && item.event_id && pinning.pinned.has(item.event_id) ? [item.event_id] : []))
+    .join(" ");
+  useLayoutEffect(() => {
+    if (pinnedDeleted) pinning.deleted(pinnedDeleted.split(" "));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinnedDeleted]);
   // Messages chosen to be forwarded together, while some are being chosen.
   const [chosen, setChosen] = useState<Set<string>>();
   useEffect(() => setChosen(undefined), [roomId, thread]);
@@ -1327,8 +1382,44 @@ function Conversation({
   // it from their menu among the messages (PersonMenu.tsx), which the box keeps here.
   const boxed = !older && !chosen && writable;
   const suspended = useSuspended();
+  // A picture or video that was looked at and is to be forwarded: its message, found again for as
+  // long as it is asked where to. Changed or deleted meanwhile, or the room left, nothing goes:
+  // not something else than what was seen.
+  const [forwarding, setForwarding] = useState<GalleryItem>();
+  useEffect(() => {
+    const cancel = () => {
+      sought?.takeFile?.();
+      setForwarding(undefined);
+    };
+    window.addEventListener(LEAVING_ACCOUNT, cancel);
+    return () => window.removeEventListener(LEAVING_ACCOUNT, cancel);
+  }, [sought]);
+  const elsewhere = forwarding && !suspended && here?.membership === "joined" ? destinations(rooms, roomId) : [];
+  const toForward = forwarding && timeline && elsewhere.length > 0
+    ? items.find((item): item is EventItem => item.kind === "event" && item.actionable && sameFile(item, forwarding))
+    : undefined;
+  useEffect(() => {
+    if (!forwarding || !timeline || toForward) return;
+    setForwarding(undefined);
+    toasts.say(t("That message cannot be shown."));
+  }, [forwarding, toForward, timeline, toasts.say]);
   // The box itself: not where the account is suspended, nor where the user may not write.
   const writing = boxed && !suspended && posting.may_post;
+  // A poll has a form of its own, which leaves what is in the box as it is.
+  const mayEditPoll = useContext(JoinedRoom) && writable && !suspended && posting.may_post && !chosen && !!timeline;
+  const [editingPoll, setEditingPoll] = useState<{ timeline: Timeline; item: PollItem }>();
+  const closePoll = useCallback(() => setEditingPoll(undefined), []);
+  function edit(item: EventItem) {
+    if (item.body.type !== "poll") setDraft({ kind: "edit", item });
+    else if (mayEditPoll && timeline && editablePoll(item, client)) setEditingPoll({ timeline, item });
+  }
+  // A vote, a deletion, another change or its end can come in while the form is open: it closes.
+  const stillEditable = editingPoll && mayEditPoll && editingPoll.timeline === timeline &&
+    items.some((item) => item.kind === "event" && item.event_id === editingPoll.item.event_id && editablePoll(item, client) &&
+      JSON.stringify(item.body) === JSON.stringify(editingPoll.item.body));
+  useLayoutEffect(() => {
+    if (editingPoll && !stillEditable) closePoll();
+  }, [editingPoll, stillEditable, closePoll]);
   const namer = useRef<(person: Member, among: Member[]) => void>(undefined);
   const ways = useMemo(
     () => ({ show: onPerson, mention: writing ? (person: Member, among: Member[]) => namer.current?.(person, among) : undefined, openRoom: onOpenRoom }),
@@ -1367,6 +1458,7 @@ function Conversation({
          <ThreadOpener.Provider value={onThread}>
           <Choosing.Provider value={choosing}>
           <ForwardTo.Provider value={forwardTo}>
+          <PollEditing.Provider value={mayEditPoll}>
           {opening ? (
             <LoadingView key={attempts} words={t("Opening…")} after={attempts > 0 ? 0 : undefined} />
           ) : (
@@ -1376,7 +1468,7 @@ function Conversation({
             items={items}
             timeline={timeline}
             onReply={(to) => setDraft({ kind: "reply", to })}
-            onEdit={(item) => setDraft({ kind: "edit", item })}
+            onEdit={edit}
             onPerson={onPerson}
             sought={wanted === gone ? undefined : wanted}
             around={at !== undefined}
@@ -1389,14 +1481,18 @@ function Conversation({
             onJumpTo={(eventId) => setJump({ eventId, place: true })}
             toDates={!thread}
             unmark={unmark}
-            onSought={(found) => {
+            onSought={(found, eventId) => {
               // Not among what is at hand: the room is opened at it. Not there either:
               // it cannot be shown.
-              if (!found && wanted && !at && !thread) setAt(wanted.eventId);
-              else onSought(found);
+              if (!found && wanted && !at && !thread) return setAt(wanted.eventId);
+              const file = found && sought?.eventId === eventId ? sought.takeFile?.() : undefined;
+              if (file) setForwarding(file);
+              onSought(found);
             }}
+            onForward={setForwarding}
           />
           )}
+          </PollEditing.Provider>
           </ForwardTo.Provider>
           </Choosing.Provider>
          </ThreadOpener.Provider>
@@ -1442,6 +1538,17 @@ function Conversation({
         />
       )}
       </Unfold>
+      {toForward && (
+        <ChooseRooms
+          client={client}
+          rooms={elsewhere}
+          onChosen={(to) => {
+            setForwarding(undefined);
+            forwardTo([toForward.id], to);
+          }}
+          onClose={() => setForwarding(undefined)}
+        />
+      )}
       {sending && (
         <SentSummary
           client={client}
@@ -1453,6 +1560,9 @@ function Conversation({
           }}
           onClose={() => setSending(undefined)}
         />
+      )}
+      {editingPoll && stillEditable && (
+        <PollDialog roomId={roomId} timeline={editingPoll.timeline} edit={editingPoll.item} onDone={closePoll} />
       )}
       {/* A room that was replaced takes nothing more: the way to the new room instead. */}
       <Unfold>
@@ -1481,9 +1591,10 @@ function Conversation({
         onCommanded={onCommanded}
         onEditLast={() => {
           // The latest message of one's own that can be changed, as Element's arrow up has it.
-          const last = items.findLast((i): i is EventItem => i.kind === "event" && i.is_own && i.editable);
+          const last = items.findLast((i): i is EventItem => i.kind === "event" && i.is_own && i.editable &&
+            (i.body.type !== "poll" || (mayEditPoll && editablePoll(i, client))));
           if (!last) return false;
-          setDraft({ kind: "edit", item: last });
+          edit(last);
           return true;
         }}
       />
@@ -1683,6 +1794,9 @@ const OpenRoomMessage = createContext<(eventId: string) => void>(() => {});
 /** Whether the user is in the room that is open, its threads included. */
 const JoinedRoom = createContext(false);
 
+/** Whether the user may change a poll of their own here, while nobody has voted. */
+const PollEditing = createContext(false);
+
 /** Whether the user may delete what others wrote in the conversation that is open. */
 const Moderating = createContext(false);
 
@@ -1714,12 +1828,15 @@ const Pinning = createContext<{
   /** Pins or unpins; a refusal is said by the room, in the app's words (`pinFailure`). */
   set: (eventId: string, pinned: boolean) => Promise<void>;
   reload: () => void;
+  /** Says that the conversation shows these pinned messages as deleted: they are listed no more. */
+  deleted: (eventIds: string[]) => void;
 }>({
   pinned: new Set(),
   may: false,
   changing: false,
   set: () => Promise.resolve(),
   reload: () => undefined,
+  deleted: () => undefined,
 });
 
 /**
@@ -1960,6 +2077,14 @@ function HistoryStatus({ report, opening, visible, onRetry, row, scroller }: {
   );
 }
 
+/** Whether the message `item` still holds the very file that was looked at, with its words. */
+function sameFile(item: EventItem, file: GalleryItem): boolean {
+  const { body } = item;
+  return item.event_id === file.eventId && item.sender === file.from.id && body.type === "media" &&
+    body.source === file.body.source && body.media === file.body.media && body.filename === file.body.filename &&
+    body.mime === file.body.mime && body.text === file.body.text && body.html === file.body.html;
+}
+
 function Messages({
   client,
   items,
@@ -1979,6 +2104,7 @@ function Messages({
   onJumpTo,
   toDates,
   unmark,
+  onForward,
 }: {
   client: Client;
   items: TimelineItem[];
@@ -1989,7 +2115,9 @@ function Messages({
   onPerson: (userId: string) => void;
   /** A message to go to; a place (a day, the line above what is new) is not marked. */
   sought?: { eventId: string; place?: boolean };
-  onSought: (found: boolean) => void;
+  onSought: (found: boolean, eventId: string) => void;
+  /** Called with a picture or video that was looked at and is to be forwarded. */
+  onForward: (file: GalleryItem) => void;
   /** Whether this is a part of the room around an older message, not its latest. */
   around?: boolean;
   /** Thread history is paged in place. A live room can switch to a timeline around the target. */
@@ -2111,7 +2239,34 @@ function Messages({
     return { row, foot: row ? row.getBoundingClientRect().bottom - view : 0, fromEnd: el.scrollHeight - el.scrollTop };
   };
   const atStart = items.some((i) => i.kind === "timeline_start");
-  const visible = withoutEmptyDays(items.filter((i) => i.kind !== "event" || isVisible(i.body)));
+  // Going to a message that was asked for: older messages are loaded until it is among
+  // them, then it is brought to the middle and marked (a place, as a day, only brought
+  // there). A conversation that goes back further than that many loads does not show it.
+  // (From the start: a part of the room opened at the message goes on looking for it,
+  // and says so, without a moment between.)
+  const [seeking, setSeeking] = useState<{ eventId: string; loads: number; place?: boolean } | undefined>(
+    () => sought && { eventId: sought.eventId, loads: 0, place: sought.place },
+  );
+  // What there is to show, and the rows it is drawn in: changes of the room that follow each
+  // other fold into one line (room-changes.ts), open for the one that is gone to. What is
+  // counted, and what came last, goes by `events`; places among the rows by `visible`.
+  const events = withoutEmptyDays(items.filter((i) => i.kind !== "event" || isVisible(i.body)));
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  const drawn = useRef<Set<string>>(new Set());
+  const visible = foldRoomChanges(events, opened, seeking?.eventId, drawn.current);
+  // The line that was just opened or closed, and how far down the page it stood: it stays there.
+  const toggled = useRef<{ line: HTMLElement; top: number }>(undefined);
+  const toggle = (run: RoomChanges, line: HTMLElement) => {
+    toggled.current = { line, top: line.getBoundingClientRect().top };
+    setOpened((was) => {
+      const now = new Set(was);
+      for (const change of run.changes) {
+        if (run.expanded) now.delete(changeId(change));
+        else now.add(changeId(change));
+      }
+      return now;
+    });
+  };
 
   /**
    * Where the window would begin for its first item to be the one at `index`: the nearest
@@ -2120,7 +2275,8 @@ function Messages({
    */
   const startAt = (index: number) => {
     for (let at = Math.min(index, visible.length - 1); at > 0; at--) {
-      if (visible[at]!.kind === "event") return visible[at]!.id;
+      const { kind, id } = visible[at]!;
+      if (kind === "event" || kind === "room_changes") return id;
     }
     return undefined;
   };
@@ -2133,7 +2289,6 @@ function Messages({
   // (A conversation that opens with many items, as one this device holds much of may, opens
   // with the last WINDOW of them drawn, not all of them for a moment.)
   const [from, setFrom] = useState<string | undefined>(() => (around || visible.length <= 2 * WINDOW ? undefined : startAt(visible.length - WINDOW)));
-  const drawn = useRef<Set<string>>(new Set());
   let first = 0;
   if (from !== undefined && !around) {
     first = visible.findIndex((i) => i.id === from);
@@ -2347,7 +2502,21 @@ function Messages({
       growing.current = undefined;
       el.style.setProperty("overflow-anchor", anchoring.current ? "auto" : "none");
     }
-    if (atEnd) el.scrollTop = el.scrollHeight;
+    // A run of changes that was opened or closed: its line stays where it was. At the end, what
+    // opens is brought into sight, as whatever comes there, and the end is followed on; but the
+    // line itself never goes out above the view.
+    const turned = toggled.current;
+    toggled.current = undefined;
+    if (turned?.line.isConnected) {
+      const top = () => turned.line.getBoundingClientRect().top;
+      if (atEnd) {
+        el.scrollTop = el.scrollHeight;
+        el.scrollTop -= Math.max(0, el.getBoundingClientRect().top - top());
+      } else el.scrollTop += top() - turned.top;
+      follow(!shortOfEnd(el));
+      setAway(el.scrollHeight - el.scrollTop - el.clientHeight > AWAY_FROM_END);
+      if (anchor.current) anchor.current = placeHeld(el);
+    } else if (atEnd) el.scrollTop = el.scrollHeight;
     else if (grown) {
       if (grown.row.isConnected) el.scrollTop += downTo(grown.row, el) - grown.top;
     }
@@ -2381,7 +2550,7 @@ function Messages({
     fits.current = el.clientHeight;
     // At the end, what is drawn above the window goes (before what has just come rises into
     // place, below).
-    if (atEnd) trimWindow();
+    if (atEnd && !turned) trimWindow();
     // A short room does not fill the screen: fetch history until it does. Not while a
     // message is looked for, which loads what it needs itself and counts it: asked for
     // here at every turn, a load would always be on its way when the looking took its next
@@ -2409,7 +2578,17 @@ function Messages({
     const el = scroller.current;
     const all = list.current;
     if (!el || !all) return;
+    // Where the view begins on the page: a bar that comes or goes over it (what is pinned, a call)
+    // moves its top, not what is being read further back, which stays where it is on the screen:
+    // the view goes along by as much, in every step of the bar's opening. (Not while the
+    // conversation is out of sight, behind a panel on a narrow page: then it has no place.)
+    let top = el.clientHeight > 0 ? el.getBoundingClientRect().top : undefined;
     const watching = new ResizeObserver(() => {
+      const now = el.clientHeight > 0 ? el.getBoundingClientRect().top : undefined;
+      if (now !== undefined) {
+        if (top !== undefined && !pinned.current) el.scrollTop += now - top;
+        top = now;
+      }
       if (pinned.current && shortOfEnd(el)) el.scrollTop = el.scrollHeight;
       height.current = el.scrollHeight;
       fits.current = el.clientHeight;
@@ -2431,14 +2610,6 @@ function Messages({
     else if (shortOfEnd(el)) el.scrollTop = el.scrollHeight;
   });
 
-  // Going to a message that was asked for: older messages are loaded until it is among
-  // them, then it is brought to the middle and marked (a place, as a day, only brought
-  // there). A conversation that goes back further than that many loads does not show it.
-  // (From the start: a part of the room opened at the message goes on looking for it,
-  // and says so, without a moment between.)
-  const [seeking, setSeeking] = useState<{ eventId: string; loads: number; place?: boolean } | undefined>(
-    () => sought && { eventId: sought.eventId, loads: 0, place: sought.place },
-  );
   // The message gone to, marked on the tertiary container until the reader moves away from
   // it: scrolls until no part of it is in sight, or begins to write (as on Android and
   // iOS, for every way to a message: a link, a search, what is pinned).
@@ -2465,9 +2636,12 @@ function Messages({
       // where it was when they were asked for.
       const el = scroller.current;
       if (el && anchor.current) anchor.current = placeHeld(el);
+      // (A change of the room: its run stays open once it is found.)
+      const change = events.find((i) => folds(i) && i.event_id === seeking.eventId);
+      if (change) setOpened((was) => new Set(was).add(seeking.eventId));
       setShown(seeking.place ? undefined : seeking.eventId);
       setSeeking(undefined);
-      onSought(true);
+      onSought(true, seeking.eventId);
     } else if (atStart || seeking.loads >= seekLoads) {
       // Not at once: the start of a room that this device holds in full is announced a
       // moment before the messages that lead up to it are there; and what the last load
@@ -2475,7 +2649,7 @@ function Messages({
       const timer = setTimeout(
         () => {
           setSeeking(undefined);
-          onSought(false);
+          onSought(false, seeking.eventId);
         },
         atStart || loading.current ? SEEK_GRACE : SEEK_SETTLE,
       );
@@ -2510,7 +2684,7 @@ function Messages({
   const [away, setAway] = useState(false);
   // The last message that was there while the reader was at the end: what others have
   // said after it has come in below the edge, and is counted on that button.
-  const lastEvent = visible.findLast((i) => i.kind === "event")?.id;
+  const lastEvent = events.findLast((i) => i.kind === "event")?.id;
   const lastAtEnd = useRef<string>(undefined);
   useLayoutEffect(() => {
     if (pinned.current) lastAtEnd.current = lastEvent;
@@ -2524,7 +2698,7 @@ function Messages({
   const shownItems = useRef<Set<string>>(undefined);
   const shownSince = useRef(0);
   useLayoutEffect(() => {
-    const ids = visible.map((i) => i.id);
+    const ids = events.map((i) => i.id);
     const before = shownItems.current;
     shownItems.current = new Set(ids);
     if (!before || before.size === 0) {
@@ -2581,8 +2755,8 @@ function Messages({
   useLayoutEffect(() => {
     roomBefore.current = scroller.current?.clientHeight ?? 0;
   });
-  const leftAtIndex = away ? visible.findIndex((i) => i.id === lastAtEnd.current) : -1;
-  const newBelow = leftAtIndex < 0 ? 0 : visible.slice(leftAtIndex + 1).filter((i) => i.kind === "event" && !i.is_own).length;
+  const leftAtIndex = away ? events.findIndex((i) => i.id === lastAtEnd.current) : -1;
+  const newBelow = leftAtIndex < 0 ? 0 : events.slice(leftAtIndex + 1).filter((i) => i.kind === "event" && !i.is_own).length;
   // Whether the line above what is new lies further up than what is on screen: then a
   // button leads to it.
   const [unreadAbove, setUnreadAbove] = useState(false);
@@ -2678,7 +2852,7 @@ function Messages({
   };
   // The latest message that the server has: if it is the user's own, it carries the mark
   // that says so, as in Element.
-  const latestWithServer = visible.findLast(
+  const latestWithServer = events.findLast(
     (i) => i.kind === "event" && i.event_id !== null && i.send_state?.state !== "sending" && i.send_state?.state !== "failed",
   )?.id;
   // What every row is given stays the same from one drawing to the next while its message
@@ -2720,12 +2894,14 @@ function Messages({
       if (item.body.media !== "image" && item.body.media !== "video") continue;
       gallery.push({
         id: item.id,
+        eventId: item.actionable ? item.event_id ?? undefined : undefined,
         body: item.body,
         label: fileTitle(item.body, item.words),
         from: { id: item.sender, name: senderShown(item), avatar: item.sender_avatar, timestamp: item.timestamp },
       });
     }
   }
+  const goToMessage = useContext(OpenRoomMessage);
   const known = useContext(KnownRooms);
   const knownNow = useRef(known);
   knownNow.current = known;
@@ -2958,7 +3134,17 @@ function Messages({
                   {t("This is the beginning of the conversation.")}
                 </li>
               );
+            case "room_changes":
+              return (
+                <li key={item.id} className="narration changes" data-at={item.changes[0]!.timestamp} data-item={item.id}>
+                  <button type="button" aria-expanded={item.expanded} onClick={(e) => toggle(item, e.currentTarget)}>
+                    <Icon name={item.expanded ? "down" : "onward"} />
+                    {t("{count} room changes", { count: item.changes.length })}
+                  </button>
+                </li>
+              );
             case "event": {
+              const before = visible[index - 1];
               const offer = item.id === offerBy && (
                 <li key={`${item.id}-offer`} className="media-offer-row">
                   <MediaOffer client={client} focusAfter={() => list.current?.querySelector<HTMLElement>(`:scope > [data-item="${CSS.escape(item.id)}"]`)} />
@@ -2970,7 +3156,7 @@ function Messages({
                     client={client}
                     timeline={timeline}
                     item={item}
-                    previous={visible[index - 1]}
+                    previous={before?.kind === "room_changes" ? undefined : before}
                     latest={item.id === latestWithServer}
                     found={item.event_id !== null && item.event_id === shown}
                     onReply={rowWays.reply}
@@ -2994,6 +3180,8 @@ function Messages({
       {viewing && (
         <Gallery
           client={client}
+          roomId={roomId}
+          onMessage={(eventId, forward) => (forward ? onForward(forward) : goToMessage(eventId))}
           items={gallery}
           current={viewing}
           onChange={setViewing}
@@ -3107,6 +3295,10 @@ const EventRow = memo(function EventRow({
   const adding = useContext(MayAdd);
   const answers = !suspended && adding.may_post;
   const reacts = !suspended && adding.may_react;
+  const editsPolls = useContext(PollEditing);
+  const editLabel = !answers || !item.editable ? undefined
+    : item.body.type !== "poll" ? t("Edit")
+    : editsPolls && editablePoll(item, client) ? t("Edit poll") : undefined;
   // The server takes a report only of a message it has, from someone in the room.
   const reports = useContext(JoinedRoom) && !!timeline && !!item.event_id && !item.is_own;
   // What was done with it ("Link copied."), said for a moment at the foot of the conversation.
@@ -3175,7 +3367,7 @@ const EventRow = memo(function EventRow({
     // A call that goes on, by its latest word: the way into it, as the bar over the
     // conversation has it, where the page is not in it already.
     return (
-      <li className="narration" data-at={item.timestamp} data-event-id={item.event_id ?? undefined} data-item={item.id}>
+      <li className={found ? "narration found" : "narration"} data-at={item.timestamp} data-event-id={item.event_id ?? undefined} data-item={item.id}>
         <button type="button" title={t("About this person")} onClick={() => onPerson(about)}>
           <Avatar client={client} id={item.sender} url={item.sender_avatar} name={sender} tiny />
           {line}
@@ -3315,7 +3507,7 @@ const EventRow = memo(function EventRow({
     const there = !menu.unsent;
     if (there && answers) items.push({ label: t("Reply"), icon: "reply", apart: items.length > 0, onSelect: () => onReply(item) });
     if (there && reacts) items.push({ label: t("React"), icon: "react", apart: !answers && items.length > 0, onSelect: () => setAsking("reaction") });
-    if (there && answers && item.editable) items.push({ label: t("Edit"), icon: "edit", onSelect: () => onEdit(item) });
+    if (there && editLabel) items.push({ label: editLabel, icon: "edit", onSelect: () => onEdit(item) });
     if (copyable) {
       items.push({
         label: t("Copy text"),
@@ -3540,7 +3732,7 @@ const EventRow = memo(function EventRow({
               onClick={() => setAsking(asking === "reaction" ? undefined : "reaction")}
             />
           )}
-          {item.editable && answers && <IconButton icon="edit" label={t("Edit")} onClick={() => onEdit(item)} />}
+          {editLabel && <IconButton icon="edit" label={editLabel} onClick={() => onEdit(item)} />}
           {copyable && (
             <IconButton
               icon="copy"
@@ -5886,43 +6078,77 @@ function touching(): boolean {
 }
 
 /**
- * A poll asked from the attach panel, as Element has it: the question, two to twenty
+ * A poll asked from the attach panel, as Element has it, or one's own changed from its
+ * message: the question, two to twenty
  * answers (one more field whenever the last is filled in), and whether several may be
  * chosen and whether who chose what is kept until it has ended.
  */
-function PollDialog({ roomId, timeline, replyTo, onSent, onDone }: { roomId: string; timeline: Timeline; replyTo?: string; onSent: () => void; onDone: () => void }) {
-  const [question, setQuestion] = useState("");
-  const [answers, setAnswers] = useState(["", ""]);
-  const [several, setSeveral] = useState(false);
-  const [hidden, setHidden] = useState(false);
+function PollDialog(props: { roomId: string; timeline: Timeline; onDone: () => void } & (
+  | { edit: PollItem }
+  | { edit?: undefined; replyTo?: string; onSent: () => void }
+)) {
+  const { roomId, timeline, edit, onDone } = props;
+  const [question, setQuestion] = useState(edit?.body.question ?? "");
+  const [answers, setAnswers] = useState(() => {
+    if (!edit) return ["", ""];
+    const texts = edit.body.answers.map((answer) => answer.text);
+    return texts.length < 20 ? [...texts, ""] : texts;
+  });
+  const [several, setSeveral] = useState((edit?.body.max_selections ?? 1) > 1);
+  const [hidden, setHidden] = useState(edit ? !edit.body.shows_votes : false);
   const [busy, setBusy] = useState(false);
+  const saving = !!edit && busy;
   const [problem, setProblem] = useState<string>();
   const filled = answers.filter((answer) => answer.trim());
-  const ready = question.trim() !== "" && filled.length >= 2;
-  const sent = () => {
-    onSent();
-    onDone();
-  };
+  // (Nothing changed: nothing to save.)
+  const changed = !edit || question.trim() !== edit.body.question || several !== edit.body.max_selections > 1 ||
+    hidden === edit.body.shows_votes || filled.map((answer) => answer.trim()).join("\n") !== edit.body.answers.map((answer) => answer.text).join("\n");
+  const ready = question.trim() !== "" && filled.length >= 2 && changed;
+  // A change can wait behind a file that is being sent. Once the conversation has taken this
+  // form away (someone voted) or the account is left, it does not go after all.
+  const current = useRef(false);
+  useLayoutEffect(() => {
+    if (!edit) return;
+    current.current = true;
+    const cancel = () => {
+      current.current = false;
+      onDone();
+    };
+    window.addEventListener(LEAVING_ACCOUNT, cancel);
+    return () => {
+      current.current = false;
+      window.removeEventListener(LEAVING_ACCOUNT, cancel);
+    };
+  }, [edit, onDone]);
   return (
-    <Dialog title={t("Poll")} onClose={onDone}>
+    <Dialog title={edit ? t("Edit poll") : t("Poll")} onClose={onDone} busy={saving}>
       <form
         className="stack poll-form"
         onSubmit={(e) => {
           e.preventDefault();
+          if (!ready || busy) return;
           setBusy(true);
           setProblem(undefined);
-          inOrder(roomId, () => timeline.sendPoll(question, filled, several, hidden, replyTo)).then(sent, (e) => {
+          inOrder(roomId, async () => {
+            if (!props.edit) await timeline.sendPoll(question, filled, several, hidden, props.replyTo);
+            else if (current.current) await timeline.editPoll(props.edit.id, question, filled, several, hidden);
+          }).then(() => {
+            if (!props.edit) props.onSent();
+            else if (!current.current) return;
+            onDone();
+          }, (e) => {
             setProblem(e instanceof Error ? e.message : String(e));
             setBusy(false);
           });
         }}
       >
-        <TextInput kind="multiline" lines={4} label={t("Question")} value={question} onChange={setQuestion} autoFocus />
+        <TextInput kind="multiline" lines={4} label={t("Question")} value={question} onChange={setQuestion} disabled={saving} autoFocus />
         {answers.map((answer, n) => (
           <span key={n} className="poll-answer-field">
             <TextInput
               label={t("Answer {n}", { n: n + 1 })}
               value={answer}
+              disabled={saving}
               onChange={(value) => {
                 const now = answers.map((was, m) => (m === n ? value : was));
                 // One more field once the last is written in, up to twenty.
@@ -5931,7 +6157,11 @@ function PollDialog({ roomId, timeline, replyTo, onSent, onDone }: { roomId: str
               }}
             />
             {answers.length > 2 && (
-              <IconButton icon="close" label={t("Remove answer {n}", { n: n + 1 })} onClick={() => setAnswers(answers.filter((_, m) => m !== n))} />
+              <IconButton icon="close" label={t("Remove answer {n}", { n: n + 1 })} disabled={saving} onClick={() => {
+                const now = answers.filter((_, m) => m !== n);
+                // (Out of the full twenty: again a field to fill in.)
+                setAnswers(answer.trim() && now.at(-1)?.trim() ? [...now, ""] : now);
+              }} />
             )}
           </span>
         ))}
@@ -5940,6 +6170,7 @@ function PollDialog({ roomId, timeline, replyTo, onSent, onDone }: { roomId: str
           className="outset"
           density="compact"
           wrap
+          disabled={saving}
           leading={{ check: { checked: several, onChange: setSeveral } }}
           headline={t("Several answers may be chosen")}
         />
@@ -5947,17 +6178,18 @@ function PollDialog({ roomId, timeline, replyTo, onSent, onDone }: { roomId: str
           className="outset"
           density="compact"
           wrap
+          disabled={saving}
           leading={{ check: { checked: hidden, onChange: setHidden } }}
           headline={t("Results only when the poll has ended")}
           supporting={t("Until then everyone sees only their own choice.")}
         />
         {problem && <ErrorText text={problem} assertive />}
         <span className="dialog-actions">
-          <button type="button" className="link" onClick={onDone}>
+          <button type="button" className="link" onClick={onDone} disabled={saving}>
             {t("Cancel")}
           </button>
           <button type="submit" className="link" disabled={busy || !ready}>
-            {busy ? t("Asking…") : t("Ask")}
+            {edit ? (busy ? t("Saving…") : t("Save")) : (busy ? t("Asking…") : t("Ask"))}
           </button>
         </span>
       </form>

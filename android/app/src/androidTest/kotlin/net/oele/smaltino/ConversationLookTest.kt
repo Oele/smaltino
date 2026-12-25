@@ -259,6 +259,7 @@ class ConversationLookTest : AppTest() {
             }
         }
         waitFor("the beginning", hasText(t("This is the beginning of the conversation.")))
+        revealRoomChange(hasText(t("{who} joined", "who" to "").trim(), substring = true))
         // A line of narration: its picture (14) 4 from its words, 4 in its edge.
         measuring("a line of narration") {
             waitForInside("a line of who joined", hasText(t("{who} joined", "who" to "").trim(), substring = true))

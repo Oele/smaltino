@@ -59,6 +59,8 @@ pub enum Error {
     NotASignInCode,
     AVerificationCode,
     PollShape,
+    /// A poll that is not the user's own, or that somebody has voted in or ended (`timeline.rs`).
+    PollNotEditable,
     UnknownInviter,
     /// An invitation that was answered, or taken back, in the meantime.
     InvitationClosed,
@@ -229,6 +231,9 @@ impl std::fmt::Display for Error {
                 t("that is a code to verify a device or a person with, not to sign in with")
             }
             Self::PollShape => t("a poll needs a question and two to twenty answers"),
+            Self::PollNotEditable => {
+                t("only your own poll can be changed, and only before the first vote")
+            }
             Self::UnknownInviter => t("who sent this invitation is not known yet"),
             Self::InvitationClosed => t("this invitation is no longer open"),
             Self::CodeForm => t("the code is five digits"),

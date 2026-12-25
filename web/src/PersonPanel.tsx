@@ -11,6 +11,7 @@ import { ConfirmDialog } from "./Dialog";
 import { ListRow } from "./ListRow";
 import { presenceLine, statusLine, usePresence, useStatus } from "./presence";
 import type { PersonAsk } from "./PersonMenu";
+import { PersonShared, usePersonShare } from "./personShare";
 import { ErrorText } from "./ErrorText";
 import { LoadingInline } from "./Loading";
 import { TextInput } from "./TextInput";
@@ -150,6 +151,7 @@ export function PersonPanel({
   const isInvited = member?.membership === "invited";
   const calls = useContext(CallsContext);
   const suspended = useSuspended();
+  const sharing = usePersonShare(client, userId);
   const canCall = !isOwn && !suspended && (!calls.state || calls.state.over) && !asking && !reporting;
   // Asked first where there is no conversation to call them in: whether to make one, by video or not.
   const [newCall, setNewCall] = useState<{ video: boolean }>();
@@ -249,12 +251,18 @@ export function PersonPanel({
         />
       )}
       <div className="person-actions">
-        {!isOwn && !suspended && (
+        {(sharing || (!isOwn && !suspended)) && (
           <div className="room-info-actions">
-            <HeadAction icon="phone" label={t("Voice call")} disabled={!canCall || !!busy} onClick={() => callPerson(false)} />
-            <HeadAction icon="call" label={t("Video call")} disabled={!canCall || !!busy} onClick={() => callPerson(true)} />
+            {!isOwn && !suspended && (
+              <>
+                <HeadAction icon="phone" label={t("Voice call")} disabled={!canCall || !!busy} onClick={() => callPerson(false)} />
+                <HeadAction icon="call" label={t("Video call")} disabled={!canCall || !!busy} onClick={() => callPerson(true)} />
+              </>
+            )}
+            {sharing && <HeadAction icon={sharing.icon} label={sharing.label} disabled={sharing.status === "busy"} onClick={sharing.share} />}
           </div>
         )}
+        <PersonShared status={sharing?.status} />
         {busy === "call" && <LoadingInline words={t("Opening…")} />}
         {/* In a conversation between two, this is that conversation already. */}
         {!isOwn && !room.is_direct && (

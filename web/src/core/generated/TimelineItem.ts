@@ -53,7 +53,7 @@ forwarded_from: ForwardedFrom | null,
  */
 thread: ThreadSummary | null, 
 /**
- * Whether the user may change the text (or caption) of this message.
+ * Whether the user may change the text, caption or poll.
  */
 editable: boolean, 
 /**
@@ -117,4 +117,9 @@ links: Array<MessageLink> | null,
  * What goes into the box to correct it, where that is not its `text`: with the marks
  * for what is underlined, which the plain text goes without (`underline.rs`).
  */
-typed: string | null, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };
+typed: string | null, 
+/**
+ * A change of the room that says little by itself (`folds`): where three or more of
+ * them follow each other, an app shows them as one line that opens.
+ */
+folds: boolean, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };

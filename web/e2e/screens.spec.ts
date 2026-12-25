@@ -100,11 +100,12 @@ async function twiceTheText(page: Page): Promise<void> {
 const CUT_ON_PURPOSE = [
   // A preview of what was said keeps three lines: a room's last message, a thread in the room's
   // threads and under its message, the message a reply quotes (in the message, and over the box
-  // while the answer is written), a pinned message.
+  // while the answer is written), a pinned message, in the list and in the bar over the conversation.
   ".list-row.preview .list-row-supporting",
   ".thread-under .muted",
   ".quote-text",
   ".pinned-message > span",
+  ".pin-preview-text",
   ".drafting-words span",
   // Link previews and a room's topic in its preview keep the limits they have.
   ".link-card-words strong",

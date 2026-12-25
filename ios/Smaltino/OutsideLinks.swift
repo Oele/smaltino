@@ -75,6 +75,7 @@ struct LinkedPerson: View {
             }
             .surfaces()
             .accessibilityIdentifier("linked-person")
+            .modifier(PersonSharing(userId: person == nil ? nil : userId))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

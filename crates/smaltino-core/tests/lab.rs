@@ -7631,6 +7631,129 @@ async fn a_poll_is_ended_only_by_who_may_end_it() {
     assert!(listed[0].ended, "in the list too");
 }
 
+/// An edit replaces the same encrypted poll for both people. Once a response is
+/// known even a hidden poll cannot be edited, including after withdrawing the vote.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // follow the same poll from both accounts
+async fn only_the_author_can_edit_a_poll_before_the_first_vote() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (anna, bert) = (format!("pollauthor{run}"), format!("pollvoter{run}"));
+    register(&lab, &anna, "anna-secret-1").await;
+    let voter = register(&lab, &bert, "bert-secret-1").await;
+    let (author, _author_sub, _author_rooms) = syncing(&store, &lab, &anna, "anna-secret-1").await;
+    let (other, _other_sub, mut rooms) = syncing(&store, &lab, &bert, "bert-secret-1").await;
+    let room = author
+        .create_room(Some("Glazes"), &[voter.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "the invitation", |list| {
+        find(list, &room).map(|_| ())
+    })
+    .await;
+    other.join_room(&room).await.unwrap();
+    wait_until_known(&author, &other).await;
+    let (on_author, mut mine) = channel::<Vec<TimelineItem>>();
+    let (on_other, mut theirs) = channel::<Vec<TimelineItem>>();
+    let asking = author.open_timeline(&room, on_author).await.unwrap();
+    let choosing = other.open_timeline(&room, on_other).await.unwrap();
+    let options = ["Blue", "Green", "Red"].map(str::to_owned);
+    asking
+        .send_poll("Which one?", &options[..2], false, false)
+        .await
+        .unwrap();
+    let (id, original) = wait_for(&mut mine, "my sent poll", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(event),
+                body: EventBody::Poll { .. },
+                editable: true,
+                ..
+            } => Some((id.clone(), event.clone())),
+            _ => None,
+        })
+    })
+    .await;
+    let (there, ..) = wait_for(&mut theirs, "the poll before editing", |items| {
+        poll_in(items)
+    })
+    .await;
+    assert!(matches!(
+        asking.edit(&id, "Not a text message").await,
+        Err(Error::PollNotEditable)
+    ));
+    assert!(matches!(
+        choosing
+            .edit_poll(&there, "Not mine", &options, false, false)
+            .await,
+        Err(Error::PollNotEditable)
+    ));
+    assert!(matches!(
+        asking
+            .edit_poll(&id, "Which?", &options[..1], false, false)
+            .await,
+        Err(Error::PollShape)
+    ));
+    asking
+        .edit_poll(&id, "  Which colours?  ", &options, true, true)
+        .await
+        .unwrap();
+    for (items, own) in [(&mut mine, true), (&mut theirs, false)] {
+        wait_for(items, "the same poll with the new options", |list| {
+            list.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    event_id: Some(event),
+                    editable,
+                    body:
+                        EventBody::Poll {
+                            question,
+                            answers,
+                            max_selections: 3,
+                            shows_votes: false,
+                            ended: false,
+                        },
+                    ..
+                } if event == &original
+                    && *editable == own
+                    && question == "Which colours?"
+                    && answers.iter().map(|a| &a.text).eq(&options) =>
+                {
+                    Some(())
+                }
+                _ => None,
+            })
+        })
+        .await;
+    }
+    let listed = polls_once_there(&other, &room, 1).await;
+    assert_eq!(listed.polls.len(), 1);
+    assert_eq!(listed.polls[0].event_id, original);
+    assert_eq!(listed.polls[0].question, "Which colours?");
+    let (_, answers, ..) = poll_in(&theirs.borrow()).unwrap();
+    for selection in [vec![answers[2].id.clone()], vec![]] {
+        let withdrawn = selection.is_empty();
+        choosing.vote(&there, selection).await.unwrap();
+        wait_for(&mut mine, "the response in the hidden poll", |items| {
+            let (_, answers, shows, _) = poll_in(items)?;
+            (!shows && answers.len() == 3 && answers[2].voters.is_empty() == withdrawn)
+                .then_some(())
+        })
+        .await;
+        assert!(matches!(
+            asking
+                .edit_poll(&id, "Too late", &options, false, false)
+                .await,
+            Err(Error::PollNotEditable)
+        ));
+    }
+}
+
 /// A poll is asked with a command, shows its answers to everyone, counts each person's
 /// latest vote, and takes no more once it has ended.
 #[tokio::test(flavor = "multi_thread")]
@@ -13676,6 +13799,7 @@ async fn messages_are_pinned_and_unpinned() {
     let left = ilse.pins(&room).await.unwrap().messages;
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].event_id, hot);
+    pinned_and_deleted(&ilse, &joop, &ilse_timeline, &mut ilse_items, &room, &hot).await;
 
     pinned_on_a_fresh_device(&lab, &ilse, &ilse_name, &room, &hot, &rota).await;
 }
@@ -13771,6 +13895,80 @@ async fn pins_changed_at_the_same_moment_all_hold() {
         kept,
         "and so in the list: {listed:?}"
     );
+}
+
+/// A pinned message that is deleted is listed no more, at the one who deleted it and at
+/// someone else, as soon as their conversations show that it is; what else is pinned (`kept`)
+/// stays.
+async fn pinned_and_deleted(
+    ilse: &App,
+    joop: &App,
+    ilse_timeline: &smaltino_core::TimelineHandle,
+    ilse_items: &mut watch::Receiver<Vec<TimelineItem>>,
+    room: &str,
+    kept: &str,
+) {
+    let (on_joop, mut joop_items) = channel::<Vec<TimelineItem>>();
+    let _joop_timeline = joop.open_timeline(room, on_joop).await.unwrap();
+    ilse_timeline.send_text("the old rota").await.unwrap();
+    let (id, old) = wait_for(ilse_items, "the old rota sent", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(event),
+                ..
+            } if text_of(item) == Some("the old rota") => Some((id.clone(), event.clone())),
+            _ => None,
+        })
+    })
+    .await;
+    wait_for(&mut joop_items, "the old rota at joop", |items| {
+        has_text(items, "the old rota")
+    })
+    .await;
+    ilse.set_pinned(room, &old, true).await.unwrap();
+    let both = [old.clone(), kept.to_owned()];
+    for app in [ilse, joop] {
+        pinned_come_to(app, room, &both).await;
+    }
+    ilse_timeline.delete(&id).await.unwrap();
+    for (app, items) in [(ilse, ilse_items), (joop, &mut joop_items)] {
+        wait_for(items, "the old rota deleted", |items| {
+            items
+                .iter()
+                .any(|item| {
+                    matches!(item, TimelineItem::Event { event_id: Some(event), body: EventBody::Redacted, .. }
+                        if *event == old)
+                })
+                .then_some(())
+        })
+        .await;
+        let listed: Vec<_> = (app.pins(room).await.unwrap().messages)
+            .into_iter()
+            .map(|pinned| pinned.event_id)
+            .collect();
+        assert_eq!(
+            listed,
+            [kept],
+            "right after the conversation shows it deleted"
+        );
+    }
+}
+
+/// Waits until `app` lists just the messages `wanted` as pinned in `room`, in that order.
+async fn pinned_come_to(app: &App, room: &str, wanted: &[String]) {
+    let mut listed = Vec::new();
+    for _ in 0..100 {
+        listed = (app.pins(room).await.unwrap().messages)
+            .into_iter()
+            .map(|pinned| pinned.event_id)
+            .collect();
+        if listed == wanted {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("pinned: {listed:?}, not {wanted:?}");
 }
 
 /// A pinned message that its sender corrects is listed as it reads now, marked as

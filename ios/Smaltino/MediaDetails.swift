@@ -17,9 +17,8 @@ struct MediaDetail: Identifiable, Equatable {
 /// fetched. In Android's words and order.
 ///
 /// They are offered after a long press on the message (MessageActions.swift), on a sheet of
-/// their own; a picture's also from "Details" on the bar over it by itself (OwnPicture.swift,
-/// `PictureAlone`). A video by itself is Quick Look's here, which has no room for a button
-/// of the app's. Each line a row of what it is with its
+/// their own; and from "Details" on the bar over a picture or video by itself (OwnPicture.swift,
+/// `PictureAlone`). Each line a row of what it is with its
 /// value under it (`Fact`, as the account's About has them), to read and to copy; to
 /// VoiceOver one thing, what it is and then its value.
 struct MediaDetails: View {

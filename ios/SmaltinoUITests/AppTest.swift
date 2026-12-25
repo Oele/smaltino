@@ -383,6 +383,20 @@ class AppTest: XCTestCase {
             .firstMatch
     }
 
+    /// Opens the lines that stand for several changes of the room (`RoomChangesLine`), as far as
+    /// they are on screen, until the change that says `line` is there: who joined, was invited or
+    /// left, a new name, a topic.
+    func reveal(_ line: XCUIElement, _ what: String, timeout: TimeInterval = 30) {
+        let closed = app.buttons.matching(identifier: "room-changes")
+        let until = Date().addingTimeInterval(timeout)
+        while !line.exists && Date() < until {
+            notNowToSavingThePassword(seconds: 0)
+            if let one = closed.allElementsBoundByIndex.last(where: { $0.isHittable }) { one.tap() }
+            _ = line.waitForExistence(timeout: 1)
+        }
+        XCTAssertTrue(line.exists, what)
+    }
+
     /// Something on screen by the name the tests know it by.
     func element(_ identifier: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch

@@ -542,12 +542,17 @@ export class Timeline {
     return this.call("vote", [id, answers]);
   }
 
-  /** Ends a poll: no more votes, and everyone sees what was chosen. */
   /** Asks a poll: a question and two to twenty answers; several may be chosen, or who chose what kept hidden until it has ended. */
   sendPoll(question: string, answers: string[], several: boolean, hidden: boolean, replyTo?: string): Promise<void> {
     return this.call("sendPoll", [question, answers, several, hidden, replyTo]);
   }
 
+  /** Changes the user's own poll before anyone votes or the poll ends. */
+  editPoll(id: string, question: string, answers: string[], several: boolean, hidden: boolean): Promise<void> {
+    return this.call("editPoll", [id, question, answers, several, hidden]);
+  }
+
+  /** Ends a poll: no more votes, and everyone sees what was chosen. */
   endPoll(id: string): Promise<void> {
     return this.call("endPoll", [id]);
   }

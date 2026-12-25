@@ -3,9 +3,12 @@ package net.oele.smaltino
 import android.Manifest
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -36,6 +39,8 @@ import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.core.Security
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.core.Verification
+import net.oele.smaltino.ui.personIn
+import net.oele.smaltino.ui.personLink
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -75,6 +80,115 @@ class RoomHeadTest : AppTest() {
     private fun checkInvitation(room: String, name: String, userId: String) {
         waitFor("the invitation's title", hasAnyAncestor(hasTestTag("invitation")) and isHeading() and hasText(room))
         waitFor("who invited, by name and Matrix ID", hasTestTag("invited-by") and hasText(name) and hasText(userId))
+    }
+
+    /** A profile shares only the ID in a Matrix link. The chooser always cancels here. */
+    @Test
+    fun sharingAPersonOffersOnlyTheirMatrixLink() {
+        val special = "@a+b/c%2F.d_~-=é:example.org:8448"
+        val escaped = "https://matrix.to/#/@a%2Bb%2Fc%252F.d_~-%3D%C3%A9:example.org:8448"
+        assertEquals(escaped, personLink(special))
+        assertEquals(special, personIn("$escaped?via=example.org"))
+
+        val cancelled = Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+        intending(hasAction(Intent.ACTION_CHOOSER)).respondWith(cancelled)
+        intending(hasAction(Intent.ACTION_SEND)).respondWith(cancelled)
+        val clipboard = instrumentation.targetContext.getSystemService(ClipboardManager::class.java)!!
+        fun copied(): String? {
+            var value: String? = null
+            instrumentation.runOnMainSync { value = clipboard.primaryClip?.getItemAt(0)?.text?.toString() }
+            return value
+        }
+        fun sheets() = Intents.getIntents().filter { it.action == Intent.ACTION_CHOOSER }
+        fun share(userId: String, profile: String) {
+            val link = "https://matrix.to/#/$userId"
+            val before = sheets().size
+            instrumentation.runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("test", "before")) }
+            app.onNodeWithTag("person-share").performClick()
+            waitUntil("one Android share sheet") { sheets().size == before + 1 }
+            @Suppress("DEPRECATION")
+            val offered = sheets().last().getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+            assertEquals(Intent.ACTION_SEND, offered.action)
+            assertEquals("text/plain", offered.type)
+            assertEquals(setOf(Intent.EXTRA_TEXT), offered.extras!!.keySet())
+            assertEquals(link, offered.getStringExtra(Intent.EXTRA_TEXT))
+            assertEquals(null, offered.data)
+            offered.clipData?.let {
+                assertEquals(1, it.itemCount)
+                assertEquals(link, it.getItemAt(0).text?.toString())
+                assertEquals(null, it.getItemAt(0).uri)
+            }
+            waitFor("the same profile after cancelling", hasTestTag(profile) and hasText(userId))
+            assertEquals("before", copied())
+            app.onNodeWithTag("person-copy-link").performClick()
+            waitFor("copy confirmed", hasText("Link copied.") and hasAnyAncestor(hasTestTag("toast")))
+            assertEquals(link, copied())
+            assertEquals(before + 1, sheets().size)
+        }
+        fun controls() {
+            waitFor("share this person", hasTestTag("person-share") and hasContentDescription("Share"))
+            waitFor("copy their link", hasTestTag("person-copy-link") and hasContentDescription("Copy link"))
+        }
+        val ann = register("ann$run", "ann-secret-1")
+        val bobId = register("bob$run", "bob-secret-1")
+        val cor = register("cor$run", "cor-secret-1")
+        val bob = peer("bob$run", "bob-secret-1")
+        val room = runBlocking { bob.createRoom("Workshop", listOf(ann, cor), false, null) }
+        signIn("ann$run", "ann-secret-1")
+        waitFor("the invitation", hasText("Workshop"))
+        app.onNodeWithText("Workshop").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val timeline = runBlocking {
+            bob.openTimeline(room, object : TimelineListener {
+                override fun onUpdate(items: List<TimelineItem>) = Unit
+            })
+        }
+        try {
+            runBlocking { timeline.sendText("the kiln is hot") }
+            waitFor("Bob's message", hasText("the kiln is hot"))
+            waitFor("Bob's name", hasText("bob$run"))
+            app.onNodeWithText("bob$run").performClick()
+            waitFor("Bob's profile", hasTestTag("person-id") and hasText(bobId))
+            waitFor("voice call", hasTestTag("person-voice-call"))
+            waitFor("video call", hasTestTag("person-video-call"))
+            controls()
+            shot("person-share")
+            share(bobId, "person-id")
+
+            // A tap delivered after Close in the same frame cannot share the old profile.
+            fun action(tag: String) = app.onNodeWithTag(tag).fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+            val close = action("person-close")
+            val late = action("person-share")
+            instrumentation.runOnMainSync { close(); late() }
+            waitUntil("profile closed") { app.onAllNodes(hasTestTag("person-id")).fetchSemanticsNodes().isEmpty() }
+            assertEquals(1, sheets().size)
+            openInfo("Workshop")
+            app.onNodeWithTag("people-row").performScrollTo().performClick()
+            val me = hasTestTag("room-person") and hasText(ann)
+            waitFor("Ann among the members", me)
+            app.onNode(me).performClick()
+            waitFor("Ann's profile", hasTestTag("person-id") and hasText(ann))
+            controls()
+            app.onNodeWithTag("person-voice-call").assertDoesNotExist()
+            app.onNodeWithTag("person-video-call").assertDoesNotExist()
+            share(ann, "person-id")
+            app.onNodeWithTag("person-close").performScrollTo().performClick()
+            waitUntil("profile closed") { app.onAllNodes(hasTestTag("person-id")).fetchSemanticsNodes().isEmpty() }
+            OutsideLinks.waiting.value = "matrix:u/${cor.removePrefix("@")}?action=chat"
+            waitFor("Cor's linked profile", hasTestTag("linked-person-id") and hasText(cor))
+            controls()
+            shot("linked-person-share")
+            share(cor, "linked-person-id")
+            app.onNodeWithText("Close").performClick()
+            waitUntil("linked profile closed") { app.onAllNodes(hasTestTag("linked-person")).fetchSemanticsNodes().isEmpty() }
+            assertEquals(3, sheets().size)
+            assertTrue("nothing sent directly", Intents.getIntents().none { it.action == Intent.ACTION_SEND })
+            assertEquals(null, Calls.state.value)
+        } finally {
+            timeline.close()
+        }
     }
 
     @Test

@@ -788,7 +788,10 @@ dialog.viewer::backdrop { background: none; }
 @keyframes viewer-out { to { opacity: 0; } }
 @keyframes picture-out { to { scale: 0.94; } }
 /* Its bar: level with the room's top bar, 64 high and 12 in at its sides. */
-.viewer > header { opacity: var(--fade, 1); display: flex; align-items: center; gap: var(--space-m); min-height: 4rem; padding: var(--space-s) var(--space-m); }
+.viewer > header { opacity: var(--fade, 1); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-xs) var(--space-m); min-height: 4rem; padding: var(--space-s) var(--space-m); }
+/* (The tools go under the way back where they do not fit beside it, and to more lines than one
+   where they do not fit on one.) */
+.viewer > header .viewer-tools { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; min-width: 0; }
 .viewer > header .avatar { flex: none; }
 /* Back, named after where it leads, on the left of the bar; the rest on the right. */
 .viewer-back {
@@ -840,12 +843,13 @@ dialog:has(.source) { width: min(48rem, calc(100vw - 2rem)); }
 .viewer-navigation button { pointer-events: auto; width: 2.75rem; height: 2.75rem; border-radius: var(--radius-full); background: rgb(0 0 0 / 65%); }
 .viewer-navigation button:hover:not(:disabled, [aria-disabled="true"]) { background: rgb(0 0 0 / 85%); }
 .viewer-stage video { width: 100%; height: 100%; min-width: 0; min-height: 0; }
-.viewer-stage { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); touch-action: none; place-items: center; min-height: 0; overflow: hidden; padding: 0 var(--space-l) var(--space-l); }
+.viewer-stage { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); container-type: size; touch-action: none; place-items: center; min-height: 0; overflow: hidden; padding: 0 var(--space-l) var(--space-l); }
 /* As large as fits, and no larger than it is. The window less the bar above and the edges. */
 .viewer-stage:has(.picture-retry) { position: relative; }
 .viewer-stage .picture-retry { position: absolute; bottom: var(--space-l); max-width: 100%; padding: var(--space-s) var(--space-m); border-radius: var(--radius-s); background: var(--md-sys-color-surface-container); color: var(--fg); }
-.viewer-stage img { max-width: calc(100vw - 2rem); max-height: calc(100vh - 5rem); border-radius: var(--radius-xs); user-select: none; touch-action: none; }
-.viewer-stage img.sideways { max-width: calc(100vh - 5rem); max-height: calc(100vw - 2rem); }
+/* (The bar above may take more than one line: a picture has the room that is left.) */
+.viewer-stage img { max-width: 100cqw; max-height: 100cqh; border-radius: var(--radius-xs); user-select: none; touch-action: none; }
+.viewer-stage img.sideways { max-width: 100cqh; max-height: 100cqw; }
 .viewer-stage img.zoomed { cursor: grab; }
 /* Files laid ready to be sent, above the box: a picture as itself, no higher than a few lines. */
 .composer .picked { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: var(--space-s); margin: 0; padding: 0; list-style: none; }
@@ -1013,6 +1017,24 @@ audio.player { width: min(100%, 320px); }
 .room-settings fieldset.choices > p { padding-top: var(--space-xs); }
 /* Someone's role, in the middle of their panel, as their name is. */
 .person-role { margin-inline: auto; }
+/* What a room keeps pinned, over its conversation (PinnedBar.tsx): the next one to go to, on a
+   line, and the way to the list of them; that goes on a line of its own, at the end, where the
+   words want the whole width, as a banner's actions do. */
+.pin-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); padding: var(--space-xs) var(--space-s);
+  background: var(--panel); border-bottom: 1px solid var(--line);
+}
+.pin-bar button.link { max-width: 100%; margin-inline-start: auto; }
+.pin-preview {
+  flex: 1 1 12rem; min-width: 0; min-height: 2.5rem; display: flex; align-items: center; gap: var(--space-m); padding: var(--space-xs) var(--space-s);
+  border-radius: var(--radius-s); background: none; color: var(--fg); font: var(--md-sys-typescale-body-medium); text-align: start;
+}
+.pin-preview:hover { background: var(--hover); }
+.pin-preview > .icon { flex: none; width: 1.25rem; height: 1.25rem; color: var(--accent); }
+.pin-preview-words { flex: 1; min-width: 0; }
+.pin-preview strong { display: block; font: var(--md-sys-typescale-label-large); color: var(--accent); }
+.pin-preview-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-large-text] .pin-preview-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
 /* What a room keeps pinned: a list of buttons, each a line or two of the message. */
 .side.pinned ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-s); }
 .side.pinned li { display: grid; gap: var(--space-xxs); justify-items: start; }
@@ -1121,7 +1143,7 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
 /* A page of the room's info: in from the right when gone to, the info back in from the
    left (as on Android; with the rest of the motion, at the end of this file). */
 .room-info { overflow-x: hidden; }
-.room-info-page { display: flex; flex-direction: column; gap: var(--space-s); }
+.room-info-page, .files-panel { display: flex; flex-direction: column; gap: var(--space-s); }
 /* A space looked at closely, in a dialog (SpaceInfo.tsx): its pages as those of a room's info.
    The way into one the user is not in, under its name. */
 .space-page { min-width: 0; }
@@ -1143,6 +1165,26 @@ dialog:has(> .dialog-body > .staying) { scroll-padding-bottom: 6rem; }
 .room-files .list-row-under { justify-items: start; }
 /* (Its words in line with the row's, its ground around them.) */
 .room-files .list-row-under > button.link { margin-inline-start: calc(-1 * var(--space-m)); }
+/* All of them, or the pictures and videos alone: those in squares, a new row of them under
+   each month, and a row that is not full with its squares as large as the others. */
+.tabs.files-tabs { margin-bottom: 0; }
+.tabs.files-tabs button { flex: 1 1 auto; padding-inline: var(--space-s); overflow-wrap: anywhere; }
+/* (Inside its edges: the row of them scrolls, and cuts off what goes past.) */
+.tabs.files-tabs button:focus-visible { outline-offset: -3px; }
+.media-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 5.25rem), 1fr)); gap: var(--space-xs); }
+.media-grid > :is(.file-month, .media-offer-row) { grid-column: 1 / -1; padding: 0; }
+.media-grid .section-header { padding-inline: 0; }
+.room-file-tile {
+  position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1; padding: 0; border: 0;
+  border-radius: var(--radius-s); overflow: hidden;
+  background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant);
+}
+.room-file-tile > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.room-file-tile:hover { filter: brightness(0.9); }
+.room-file-tile .file-play {
+  position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%;
+  background: rgb(0 0 0 / 55%); color: #fff;
+}
 .hit-room { font-size: 0.75rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search ol { list-style: none; display: grid; gap: var(--space-xs); margin: var(--space-xs) -0.5rem; }
 .search .hit { display: grid; gap: var(--space-xxs); width: 100%; padding: var(--space-s); border-radius: var(--radius-s); background: none; color: var(--fg); font-weight: 400; text-align: left; }
@@ -2375,6 +2417,14 @@ body { font: var(--md-sys-typescale-body-large); }
    off ("You invited", "bartholomewvermeerm" at 200 %), as on Android and iOS. */
 .narration button { padding: 0; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; }
 .narration button:hover { text-decoration: underline; }
+/* A change of the room that was gone to, marked as a message is. */
+.narration.found { background: var(--md-sys-color-tertiary-container); color: var(--md-sys-color-on-tertiary-container); border-radius: var(--radius-xs); }
+/* Changes of the room in one line, which opens: its arrow where the others have a picture. */
+.narration.changes button { font-weight: 600; }
+.narration.changes svg {
+  position: absolute; top: calc(var(--space-xxs) + (1.25rem - var(--narration-picture)) / 2); left: var(--gutter);
+  width: var(--narration-picture); height: var(--narration-picture);
+}
 /* The way into a call that goes on, after its word: a small action, in the accent, beside the
    line rather than under it. */
 .narration button.call-join { margin-left: var(--space-s); color: var(--accent); font-weight: 600; }
@@ -2439,7 +2489,7 @@ button.outlined:active:not(:disabled), button.voice-speed:active:not(:disabled),
 button.link.danger:active:not(:disabled) { color: var(--pressed-error); }
 :where(button).list-row.destructive:active:not(:disabled) { --destructive: var(--pressed-error); }
 .banner button.link:active:not(:disabled) { color: var(--banner-action-pressed); }
-:where(.picture, .video-tile, .avatar-button, .gif-grid button):active:not(:disabled) { filter: brightness(0.9); }
+:where(.picture, .video-tile, .room-file-tile, .avatar-button, .gif-grid button):active:not(:disabled) { filter: brightness(0.9); }
 
 /* Touch: where the pointer is a finger, what can be touched takes a touch at least 48px
    each way (Material's touch target), however small it is drawn. A pseudo-element around
@@ -2972,11 +3022,6 @@ body { letter-spacing: var(--interface-spacing, normal); }
 /* (The groups of emoji scroll sideways, each as wide as it is, as tabs that share the width do:
    at this size they reached past the panel's edge.) */
 :root[data-large-text] .emoji-groups button { flex: none; }
-/* (Over a picture looked at, the tools go under the way back where they do not fit beside it,
-   and to more lines than one where they do not fit on one: they reached past the window's
-   edge.) */
-:root[data-large-text] .viewer > header { flex-wrap: wrap; row-gap: var(--space-xs); }
-:root[data-large-text] .viewer > header .viewer-tools { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; margin-inline-start: auto; min-width: 0; }
 /* (An invitation's words wrap within the window, and the inviter's address too, which has
    nowhere else to break: it stood the whole past the window's edges. Its answers, one under the
    other where they do not fit beside each other, in its middle as its words are.) */

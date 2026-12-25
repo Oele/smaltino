@@ -358,8 +358,8 @@ struct ConversationFurniture: ViewModifier {
     /// latest message; none where that day's own line is at the top.
     private func dayAtTop() -> UInt64? {
         let items = conversation.items
-        let inSight = Set(furniture.inSight)
-        guard let last = items.last, !inSight.contains(last.id),
+        let inSight = Set(furniture.inSight.map(RoomChanges.item))
+        guard let last = items.last, !furniture.inSight.contains(conversation.changes.row(of: last.id, in: items)),
               let top = items.firstIndex(where: { inSight.contains($0.id) }) else { return nil }
         if case .dateDivider = items[top] { return nil }
         // (A line that is not a message belongs to the day of what comes under it.)
@@ -399,6 +399,11 @@ struct ConversationFurniture: ViewModifier {
                     return
                 }
                 if let atHand = conversation.items.first(where: { $0.message?.eventId == found }) {
+                    // (A change of the room among others in one line: open, and laid out.)
+                    if conversation.changes.row(of: atHand.id, in: conversation.items) != atHand.id {
+                        conversation.changes.reveal(atHand)
+                        try await Task.sleep(for: .milliseconds(100))
+                    }
                     withAnimation(reduced ? nil : .default) { scroller.scrollTo(atHand.id, anchor: UnitPoint(x: 0.5, y: 0.2)) }
                 } else {
                     onAt(found)
@@ -456,7 +461,7 @@ private struct UnreadAbove: View {
     private var lineAbove: Bool {
         guard let line = conversation.newLine else { return false }
         let items = conversation.items
-        let inSight = Set(furniture.inSight)
+        let inSight = Set(furniture.inSight.map(RoomChanges.item))
         guard let top = items.firstIndex(where: { inSight.contains($0.id) }),
               let at = items.firstIndex(where: { $0.id == line }) else { return true }
         return at < top

@@ -116,12 +116,11 @@ func holdsCodeBlock(_ parts: [SpacedPart]) -> Bool {
 /// A link that names someone rather than leading somewhere.
 private let mentionPrefix = "https://matrix.to/#/@"
 
-/// Who a mention's address names: what follows "#/", up to anything after the ID.
+/// Who a mention's address names: what follows "#/", up to anything after the ID. (Split before
+/// it is decoded: an escaped slash is part of the ID.)
 func personIn(_ address: String) -> String {
-    let rest = String(address.dropFirst("https://matrix.to/#/".count))
-    let decoded = rest.removingPercentEncoding ?? rest
-    return String(decoded.split(separator: "?", maxSplits: 1).first ?? "")
-        .split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+    let id = String(address.dropFirst("https://matrix.to/#/".count).prefix { $0 != "?" && $0 != "/" })
+    return id.removingPercentEncoding ?? id
 }
 
 /// The formatting a message has, if any.

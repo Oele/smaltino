@@ -14,6 +14,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,6 +57,13 @@ fun screenChange(inward: Boolean): ContentTransform {
  * in; not while the list is first filled ([filled]), which shows at once.
  */
 fun LazyItemScope.moving(appear: Boolean = true): Modifier = Modifier.animateItem(
+    fadeInSpec = if (appear) tween(Motion.medium, easing = Motion.standard) else null,
+    placementSpec = tween(Motion.medium, easing = Motion.standard),
+    fadeOutSpec = tween(Motion.short, easing = Motion.exit),
+)
+
+/** The same for what stands in a grid. */
+fun LazyGridItemScope.moving(appear: Boolean = true): Modifier = Modifier.animateItem(
     fadeInSpec = if (appear) tween(Motion.medium, easing = Motion.standard) else null,
     placementSpec = tween(Motion.medium, easing = Motion.standard),
     fadeOutSpec = tween(Motion.short, easing = Motion.exit),

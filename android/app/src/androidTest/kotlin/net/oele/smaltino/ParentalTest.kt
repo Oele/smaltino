@@ -141,6 +141,24 @@ class ParentalTest : AppTest() {
         closeSoftKeyboard()
         app.onNodeWithContentDescription(t("Back")).performClick()
         waitFor("the room list", hasTestTag("search-open"))
+        // Nobody's address is shared from who they are, not one's own either.
+        app.onNodeWithText("Class $run").performClick()
+        waitFor("the class", hasTestTag("composer"))
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("its info", hasTestTag("people-row"))
+        app.onNodeWithTag("people-row").performScrollTo().performClick()
+        val me = hasTestTag("room-person") and hasText(kid)
+        waitFor("me among its people", me)
+        app.onNode(me).performClick()
+        waitFor("who I am", hasTestTag("person-id"))
+        for (way in listOf("person-share", "person-copy-link")) app.onNodeWithTag(way).assertDoesNotExist()
+        app.onNodeWithTag("person-close").performScrollTo().performClick()
+        waitUntil("closed") { app.onAllNodes(hasTestTag("person-id")).fetchSemanticsNodes().isEmpty() }
+        repeat(3) {
+            if (app.onAllNodes(hasTestTag("search-open")).fetchSemanticsNodes().isEmpty()) back()
+            app.waitForIdle()
+        }
+        waitFor("the room list again", hasTestTag("search-open"))
         // An invitation from someone else does not show.
         runBlocking { odd.createRoom("Other $run", listOf(kid), false, null) }
         Thread.sleep(3000)

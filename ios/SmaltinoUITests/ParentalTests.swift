@@ -162,6 +162,8 @@ final class ParentalTests: RoomTest {
         XCTAssertTrue(element("person-name").waitForExistence(timeout: 30), "the sender in the allowed room")
         XCTAssertFalse(element("person-voice-call").exists)
         XCTAssertFalse(element("person-video-call").exists)
+        XCTAssertFalse(element("person-share").exists)
+        XCTAssertFalse(element("person-copy-link").exists)
         element("person-close").tap()
         XCTAssertTrue(element("person-close").waitForNonExistence(timeout: 15), "the conversation again")
         touch(app.buttons["room-title"], until: element("people-row"), "the room's info")

@@ -1988,6 +1988,7 @@ class ChatTest : AppTest() {
 
         // Ben is online, in his details.
         val line = hasText(t("{who} created the room", "who" to "ben$run"))
+        revealRoomChange(line)
         waitFor("the line about ben", line)
         app.onNode(line).performClick()
         waitFor("ben online", hasTestTag("person-presence") and hasText(t("Online")))
@@ -2037,6 +2038,7 @@ class ChatTest : AppTest() {
         // Ben's status, in his details.
         runBlocking { ben.setStatus(Status("📅", "In a meeting")) }
         val line = hasText(t("{who} created the room", "who" to "ben$run"))
+        revealRoomChange(line)
         waitFor("the line about ben", line)
         app.onNode(line).performClick()
         waitFor("ben's status", hasTestTag("person-status") and hasText("📅 In a meeting"))

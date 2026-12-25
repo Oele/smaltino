@@ -639,9 +639,6 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
         details = false
         followLink(link, fromOutside = true)
     }
-    linkedPerson?.let { person ->
-        LinkedPerson(client, person, onDismiss = { linkedPerson = null }, onOpenRoom = ::go)
-    }
     if (nowhere) {
         AlertDialog(
             onDismissRequest = { nowhere = false },
@@ -690,6 +687,10 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
         LocalMediaAsked provides MediaAsked.of(client),
         LocalPictureSetting provides openPictureSetting,
     ) {
+    // (In here: parental control holds for them too.)
+    linkedPerson?.let { person ->
+        LinkedPerson(client, person, onDismiss = { linkedPerson = null }, onOpenRoom = ::go)
+    }
     // The list of conversations: by itself, or beside what is open on a wide window, where the
     // room open beside it is lit.
     val roomsScreen: @Composable () -> Unit = {

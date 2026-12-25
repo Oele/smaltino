@@ -61,6 +61,31 @@ export function shownType(mime?: string | null): string {
   return SHOWN_AS_IS.test(said) ? said : "application/octet-stream";
 }
 
+/**
+ * Whether media may be opened in a tab of its own, which goes to the blob itself, as an `img` or
+ * a `video` in the viewer does not: only the very URL held for this client, of a kind that is
+ * shown as it is (`shownType`), whose bytes begin as that kind does. What its sender calls it is
+ * not enough.
+ */
+export async function opensInTab(client: Client, source: string, url: string, mime?: string | null): Promise<boolean> {
+  const held = media.get(client)?.all.get(source)?.done;
+  if (!held || held.url !== url || held.blob.type !== shownType(mime)) return false;
+  const head = String.fromCharCode(...new Uint8Array(await held.blob.slice(0, 16).arrayBuffer()));
+  switch (held.blob.type) {
+    case "image/png":
+    case "image/apng": return head.startsWith("\x89PNG\r\n\x1a\n");
+    case "image/jpeg":
+    case "image/pjpeg": return head.startsWith("\xff\xd8\xff");
+    case "image/gif": return head.startsWith("GIF87a") || head.startsWith("GIF89a");
+    case "image/webp": return head.startsWith("RIFF") && head.startsWith("WEBP", 8);
+    case "image/avif": return head.startsWith("ftypavif", 4) || head.startsWith("ftypavis", 4);
+    case "video/webm": return head.startsWith("\x1a\x45\xdf\xa3");
+    case "video/mp4": return head.startsWith("ftyp", 4);
+    case "video/ogg": return head.startsWith("OggS");
+    default: return false;
+  }
+}
+
 function make(of: Media, key: string, load: () => Promise<Uint8Array>, mime?: string): Kept {
   const known = of.all.get(key);
   if (known) return known;
