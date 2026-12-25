@@ -102,6 +102,10 @@ object Ringing {
         client(account)?.dismissRing(roomId)
         val app = app ?: return
         app.notifier.callAnswered(roomId, account)
+        // Past the step after signing in, should it still be open (ui/DeviceCheck.kt): the call would
+        // wait behind it, and be joined with the microphone on whenever the step was done. The
+        // conversations go on saying that this device is not verified.
+        client(account)?.let(app.account::confirmed)
         app.account.show(account)
         answered.value = roomId
         app.notifier.wanted.value = roomId

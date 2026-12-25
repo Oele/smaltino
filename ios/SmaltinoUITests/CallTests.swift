@@ -867,6 +867,42 @@ final class CallTests: RoomTest {
         XCTAssertFalse(element("in-call-bar").exists, "in no call")
     }
 
+    /// Rung on a device that has just signed in and is still to be confirmed (DeviceCheckView.swift):
+    /// the ring stands over that step, and answering it goes past the step, into the call. The
+    /// rooms then say that the device is not verified. As Android's
+    /// `aCallIsAnsweredFromTheStepAfterSigningIn`.
+    func testACallIsAnsweredFromTheStepAfterSigningIn() async throws {
+        try needsAnSfu()
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "una\(run)"
+        let mine = try await lab.register(me, "una-secret-1")
+        try await lab.register("bob\(run)", "bob-secret-1")
+        let bob = try await Peer.signIn(lab, "bob\(run)", "bob-secret-1")
+        let first = try await Peer.signIn(lab, me, "una-secret-1")
+        try await eventually("the first device verified", seconds: 60) { first.security?.device == .verified }
+        let room = "Wheel \(run)"
+        let roomId = try await bob.client.createRoom(name: room, invite: [mine.userId], encrypted: true, space: nil)
+        try await eventually("una in the room", seconds: 60) { (try? await first.client.joinRoom(roomId: roomId)) != nil }
+
+        app.launchArguments += ["--no-microphone"]
+        signIn(lab, me, "una-secret-1", device: .confirm)
+        let atBob = CallSeen()
+        let bobs = CallSession(client: bob.client, roomId: roomId, roomName: room, encrypted: true, standIn: true) { atBob.state = $0 }
+        bobs.start()
+        try await says(element("ring-told"), "bob\(run) is calling, in \(room)", "the ring over the step")
+        XCTAssertTrue(element("device-check-title").exists, "the step still open")
+        shot("ring-over-confirm")
+        element("ring-answer").tap()
+        try await eventually("the call's own screen", seconds: 30) { self.element("call-screen").exists }
+        try await atBob.eventually("una in the call, at bob", seconds: 60, in: self) { atBob.state?.members.count == 2 }
+        XCTAssertFalse(element("device-check-title").exists, "past the step")
+        element("call-leave").tap()
+        try await eventually("the call left") { !self.element("call-screen").exists }
+        bobs.leave()
+        XCTAssertFalse(element("device-check-title").exists, "the step does not come back")
+    }
+
     /// The ring, the call's own screen and its bar in the theme's roles (design step 9d),
     /// pictured as `step9d-<what>-<look>`, before and after. Bob rings in each look, the app
     /// started anew in it: the ring over the rooms, who calls in title small, declined. Then

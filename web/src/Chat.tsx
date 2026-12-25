@@ -118,6 +118,8 @@ export function Chat({
   const [person, setPerson] = useState<PersonParty>();
   // Whether the device is still to be confirmed: a step of signing in, before any conversation.
   const [confirming, setConfirming] = useState(fresh);
+  // The room of a call answered during that step: it goes past the step, and into the call.
+  const [answered, setAnswered] = useState<string>();
   useEffect(() => {
     const stop = [
       client.onSyncState(setSync),
@@ -175,11 +177,29 @@ export function Chat({
             onSignOut={signOut}
           />
         )}
+        {account.state !== "locked" && (
+          <Ringing
+            client={client}
+            onAnswer={(roomId) => {
+              setAnswered(roomId);
+              setConfirming(false);
+            }}
+          />
+        )}
       </AccountStateContext.Provider>
     );
   }
   return (
-    <Conversations client={client} sync={sync} account={account} security={security} verification={verification} person={person} onSignOut={signOut} />
+    <Conversations
+      client={client}
+      sync={sync}
+      account={account}
+      security={security}
+      verification={verification}
+      person={person}
+      answered={answered}
+      onSignOut={signOut}
+    />
   );
 }
 
@@ -194,6 +214,7 @@ function Conversations({
   security,
   verification,
   person,
+  answered,
   onSignOut,
 }: {
   client: Client;
@@ -202,6 +223,8 @@ function Conversations({
   security?: Security;
   verification: Verification;
   person?: PersonParty;
+  /** The room of a call that was answered before the conversations showed. */
+  answered?: string;
   onSignOut: () => void;
 }) {
   const [list, setList] = useState<RoomList>();
@@ -408,6 +431,15 @@ function Conversations({
   const openKey = openRoomKey(client);
   // A click on a notification that opened the page leads to its room.
   const [selected, setSelected] = useState<string | undefined>(() => roomAsked ?? remembered(openKey));
+  // A call answered before the conversations showed: joined, once, as soon as its room is known.
+  const toJoin = useRef(answered);
+  useEffect(() => {
+    const room = toJoin.current === undefined ? undefined : rooms?.find((r) => r.id === toJoin.current);
+    if (!room) return;
+    toJoin.current = undefined;
+    calls.join(room);
+    setSelected(room.id);
+  }, [rooms, calls]);
   /** Opens the search from the room list, across all conversations: as it was left, or anew on its Chats. */
   const searchAll = () => setSearch((now) => (now?.everywhere ? now : { everywhere: true, roomId: selected ?? "", text: "", tab: "chats" }));
   // The keys that work everywhere (Shortcuts.tsx): finding a conversation, the one above or
