@@ -3701,7 +3701,7 @@ const EventRow = memo(function EventRow({
         </>,
         overPage(),
       )}
-      {reacted && createPortal(
+      {reacted && (
         <WhoReacted
           client={client}
           reactions={item.reactions}
@@ -3710,8 +3710,7 @@ const EventRow = memo(function EventRow({
             setReacted(false);
             onPerson(userId);
           }}
-        />,
-        overPage(),
+        />
       )}
       {/* Why it was not sent, in place under it, in the error role. */}
       {failed && item.send_state?.state === "failed" && <NotSentWhy state={item.send_state} />}
@@ -3990,15 +3989,14 @@ function PendingPicture({ onStop }: { onStop?: () => Promise<void> }) {
       {onStop && (
         <Button kind="text" onClick={() => setConfirm(true)}>{t("Stop sending")}</Button>
       )}
-      {confirm && onStop && createPortal(
+      {confirm && onStop && (
         <ConfirmDialog
           title={t("Stop sending this attachment?")}
           text={t("If it was already sent, Smaltino will ask the server to remove it from the conversation.")}
           action={t("Stop sending")}
           onConfirm={onStop}
           onCancel={() => setConfirm(false)}
-        />,
-        overPage(),
+        />
       )}
     </div>
   );
@@ -4039,8 +4037,7 @@ function Readers({ client, readers, onPerson }: { client: Client; readers: Reade
         ))}
         {readers.length > READERS_SHOWN && <span className="muted small">+{readers.length - READERS_SHOWN}</span>}
       </button>
-      {/* (Outside the message's row, as its other dialogs are: EventRow.) */}
-      {listed && createPortal(
+      {listed && (
         <Dialog title={t("Read by")} onClose={() => setListed(false)}>
           {/* (Reaching out over the dialog's padding, as who reacted's list does.) */}
           <ul className="readers-list outset" aria-label={t("Read by")}>
@@ -4060,8 +4057,7 @@ function Readers({ client, readers, onPerson }: { client: Client; readers: Reade
               </li>
             ))}
           </ul>
-        </Dialog>,
-        overPage(),
+        </Dialog>
       )}
     </>
   );
