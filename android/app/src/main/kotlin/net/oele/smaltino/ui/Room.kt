@@ -4882,12 +4882,20 @@ private class SeekArea : (Offset) -> Boolean {
  * is: a link in a text takes touches for itself, and the long press its parent listens for
  * never comes. Seen before the children see it; once it is a long press, the rest of the
  * touch is kept from them, so that lifting the finger does not also follow the link.
- * A touch that begins where `except` says so is left alone.
+ * A touch that begins where `except` says so is left alone. What is called is what was given
+ * last: the listening itself goes on from the first time this was drawn, and would know what
+ * was there then (a list as it was, OwnLists.kt).
  */
+@Composable
 internal fun Modifier.longPressAnywhere(
     except: ((Offset) -> Boolean)? = null,
     onLongPress: () -> Unit,
-): Modifier = pointerInput(except) {
+): Modifier {
+    val latest by rememberUpdatedState(onLongPress)
+    return listeningForLongPress(except) { latest() }
+}
+
+private fun Modifier.listeningForLongPress(except: ((Offset) -> Boolean)?, onLongPress: () -> Unit): Modifier = pointerInput(except) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         // A place that has a long press of its own keeps it.
