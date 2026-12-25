@@ -1,5 +1,7 @@
 use std::{collections::HashMap, future::IntoFuture, sync::Arc, time::Duration};
 
+#[cfg(target_family = "wasm")]
+use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
 use matrix_sdk::{
     Client, SessionChange,
     authentication::oauth::error::{OAuthError, OAuthTokenRevocationError},
@@ -420,18 +422,24 @@ pub(crate) async fn build_client(
     #[cfg(not(target_family = "wasm"))]
     let builder = builder.http_client(crate::http::client().map_err(Error::Tls)?);
     // (The browser's store takes nothing but a passphrase: the key is written out as one.)
+    // Without the lock between processes that the SDK keeps on it, which would be written
+    // twenty times a second for as long as the app syncs: the page opens the store only while
+    // the browser's own lock is its alone (web/src/tab.ts, web/src/core/worker.ts), and the
+    // service worker only while no page has that (web/public/sw.js).
     #[cfg(target_family = "wasm")]
-    let builder = builder.indexeddb_store(
-        store,
-        key.map(|key| {
-            key.iter().fold(String::new(), |mut hex, b| {
-                use std::fmt::Write;
-                let _ = write!(hex, "{b:02x}");
-                hex
+    let builder = builder
+        .cross_process_store_config(CrossProcessLockConfig::SingleProcess)
+        .indexeddb_store(
+            store,
+            key.map(|key| {
+                key.iter().fold(String::new(), |mut hex, b| {
+                    use std::fmt::Write;
+                    let _ = write!(hex, "{b:02x}");
+                    hex
+                })
             })
-        })
-        .as_deref(),
-    );
+            .as_deref(),
+        );
     #[cfg(not(target_family = "wasm"))]
     let builder = builder.sqlite_store_with_config_and_cache_path(
         matrix_sdk::SqliteStoreConfig::new(store).key(key),

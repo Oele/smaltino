@@ -808,6 +808,42 @@ test("the sign-in form suggests the server the site's config.json names, after t
   await expect(c.getByLabel("Server")).toHaveValue("typed.invalid");
 });
 
+/**
+ * The core's library renews a lock on the store of the keys twenty times a second for as long
+ * as it syncs, meant for apps that open one store in several processes. Here the browser keeps
+ * tabs and the service worker apart (tab.ts, worker.ts), so nothing is to be written for it:
+ * each of those writes waits for the disk.
+ */
+test("an app that stands still does not go on writing to its stores", async ({ browser }) => {
+  const ann = await register(`ann${runId()}`);
+  const page = await openPage(browser);
+  await signIn(page, ann);
+  // (What a new account is given, its identity and its backup, is written first.)
+  await page.waitForTimeout(5_000);
+  const core = page.workers().filter((worker) => /worker/i.test(worker.url()));
+  expect(core.length).toBeGreaterThan(0);
+  type Counting = typeof globalThis & { smaltinoWrites?: Record<string, number> };
+  for (const worker of core) {
+    await worker.evaluate(() => {
+      const writes: Record<string, number> = {};
+      (globalThis as Counting).smaltinoWrites = writes;
+      const begin = IDBDatabase.prototype.transaction;
+      IDBDatabase.prototype.transaction = function (stores, mode, options) {
+        if (mode === "readwrite") {
+          const name = typeof stores === "string" ? stores : [...stores].join();
+          writes[name] = (writes[name] ?? 0) + 1;
+        }
+        return begin.call(this, stores, mode, options);
+      };
+    });
+  }
+  await page.waitForTimeout(10_000);
+  const writes = await Promise.all(core.map((worker) => worker.evaluate(() => (globalThis as Counting).smaltinoWrites ?? {})));
+  const all = writes.flatMap((of) => Object.values(of)).reduce((sum, n) => sum + n, 0);
+  test.info().annotations.push({ type: "writes in ten seconds", description: JSON.stringify(writes) });
+  expect(all, `writes in ten seconds: ${JSON.stringify(writes)}`).toBeLessThan(20);
+});
+
 // Opening a room in the instant of joining it used to show events twice: matrix-sdk-ui 0.19.1
 // applied an update a second time when it arrived while the timeline was being built (see
 // vendor/README.md). Invitations that are already waiting at sign-in set that up reliably.

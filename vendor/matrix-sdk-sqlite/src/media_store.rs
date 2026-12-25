@@ -11,6 +11,9 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// smaltino: a cross-process lock's lease is written without waiting for the
+// storage device. See vendor/README.md and vendor/matrix-sdk-sqlite.patch.
 
 //! An SQLite-based backend for the [`MediaStore`].
 
@@ -333,7 +336,7 @@ impl MediaStore for SqliteMediaStore {
         let generation = self
             .write()
             .await?
-            .with_immediate_transaction(move |txn| {
+            .with_lease_transaction(move |txn| {
                 txn.query_one(
                     "INSERT INTO lease_locks (key, holder, expiration)
                     VALUES (?1, ?2, ?3)

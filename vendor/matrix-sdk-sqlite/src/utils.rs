@@ -11,6 +11,9 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// smaltino: `with_lease_transaction` is ours, for the leases of the
+// cross-process locks. See vendor/README.md and vendor/matrix-sdk-sqlite.patch.
 
 use core::fmt;
 use std::{
@@ -134,6 +137,19 @@ pub(crate) trait SqliteAsyncConnExt {
     /// errors of the kind SQLITE_BUSY from happening, for transactions that
     /// may involve both reads and writes, and start with a read.
     async fn with_immediate_transaction<T, E, F>(&self, f: F) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<rusqlite::Error> + Send + 'static,
+        F: FnOnce(&Transaction<'_>) -> Result<T, E> + Send + 'static;
+
+    /// Like [`SqliteAsyncConnExt::with_immediate_transaction`], for the lease
+    /// of a cross-process lock: its commit does not wait for the storage
+    /// device (`PRAGMA synchronous = NORMAL` for this transaction only).
+    ///
+    /// A lease is renewed 20 times a second for as long as its lock is held,
+    /// and is worth nothing after a power loss. Whatever is committed next
+    /// with the store's own setting syncs the WAL as a whole.
+    async fn with_lease_transaction<T, E, F>(&self, f: F) -> Result<T, E>
     where
         T: Send + 'static,
         E: From<rusqlite::Error> + Send + 'static,
@@ -443,6 +459,45 @@ impl SqliteAsyncConnExt for SqliteAsyncConn {
             let result = f(&txn)?;
             txn.commit()?;
             Ok(result)
+        })
+        .await
+        .map_err(map_interact_err)
+        .map_err(E::from)?
+    }
+
+    async fn with_lease_transaction<T, E, F>(&self, f: F) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<rusqlite::Error> + Send + 'static,
+        F: FnOnce(&Transaction<'_>) -> Result<T, E> + Send + 'static,
+    {
+        // All in one go on the connection's thread, so that its setting is put
+        // back also where the caller stops waiting.
+        self.interact(move |conn| -> Result<T, E> {
+            /// `NORMAL`, as `PRAGMA synchronous` counts.
+            const NORMAL: i64 = 1;
+
+            let configured: i64 = conn.query_row("PRAGMA synchronous", (), |row| row.get(0))?;
+            let lowered = configured > NORMAL;
+
+            if lowered {
+                conn.pragma_update(None, "synchronous", NORMAL)?;
+            }
+
+            let code = || -> Result<T, E> {
+                let txn = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let res = f(&txn)?;
+                txn.commit()?;
+                Ok(res)
+            };
+
+            let res = code();
+
+            if lowered {
+                conn.pragma_update(None, "synchronous", configured)?;
+            }
+
+            res
         })
         .await
         .map_err(map_interact_err)
