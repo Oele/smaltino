@@ -302,6 +302,36 @@ final class SystemCallTests: RoomTest {
         try await rung.fay.leaveCall(in: rung.roomId)
     }
 
+    /// A video call is one on the call screen too: rung by video, answered there with the camera
+    /// off here; and begun by video in the app, in a conversation of two, with it on.
+    func testAVideoCallIsOneOnTheCallScreen() async throws {
+        try needsTheSfu()
+        let rung = try await evaAway(encrypted: true)
+        try await rung.eva.setAccountData("m.direct", [rung.fay.userId: [rung.roomId]])
+        try await rung.fay.joinCall(in: rung.roomId, through: try await Lab().callService())
+        let event = try await rung.fay.ring(in: rung.roomId, for: 90)
+        let start = started(for: event, of: rung, "answer@3", also: ["--call-screen-ring-video"])
+        try await saying("ring \(rung.caller) (video)", since: start, "a video call on the call screen")
+        try await saying("answer fulfilled", since: start, seconds: 60, "the call joined")
+        XCTAssertTrue(element("call-screen").waitForExistence(timeout: 30), "the call's own screen, in the app")
+        XCTAssertEqual(element("call-camera").label, "Turn the camera on", "the camera off until it is turned on here")
+        element("call-leave").tap()
+        try await saying("leave", since: start, "left on the call screen too")
+        try await rung.fay.leaveCall(in: rung.roomId)
+
+        // Begun here, by video and then by voice.
+        for (way, words) in [("call-video", " (video)"), ("call-voice", "")] {
+            let begin = element(way)
+            XCTAssertTrue(begin.waitForExistence(timeout: 60), "the way into a call: \(way)")
+            let began = Date().timeIntervalSince1970
+            begin.tap()
+            XCTAssertTrue(element("call-screen").waitForExistence(timeout: 30), "the call's own screen")
+            try await saying("begin \(rung.caller)\(words)", since: began, "the call, told to the call screen")
+            element("call-leave").tap()
+            try await eventually("the call left") { !self.element("call-screen").exists }
+        }
+    }
+
     /// A call begun in the app is on the call screen too: begun, connected once the other is in
     /// it, muted and left with the app's own buttons. Where iOS does not take it, or never gives
     /// it its sound, the call goes on all the same, and both hear each other.

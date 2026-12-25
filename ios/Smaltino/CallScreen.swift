@@ -46,6 +46,7 @@ struct CallScreen: View {
                             .font(.headlineSmall)
                             .foregroundStyle(callInk)
                             .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("call-name")
                         // Nobody else in it: they are being called, while nobody has been
                         // here yet; once someone was, who left last, until the call ends.
                         if !state.over && others.isEmpty {

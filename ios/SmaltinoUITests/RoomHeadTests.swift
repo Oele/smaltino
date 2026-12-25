@@ -20,6 +20,127 @@ final class RoomHeadTests: RoomTest {
         touch(accept, until: element("composer"), "the conversation")
     }
 
+    /// Name the conversation explicitly so a call to a newly created room
+    /// would have a different name. The API device has no call media.
+    private func openDirectConversation(large: Bool) async throws -> (Someone, String) {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "ida\(run)"
+        let mine = try await lab.register(me, "ida-secret-1", signedIn: true)
+        let jon = try await lab.register("jon\(run)", "jon-secret-1", signedIn: true)
+        let room = try await jon.createRoomForCalls(named: "Blue kiln", invite: [mine.userId])
+        try await mine.join(room)
+        try await mine.setAccountData("m.direct", [jon.userId: [room]])
+        try await jon.setState("m.room.encryption", ["algorithm": "m.megolm.v1.aes-sha2"], in: room)
+        app.launchArguments += ["--no-microphone"]
+        if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+        signIn(lab, me, "ida-secret-1")
+        touch(app.buttons["room Blue kiln"], until: element("composer"), "the open direct conversation")
+        return (jon, room)
+    }
+
+    /// The bar starts a voice call, the info a video call, both in the conversation that is
+    /// open; one that is on is joined instead, and with a third invited it is the room's call.
+    /// The same test also sees why a call ends on a server with no call server.
+    func testDirectCallsStayInTheirConversation() async throws {
+        let (jon, room) = try await openDirectConversation(large: false)
+        let voice = element("call-voice"), video = element("call-video")
+        let title = app.buttons["room-title"]
+        XCTAssertTrue(voice.waitForExistence(timeout: 60))
+        XCTAssertEqual(voice.label, "Voice call")
+        XCTAssertEqual(video.label, "Video call")
+        XCTAssertFalse(element("call-start").exists)
+        still(voice)
+        XCTAssertTrue(voice.isHittable && video.isHittable)
+        XCTAssertLessThanOrEqual(title.frame.maxX, voice.frame.minX + 1)
+        XCTAssertLessThanOrEqual(voice.frame.maxX, video.frame.minX + 1)
+        XCTAssertTrue(element("room-search").exists, "the search beside them")
+        shot("dm-call-bar")
+
+        let sfu = !(ProcessInfo.processInfo.environment["SMALTINO_SFU"] ?? "").isEmpty
+        let screen = element("call-screen")
+        let told = element("call-told")
+        let camera = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == 'call-picture' AND label == 'Camera of You'")).firstMatch
+        for filming in [false, true] {
+            if filming {
+                touch(title, until: element("head-video-call"), "the direct conversation's info")
+                XCTAssertEqual(element("head-voice-call").label, "Voice call")
+                XCTAssertEqual(element("head-video-call").label, "Video call")
+                XCTAssertFalse(element("head-call").exists)
+                shot("dm-call-info")
+                element("head-video-call").tap()
+            } else {
+                voice.tap()
+            }
+            XCTAssertTrue(screen.waitForExistence(timeout: 60))
+            XCTAssertEqual(element("call-name").label, "Blue kiln", "the original conversation")
+            if sfu {
+                try await eventually("the call connected", seconds: 60) {
+                    told.exists && (told.value as? String ?? "").contains("connected")
+                }
+                if filming { XCTAssertTrue(camera.waitForExistence(timeout: 30)) }
+                XCTAssertEqual(camera.exists, filming)
+                XCTAssertEqual(element("call-camera").label, filming ? "Turn the camera off" : "Turn the camera on")
+                shot(filming ? "dm-call-video" : "dm-call-voice")
+            } else {
+                try await eventually("the call service is unavailable") {
+                    told.exists && told.label.hasPrefix("The call ended") && self.element("call-close").exists
+                }
+                XCTAssertFalse(camera.exists)
+                if !filming { shot("dm-call-no-sfu") }
+            }
+            let leave = element(sfu ? "call-leave" : "call-close")
+            still(leave)
+            leave.tap()
+            XCTAssertTrue(screen.waitForNonExistence(timeout: 30))
+            if filming {
+                XCTAssertTrue(element("head-video-call").waitForExistence(timeout: 60))
+                back()
+            }
+            XCTAssertTrue(voice.waitForExistence(timeout: 60))
+        }
+        let invitations = try await jon.invitations()
+        XCTAssertTrue(invitations.isEmpty, "no second conversation was created")
+
+        // A live call replaces both choices, without needing any media service.
+        try await jon.joinCall(in: room)
+        let join = element("call-start")
+        XCTAssertTrue(join.waitForExistence(timeout: 60))
+        XCTAssertEqual(join.label, "Join the call")
+        XCTAssertFalse(voice.exists || video.exists)
+        XCTAssertTrue(element("call-join").waitForExistence(timeout: 30))
+        shot("dm-call-join")
+        touch(title, until: element("head-call"), "joining from the info")
+        XCTAssertEqual(element("head-call").label, "Join")
+        XCTAssertFalse(element("head-voice-call").exists || element("head-video-call").exists)
+        try await jon.leaveCall(in: room)
+        XCTAssertTrue(element("head-voice-call").waitForExistence(timeout: 60))
+
+        // Somebody else is invited: a call would reach them too, and is the room's.
+        let kai = try await jon.lab.register("kai\(Lab.run)", "kai-secret-1", signedIn: true)
+        try await jon.invite(kai.userId, to: room)
+        XCTAssertTrue(element("head-call").waitForExistence(timeout: 60), "a call of the room")
+        XCTAssertEqual(element("head-call").label, "Call")
+        XCTAssertFalse(element("head-voice-call").exists || element("head-video-call").exists)
+    }
+
+    func testDirectCallsInMoreAtLargeText() async throws {
+        _ = try await openDirectConversation(large: true)
+        let more = element("room-more")
+        let voice = element("more-voice-call"), video = element("more-video-call")
+        touch(more, until: voice, "direct calls in More")
+        XCTAssertEqual(voice.label, "Voice call")
+        XCTAssertEqual(video.label, "Video call")
+        XCTAssertFalse(element("more-call").exists || element("call-voice").exists || element("call-video").exists)
+        XCTAssertLessThan(voice.frame.midY, video.frame.midY)
+        XCTAssertTrue(element("more-search").exists)
+        shot("dm-call-more")
+        touch(element("more-info"), until: element("head-voice-call"), "the same choices in the info")
+        XCTAssertTrue(element("head-video-call").exists)
+        XCTAssertFalse(element("head-call").exists)
+    }
+
     func testTheHeadMutesCallsInvitesAndShares() async throws {
         let lab = try Lab()
         let run = Lab.run
@@ -34,6 +155,8 @@ final class RoomHeadTests: RoomTest {
         app.launchArguments += ["--no-microphone"]
         signIn(lab, me, "ida-secret-1")
         accept(room, saying: "welcome")
+        XCTAssertEqual(element("call-start").label, "Start a call", "a room of two is still a room")
+        XCTAssertFalse(element("call-voice").exists || element("call-video").exists)
         touch(app.buttons["room-title"], until: element("head-share"), "the room's info, with its head")
         XCTAssertTrue(element("invite").waitForExistence(timeout: 30), "inviting, as anyone may here")
         XCTAssertEqual(shownHeads(), ["head-mute", "head-call", "invite", "head-share"], "the head's buttons, in Element X's order")

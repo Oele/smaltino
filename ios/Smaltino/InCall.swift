@@ -75,7 +75,7 @@ struct CallsAround: View {
             if let line = told.line {
                 // (A banner, a ground of its own: the messages do not show through. Banner.swift.)
                 Banner(tone: .info, text: line, symbol: "video.fill", wordsId: "call-bar",
-                       actions: room.map { room in room.membership == .joined ? [
+                       actions: room.map { room in RoomCall.offer(room, in: session) == .join ? [
                            BannerAction(title: t("Join the call"), id: "call-join", main: true) {
                                Task { await Calls.shared.join(session, room: room) }
                            },

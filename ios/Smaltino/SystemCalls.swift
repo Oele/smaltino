@@ -23,6 +23,10 @@ import UIKit
 // comes meanwhile holds it instead of taking its sound away. iOS then gives the call its sound
 // (CallAudio.swift). Where iOS will not have a call there, it goes on without.
 //
+// Whether a call is by video or by voice is said with it (`video`): iOS shows a video call as
+// one, and once it is answered opens the app, where its pictures are. The camera is on only for
+// a video call one begins oneself; answered, it is off until it is turned on in the app.
+//
 // In China there is none of this (`CallHandOver.here`), nor in a simulator, where the tests have
 // a stand-in for iOS's part (`StandInCallScreen`): what is said between the two is a protocol.
 
@@ -51,14 +55,14 @@ enum SystemCallRefused: Error {
 /// iOS's call screen, as far as the app asks things of it.
 @MainActor
 protocol SystemCallScreen: AnyObject {
-    /// Shows that `who` calls. Asked at once, on the thread this is called on; `taken` says
-    /// what came of it.
-    func ring(_ id: UUID, from who: String, taken: @escaping @MainActor (SystemCallRefused?) -> Void)
+    /// Shows that `who` calls, by `video` or by voice. Asked at once, on the thread this is
+    /// called on; `taken` says what came of it.
+    func ring(_ id: UUID, from who: String, video: Bool, taken: @escaping @MainActor (SystemCallRefused?) -> Void)
     /// The call is no longer on, for `why`.
     func over(_ id: UUID, _ why: SystemCallEnd)
-    /// Asks for a call with `who` that the user joins or begins in the app; throws where iOS
-    /// will not have it.
-    func begin(_ id: UUID, with who: String) async throws
+    /// Asks for a call with `who`, by `video` or not, that the user joins or begins in the app;
+    /// throws where iOS will not have it.
+    func begin(_ id: UUID, with who: String, video: Bool) async throws
     /// A call begun in the app is one now.
     func connected(_ id: UUID)
     /// The user left the call, or muted themselves, in the app.
@@ -154,7 +158,7 @@ final class SystemCalls: NSObject {
             NSLog("smaltino-ring: a ring came to the call screen too late, or none")
             guard must else { return done() }
             let id = UUID()
-            return screen.ring(id, from: t("Missed call")) { _ in
+            return screen.ring(id, from: t("Missed call"), video: false) { _ in
                 screen.over(id, .ranOut)
                 done()
             }
@@ -166,7 +170,7 @@ final class SystemCalls: NSObject {
             return done()
         }
         let id = handed.id
-        screen.ring(id, from: handed.who) { [self] refused in
+        screen.ring(id, from: handed.who, video: handed.video) { [self] refused in
             defer { done() }
             switch refused {
             case nil:
@@ -351,16 +355,17 @@ final class SystemCalls: NSObject {
     /// Whether the call the app is in is on the call screen.
     var hasTheCall: Bool { going != nil }
 
-    /// A call with `who` is joined or begun in the app: on the call screen too, in the place of
-    /// the one before. Whether iOS has it, and gives it its sound; else it goes on without.
-    func join(with who: String) async -> Bool {
+    /// A call with `who` is joined or begun in the app, by `video` where the camera is on from the
+    /// start: on the call screen too, in the place of the one before. Whether iOS has it, and
+    /// gives it its sound; else it goes on without.
+    func join(with who: String, video: Bool) async -> Bool {
         leaveBefore()
         guard let screen else { return false }
         let id = UUID()
         await CallAudio.waitForSystem(speaker: true)
         going = Going(id: id)
         do {
-            try await screen.begin(id, with: NotificationShows.chosen == .nothing ? t("Call") : who)
+            try await screen.begin(id, with: NotificationShows.chosen == .nothing ? t("Call") : who, video: video)
             soundWithin()
             return true
         } catch {
@@ -466,7 +471,7 @@ private final class CallKitScreen: NSObject, SystemCallScreen, CXProviderDelegat
         // One call at a time, of any number of people, as the app has it.
         has.maximumCallGroups = 1
         has.maximumCallsPerCallGroup = 1
-        has.supportsVideo = false
+        has.supportsVideo = true
         has.supportedHandleTypes = [.generic]
         // Not among the calls of the telephone, which iCloud keeps with the user's other
         // devices: who one talks with stays in the app.
@@ -478,11 +483,11 @@ private final class CallKitScreen: NSObject, SystemCallScreen, CXProviderDelegat
         provider.setDelegate(self, queue: nil)
     }
 
-    private static func update(_ who: String) -> CXCallUpdate {
+    private static func update(_ who: String, video: Bool) -> CXCallUpdate {
         let update = CXCallUpdate()
         update.remoteHandle = CXHandle(type: .generic, value: who)
         update.localizedCallerName = who
-        update.hasVideo = false
+        update.hasVideo = video
         update.supportsHolding = true
         update.supportsGrouping = false
         update.supportsUngrouping = false
@@ -490,9 +495,9 @@ private final class CallKitScreen: NSObject, SystemCallScreen, CXProviderDelegat
         return update
     }
 
-    func ring(_ id: UUID, from who: String, taken: @escaping @MainActor (SystemCallRefused?) -> Void) {
-        CallScreenLog.note("ring", id)
-        provider.reportNewIncomingCall(with: id, update: Self.update(who)) { error in
+    func ring(_ id: UUID, from who: String, video: Bool, taken: @escaping @MainActor (SystemCallRefused?) -> Void) {
+        CallScreenLog.note(video ? "ring (video)" : "ring", id)
+        provider.reportNewIncomingCall(with: id, update: Self.update(who, video: video)) { error in
             onMain {
                 guard let error else {
                     CallScreenLog.note("ringing", id)
@@ -520,12 +525,12 @@ private final class CallKitScreen: NSObject, SystemCallScreen, CXProviderDelegat
         provider.reportCall(with: id, endedAt: nil, reason: reason)
     }
 
-    func begin(_ id: UUID, with who: String) async throws {
-        CallScreenLog.note("begin", id)
+    func begin(_ id: UUID, with who: String, video: Bool) async throws {
+        CallScreenLog.note(video ? "begin (video)" : "begin", id)
         let action = CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: who))
-        action.isVideo = false
+        action.isVideo = video
         try await controller.request(CXTransaction(action: action))
-        provider.reportCall(with: id, updated: Self.update(who))
+        provider.reportCall(with: id, updated: Self.update(who, video: video))
         provider.reportOutgoingCall(with: id, startedConnectingAt: nil)
     }
 

@@ -31,6 +31,12 @@ final class PersonTests: RoomTest {
         XCTAssertTrue(showing("Members (2)").waitForExistence(timeout: 30), "the two who do not")
         XCTAssertTrue(showing("Invited (1)").waitForExistence(timeout: 30), "and the one invited")
 
+        touch(element("member \(me)"), until: element("person-name"), "my own page")
+        XCTAssertFalse(element("person-voice-call").exists, "no calling myself")
+        XCTAssertFalse(element("person-video-call").exists)
+        back()
+        XCTAssertTrue(element("people-search").waitForExistence(timeout: 30), "the people again")
+
         // Cy is given a role: a moderator, at once.
         touch(element("member cy\(run)"), until: element("person-name"), "Cy's page")
         let moderator = app.segmentedControls.buttons["Moderator"]
@@ -127,6 +133,8 @@ final class PersonTests: RoomTest {
         touchSender(of: "hello from gus")
         XCTAssertTrue(element("person-name").waitForExistence(timeout: 30), "Gus's page")
         XCTAssertEqual(element("person-id").label, gus.userId)
+        XCTAssertEqual(element("person-voice-call").label, "Voice call")
+        XCTAssertEqual(element("person-video-call").label, "Video call")
         let presence = element("person-presence")
         XCTAssertTrue(presence.waitForExistence(timeout: 60), "whether Gus is online")
         XCTAssertEqual(presence.label, "Online")
@@ -139,6 +147,7 @@ final class PersonTests: RoomTest {
         XCTAssertTrue(element("picture-alone").waitForNonExistence(timeout: 15), "his page again")
 
         // Reported to those who run the server, with why.
+        reach(element("report-person"), "reporting Gus")
         element("report-person").tap()
         XCTAssertTrue(showing("Report gus\(run)?").waitForExistence(timeout: 30), "the question")
         answer("rings at midnight")

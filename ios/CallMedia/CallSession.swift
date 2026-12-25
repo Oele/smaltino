@@ -288,8 +288,10 @@ final class CallSession {
     /// and which noise suppression is made to take away (a steady sound): as it is.
     private var microphoneOptions: AudioCaptureOptions? { standIn ? .noProcessing : nil }
 
-    /// Begins: the membership first, then the SFU and the microphone.
-    func start() {
+    /// Begins: the membership first, then the SFU and the microphone. It is the room's call, or
+    /// one to `person` alone, which with `video` has the camera on from the start (allowed
+    /// already: PersonCalls.swift).
+    func start(person: String? = nil, video: Bool = false) {
         let cameras = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera], mediaType: .video, position: .unspecified).devices
         state.cameraChoice = !standIn && cameras.contains { $0.position == .front } && cameras.contains { $0.position == .back }
         // Where the sound goes: a phone has an earpiece besides the loudspeaker, and LiveKit
@@ -320,7 +322,12 @@ final class CallSession {
         work.append(Task {
             do {
                 NSLog("smaltino-call: joining the call of %@", state.roomId)
-                let call = try await client.joinCall(roomId: state.roomId, listener: CallHeard { telling.yield($0) })
+                let listener = CallHeard { telling.yield($0) }
+                let call = if let person {
+                    try await client.joinPersonCall(roomId: state.roomId, userId: person, video: video, listener: listener)
+                } else {
+                    try await client.joinCall(roomId: state.roomId, listener: listener)
+                }
                 joined = call
                 // Left before it had begun: said to the others now that it can be, and over
                 // when the core says so.
@@ -343,6 +350,7 @@ final class CallSession {
                         $0.problem = .microphone(nil)
                     }
                 }
+                if video { film(true) }
             } catch {
                 if !ended { finish(callSaid(error)) }
             }

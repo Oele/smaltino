@@ -62,6 +62,8 @@ struct PersonPage: View {
     /// Reported to a server that takes no reports of people (older than Matrix 1.14).
     @State private var notTaken = false
     @State private var problem: String?
+    /// The call to them that was asked for here, while it is got ready (PersonCalls.swift).
+    @State private var calling: PersonCallAsked?
     /// Whether they were asked to verify from here, and the comparing is followed.
     @State private var verifying = false
 
@@ -113,6 +115,10 @@ struct PersonPage: View {
                                 .foregroundStyle(Theme.onSurfaceVariant)
                                 .multilineTextAlignment(.center)
                                 .accessibilityIdentifier("person-standing")
+                        }
+                        // By voice or by video, in the conversation with just them (PersonCalls.swift).
+                        if !member.isOwn {
+                            PersonCallButtons(session: session, person: userId, asked: $calling)
                         }
                     }
                     .frame(maxWidth: .infinity)
@@ -223,6 +229,7 @@ struct PersonPage: View {
         .surfaces()
         .navigationTitle(t("About {name}", ["name": name]))
         .navigationBarTitleDisplayMode(.inline)
+        .modifier(CallsPerson(session: session, person: userId, name: name, asked: $calling, problem: $problem, done: done))
         .task(id: member.membership) {
             standing = try? await client.standing(roomId: roomId, userId: userId)
             ignored = standing?.ignored
