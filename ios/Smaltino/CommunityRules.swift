@@ -82,7 +82,7 @@ private struct CommunityRules: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, Space.s)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.filledPrimary)
                 .disabled(busy)
                 .accessibilityIdentifier("rules-agree")
                 SignOutInstead(session: session, id: "rules-sign-out", busy: $busy)

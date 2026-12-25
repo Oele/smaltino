@@ -280,7 +280,7 @@ struct AttachPanel: View {
             Text(t("Add {count}", ["count": picked.count]))
                 .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.borderedProminent)
+        .buttonStyle(.filledPrimary)
         .controlSize(.large)
         .accessibilityIdentifier("attach-add")
         .padding(.horizontal, Space.l)

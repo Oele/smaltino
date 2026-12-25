@@ -344,7 +344,7 @@ struct ComparisonView: View {
                 }
                 .buttonStyle(.borderless)
                 Button(t("Accept")) { attempt { try await client.acceptVerification() } }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.filledPrimary)
                     .accessibilityIdentifier("verification-accept")
             }
         case .waiting:
@@ -397,7 +397,7 @@ struct ComparisonView: View {
                  ?? t("Done: the two devices have verified each other."))
                 .accessibilityIdentifier("verification-done")
             Button(t("Continue")) { attempt { await client.endVerification() } }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.filledPrimary)
                 .accessibilityIdentifier("verification-continue")
         case let .cancelled(reason, byUs):
             let calledOff = byUs ? t("The verification was called off here.")
@@ -405,7 +405,7 @@ struct ComparisonView: View {
                 ?? t("The verification was called off on the other device.")
             Text("\(calledOff) \(reason).")
             Button(t("Close")) { attempt { await client.endVerification() } }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.filledPrimary)
         case .idle:
             EmptyView()
         }

@@ -474,7 +474,7 @@ private struct QrStepView: View {
                     let typed = digits
                     act { try await login.enterCheckCode(typed: typed) }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.filledPrimary)
                 .disabled(busy || digits.count != 2)
                 .accessibilityIdentifier("check-code-continue")
             case let .tellCheckCode(told):
@@ -491,7 +491,7 @@ private struct QrStepView: View {
                 Text(t("Approve the new device at your server: its page opens in the browser. Check that it shows the code the new device shows, and allow it there."))
                     .multilineTextAlignment(.center)
                 Button(t("Open the page to approve")) { approve(at: url) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.filledPrimary)
                     .disabled(busy)
                     .accessibilityIdentifier("approve")
                 if let approveAt {
@@ -608,7 +608,7 @@ private struct QrScreen<Content: View>: View {
                 }
                 if done {
                     Button(t("Close")) { dismiss() }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.filledPrimary)
                         .padding(Space.l)
                         .accessibilityIdentifier("qr-close")
                 }

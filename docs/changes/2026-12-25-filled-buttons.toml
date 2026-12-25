@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "In dark, the words on filled buttons (Accept, Continue, Add) stand out clearly."
+nl = "In het donker zijn de woorden op gevulde knoppen (Accepteren, Doorgaan, Toevoegen) goed te lezen."
+es = "En oscuro, el texto de los botones rellenos (Aceptar, Continuar, Añadir) se lee bien."

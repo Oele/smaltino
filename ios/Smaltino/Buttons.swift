@@ -3,11 +3,11 @@ import SwiftUI
 // The buttons, one kind for each kind of action (design step 6), as Android's ui/Buttons.kt
 // and the web's Button.tsx have the same set, each drawn as iOS draws its own:
 //
-//   .borderedProminent   filled: the one thing a view, or a row of a list, is for (Join,
-//                        Accept, Let in, Create). One per view. Never one of an alert's
-//                        answers, nor in a sheet's bar.
-//   .filledPrimary       the same button with the theme's label colour for Sign in, Let in,
-//                        Scan a code, They match, I have saved it and Link.
+//   .filledPrimary       filled: the one thing a view, or a row of a list, is for (Join,
+//                        Accept, Let in, Create), its words in the theme's ink for it. One per
+//                        view. Never one of an alert's answers, nor in a sheet's bar. iOS's own
+//                        `.borderedProminent` writes in white whatever the accent: only where
+//                        the label takes a role of the theme's itself (a banner's, "Send to").
 //   .borderedPrimary     what matters beside or under the main thing, or what a page offers
 //                        that is not why one is there (Verify a device, Send this place):
 //                        iOS's bordered button, the accent's words on a quiet ground of the

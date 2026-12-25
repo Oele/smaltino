@@ -81,7 +81,7 @@ struct AccountLockedView: View {
             }
         } actions: {
             Button(t("Sign out")) { asking = true }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.filledPrimary)
                 .disabled(leaving)
                 .accessibilityIdentifier("locked-sign-out")
         }

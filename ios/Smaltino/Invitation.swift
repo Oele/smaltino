@@ -219,7 +219,7 @@ struct InvitationView: View {
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("invitation-decline")
                 Button { answer(join: true) } label: { Text(busy == "join" ? t("Joining…") : t("Accept")) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.filledPrimary)
                     .disabled(session.account == .suspended)
                     .accessibilityIdentifier("invitation-accept")
             }

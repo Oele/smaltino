@@ -31,7 +31,10 @@ And on iOS, as a count of its own beside those (design step 9), in the same base
            (Theme.swift) or the conversation's (`InChat`, Palette.swift) are to be; and
            iOS's own bordered button, `.buttonStyle(.bordered)`, which tints its ground with
            the accent over what lies under it: where `.borderedPrimary` (Buttons.swift) is to
-           be, the accent on a ground the theme holds it to.
+           be, the accent on a ground the theme holds it to; and iOS's own filled button,
+           `.buttonStyle(.borderedProminent)`, which writes in white whatever the accent
+           (1.7:1 on the dark theme's): where `.filledPrimary` is to be, unless its label
+           takes a role of the theme's itself, in the lines before.
   type     iOS's text styles in `.font(…)` (`.body`, `.caption`, `.title3`, …, also
            in `.system(…)`), and a size of its own there (`.system(size:)`, `.custom(…)`):
            where Material's type roles (Typefaces.swift, `.bodyLarge` …) are to be.
@@ -206,6 +209,9 @@ SWIFT_COLOUR = re.compile(
 )
 # iOS's own bordered button: its ground the accent, faint, over what lies under it.
 SWIFT_BORDERED = re.compile(r"\.buttonStyle\(\s*\.bordered\s*\)")
+# iOS's own filled button: white on the accent, unless its label has a role of its own.
+SWIFT_FILLED = re.compile(r"\.buttonStyle\(\s*\.borderedProminent\s*\)")
+LABEL_ROLE = re.compile(r"\.foregroundStyle\([^\n]*\bTheme\.")
 TEXT_STYLE = re.compile(
     r"(?:\bFont|(?<![\w)\]?!]))\.(?:largeTitle|title|title2|title3|headline|subheadline|body|callout|footnote|caption|caption2)\b"
     r"|\.system\(\s*size:|\.custom\("
@@ -256,6 +262,10 @@ def swift_roles(text: str):
         yield "colour", text.count("\n", 0, m.start()) + 1, m.group(0).lstrip("(")
     for m in SWIFT_BORDERED.finditer(text):
         yield "colour", text.count("\n", 0, m.start()) + 1, ".buttonStyle(.bordered)"
+    for m in SWIFT_FILLED.finditer(text):
+        before = "\n".join(text[: m.start()].split("\n")[-9:])
+        if not LABEL_ROLE.search(before):
+            yield "colour", text.count("\n", 0, m.start()) + 1, ".buttonStyle(.borderedProminent)"
     for _, start, args in calls(text, r"font"):
         for m in TEXT_STYLE.finditer(args):
             yield "type", text.count("\n", 0, start + m.start()) + 1, f"font: {m.group(0)}"
@@ -313,7 +323,7 @@ KINDS = ("spacing", "radius", "colour", "type")
 SAID = {
     "spacing": ("spacing literals off the scale", "a token (web/src/tokens.css; the same names on Android and iOS) or a size on the scale"),
     "radius": ("radius literals off the scale", "a token (web/src/tokens.css; the same names on Android and iOS) or a size on the scale"),
-    "colour": ("of iOS's system colours", "the theme's role (Theme.swift), the conversation's (InChat, Palette.swift) or Palette's own; for a bordered button `.borderedPrimary` (Buttons.swift)"),
+    "colour": ("of iOS's system colours", "the theme's role (Theme.swift), the conversation's (InChat, Palette.swift) or Palette's own; for a bordered button `.borderedPrimary`, for a filled one `.filledPrimary` (Buttons.swift)"),
     "type": ("of iOS's text styles or sizes in .font(…)", "Material's type role (Typefaces.swift: .bodyLarge, .labelSmall, …)"),
 }
 

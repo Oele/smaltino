@@ -584,6 +584,9 @@ final class AttachPanelTests: RoomTest {
             XCTAssertTrue(element("attach-add").waitForExistence(timeout: 10), "\(look): one chosen")
             settle()
             shot("attach-look-\(look)")
+            // (Its words in the theme's ink: iOS's white was 1.7:1 on the dark theme's accent.)
+            let words = AuditScene(app, XCUIScreen.main.screenshot()).buttonLabelContrast(in: element("attach-add").frame)
+            XCTAssertGreaterThanOrEqual(words ?? 0, 4.5, "\(look): \"Add 1\", readable")
             // The ground beside the buttons, and a button's circle beside its drawing.
             let gallery = element("attach-pictures").frame
             let ground = pixel(at: CGPoint(x: gallery.minX - 8, y: gallery.minY + 28))
