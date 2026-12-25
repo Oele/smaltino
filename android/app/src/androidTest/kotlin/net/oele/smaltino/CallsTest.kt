@@ -1359,9 +1359,10 @@ class CallsTest : AppTest() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
         // (Long enough for an answer to have joined: the ring bar's answer is in in a second or two.)
-        Thread.sleep(8_000)
+        goOnFor(8_000)
         instrumentation.waitForIdleSync()
         assertTrue("still rung", Ringing.rings.value.any { it.ring.roomId == room })
+        assertTrue("no answer taken", Ringing.answered.value == null)
         assertTrue("in no call", Calls.state.value == null)
         assertTrue("hal alone in his call", (atHal.get()?.members?.size ?: 1) <= 1)
         instrumentation.runOnMainSync { hals.leave() }

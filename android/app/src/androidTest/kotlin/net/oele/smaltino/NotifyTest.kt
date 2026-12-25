@@ -873,6 +873,8 @@ class NotifyTest : AppTest() {
         assertEquals(null, Ringing.live(answer))
         instrumentation.runOnMainSync { Ringing.answer(live) }
         assertEquals(null, Ringing.answered.value)
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        goOnFor(2_000)
         assertEquals(null, Calls.state.value)
         rung.giveUp()
     }
@@ -916,6 +918,10 @@ class NotifyTest : AppTest() {
         instrumentation.runOnMainSync { taken = Ringing.takeAnswer(account.everyone().single(), rung.room, live) }
         assertFalse("an answer to a call that was given up", taken)
         assertEquals(null, Ringing.answered.value)
+        // Nor once its conversation is on screen, which is where an answer joins the call.
+        app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        waitFor("the conversation", hasTestTag("composer"))
+        goOnFor(2_000)
         assertEquals(null, Calls.state.value)
     }
 
@@ -924,7 +930,43 @@ class NotifyTest : AppTest() {
      * once that is given, not before: joining opens the microphone.
      */
     @Test
-    fun anAnswerWaitsForTheAppsOwnLock() = wokenByARing { rung ->
+    fun anAnswerWaitsForTheAppsOwnLock() = wokenByARing { rung -> answerBehindTheLock(rung) }
+
+    /**
+     * The same on a device that has just signed in and is still to be confirmed
+     * (ui/DeviceCheck.kt): the answer goes past that step, but not before the app's own lock is
+     * open. What a hand on the lock screen touches does not take the step away.
+     */
+    @Test
+    fun anAnswerGoesPastTheStepAfterSigningInOnlyOnceTheAppIsUnlocked() = wokenByARing(confirming = true) { rung ->
+        answerBehindTheLock(rung) { assertTrue("the step after signing in still open behind the lock", confirming()) }
+        assertFalse("past the step after signing in", confirming())
+        waitUntil("the step gone") { app.onAllNodes(hasTestTag("device-check")).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /** Declined on the lock screen, or answered too late, the step after signing in is there as it was. */
+    @Test
+    fun aRingThatIsNotAnsweredLeavesTheStepAfterSigningInOpen() = wokenByARing(confirming = true) { rung ->
+        val live = rung.live()
+        val answer = Ringing.opening(context, live, true)
+        ActivityScenario.launch<IncomingCallActivity>(Ringing.screen(context, live)).use {
+            waitFor("the call's window", hasTestTag("incoming-call"))
+            app.onNodeWithTag("incoming-decline").performClick()
+            waitUntil("declined") { Ringing.live(answer) == null }
+        }
+        assertTrue("the step after signing in, once declined", confirming())
+        rung.giveUp()
+        context.startActivity(answer)
+        waitFor("the step after signing in", hasTestTag("device-check"))
+        goOnFor(2_000)
+        assertTrue("the step after signing in, answered too late", confirming())
+        assertEquals(null, Calls.state.value)
+    }
+
+    private fun confirming() = (account.stage.value as Stage.SignedIn).confirming
+
+    /** "Answer" from outside the app while its own lock is on: joined once the code is given, not before; [behind] looks meanwhile. */
+    private fun answerBehindTheLock(rung: ByPush, behind: () -> Unit = {}) {
         instrumentation.uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
         try {
             instrumentation.runOnMainSync {
@@ -933,8 +975,9 @@ class NotifyTest : AppTest() {
             }
             context.startActivity(Ringing.opening(context, rung.live(), true))
             waitFor("the app's lock", hasTestTag("lock-code"))
-            Thread.sleep(2_000)
+            goOnFor(2_000)
             assertEquals("not joined behind the lock", null, Calls.state.value)
+            behind()
             assertEquals("still on behind the lock", rung.event, rung.live().ring.eventId)
             instrumentation.runOnMainSync { AppLock.tryCode(context, "4711") }
             waitUntil("answered once the code was given") { Calls.state.value?.roomId == rung.room }
@@ -958,8 +1001,12 @@ class NotifyTest : AppTest() {
 
     private fun resting() = account.sync.value.let { it is SyncState.Stopped || it is SyncState.Idle }
 
-    /** Ann's app out of sight, its syncing at rest ([before] then); bob calls her, and a push wakes it for the ring: [then]. */
-    private fun wokenByARing(before: () -> Unit = {}, then: (ByPush) -> Unit) {
+    /**
+     * Ann's app out of sight, its syncing at rest ([before] then); bob calls her, and a push wakes
+     * it for the ring: [then]. With [confirming], her app has just signed in beside a device that
+     * is verified, and still shows the step that asks to confirm it.
+     */
+    private fun wokenByARing(before: () -> Unit = {}, confirming: Boolean = false, then: (ByPush) -> Unit) {
         val ann = register("ann$run", "ann-secret-1")
         val bob = register("bob$run", "bob-secret-1")
         val signedIn = JSONObject(
@@ -977,10 +1024,18 @@ class NotifyTest : AppTest() {
             send("POST", "/_matrix/client/v3/createRoom", JSONObject().put("name", "Kiln").put("invite", JSONArray().put(ann)), token),
         ).getString("room_id")
         val inRoom = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}"
-        signIn("ann$run", "ann-secret-1")
-        waitFor("the invitation", hasText("Kiln"))
-        val annsHere = account.everyone().single()
-        waitUntil("ann in Kiln") { runBlocking { runCatching { annsHere.joinRoom(room) }.isSuccess } }
+        if (confirming) {
+            val first = peer("ann$run", "ann-secret-1")
+            waitUntil("a recovery key, by her first device") { runBlocking { runCatching { first.newRecoveryKey() }.isSuccess } }
+            waitUntil("ann in Kiln") { runBlocking { runCatching { first.joinRoom(room) }.isSuccess } }
+            signIn("ann$run", "ann-secret-1")
+            waitFor("the step after signing in", hasTestTag("cannot-confirm"))
+        } else {
+            signIn("ann$run", "ann-secret-1")
+            waitFor("the invitation", hasText("Kiln"))
+            val annsHere = account.everyone().single()
+            waitUntil("ann in Kiln") { runBlocking { runCatching { annsHere.joinRoom(room) }.isSuccess } }
+        }
 
         // Bob in the room's call, as a call app puts him there; then ann's app out of sight,
         // and its syncing at rest.
