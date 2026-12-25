@@ -6,6 +6,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -154,7 +155,9 @@ class SignInAgainTest : AppTest() {
         // A wrong password first: said, and the form stays.
         app.onNodeWithTag("password").performTextReplacement("not the password")
         app.onNodeWithText(t("Sign in")).performClick()
-        waitUntil("what the server said of the password") { !shown(t("Sign in again to go on. This device keeps its messages and keys.")) }
+        // (The form's words go as it asks the server; the button says "Sign in" again once that answered.)
+        waitUntil("the server asked") { !shown(t("Sign in again to go on. This device keeps its messages and keys.")) }
+        waitFor("what the server said of the password", hasText(t("Sign in")) and isEnabled())
         app.onNodeWithTag("username").assertIsDisplayed()
         app.onNodeWithTag("password").performTextReplacement("sol-secret-1")
         app.onNodeWithText(t("Sign in")).performClick()
