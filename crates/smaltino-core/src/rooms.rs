@@ -145,12 +145,7 @@ impl ConversationScope {
         {
             return false;
         }
-        // Keep the old room reachable until its successor has actually been joined.
-        if room
-            .successor_room()
-            .and_then(|next| room.client().get_room(&next.room_id))
-            .is_some_and(|next| next.state() == RoomState::Joined)
-        {
+        if has_joined_successor(room) {
             return false;
         }
         if room.state() == RoomState::Invited && !accepted_lately(room) {
@@ -176,6 +171,13 @@ impl ConversationScope {
             RoomListFilter::Mentions => unread(room, gaps).await.mentions > 0,
         }
     }
+}
+
+// Keep the old room reachable until its successor has actually been joined.
+fn has_joined_successor(room: &Room) -> bool {
+    room.successor_room()
+        .and_then(|next| room.client().get_room(&next.room_id))
+        .is_some_and(|next| next.state() == RoomState::Joined)
 }
 
 fn name_filter(query: &str) -> BoxedFilterFn {
@@ -1348,7 +1350,7 @@ impl App {
             return Err(Error::NotAPersonCall);
         }
         for room in self.client.get_dm_rooms(person) {
-            if self.only_with(&room, person).await? {
+            if self.only_with(&room, person).await? && self.is_current_dm(&room, person) {
                 self.parental.check()?;
                 return Ok(room.room_id().to_string());
             }
@@ -1364,6 +1366,15 @@ impl App {
         Ok(room.room_id().to_string())
     }
 
+    /// Sync may have removed the direct entry or replaced the room while we waited.
+    pub(crate) fn is_current_dm(&self, room: &Room, person: &UserId) -> bool {
+        !has_joined_successor(room)
+            && self
+                .client
+                .get_dm_rooms(person)
+                .any(|dm| dm.room_id() == room.room_id())
+    }
+
     /// Check the current membership on the server in a single snapshot. Sync can
     /// be behind and the joined count alone misses an invitation to a third person.
     pub(crate) async fn only_with(&self, room: &Room, person: &UserId) -> Result<bool> {
@@ -1371,6 +1382,7 @@ impl App {
         if own == person
             || room.is_space()
             || room.state() != RoomState::Joined
+            || has_joined_successor(room)
             || !room.latest_encryption_state().await?.is_encrypted()
         {
             return Ok(false);

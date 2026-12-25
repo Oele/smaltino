@@ -310,12 +310,7 @@ impl App {
         let person = <&matrix_sdk::ruma::UserId>::try_from(user_id)?;
         // Refuse a stale selection before looking up the call service.
         let room = self.room(room_id)?;
-        if !self
-            .client
-            .get_dm_rooms(person)
-            .any(|dm| dm.room_id() == room.room_id())
-            || !self.only_with(&room, person).await?
-        {
+        if !self.is_current_dm(&room, person) || !self.only_with(&room, person).await? {
             return Err(Error::NotAPersonCall);
         }
         self.join_call_in(room_id, Some(person), on_update).await
@@ -382,7 +377,7 @@ impl App {
                     .await
                     .map_err(|e| Error::Call(e.to_string()))?;
             }
-            if !self.only_with(&room, person).await? {
+            if !self.only_with(&room, person).await? || !self.is_current_dm(&room, person) {
                 return Err(Error::NotAPersonCall);
             }
             self.parental.check()?;
