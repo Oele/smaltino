@@ -1,5 +1,8 @@
 package net.oele.smaltino.ui
 
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.window.DialogProperties
@@ -25,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +57,7 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
+import net.oele.smaltino.MainActivity
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.QrLogin
 import net.oele.smaltino.QrStepListener
@@ -70,6 +75,9 @@ import net.oele.smaltino.t
 
 /** Scanning a QR code with the camera; in the tests, the code is handed in instead. */
 object QrScanning {
+    /** Whether there is a camera to scan with. */
+    fun possible(context: Context): Boolean = forTests != null || context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+
     /** For the tests: what a scan gives, without the camera. */
     @Volatile var forTests: (() -> ByteArray?)? = null
 
@@ -78,36 +86,66 @@ object QrScanning {
 }
 
 /**
- * A way to scan a sign-in code: the camera (zxing-android-embedded), read as the bytes the
- * code holds (byte mode, read as ISO-8859-1, which keeps every byte as it is).
+ * The camera (zxing-android-embedded), read as the bytes the code holds (byte mode, read as
+ * ISO-8859-1, which keeps every byte as it is). It fills the screen, over the app, until it
+ * has read a code or the user goes back.
  */
-@Composable
-private fun rememberScanner(onScanned: (ByteArray) -> Unit): () -> Unit {
-    val launcher = rememberLauncherForActivityResult(ScanContract()) { result ->
-        val segment = result.originalIntent?.getByteArrayExtra("SCAN_RESULT_BYTE_SEGMENTS_0")
-        val bytes = segment ?: result.contents?.toByteArray(Charsets.ISO_8859_1)
-        if (bytes != null) onScanned(bytes)
-    }
-    return {
+internal class Scanner {
+    var launch: (ScanOptions) -> Unit = {}
+    var onScanned: (ByteArray) -> Unit = {}
+
+    /** Whether the camera is on screen now. */
+    var open = false
+
+    /** Scans one code, with `prompt` under the picture. */
+    fun scan(prompt: String = t("Scan the code the other device shows")) {
         val forTests = QrScanning.forTests
         if (forTests != null) {
             forTests()?.let(onScanned)
-        } else {
-            launcher.launch(
-                ScanOptions()
-                    .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                    .setPrompt(t("Scan the code the other device shows"))
-                    .setBeepEnabled(false)
-                    .setOrientationLocked(false)
-                    .addExtra("CHARACTER_SET", "ISO-8859-1"),
-            )
+            return
         }
+        open = true
+        launch(
+            ScanOptions()
+                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setPrompt(prompt)
+                .setBeepEnabled(false)
+                .setOrientationLocked(false)
+                .addExtra("CHARACTER_SET", "ISO-8859-1"),
+        )
+    }
+
+    /** Takes the camera off the screen, when what it was to scan for is over. */
+    fun close(context: Context) {
+        if (!open) return
+        open = false
+        // (The app's own activity is under it; this ends what is over that.)
+        context.startActivity(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        )
     }
 }
 
-/** A QR code of `code`'s bytes, drawn black on white. */
+/** A [Scanner] whose codes go to `onScanned`. */
 @Composable
-private fun QrCode(code: ByteArray) {
+internal fun rememberScanner(onScanned: (ByteArray) -> Unit): Scanner {
+    val scanner = remember { Scanner() }
+    val launcher = rememberLauncherForActivityResult(ScanContract()) { result ->
+        scanner.open = false
+        val segment = result.originalIntent?.getByteArrayExtra("SCAN_RESULT_BYTE_SEGMENTS_0")
+        val bytes = segment ?: result.contents?.toByteArray(Charsets.ISO_8859_1)
+        if (bytes != null) scanner.onScanned(bytes)
+    }
+    SideEffect {
+        scanner.launch = launcher::launch
+        scanner.onScanned = onScanned
+    }
+    return scanner
+}
+
+/** A QR code of `code`'s bytes, drawn black on white in every theme; `label` says what it is for. */
+@Composable
+internal fun QrCode(code: ByteArray, label: String) {
     val matrix = remember(code) {
         QRCodeWriter().encode(
             String(code, Charsets.ISO_8859_1),
@@ -122,7 +160,7 @@ private fun QrCode(code: ByteArray) {
             .size(240.dp)
             .background(Color.White)
             .testTag("qr-code")
-            .semantics { contentDescription = t("QR code to sign in with") },
+            .semantics { contentDescription = label },
     ) {
         val cell = size.width / matrix.width
         for (y in 0 until matrix.height) {
@@ -156,7 +194,7 @@ private fun StepShown(step: QrStep, login: QrLogin, newDevice: Boolean) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.m)) {
         when (step) {
             is QrStep.ShowCode -> {
-                QrCode(step.code)
+                QrCode(step.code, t("QR code to sign in with"))
                 Text(
                     if (newDevice) {
                         t("On a device where you are signed in, open Smaltino (or Element): Account, Devices, “Link a new device”, and scan this code.")
@@ -311,7 +349,7 @@ fun QrSignInDialog(server: String?, onDismiss: () -> Unit) {
             }
         }
     }
-    val scan = rememberScanner { begin(it) }
+    val scanner = rememberScanner { begin(it) }
     DisposableEffect(Unit) { onDispose { login?.let { scope.launch { it.cancel() } } } }
     QrScreen(t("Sign in with a QR code"), "qr-sign-in", step, onDismiss) {
         val now = step
@@ -322,7 +360,7 @@ fun QrSignInDialog(server: String?, onDismiss: () -> Unit) {
             running != null -> LoadingView(words = t("Getting a code…"))
             else -> {
                 Text(t("Scan the code shown by a device where you are signed in (Smaltino or Element: Account, Devices, “Link a new device”)."), textAlign = TextAlign.Center)
-                Button(onClick = scan, modifier = Modifier.testTag("qr-scan")) { Text(t("Scan a code")) }
+                Button(onClick = { scanner.scan() }, modifier = Modifier.testTag("qr-scan")) { Text(t("Scan a code")) }
                 if (!server.isNullOrBlank()) {
                     OutlinedButton(onClick = { begin(null) }, modifier = Modifier.testTag("qr-show")) { Text(t("Show a code instead")) }
                 }
@@ -352,7 +390,7 @@ fun LinkDeviceDialog(client: Client, onDismiss: () -> Unit) {
             }
         }
     }
-    val scan = rememberScanner { begin(it) }
+    val scanner = rememberScanner { begin(it) }
     DisposableEffect(Unit) { onDispose { login?.let { scope.launch { it.cancel() } } } }
     QrScreen(t("Link a new device"), "link-device", step, onDismiss) {
         val now = step
@@ -363,7 +401,7 @@ fun LinkDeviceDialog(client: Client, onDismiss: () -> Unit) {
             running != null -> LoadingView(words = t("Getting a code…"))
             else -> {
                 Text(t("Sign in on another device by a QR code, verified at once. Your server must allow signing in with a QR code."), textAlign = TextAlign.Center)
-                Button(onClick = scan, modifier = Modifier.testTag("link-scan")) { Text(t("Scan its code")) }
+                Button(onClick = { scanner.scan() }, modifier = Modifier.testTag("link-scan")) { Text(t("Scan its code")) }
                 OutlinedButton(onClick = { begin(null) }, modifier = Modifier.testTag("link-show")) { Text(t("Show a code")) }
             }
         }

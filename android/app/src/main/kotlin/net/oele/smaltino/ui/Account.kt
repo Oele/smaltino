@@ -112,7 +112,10 @@ import android.content.pm.verify.domain.DomainVerificationUserState
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import net.oele.smaltino.BuildConfig
 import net.oele.smaltino.Client
@@ -356,7 +359,7 @@ fun AccountScreen(
                                         modifier = Modifier.testTag("verifying-id"),
                                     )
                                 }
-                                Comparison(client, verification, verified = state?.device == DeviceTrust.VERIFIED, party, attempt)
+                                Comparison(client, trust.verification, verification, verified = state?.device == DeviceTrust.VERIFIED, party, attempt)
                             }
                             state == null || state.device == DeviceTrust.UNKNOWN || state.recovery == RecoveryStatus.UNKNOWN ->
                                 LoadingInline(Modifier.outset(), words = t("Checking this device…"))
@@ -2398,10 +2401,21 @@ private fun Secret(text: String, tag: String) {
     }
 }
 
-/** The steps of comparing emoji with another device of the same account, or with `party`. */
+/**
+ * The steps of verifying another device of the same account, or `party`: by a code that one
+ * shows and the other scans, or by comparing emoji. `stages` is where `verification` comes
+ * from, for what must go on while the camera is over the app.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun Comparison(client: Client, verification: Verification, verified: Boolean, party: Party?, attempt: Attempt) {
+internal fun Comparison(
+    client: Client,
+    stages: StateFlow<Verification>,
+    verification: Verification,
+    verified: Boolean,
+    party: Party?,
+    attempt: Attempt,
+) {
     @Composable
     fun Cancel() {
         TextButton(onClick = { attempt { client.endVerification() } }) { Text(t("Cancel")) }
@@ -2441,6 +2455,36 @@ internal fun Comparison(client: Client, verification: Verification, verified: Bo
                     TextButton(onClick = { attempt { client.requestVerification() } }) { Text(t("Ask again")) }
                 }
             }
+            Cancel()
+        }
+        is Verification.Choosing -> Choice(client, stages, verification, party, attempt)
+        is Verification.WeScanned -> {
+            Text(t("It worked."), style = MaterialTheme.typography.titleLarge)
+            Text(
+                if (party != null) {
+                    t("{name} can now confirm that on their device.", "name" to party.name)
+                } else {
+                    t("Now confirm that on your other device.")
+                },
+            )
+            Cancel()
+        }
+        is Verification.TheyScanned -> {
+            Text(
+                if (party != null) {
+                    t("The code was scanned. Does {name}'s device say that it worked?", "name" to party.name)
+                } else {
+                    t("The code was scanned. Does your other device say that it worked?")
+                },
+                Modifier.testTag("code-scanned").semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            Answers {
+                TextButton(onClick = { attempt { client.denyCodeScanned() } }) { Text(t("No")) }
+                Button(onClick = { attempt { client.confirmCodeScanned() } }) { Text(t("Yes")) }
+            }
+        }
+        is Verification.Finishing -> {
+            Text(if (party != null) t("Waiting for {name}'s device…", "name" to party.name) else t("Waiting for your other device…"))
             Cancel()
         }
         is Verification.Starting -> {
@@ -2505,6 +2549,64 @@ internal fun Comparison(client: Client, verification: Verification, verified: Bo
         }
         is Verification.Idle -> Unit
     }
+}
+
+/**
+ * The choice between a code and the emoji: the code to show, where the other device can scan
+ * one; the camera, where it shows one; and the emoji a step away.
+ */
+@Composable
+private fun Choice(client: Client, stages: StateFlow<Verification>, choice: Verification.Choosing, party: Party?, attempt: Attempt) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val read = remember { MutableSharedFlow<ByteArray>(extraBufferCapacity = 1) }
+    val scanner = rememberScanner { read.tryEmit(it) }
+    LaunchedEffect(read) {
+        read.collect { code ->
+            attempt {
+                // (Any other QR code, on a poster say, is none of this: the camera goes on.)
+                if (!client.scanVerificationCode(code)) {
+                    scanner.scan(t("That is not a code to verify with. Scan the one the other device shows"))
+                }
+            }
+        }
+    }
+    val code = choice.code
+    Text(codeWords(code != null, choice.canScan, party), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    if (code != null) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { QrCode(code, t("QR code to verify with")) }
+    }
+    if (choice.canScan) {
+        Button(
+            onClick = {
+                scanner.scan()
+                // The other side can take the emoji, or give up, while the camera covers the
+                // app: what follows is then under it.
+                if (scanner.open) {
+                    scope.launch {
+                        stages.first { it !is Verification.Choosing }
+                        scanner.close(context)
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().testTag("verify-scan"),
+        ) { Text(t("Scan a code")) }
+    }
+    if (party != null) Quiet(t("Not in the same place? Compare emoji over a call."))
+    OutlinedButton(onClick = { attempt { client.compareEmojiInstead() } }, modifier = Modifier.fillMaxWidth().testTag("verify-emoji")) {
+        Text(t("Compare emoji instead"))
+    }
+    TextButton(onClick = { attempt { client.endVerification() } }) { Text(t("Cancel")) }
+}
+
+/** What to do with the code on screen, and with the other side's where there is one to scan. */
+private fun codeWords(shows: Boolean, scans: Boolean, party: Party?): String = when {
+    party != null && shows && scans -> t("Have {name} scan this code, or scan the one on their device.", "name" to party.name)
+    party != null && shows -> t("Have {name} scan this code with their device.", "name" to party.name)
+    party != null -> t("Scan the code on {name}'s device.", "name" to party.name)
+    shows && scans -> t("Scan this code with your other device, or scan the one it shows.")
+    shows -> t("Scan this code with your other device.")
+    else -> t("Scan the code your other device shows.")
 }
 
 /** Letting a new device in by a QR code: shown here, or scanned from it. */
