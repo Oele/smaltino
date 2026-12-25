@@ -38,6 +38,12 @@ rooms_here: number,
  */
 whole_history_here: boolean, 
 /**
+ * For a search on this device: whether it had yet to catch up with the server as it
+ * looked, as at the start of the app and while offline. What came meanwhile may be
+ * missing: [`App::caught_up`] says when to look again.
+ */
+behind: boolean, 
+/**
  * The words and phrases to mark in what was found, in lower case: those the search
  * asked to be said.
  */

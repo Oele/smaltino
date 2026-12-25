@@ -1402,6 +1402,12 @@ impl Client {
         })))
     }
 
+    /// Returns once the app has caught up with the server, and whether it has: see
+    /// `App::caught_up`.
+    pub async fn caught_up(self: Arc<Self>) -> bool {
+        in_runtime(async move { self.app.caught_up().await }).await
+    }
+
     pub fn subscribe_rooms(
         &self,
         listener: Arc<dyn RoomListListener>,

@@ -848,6 +848,13 @@ impl Client {
         Subscription::new(self.app.subscribe_catching_up(callback(on_change)))
     }
 
+    /// Resolves once the app has caught up with the server, to whether it has: see
+    /// `App::caught_up`.
+    #[wasm_bindgen(js_name = caughtUp)]
+    pub async fn caught_up(&self) -> bool {
+        self.app.caught_up().await
+    }
+
     /// `on_update` receives the room list as a `RoomList`: its first rooms, and whether
     /// there are more. The object that is returned narrows the list down and asks for more.
     #[wasm_bindgen(js_name = subscribeRooms)]

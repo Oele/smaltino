@@ -929,6 +929,14 @@ export class Client {
     return listen("subscribeCatchingUp", listener);
   }
 
+  /**
+   * Resolves once the app has caught up with the server and has put away what came, to
+   * whether it has: when to repeat a search whose results say `behind`.
+   */
+  caughtUp(): Promise<boolean> {
+    return this.call("caughtUp");
+  }
+
   /** The bytes of an attachment; `source` is the `source` or `thumbnail` of a media item. */
   media(source: string, fresh = false): Promise<Uint8Array> {
     return this.call("media", [source, fresh]);

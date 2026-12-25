@@ -249,6 +249,24 @@ export function SearchPanel({
     };
   }, [client, key, onMessages, enough]);
 
+  // Looked for before this device had caught up with the server (the page just opened):
+  // once more when it has, in place, for what came meanwhile.
+  const behind = !!results?.behind;
+  useEffect(() => {
+    if (!behind) return;
+    let current = true;
+    client
+      .caughtUp()
+      .then((now) => (now && current ? search() : undefined))
+      .then(
+        (found) => found && current && onState((s) => (s.found?.key === key ? { ...s, found: { key, results: { ...found, behind: false } } } : s)),
+        () => undefined,
+      );
+    return () => {
+      current = false;
+    };
+  }, [client, key, behind]);
+
   function more() {
     if (!results?.more) return;
     setBusy(true);

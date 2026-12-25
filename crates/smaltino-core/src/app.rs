@@ -84,6 +84,13 @@ impl From<State> for SyncState {
     }
 }
 
+/// How long a search that looked too early waits for the server ([`App::caught_up`]).
+const CATCHING_UP_MAY_TAKE: Duration = Duration::from_secs(120);
+/// What came is taken as put away once no room has been told of for this long.
+const PUT_AWAY_AFTER: Duration = Duration::from_millis(400);
+/// And after this long in any case: a busy account is told of something all the time.
+const PUTTING_AWAY_MAY_TAKE: Duration = Duration::from_secs(5);
+
 /// How long signing out waits for message keys to reach the backup before giving up on it.
 const BACKUP_BEFORE_LOGOUT: Duration = Duration::from_secs(20);
 
@@ -864,6 +871,57 @@ impl App {
         ))
     }
 
+    /// Whether this device has yet to hear from the server what happened while it was away:
+    /// it is catching up ([`Self::subscribe_catching_up`]), or is not syncing at all.
+    pub(crate) fn is_behind(&self) -> bool {
+        !heard_all(
+            &self.sync.state().get(),
+            &self.sync.room_list_service().state().get(),
+        )
+    }
+
+    /// Returns once this device has caught up with the server and has put away what came, for
+    /// a search that looked before that ([`crate::SearchResults::behind`]) to look again:
+    /// whether it has, within [`CATCHING_UP_MAY_TAKE`].
+    pub async fn caught_up(&self) -> bool {
+        // (Heard from before the wait, or what is put away at its end would be missed.)
+        let mut put_away = self
+            .client
+            .event_cache()
+            .map(matrix_sdk::event_cache::EventCache::subscribe_to_room_generic_updates);
+        let (mut syncing, mut listing) = (self.sync.state(), self.sync.room_list_service().state());
+        let heard = async {
+            let (mut sync_now, mut list_now) = (syncing.next_now(), listing.next_now());
+            while !heard_all(&sync_now, &list_now) {
+                tokio::select! {
+                    state = syncing.next() => match state {
+                        Some(state) => sync_now = state,
+                        None => return false,
+                    },
+                    state = listing.next() => match state {
+                        Some(state) => list_now = state,
+                        None => return false,
+                    },
+                }
+            }
+            true
+        };
+        if !matches!(timeout(heard, CATCHING_UP_MAY_TAKE).await, Ok(true)) {
+            return false;
+        }
+        // The rooms are gone through one by one after the answer, each told of as it is done.
+        if let Some(put_away) = &mut put_away {
+            let since = Instant::now();
+            while since.elapsed() < PUTTING_AWAY_MAY_TAKE
+                && !matches!(
+                    timeout(put_away.recv(), PUT_AWAY_AFTER).await,
+                    Err(_) | Ok(Err(RecvError::Closed))
+                )
+            {}
+        }
+        true
+    }
+
     /// Signs this device out on the server. The local store is left for the platform to
     /// delete; it is useless without the session. Where this fails (the server is gone, the
     /// account was closed there) the platform lets go of the account all the same, or it
@@ -937,6 +995,12 @@ impl App {
     }
 }
 
+/// Whether sync runs and has brought what happened before it ran: the room list's sync is
+/// running from its second answer onwards.
+fn heard_all(syncing: &State, listing: &ListState) -> bool {
+    matches!((syncing, listing), (State::Running, ListState::Running))
+}
+
 /// Reports the first value before returning the task that watches for subsequent changes.
 fn watch_catching_up(
     mut syncing: eyeball::Subscriber<State>,
@@ -952,9 +1016,8 @@ fn watch_catching_up(
     }
 
     let (mut sync_now, mut list_now) = (syncing.next_now(), listing.next_now());
-    // The room list's sync is running from its second answer onwards.
     let catching_up = |syncing: &State, listing: &ListState| {
-        matches!(syncing, State::Running) && !matches!(listing, ListState::Running)
+        matches!(syncing, State::Running) && !heard_all(syncing, listing)
     };
     let mut said = catching_up(&sync_now, &list_now);
     on_change(said);

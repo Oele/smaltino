@@ -3723,6 +3723,103 @@ async fn say(who: &App, room: &str, text: &str) -> String {
         .to_string()
 }
 
+/// A search on the device looks through what the device holds. Right after a start that is
+/// without what was said while the app was away, until sync brings it: a search made in that
+/// moment missed the newest messages of every encrypted room, and nothing told the app to
+/// look again (seen on the web after a reload, December 2026). Its results now say that the
+/// device was behind, and the core when it no longer is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_before_the_app_has_caught_up_says_so_and_finds_the_rest_after() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let (wolf_name, bibi_name) = (format!("wolf{run}"), format!("bibi{run}"));
+    register(&lab, &wolf_name, "wolf-secret-1").await;
+    let bibi_id = register(&lab, &bibi_name, "bibi-secret-1").await;
+    let (wolf, _wolf_sub, _wolf_rooms) = syncing(&store, &lab, &wolf_name, "wolf-secret-1").await;
+    let (bibi, bibi_sub, mut bibi_rooms) =
+        syncing(&store, proxy.url(), &bibi_name, "bibi-secret-1").await;
+    // (Or Wolf would write what her device can never read.)
+    wait_until_reachable(&lab, &bibi).await;
+    let room = wolf
+        .create_room(Some("Shelves"), &[bibi_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut bibi_rooms, "bibi's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    bibi.join_room(&room).await.unwrap();
+    let known = matrix_sdk::ruma::RoomId::parse(&room).unwrap();
+    let started = std::time::Instant::now();
+    while wolf
+        .client()
+        .get_room(&known)
+        .unwrap()
+        .joined_members_count()
+        < 2
+    {
+        assert!(started.elapsed() < TIMEOUT, "wolf never saw bibi join");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    say(&wolf, &room, "cobalt on the first shelf").await;
+    let search = |app: App| async move {
+        let found = app
+            .search_all("cobalt", &SearchFilter::default(), None)
+            .await
+            .unwrap();
+        (app, found)
+    };
+    let started = std::time::Instant::now();
+    let mut bibi = bibi;
+    loop {
+        let found;
+        (bibi, found) = search(bibi).await;
+        if found.hits.len() == 1 && !found.behind {
+            break;
+        }
+        assert!(started.elapsed() < TIMEOUT, "before the start: {found:#?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // Bibi's app is closed, and Wolf says one more thing. Started again, the answers of its
+    // sync are slow to come.
+    let session = bibi.session().clone();
+    let theirs = token(&bibi);
+    drop(bibi_sub);
+    bibi.put_away().await.unwrap();
+    drop(bibi);
+    let mut handout = common::Handout::open(&lab, &theirs, &room).await;
+    let second = say(&wolf, &room, "cobalt on the second shelf").await;
+    handout.events(&[&second]).await;
+    let slow = proxy
+        .add(&json!({ "action": "hold", "path": SYNC, "token": theirs }))
+        .await;
+    let bibi = App::restore(session, None).await.unwrap();
+    bibi.start_sync().await;
+    let (bibi, early) = search(bibi).await;
+    assert!(
+        early.hits.len() == 1 && early.behind,
+        "before it has caught up: {early:#?}"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), bibi.caught_up())
+            .await
+            .is_err(),
+        "said to have caught up while the server had not answered"
+    );
+
+    proxy.remove(slow).await;
+    assert!(bibi.caught_up().await, "caught up");
+    let (_bibi, later) = search(bibi).await;
+    assert!(
+        later.hits.len() == 2 && !later.behind,
+        "once it has caught up: {later:#?}"
+    );
+}
+
 /// The answers to the room list's sync of `app` that brought `what` (a regular expression),
 /// as a query of the proxy's log.
 fn brought(app: &App, what: &str) -> serde_json::Value {

@@ -14760,6 +14760,50 @@ test("searching a conversation", async ({ browser }) => {
   await expect(v.getByRole("button", { name: "New chat, room or space" })).toBeVisible();
 });
 
+// The device searches an encrypted room among the messages it holds. A page just opened is
+// without what was said while it was closed until sync brings it: a search made in that
+// moment is made once more then, by itself.
+test("a search made before the page has caught up finds what was said meanwhile", async ({ browser }) => {
+  const run = runId();
+  const otto = await register(`otto${run}`);
+  const pia = await register(`pia${run}`);
+  const o = await openPage(browser);
+  const p = await openPage(browser);
+  await signIn(o, otto);
+  await signIn(p, pia);
+  await startNew(o, "Chat with someone");
+  await o.getByLabel("Who do you want to talk to?").fill(pia.userId);
+  await o.getByRole("button", { name: pia.userId }).click();
+  await expandSection(p, "Invites");
+  await row(p, /Invitation from/).click();
+  await p.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(messages(o).getByText(`${pia.name} joined`)).toBeVisible();
+  await say(o, "Cobalt on the first shelf");
+  await expect(messages(p).getByText("Cobalt on the first shelf")).toBeVisible();
+
+  // Pia's page is closed while Otto says one more thing. Opened again, its sync is slow.
+  await p.goto("about:blank");
+  await say(o, "Cobalt on the second shelf");
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  await p.context().route(/\/(org\.matrix\.simplified_msc3575|v4)\/sync(\?|$)/, async (route) => {
+    await held;
+    await route.continue().catch(() => undefined); // (given up by the page meanwhile)
+  });
+  await p.goto("/");
+  await p.getByRole("button", { name: "Search", exact: true }).first().click();
+  const search = p.getByRole("complementary", { name: "Search" });
+  await search.getByRole("searchbox").fill("cobalt");
+  const everything = search.getByRole("radio", { name: "Messages" });
+  if (await everything.count()) await everything.click();
+  const hits = search.getByRole("list", { name: "Results" }).getByRole("listitem");
+  await expect(hits).toHaveCount(1);
+  await expect(hits).toContainText("Cobalt on the first shelf");
+  release();
+  await expect(hits).toHaveCount(2);
+  await expect(hits.first()).toContainText("Cobalt on the second shelf");
+});
+
 test("returning to the last opened search result", async ({ browser }) => {
   const reader = await register(`reader${runId()}`);
   const token = await apiToken(reader);
