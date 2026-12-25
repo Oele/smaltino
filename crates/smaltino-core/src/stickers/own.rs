@@ -1228,8 +1228,8 @@ mod tests {
     };
 
     use super::{
-        Held, PACK_BYTES, PACK_PICTURES, PICTURES_AT_MOST, Places, ROOM_TYPE, SEAL, Shelf, Whole,
-        copy_of, emptied, hidden, switched, take_old,
+        Held, PACK_PICTURES, PICTURES_AT_MOST, Places, ROOM_TYPE, SEAL, Shelf, Whole, copy_of,
+        emptied, hidden, switched, take_old,
     };
     use crate::stickers::{EMOTICON, PACK, PACK_BEFORE, PackUse, Packs, STICKER, tests::signed_in};
 
