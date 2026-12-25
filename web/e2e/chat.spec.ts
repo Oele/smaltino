@@ -15033,6 +15033,8 @@ test("who may change a room's name, its topic and its picture is chosen for each
   await expect(advanced).toHaveAttribute("aria-expanded", "false");
   await advanced.press("Enter");
   await expect(advanced).toHaveAttribute("aria-expanded", "true");
+  // (Reached by the keyboard, its ring is whole: inside the header, which fills the panel.)
+  await expect(advanced).toHaveCSS("outline-offset", "-3px");
   for (const one of [name, topic, picture]) await expect(one).toHaveValue("moderator");
   await topic.selectOption("member");
   await expect(topic).toBeEnabled();
