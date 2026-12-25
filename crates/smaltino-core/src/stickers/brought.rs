@@ -81,20 +81,20 @@ impl App {
         Ok(self.outside.get_or_init(|| made))
     }
 
-    /// The names taken where the pack goes; refused where the user may not make one.
+    /// The names taken where a new pack of a room goes; refused where the user may not make
+    /// one. (In the user's own pack it is the server that knows, at the end.)
     async fn names_taken(&self, room: Option<&str>) -> Result<HashSet<String>> {
-        let packs = if let Some(id) = room {
-            if self.room(id)?.state() != RoomState::Joined {
-                return Err(Error::CannotAddEmoji);
-            }
-            let (packs, may_change) = self.packs().with_permissions(id, EMOTICON, WAITED_FOR).await?;
-            if !may_change {
-                return Err(Error::CannotAddEmoji);
-            }
-            packs
-        } else {
-            vec![self.packs().own_pack(super::ANY).await]
+        let Some(id) = room else {
+            return Ok(HashSet::new());
         };
+        if self.room(id)?.state() != RoomState::Joined {
+            return Err(Error::CannotAddEmoji);
+        }
+        let packs = self.packs();
+        let (packs, may_change) = packs.with_permissions(id, EMOTICON, WAITED_FOR).await?;
+        if !may_change {
+            return Err(Error::CannotAddEmoji);
+        }
         Ok(packs
             .into_iter()
             .flat_map(|pack| pack.images)
@@ -218,7 +218,7 @@ impl App {
                     .await?;
             }
         } else {
-            self.put_in_own_pack(images, target.credit.as_deref(), target.usage)
+            self.add_to_own_pack(images, target.credit.as_deref(), target.usage, true)
                 .await?;
         }
         if let Ok(outside) = self.outside() {

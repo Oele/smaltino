@@ -861,6 +861,19 @@ impl App {
         attribution: Option<&str>,
         usage: PackUse,
     ) -> Result<()> {
+        self.add_to_own_pack(images, attribution, usage, false)
+            .await
+    }
+
+    /// The same; with `beside`, a name that is taken gets a number: no picture that is there
+    /// makes way, also not one that another device added a moment ago.
+    async fn add_to_own_pack(
+        &self,
+        images: Vec<PackImage>,
+        attribution: Option<&str>,
+        usage: PackUse,
+        beside: bool,
+    ) -> Result<()> {
         let mut entries = Vec::with_capacity(images.len());
         for image in images {
             let mut info = Map::new();
@@ -883,7 +896,11 @@ impl App {
         }
         self.change_own(|whole| {
             let before = whole.len();
-            for (name, entry) in entries {
+            let mut taken = whole.names_taken();
+            for (mut name, entry) in entries {
+                if beside {
+                    name = emoji_zip::unique_name(name, &mut taken);
+                }
                 whole.put(name, entry, usage);
             }
             if whole.len() > own::PICTURES_AT_MOST && whole.len() > before {
