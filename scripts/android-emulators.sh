@@ -204,6 +204,22 @@ launch() {
     # may not be: so it is given more.
     local unit=smaltino-emulator-$name
     systemctl --user reset-failed "$unit" 2> /dev/null || true
+    # The netsimd that the emulators share was started by the first of them, and is in its unit.
+    # It lives on when that emulator is stopped, and kept its unit loaded: the next start of it
+    # failed ("was already loaded", 25 December 2026). So it is given a scope of its own.
+    local pid group
+    if group=$(systemctl --user show -P ControlGroup "$unit") && [ -n "$group" ] &&
+        ! systemctl --user is-active --quiet "$unit"; then
+        while read -r pid; do
+            [ "$(cat "/proc/$pid/comm" 2> /dev/null)" = netsimd ] || continue
+            busctl --user --quiet call org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+                org.freedesktop.systemd1.Manager StartTransientUnit 'ssa(sv)a(sa(sv))' \
+                "smaltino-netsimd-$pid.scope" fail 3 PIDs au 1 "$pid" Slice s smaltino.slice \
+                CollectMode s inactive-or-failed 0 || true
+        done < "/sys/fs/cgroup$group/cgroup.procs"
+        # (The unit goes once it is empty.)
+        for _ in $(seq 20); do [ "$(systemctl --user show -P LoadState "$unit")" = loaded ] || break; sleep 0.2; done
+    fi
     # In smaltino.slice with the other lab units, so that a machine shared with other work can
     # cap them all at once (`systemctl --user set-property smaltino.slice MemoryHigh=…`).
     systemd-run --user --quiet --collect --expand-environment=no --unit="$unit" -p KillMode=process \
