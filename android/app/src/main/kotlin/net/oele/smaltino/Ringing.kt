@@ -1,6 +1,7 @@
 package net.oele.smaltino
 
 import android.app.KeyguardManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -60,8 +61,11 @@ object Ringing {
     /** Whether the ringtone plays now: for the tests. */
     internal val heard get() = sounding != null
 
-    /** The rings a notification is up for, by their event, and the account each was put up for. */
-    private val noticed = HashMap<String, String>()
+    /** A notification that is up for a ring, and the account it was put up for. */
+    private class Notice(val account: String, val notification: Notification?)
+
+    /** The rings a notification is up for, by their event. */
+    private val noticed = HashMap<String, Notice>()
 
     /** The rings whose notification was swiped away, by their event: silent out of sight, and not put up again. */
     private val putAway = HashSet<String>()
@@ -217,10 +221,11 @@ object Ringing {
             noticed.remove(gone)
         }
         for ((event, rungs) in wanted) {
-            if (rungs.any { it.account == noticed[event] }) continue
-            noticed[event] = rungs.first().account
-            notify(app, manager, rungs.first())
+            if (rungs.any { it.account == noticed[event]?.account }) continue
+            noticed[event] = Notice(rungs.first().account, notify(app, manager, rungs.first()))
         }
+        // And the app not frozen under them.
+        RingingService.want(app, noticed.entries.mapNotNull { (event, up) -> up.notification?.let { event.hashCode() to it } }.toMap())
     }
 
     /** The phone's own ringtone, over and over, as loud as the phone is set to ring. */
@@ -265,14 +270,27 @@ object Ringing {
         .putExtra(ANSWER, answer)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
-    private fun notify(app: SmaltinoApplication, manager: NotificationManagerCompat, rung: Rung) {
-        if (!app.notifier.enabled()) return
+    /** What every notification of a call here has, which says nothing yet. */
+    private fun bare(context: Context): NotificationCompat.Builder {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            app.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            context.getSystemService(NotificationManager::class.java).createNotificationChannel(
                 // Silent by itself: the ringtone is played here, so that it ends when the ring does.
                 NotificationChannel(CHANNEL, t("Incoming calls"), NotificationManager.IMPORTANCE_HIGH).apply { setSound(null, null) },
             )
         }
+        return NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFFC98A12.toInt())
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setShowWhen(false)
+    }
+
+    /** What [RingingService] shows where the ring was over before it was there: gone again at once, and not at the top of the screen. */
+    internal fun over(context: Context): Notification = bare(context).setContentTitle(t("Incoming call")).setSilent(true).build()
+
+    /** Puts up the notification of a ring; none where Android does not let it. */
+    private fun notify(app: SmaltinoApplication, manager: NotificationManagerCompat, rung: Rung): Notification? {
+        if (!app.notifier.enabled()) return null
         val ring = rung.ring
         val id = ring.eventId.hashCode()
         val flags = PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -287,16 +305,11 @@ object Ringing {
         )
         val away = PendingIntent.getBroadcast(app, id, Intent(app, PutAway::class.java).forRing(rung), flags)
         val hideNames = app.notifier.shows() == NotificationShows.NOTHING
-        fun bare() = NotificationCompat.Builder(app, CHANNEL)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setColor(0xFFC98A12.toInt())
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setShowWhen(false)
-        val notification = bare()
+        val notification = bare(app)
             // Who is calling, also with names only; where a notification shows nothing, that someone is.
             .setContentTitle(if (hideNames) t("Incoming call") else wording(ring))
             // Where Android is to hide what notifications say on the lock screen.
-            .setPublicVersion(bare().setContentTitle(t("Incoming call")).build())
+            .setPublicVersion(bare(app).setContentTitle(t("Incoming call")).build())
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setOngoing(true)
             // Gone with the ring at the latest, whatever becomes of the app meanwhile.
@@ -307,14 +320,19 @@ object Ringing {
             .setFullScreenIntent(fullScreen, true)
             .setContentIntent(open)
             .setDeleteIntent(away)
+            // Put up once more as the service's own (RingingService): the same call, not said anew.
+            .setOnlyAlertOnce(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(0, t("Answer"), answer)
             .addAction(0, t("Decline"), decline)
             .apply { if (!hideNames && listening.size > 1) setSubText(rung.account) }
             .build()
-        try {
+        return try {
             manager.notify(id, notification)
+            notification
         } catch (_: SecurityException) {
             // Taken back between the check and now.
+            null
         }
     }
 

@@ -10,7 +10,8 @@
     <!-- Asked for when the user first records a voice message. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Services that Android leaves running, with a notification: a call (InCall), a place
-         shared as it changes (LocationService), and in the website build "Stay connected"
+         shared as it changes (LocationService), a call that rings out of sight
+         (RingingService), and in the website build "Stay connected"
          (src/website/AndroidManifest.xml). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Calls: the camera (the microphone is asked for above), and a service that tells
@@ -162,6 +163,11 @@
             android:name=".LocationService"
             android:exported="false"
             android:foregroundServiceType="location" />
+        <!-- A ring out of sight: Android 14 and later would freeze the app under it. -->
+        <service
+            android:name=".RingingService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
         <!-- "Decline" on the notification of a ring. -->
         <receiver android:name=".Ringing$Declined" android:exported="false" />
         <!-- The notification of a ring swiped away, or taken down as its time was up. -->

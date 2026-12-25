@@ -878,6 +878,49 @@ class NotifyTest : AppTest() {
         waitUntil("silent once given up") { !Ringing.heard }
     }
 
+    /**
+     * From Android 14 on, a ring out of sight has a service in the foreground, without which
+     * Android freezes the app under it: with the ring's own notification, not a second one, and
+     * gone with the ring. (That the app is not frozen then cannot be seen from here: Android
+     * never freezes an app that is being tested.)
+     */
+    @Test
+    fun aRingOutOfSightHasAServiceInTheForegroundUntilItIsOver() {
+        assumeTrue("Android 14 on", Build.VERSION.SDK_INT >= 34)
+        wokenByARing { rung ->
+            waitUntil("the ring's service in the foreground") { ringsService()?.foreground == true }
+            fun ofRings() = manager.activeNotifications.filter { it.notification.channelId == "rings" }
+            waitUntil("the ring's notification as the service's own") {
+                ofRings().singleOrNull()?.let { it.id == rung.event.hashCode() && it.notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0 } == true
+            }
+            rung.giveUp()
+            waitUntil("the notification gone with the ring") { ofRings().isEmpty() }
+            waitUntil("the service gone with the ring") { ringsService() == null }
+
+            // Over before the service was there, and asked for again while one is leaving:
+            // Android stops the whole app, and this test with it, where one never got to the
+            // foreground.
+            val another = 77 to Ringing.over(context)
+            instrumentation.runOnMainSync {
+                for (rings in listOf(mapOf(another), emptyMap(), mapOf(another), emptyMap())) RingingService.want(context, rings)
+            }
+            waitUntil("the service gone again") { ringsService() == null }
+            instrumentation.runOnMainSync { RingingService.want(context, mapOf(another)) }
+            waitUntil("the service there for another") { ringsService()?.foreground == true }
+            instrumentation.runOnMainSync {
+                for (rings in listOf(emptyMap(), mapOf(another), emptyMap())) RingingService.want(context, rings)
+            }
+            goOnFor(3_000)
+            assertEquals("no service left", null, ringsService())
+            assertTrue("no notification left", ofRings().isEmpty())
+        }
+    }
+
+    /** The ring's service as Android has it, while it runs. */
+    @Suppress("DEPRECATION") // (Still told of the app's own services.)
+    private fun ringsService() = context.getSystemService(android.app.ActivityManager::class.java).getRunningServices(Int.MAX_VALUE)
+        .firstOrNull { it.service.className == RingingService::class.java.name }
+
     /** Declined from the window: the ring is over, here and in what Android still holds of it. */
     @Test
     fun aRingDeclinedInItsWindowIsOver() = wokenByARing { rung ->
