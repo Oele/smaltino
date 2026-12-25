@@ -657,11 +657,9 @@ class ChatTest : AppTest() {
         app.onNodeWithTag("send-to").performClick()
         waitFor("how it went in each", hasText(t("Not sent to {n} of {total} conversations", "n" to 1, "total" to 3)))
         assertEquals("a line for each", 3, app.onAllNodes(hasTestTag("sent-to-room")).fetchSemanticsNodes().size)
-        waitFor(
-            "why not, in the hall",
-            hasTestTag("sent-to-room") and hasText("Hall", substring = true) and
-                hasText(t("Not sent: you may not send there, or you left it."), substring = true),
-        )
+        val why = t("Not sent: you may not send there, or you left it.")
+        waitFor("why not, in the hall", hasTestTag("sent-to-room") and hasText("Hall", substring = true) and hasText(why, substring = true))
+        assertShareFailureShown(why, "Hall")
         assertTrue(
             "the server's words kept for the logs",
             app.onAllNodes(hasText("M_FORBIDDEN", substring = true)).fetchSemanticsNodes().isEmpty(),

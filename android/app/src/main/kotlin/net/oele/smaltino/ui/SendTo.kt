@@ -13,6 +13,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,7 +28,10 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.RoomListListener
@@ -46,7 +50,7 @@ import net.oele.smaltino.onMain
 import net.oele.smaltino.t
 
 // Sending to several conversations at once (as Element X has shared to several rooms since
-// 26.12): words or a file shared from another app, a message forwarded, or several chosen
+// 26.12): words or files shared from another app, a message forwarded, or several chosen
 // together, go to as many conversations as are ticked. As on the web (SendTo.tsx) and iOS
 // (SendTo.swift): the conversations the user is in, sought by name, each ticked or not; how
 // many on the button that sends ("Send to 3 conversations"), which is the confirmation; then
@@ -92,6 +96,7 @@ fun ChooseRooms(
     way: SendingWay,
     onChosen: (List<RoomSummary>) -> Unit,
     onDismiss: () -> Unit,
+    files: Int = 0,
 ) {
     var sought by remember { mutableStateOf("") }
     var chosen by remember { mutableStateOf(emptySet<String>()) }
@@ -106,6 +111,10 @@ fun ChooseRooms(
         title = { Text(if (way == SendingWay.FORWARD) t("Forward to") else t("Share to")) },
         text = {
             Column {
+                if (files > 1) {
+                    Text(t("{n} files", "n" to files), Modifier.testTag("share-files"))
+                    Spacer(Modifier.height(Space.s))
+                }
                 SearchField(sought, { sought = it }, t("Search conversations"), "rooms-search", Modifier.fillMaxWidth(), size = SearchSize.Compact)
                 Spacer(Modifier.height(Space.s))
                 if (shown.isEmpty()) EmptyState(t("No conversation has that name."))
@@ -136,8 +145,11 @@ fun ChooseRooms(
  * Where something is being sent, and how it went in each conversation so far, by room ID;
  * [again] is "Try again" for one, told how it went there before.
  */
-class SendingTo(val rooms: List<RoomSummary>, val again: suspend (RoomSummary, SentTo) -> SentTo) {
+class SendingTo(val rooms: List<RoomSummary>, val files: Int = 0, val again: suspend (RoomSummary, SentTo) -> SentTo) {
     val outcomes = mutableStateMapOf<String, SentTo>()
+
+    /** How many of several files each conversation has by now, by room ID, once it has the first. */
+    val sentFiles = mutableStateMapOf<String, Int>()
 
     /** Hears how it went in each, as it comes. */
     val listener = object : SentToListener {
@@ -213,17 +225,20 @@ fun SentSummary(client: Client, sending: SendingTo, onOpen: (String) -> Unit, on
                     val name = nameOf(room)
                     val picture = Leading.Picture(client, room.id, room.avatarUrl, name)
                     val outcome = sending.outcomes[room.id]
+                    val progress = sending.sentFiles[room.id]?.let { sent ->
+                        t("{sent} of {total} files sent", "sent" to sent, "total" to sending.files)
+                    }
                     if (outcome != null && !outcome.sent) {
                         ListRow(
                             name,
                             Modifier.outset().testTag("sent-to-room"),
-                            supporting = notSentWords(outcome.why),
-                            supportingLines = 2,
+                            supporting = listOfNotNull(progress, notSentWords(outcome.why)).joinToString("\n"),
+                            wrap = true,
                             leading = picture,
                             trailing = Trailing.Control {
                                 TextButton(
                                     onClick = {
-                                        sending.outcomes.remove(room.id)
+                                        if (sending.outcomes.remove(room.id) == null) return@TextButton
                                         scope.launch {
                                             sending.outcomes[room.id] = try {
                                                 sending.again(room, outcome)
@@ -240,7 +255,7 @@ fun SentSummary(client: Client, sending: SendingTo, onOpen: (String) -> Unit, on
                         ListRow(
                             name,
                             Modifier.outset().testTag("sent-to-room"),
-                            supporting = if (outcome == null) t("Sending…") else t("Sent"),
+                            supporting = if (outcome == null) progress ?: t("Sending…") else t("Sent"),
                             leading = picture,
                             onClick = { onOpen(room.id) },
                         )
@@ -272,11 +287,76 @@ fun listedRooms(client: Client): List<RoomSummary> {
  * photo made smaller, a video's still): only one the other app lends ([givenByAnotherApp]).
  */
 @Throws(IOException::class)
-private suspend fun readShared(context: Context, file: Uri) = try {
-    if (!givenByAnotherApp(file)) throw IOException("not the sharer's to give: $file")
+internal suspend fun readShared(context: Context, file: Uri) = try {
+    if (!givenByAnotherApp(file)) throw IOException("not the sharer's to give")
     readPicked(context, file)
-} catch (e: SecurityException) {
+} catch (e: CancellationException) {
+    throw e
+} catch (e: RuntimeException) {
+    // (Whatever the other app's side throws: a leave to read that is gone, an address it does not know.)
     throw IOException(e)
+}
+
+/**
+ * What was shared, on its way to several conversations: to each the files one after another, the
+ * words under the first. One that is slow or refuses holds up none of the others, and "Try
+ * again" goes on there with the file it stopped at.
+ */
+private class ShareBatch(
+    private val context: Context,
+    private val client: Client,
+    private val what: Shared,
+    rooms: List<RoomSummary>,
+) {
+    val summary = SendingTo(rooms, what.files.size) { room, was -> send(room.id, was) }
+
+    // One file is read at a time, once for the conversations that are at it, and only the last
+    // one read is kept: not every video for as long as how it went is on screen.
+    private val reading = Mutex()
+    private var ready: Pair<Int, Outgoing>? = null
+    private val unreadable = mutableSetOf<Int>()
+    private suspend fun prepared(index: Int, retry: Boolean): Outgoing = reading.withLock {
+        ready?.takeIf { it.first == index }?.let { return@withLock it.second }
+        // (One that could not be read is tried again by "Try again" alone, not for the next
+        // conversation that comes to it: they all say the same.)
+        if (!retry && index in unreadable) throw IOException("could not read shared file")
+        val text = if (index == 0) what.text else null
+        val file = try {
+            what.files.getOrNull(index)?.let { readShared(context, it) }
+        } catch (e: IOException) {
+            unreadable.add(index)
+            throw e
+        }
+        unreadable.remove(index)
+        Outgoing(text, file).also { ready = index to it }
+    }
+
+    // (A row is done with the last file, or the first that fails; not with each.)
+    private val quiet = object : SentToListener {
+        override fun onSent(sent: SentTo) {}
+    }
+
+    suspend fun send(id: String, was: SentTo? = null): SentTo {
+        var index = summary.sentFiles[id] ?: 0
+        var waiting = was?.waiting.orEmpty()
+        var retry = was != null
+        while (true) {
+            val result = try {
+                // (What waits in the conversation itself goes from there, not once more.)
+                if (waiting.isNotEmpty()) client.sendAgain(id, waiting)
+                else client.sendToRooms(listOf(id), prepared(index, retry), quiet).single()
+            } catch (e: IOException) {
+                return SentTo(id, false, NotSent.UNREADABLE, e.message, emptyList())
+            } catch (e: ClientException) {
+                return SentTo(id, false, NotSent.OTHER, e.message, waiting)
+            }
+            if (!result.sent || index >= what.files.lastIndex) return result
+            waiting = emptyList()
+            retry = false
+            index++
+            summary.sentFiles[id] = index
+        }
+    }
 }
 
 /**
@@ -294,48 +374,33 @@ fun ShareToRooms(client: Client, onOpen: (String) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     fun send(what: Shared, to: List<RoomSummary>) {
-        // Read once, for every conversation and for "Try again".
-        var outgoing: Outgoing? = null
-        suspend fun prepared(): Outgoing =
-            outgoing ?: Outgoing(what.text, what.file?.let { readShared(context, it) }).also { outgoing = it }
-        suspend fun sendTo(rooms: List<RoomSummary>, listener: SentToListener): List<SentTo> = try {
-            client.sendToRooms(rooms.map { it.id }, prepared(), listener)
-        } catch (e: IOException) {
-            rooms.map { SentTo(it.id, false, NotSent.UNREADABLE, e.message, emptyList()) }.onEach(listener::onSent)
-        }
-        val quiet = object : SentToListener {
-            override fun onSent(sent: SentTo) {}
-        }
-        val run = SendingTo(to) { room, was ->
-            if (was.waiting.isNotEmpty()) client.sendAgain(room.id, was.waiting) else sendTo(listOf(room), quiet).first()
-        }
-        sending = run
-        scope.launch {
-            try {
-                sendTo(to, run.listener)
-            } catch (e: ClientException) {
-                to.filter { it.id !in run.outcomes }.forEach { run.outcomes[it.id] = SentTo(it.id, false, NotSent.OTHER, e.message, emptyList()) }
-            }
+        val batch = ShareBatch(context, client, what, to)
+        sending = batch.summary
+        for (room in to) {
+            scope.launch { batch.summary.listener.onSent(batch.send(room.id)) }
         }
     }
     shared?.let { what ->
-        ChooseRooms(
-            client,
-            destinations(listedRooms(client)),
-            SendingWay.SHARE,
-            onChosen = { to ->
-                Sharing.waiting.value = null
-                val one = to.singleOrNull()
-                if (one != null) {
-                    // (Laid ready before it opens, for its box to find.)
-                    Sharing.laid.value = Laid(one.id, what)
-                    onOpen(one.id)
-                } else {
-                    send(what, to)
-                }
-            },
-            onDismiss = { Sharing.waiting.value = null },
-        )
+        key(what) {
+            ChooseRooms(
+                client,
+                destinations(listedRooms(client)),
+                SendingWay.SHARE,
+                files = what.files.size,
+                onChosen = { to ->
+                    if (!Sharing.waiting.compareAndSet(what, null)) return@ChooseRooms
+                    val one = to.singleOrNull()
+                    if (one != null) {
+                        // (Laid ready before it opens, for its box to find.)
+                        Sharing.laid.value = Laid(one.id, what)
+                        onOpen(one.id)
+                    } else {
+                        send(what, to)
+                    }
+                },
+                onDismiss = { Sharing.waiting.compareAndSet(what, null) },
+            )
+        }
     }
     sending?.let { run ->
         SentSummary(

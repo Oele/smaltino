@@ -392,6 +392,8 @@
   "{n} people voted.": "{n} personen hebben gestemd.",
   "Sent": "Verzonden",
   "Sending…": "Verzenden…",
+  "{n} files": "{n} bestanden",
+  "{sent} of {total} files sent": "{sent} van {total} bestanden verzonden",
   "Still sending. Check your connection.": "Verzenden duurt langer dan gewoonlijk. Controleer je verbinding.",
   "Stop sending": "Verzenden stoppen",
   "Stop sending this attachment?": "Het verzenden van deze bijlage stoppen?",

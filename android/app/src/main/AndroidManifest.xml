@@ -98,7 +98,7 @@
             android:targetActivity=".MainActivity"
             android:exported="false" />
 
-        <!-- "Share" in another app: words or one file, for a conversation chosen here.
+        <!-- "Share" in another app: words or files, for conversations chosen here.
              Handed on at once to smaltino's own window, so that none is left in the other
              app's (ShareActivity.kt). -->
         <!-- The QR scanner (zxing-android-embedded) turns as the phone does, as the app does:
@@ -115,6 +115,7 @@
             android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>

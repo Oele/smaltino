@@ -1,8 +1,10 @@
 package net.oele.smaltino
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 
 /**
  * Where "Share" in another app arrives, and is handed on at once to smaltino's own window.
@@ -24,22 +26,34 @@ import android.os.Bundle
 class ShareActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val shared = intent
-        if (shared?.action == Intent.ACTION_SEND && shared.extrasReadable()) {
-            val onward = Intent(Intent.ACTION_SEND)
+        try {
+            val incoming = intent ?: return
+            if (!incoming.isShare || !incoming.extrasReadable()) return
+            val what = incoming.readShare(this) ?: return
+            val onward = Intent(incoming.action)
                 .setClass(this, MainActivity::class.java)
-                .setType(shared.type)
+                .setType(incoming.type)
                 .addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
                         Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
-            shared.extras?.let { onward.putExtras(it) }
-            shared.clipData?.let { onward.clipData = it }
+            what.text?.let { onward.putExtra(Intent.EXTRA_TEXT, it) }
+            // The words and the files alone go on, and the leave to read them with the clip:
+            // nothing else that the other app put in.
+            for (uri in what.files) {
+                val clip = onward.clipData
+                if (clip == null) onward.clipData = ClipData.newRawUri(null, uri)
+                else clip.addItem(ClipData.Item(uri))
+            }
             startActivity(onward)
+        } catch (_: RuntimeException) {
+            // (Android lets nobody pass on what was taken back meanwhile.)
+            Log.w("smaltino", "a share could not be handed on")
+        } finally {
+            // Before it is shown at all (Theme.NoDisplay asks this of it).
+            finish()
         }
-        // Before it is shown at all (Theme.NoDisplay asks this of it).
-        finish()
     }
 }
 

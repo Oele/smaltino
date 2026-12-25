@@ -45,11 +45,14 @@ public class OtherFiles extends ContentProvider {
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         File file = new File(getContext().getCacheDir(), "shared-" + uri.getLastPathSegment());
+        // A cloud file not available until the second attempt. Each test gives it a new name.
+        boolean unavailable = file.getName().startsWith("shared-retry-") && !file.exists();
         try (FileOutputStream out = new FileOutputStream(file)) {
             out.write(says(uri).getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             throw new FileNotFoundException(e.getMessage());
         }
+        if (unavailable) throw new FileNotFoundException("not yet available");
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
     }
 

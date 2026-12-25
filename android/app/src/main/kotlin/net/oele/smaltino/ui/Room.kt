@@ -28,6 +28,8 @@ import net.oele.smaltino.carriedThrough
 import net.oele.smaltino.Ringing
 import net.oele.smaltino.Calls
 import net.oele.smaltino.t
+import net.oele.smaltino.Laid
+import net.oele.smaltino.Shared
 import net.oele.smaltino.Sharing
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.RoomListListener
@@ -196,6 +198,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import java.io.IOException
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -3936,10 +3939,10 @@ private fun Composer(
     // Files being read to send: a large video takes a while to be made smaller.
     var preparing by remember { mutableStateOf(0) }
     var sendingReply by remember(client, kept) { mutableStateOf(false) }
-    suspend fun read(uri: Uri): Attachment {
+    suspend fun read(uri: Uri, shared: Boolean = false): Attachment {
         preparing++
         try {
-            return readPicked(context, uri)
+            return if (shared) readShared(context, uri) else readPicked(context, uri)
         } finally {
             preparing--
         }
@@ -4042,21 +4045,24 @@ private fun Composer(
     // Whether a place is being chosen to be sent.
     var locating by remember { mutableStateOf(false) }
     // What was shared from another app, with this conversation alone chosen for it, comes
-    // into its box, as written or as a picked file: nothing is sent before "Send". Not in a
+    // into its box, as written or as picked files: nothing is sent before "Send". Not in a
     // thread, which is not a conversation chosen for it.
     LaunchedEffect(box) {
         val laid = Sharing.laid.value?.takeIf { thread == null && it.roomId == roomId } ?: return@LaunchedEffect
         Sharing.laid.value = null
         val shared = laid.shared
         shared.text?.let { words -> box.edit { append(words) } }
-        shared.file?.let { file ->
+        for ((at, file) in shared.files.withIndex()) {
             try {
-                if (!givenByAnotherApp(file)) throw SecurityException("not the sharer's to give: $file")
-                picked = picked + read(file)
+                val ready = read(file, shared = true)
+                picked = picked + ready
             } catch (_: IOException) {
+                // (The others are laid ready all the same.)
                 problem = t("What was shared could not be read.")
-            } catch (_: SecurityException) {
-                problem = t("What was shared could not be read.")
+            } catch (e: CancellationException) {
+                // Left while they were being read: the rest is for when it is opened again.
+                Sharing.laid.compareAndSet(null, Laid(roomId, Shared(null, shared.files.drop(at))))
+                throw e
             }
         }
     }
@@ -4684,10 +4690,11 @@ private fun Composer(
                         if (shown == MainButton.SAVE) Drawing.Save else Drawing.Send,
                         if (shown == MainButton.SAVE) t("Save") else t("Send"),
                         filled = true,
-                        enabled = timeline != null && !sendingReply && (text.isNotBlank() ||
+                        enabled = timeline != null && preparing == 0 && !sendingReply && (text.isNotBlank() ||
                             filesToSend.isNotEmpty() || stickersToSend.isNotEmpty()),
                         onClick = {
                             val open = timeline ?: return@DrawnButton
+                            if (preparing != 0) return@DrawnButton
                             val words = text.trim()
                             val writing = draft
                             val files = filesToSend

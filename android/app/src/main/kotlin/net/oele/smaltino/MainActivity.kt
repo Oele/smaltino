@@ -1,6 +1,5 @@
 package net.oele.smaltino
 
-import androidx.core.content.IntentCompat
 import android.net.Uri
 import net.oele.smaltino.ui.JoinFailedToast
 import net.oele.smaltino.ui.SpaceInfoScreen
@@ -289,12 +288,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
     /**
      * A touched notification says which room it was about; "Share" in another app hands
-     * over words or a file, which then wait for a conversation (see [Sharing]); a link into
+     * over words or files, which then wait for a conversation (see [Sharing]); a link into
      * Matrix from another app or a page waits to be followed (see [OutsideLinks]).
      */
     private fun asked(intent: Intent?) {
         // What another app put in that cannot be unpacked is let go of, before anything is read.
-        intent?.extrasReadable()
+        val readable = intent?.extrasReadable()
         val data = intent?.data
         if (intent?.action == Intent.ACTION_VIEW && data != null) {
             if (OutsideLinks.isOne(data)) {
@@ -308,13 +307,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             intent.data = null
             return
         }
-        if (intent?.action == Intent.ACTION_SEND) {
-            val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
-            val file = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-            if (text != null || file != null) {
+        if (intent?.isShare == true) {
+            if (readable == true) intent.readShare(this)?.let { what ->
                 // (A newer share takes the place of one still laid ready for a conversation.)
                 Sharing.laid.value = null
-                Sharing.waiting.value = Shared(text, file)
+                Sharing.waiting.value = what
             }
             // Taken once: turning the screen must not bring it back.
             intent.action = Intent.ACTION_MAIN
