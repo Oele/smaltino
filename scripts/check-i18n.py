@@ -18,6 +18,7 @@ With --list, prints the texts that are used, as JSON, one object to fill in.
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -276,7 +277,10 @@ def main() -> int:
     faults += changes_faults()
     faults += app_name_faults()
     for table in sorted(TABLES.glob("*.json")):
-        words = json.loads(table.read_text())
+        pairs = json.loads(table.read_text(), object_pairs_hook=list)
+        words = dict(pairs)
+        # (Two branches that each add a text leave it there twice, without a conflict.)
+        faults += [f"{table.name}: translates a text more than once: {text!r}" for text, times in Counter(text for text, _ in pairs).items() if times > 1]
         for text, where in texts.items():
             said = words.get(text)
             if not said:
