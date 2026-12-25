@@ -3052,6 +3052,16 @@ impl Call {
         in_runtime(async move { Ok(self.handle()?.sfu_of(&member_id).await?) }).await
     }
 
+    /// Raises our hand in the call, or lowers it.
+    pub async fn set_hand(self: Arc<Self>, raised: bool) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.handle()?.set_hand(raised).await?) }).await
+    }
+
+    /// Shows an emoji to everybody in the call for a moment.
+    pub async fn react(self: Arc<Self>, emoji: String) -> Result<(), ClientError> {
+        in_runtime(async move { Ok(self.handle()?.react(&emoji).await?) }).await
+    }
+
     /// Leaves the call; the listener is told when that is done.
     pub fn leave(&self) {
         if let Ok(handle) = self.handle() {

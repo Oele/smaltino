@@ -2461,6 +2461,19 @@ impl Call {
         )?)
     }
 
+    /// Raises our hand in the call, or lowers it.
+    #[wasm_bindgen(js_name = setHand)]
+    pub async fn set_hand(&self, raised: bool) -> Result<(), JsError> {
+        let handle = self.handle()?;
+        handle.set_hand(raised).await.map_err(js_error)
+    }
+
+    /// Shows an emoji to everybody in the call for a moment.
+    pub async fn react(&self, emoji: String) -> Result<(), JsError> {
+        let handle = self.handle()?;
+        handle.react(&emoji).await.map_err(js_error)
+    }
+
     /// Leaves the call; the listener is told when that is done.
     pub fn leave(&self) {
         if let Some(handle) = self.handle.borrow().as_ref() {

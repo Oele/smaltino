@@ -82,7 +82,7 @@ impl Status {
 }
 
 /// Whether `emoji` is one emoji: one grapheme, no letters, not too long.
-fn is_one_emoji(emoji: &str) -> bool {
+pub(crate) fn is_one_emoji(emoji: &str) -> bool {
     !emoji.is_empty()
         && emoji.len() <= MAX_EMOJI
         && emoji.graphemes(true).count() == 1
