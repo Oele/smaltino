@@ -284,6 +284,8 @@ export function oneLine(text: string): string {
   if (text === "[Location]") return `[${t("Location")}]`;
   if (text.startsWith("[Location] ")) return `[${t("Location")}] ${text.slice(11)}`;
   if (text === "[Live location]") return `[${t("Live location")}]`;
+  // A message with something hidden in it, and why, in its writer's words.
+  if (text.startsWith("New message (")) return `${t("New message")}${text.slice(11)}`;
   return text;
 }
 

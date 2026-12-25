@@ -2615,7 +2615,7 @@ class ChatTest : AppTest() {
         shot("hidden-covered")
         val before = told()
         assertEquals("hidden words told to a screen reader", emptyList<String>(), (pot.findAll(before) + thief.findAll(before)).map { it.value }.toList())
-        assertEquals("what is read out", "The ending: $hidden. And the thief is $hidden, or so they say.", saidOfIt())
+        assertEquals("what is read out", "The ending: $hidden. And the thief is (who) $hidden, or so they say.", saidOfIt())
         assertEquals(
             "the message's actions",
             listOf(t("Show hidden text, {n} of {total}", "n" to 1, "total" to 2), t("Show hidden text, {n} of {total}", "n" to 2, "total" to 2)),
@@ -2630,7 +2630,7 @@ class ChatTest : AppTest() {
         waitUntil("the first opened") { "the red pot survives" in told() }
         shot("hidden-one-opened")
         assertEquals("the other still covered", emptyList<String>(), thief.findAll(told()).map { it.value }.toList())
-        assertEquals("what is read out then", "The ending: the red pot survives. And the thief is $hidden, or so they say.", saidOfIt())
+        assertEquals("what is read out then", "The ending: the red pot survives. And the thief is (who) $hidden, or so they say.", saidOfIt())
         assertEquals("the words as high as they were covered", high, wordsOf("The ending").fetchSemanticsNode().size.height)
 
         // The message's action opens the other: all of it is there, and its link.

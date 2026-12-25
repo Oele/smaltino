@@ -25,6 +25,8 @@ func oneLine(_ text: String) -> String {
     for (kind, name) in [("image", "picture"), ("video", "video"), ("audio", "sound"), ("file", "file")] {
         if text.hasPrefix("[\(kind)] ") { return "[\(t(name))] \(text.dropFirst(kind.count + 3))" }
     }
+    // A message with something hidden in it, and why, in its writer's words.
+    if text.hasPrefix("New message (") { return t("New message") + text.dropFirst(11) }
     if text.hasPrefix("[Location] ") { return "[\(t("Location"))] \(text.dropFirst(11))" }
     if text.hasPrefix("Poll: ") { return t("Poll: {question}", ["question": String(text.dropFirst(6))]) }
     return text

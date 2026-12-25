@@ -11105,7 +11105,7 @@ test("the card of what is answered and a picture's name show neither Markdown no
   await row(page, name).click();
 
   // Each picture by what it is called, first while it waits.
-  const called = { shelf: "the top shelf", pot: "New message", plain: "a `plain` caption" };
+  const called = { shelf: "the top shelf", pot: "New message (colour)", plain: "a `plain` caption" };
   for (const [at, title] of Object.values(called).entries()) {
     const waiting = messages(page).getByRole("button", { name: /Show the picture/ }).first();
     await expect(waiting).toBeVisible();

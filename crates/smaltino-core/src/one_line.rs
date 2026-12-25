@@ -68,6 +68,32 @@ pub(crate) fn hides_something(html: &str) -> bool {
     })
 }
 
+/// Why its writer hid a part of safe HTML, as they put it (a spoiler's reason): the first that
+/// was given, but none in something that is hidden itself. `None` where nothing says why.
+pub(crate) fn why_hidden(html: &str) -> Option<String> {
+    // How many spans deep in something hidden: 0 outside it.
+    let mut deep = 0_usize;
+    for part in parts(html) {
+        let Part::Tag(tag) = part else { continue };
+        if name_of(tag) != "span" {
+            continue;
+        }
+        if tag.starts_with('/') {
+            deep = deep.saturating_sub(1);
+        } else if deep > 0 {
+            deep += 1;
+        } else if let Some(why) = attribute(tag, "data-mx-spoiler") {
+            if !why.is_empty() {
+                let mut line = Line::new(' ');
+                line.say(why, false);
+                return Some(line.said);
+            }
+            deep = 1;
+        }
+    }
+    None
+}
+
 /// The words of safe HTML without its tags: someone who is mentioned by the name written
 /// there, a custom emoji by its name, the things of a list each with its mark or number. What
 /// stands by itself (paragraphs, things in a list, lines) has `between` after it, a space for
@@ -371,8 +397,9 @@ mod tests {
             "<p>it was <b><span data-mx-spoiler=\"who\"><i>the cat</i></span></b></p>",
         ] {
             let body = formatted("it was the cat", html);
-            assert_eq!(body.preview(), "New message", "{html}");
-            assert_eq!(body.in_lines(), "New message", "{html}");
+            assert!(body.preview().starts_with("New message"), "{html}");
+            assert!(!body.preview().contains("cat"), "{html}");
+            assert_eq!(body.in_lines(), body.preview(), "{html}");
         }
         // Words about one hide nothing.
         let about = "write <code>&lt;span data-mx-spoiler=\"x\"&gt;</code>";
@@ -383,6 +410,39 @@ mod tests {
         assert!(!hides_something(
             "<span data-mx-color=\"#ff0000\">red</span>"
         ));
+    }
+
+    /// Why something was hidden is there to be read before it is opened: the first reason given,
+    /// but none that is hidden itself.
+    #[test]
+    fn why_something_is_hidden_is_said() {
+        for (html, said) in [
+            ("it was <span data-mx-spoiler>the cat</span>", "New message"),
+            (
+                "it was <span data-mx-spoiler=\" \">the cat</span>",
+                "New message",
+            ),
+            (
+                "it was <span data-mx-spoiler=\"who\">the cat</span>",
+                "New message (who)",
+            ),
+            (
+                "it was <span data-mx-spoiler=\"&quot;A &amp; B&quot; &lt;3\">the cat</span>",
+                "New message (\"A & B\" <3)",
+            ),
+            (
+                "<span data-mx-spoiler>a</span> <b><span data-mx-spoiler=\"who\">b</span></b> <span data-mx-spoiler=\"why\">c</span>",
+                "New message (who)",
+            ),
+            (
+                "<span data-mx-spoiler><i>it was</i> <span data-mx-spoiler=\"the cat\">who</span></span> <span>so</span>",
+                "New message",
+            ),
+        ] {
+            let body = formatted("it was the cat", html);
+            assert_eq!(body.preview(), said, "{html}");
+            assert_eq!(body.words_unlike_text().as_deref(), Some(said), "{html}");
+        }
     }
 
     /// What an app shows of a message, or of a picture's caption, where it draws no formatting:
