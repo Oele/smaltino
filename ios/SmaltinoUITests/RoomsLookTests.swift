@@ -706,11 +706,6 @@ private extension Someone {
         _ = try await lab.call("POST", "/_matrix/client/v3/rooms/\(escaped(roomId))/leave", [:], token: token)
     }
 
-    /// Keeps a room under a tag: "m.favourite", "m.lowpriority".
-    func tag(_ roomId: String, _ tag: String) async throws {
-        _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(escaped(userId))/rooms/\(escaped(roomId))/tags/\(tag)", [:], token: token)
-    }
-
     /// Makes a room anyone may find and join, listed by the server at `#alias:server`, with
     /// a topic.
     func createListedRoom(named name: String, alias: String, topic: String) async throws -> String {

@@ -35,7 +35,7 @@ private enum SpacePage: Hashable {
 /// The user's rooms among `ids` (all of them where nil) that a filter lets through, found by
 /// name: as the core has them now, followed for as long as this is.
 @Observable @MainActor
-private final class FollowedRooms {
+final class FollowedRooms {
     /// Nil until the core has said.
     private(set) var list: RoomList?
     @ObservationIgnored private var subscription: RoomListSubscription?
