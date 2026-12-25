@@ -379,8 +379,9 @@ class LinkedMessageTest : AppTest() {
         waitUntil("$what, and no room") { !inTheRoom() }
     }
 
-    /** Touches the message that is `link`, until what it leads to is there. */
+    /** Touches the message that is `link`, once it is there (the latest can come before it), until what it leads to is. */
     private fun follow(link: String, led: SemanticsMatcher) {
+        waitFor("the link $link", hasText(link))
         repeat(3) {
             app.onNode(hasText(link)).performClick()
             try {
