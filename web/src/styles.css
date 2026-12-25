@@ -632,7 +632,10 @@ button.status-emoji { min-height: 3.5rem; margin-top: calc(1rem + var(--space-xs
 .join-reason { font: var(--md-sys-typescale-body-medium); font-style: italic; color: var(--md-sys-color-on-surface-variant); overflow-wrap: anywhere; }
 /* Signing in with a QR code. */
 .qr-sign-in { align-items: center; text-align: center; }
-.qr-step { display: grid; justify-items: center; gap: var(--space-m); }
+.qr-step { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: var(--space-m); }
+/* (What can be done under a code to verify by: one under the other where large text leaves no
+   room beside, or the two would make the code wider than its dialog has room for.) */
+.qr-step ~ .dialog-actions { flex-wrap: wrap; }
 .qr-code { background: #fff; border-radius: var(--radius-s); image-rendering: pixelated; max-width: 100%; height: auto; }
 .check-code { font-size: 2.5rem; font-weight: 700; letter-spacing: 0.2em; font-variant-numeric: tabular-nums; margin: 0; }
 .approval-code { font: 700 1.75rem/1.2 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: 0.15em; margin: 0; overflow-wrap: anywhere; }

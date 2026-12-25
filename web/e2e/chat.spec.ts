@@ -2619,6 +2619,27 @@ test("a new device is verified by the code that a signed-in browser shows", asyn
   }).toPass();
   await expect(dialog.getByRole("status")).toHaveText("Scan this code with your other device.");
   await expect(dialog.getByRole("button", { name: "Compare emoji instead" })).toBeVisible();
+  // In a narrow window with the text at twice its size the code is a whole square, no wider
+  // than what stands above it; so are the buttons under it, one under the other.
+  const usual = a.viewportSize()!;
+  await a.setViewportSize({ width: 360, height: 740 });
+  await a.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
+  await code.scrollIntoViewIfNeeded();
+  if (process.env.SHOTS) await a.screenshot({ path: "../.lab/shots/verify-code-200.png" });
+  const head = (await dialog.locator(".dialog-body > header").boundingBox())!;
+  const square = (await code.boundingBox())!;
+  expect(Math.abs(square.width - square.height), "a square").toBeLessThanOrEqual(1);
+  for (const [what, one] of [
+    ["the code", code],
+    ["to stop", dialog.getByRole("button", { name: "Cancel", exact: true })],
+    ["the emoji instead", dialog.getByRole("button", { name: "Compare emoji instead" })],
+  ] as const) {
+    const box = (await one.boundingBox())!;
+    expect(box.x, `${what}: its start`).toBeGreaterThanOrEqual(head.x - 0.5);
+    expect(box.x + box.width, `${what}: its end`).toBeLessThanOrEqual(head.x + head.width + 0.5);
+  }
+  await a.evaluate(() => document.documentElement.style.removeProperty("font-size"));
+  await a.setViewportSize(usual);
   // The other shows none, as a browser cannot scan it; and the emoji begin on neither.
   await expect(a2.getByRole("main").getByRole("status")).toHaveText("Scan the code your other device shows.");
   await expect(a2.getByRole("img", { name: "QR code to verify with" })).toHaveCount(0);
