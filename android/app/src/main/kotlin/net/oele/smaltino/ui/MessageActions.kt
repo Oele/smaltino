@@ -111,6 +111,8 @@ fun MessageActions(
     onEdit: () -> Unit,
     /** Changes a poll of the user's own, in a form; none where that cannot be done, or not any more. */
     onEditPoll: (suspend (question: String, answers: List<String>, several: Boolean, hidden: Boolean) -> Unit)? = null,
+    /** Told as that form closes by itself, the poll not to be changed any more: what was typed is gone. */
+    onPollClosed: () -> Unit = {},
     /** Deletes it, with why if the user says: the room can read that. */
     onDelete: (String) -> Unit,
     /** A link to the message, for others; null while the timeline is not open. */
@@ -275,11 +277,18 @@ fun MessageActions(
 
     if (polling) {
         val poll = item.body as? EventBody.Poll
-        // Voted in, ended or changed elsewhere while the form was open: it closes.
-        if (poll == null || roomId == null || onEditPoll == null || suspended) {
-            LaunchedEffect(Unit) { onDismiss() }
+        // Its change on its way: the poll can read as that already, or have been voted in, and the
+        // core says how it went.
+        var saving by remember { mutableStateOf(false) }
+        // Voted in, ended or changed elsewhere while the form was open: it closes, and says why.
+        if (poll == null || roomId == null || suspended || (onEditPoll == null && !saving)) {
+            LaunchedEffect(Unit) {
+                onPollClosed()
+                onDismiss()
+            }
         } else {
-            PollDialog(roomId, poll, onDone = onDismiss, submit = onEditPoll)
+            // (Without `onEditPoll` a change is on its way, and the form takes no other.)
+            PollDialog(roomId, poll, onDone = onDismiss, onSaving = { saving = it }, submit = onEditPoll ?: { _, _, _, _ -> })
         }
         return
     }

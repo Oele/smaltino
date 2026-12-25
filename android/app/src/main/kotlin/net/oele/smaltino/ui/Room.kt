@@ -1681,10 +1681,10 @@ private fun ConversationAt(
             onReact = { key, shortcode -> react(item, key, shortcode) },
             onReply = { draft = Draft.Reply(item) },
             onEdit = { draft = Draft.Edit(item) },
-            onEditPoll = if (changeable() == null) null else { question, answers, several, hidden ->
-                // (Asked again: it can have waited behind what was still being sent.)
-                changeable()?.editPoll(item.id, question, answers, several, hidden)
+            onEditPoll = changeable()?.let { open ->
+                { question, answers, several, hidden -> open.editPoll(item.id, question, answers, several, hidden) }
             },
+            onPollClosed = { refuse(t("This poll can no longer be changed. Nothing was saved.")) },
             onDelete = { reason -> ask { it.deleteMessageWithReason(item.id, reason) } },
             permalink = timeline?.let { open -> suspend { open.permalink(item.id) } },
             versions = timeline?.let { open -> suspend { open.editHistory(item.id) } },
@@ -5179,6 +5179,8 @@ internal fun PollDialog(
     roomId: String,
     original: EventBody.Poll? = null,
     onDone: () -> Unit,
+    /** Told as a change is on its way (true), and once that failed (false). */
+    onSaving: (Boolean) -> Unit = {},
     submit: suspend (question: String, answers: List<String>, several: Boolean, hidden: Boolean) -> Unit,
 ) {
     val before = remember(original) { original?.answers?.map { it.text } }
@@ -5260,14 +5262,24 @@ internal fun PollDialog(
                 onClick = {
                     busy = true
                     problem = null
-                    SendOrder.launch(scope, roomId) {
+                    val send: suspend () -> Unit = {
                         try {
                             submit(question, filled, several, hidden)
                             onDone()
                         } catch (e: ClientException) {
-                            problem = e.message
+                            problem = errorWords(e)
                             busy = false
+                            onSaving(false)
                         }
+                    }
+                    // A new poll goes in its place among what is sent. A change to one comes to
+                    // the same before that as after it: it does not wait for a video that is
+                    // being made ready (as on the web, `besideOrder`).
+                    if (original == null) {
+                        SendOrder.launch(scope, roomId, send)
+                    } else {
+                        onSaving(true)
+                        scope.launch { send() }
                     }
                 },
                 modifier = Modifier.testTag(if (original == null) "poll-ask" else "poll-save"),
