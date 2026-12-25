@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.net.Uri
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -28,6 +29,7 @@ import androidx.test.espresso.intent.Intents.intending
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.google.android.apps.common.testing.accessibility.framework.uielement.ViewHierarchyElement
 import java.io.File
 import java.net.URLEncoder
 import kotlinx.coroutines.runBlocking
@@ -85,6 +87,13 @@ class SpacesTest : AppTest() {
                 .put("json", JSONObject().put("errcode", "M_FORBIDDEN").put("error", words)),
         ),
     ).getInt("id")
+
+    /** The question's own way back (the arrow behind it can have its name shown beside it). */
+    private val wayBack = hasText("Back") and hasClickAction()
+
+    /** (A room to join lies at the list's foot under the +, and is scrolled out from under it.) */
+    override fun passedOverHere(check: String, item: ViewHierarchyElement): Boolean =
+        check == "TouchTargetSizeCheck" && generateSequence(item) { it.parentView }.any { it.testTag?.toString() == "conversation-list" }
 
     /** Goes to where [matcher] is in the list [list], and touches it. */
     private fun choose(list: String, matcher: SemanticsMatcher) {
@@ -201,7 +210,7 @@ class SpacesTest : AppTest() {
         waitFor("what cannot be undone", hasText("Only an invitation brings you back", substring = true))
         shotInEach("leave-space-asked")
         // The way back, and out: nothing was left.
-        app.onNodeWithText("Back").performClick()
+        app.onNode(wayBack).performClick()
         waitFor("still ticked", box("Clay") and isOn())
         app.onNodeWithText("Cancel").performClick()
         waitUntil("the question gone") { gone(hasTestTag("leave-space-rooms")) }
@@ -452,7 +461,7 @@ class SpacesTest : AppTest() {
             toTheAnswer()
             waitFor("the last of them", hasTestTag("leave-named") and hasText("Wheel throwing on Thursday evenings"))
             shot("leave-space-answer-large")
-            app.onNodeWithText("Back").performClick()
+            app.onNode(wayBack).performClick()
             waitFor("the rooms again", hasTestTag("leave-space-next"))
             app.onNodeWithText("Cancel").performClick()
             waitUntil("the question gone") { gone(hasTestTag("leave-space-rooms")) }
