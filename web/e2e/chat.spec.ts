@@ -21233,6 +21233,138 @@ test("files dropped on a conversation are laid ready to send", async ({ browser 
   await expect(a.locator(".room.dropping")).toHaveCount(0);
 });
 
+/**
+ * From the next load of `page` on, its conversations open only once let go of (`openNow`), as
+ * against a server that takes its time; or not at all, as the user is taken out of the room
+ * just then (`refuseNow`). Held on the way to the core, so that nothing hangs on how fast that is.
+ */
+async function holdOpening(page: Page) {
+  await page.addInitScript(() => {
+    let decide: (how: string) => void = () => {};
+    let decided = new Promise<string>((done) => (decide = done));
+    window.addEventListener("decide-opening", (event) => {
+      decide((event as CustomEvent<string>).detail);
+      // (What is opened after a refusal is held again.)
+      if ((event as CustomEvent<string>).detail === "refuse") decided = new Promise<string>((done) => (decide = done));
+    });
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message, transfer) {
+      const send = (asked: unknown) => post.call(this, asked, transfer as StructuredSerializeOptions);
+      if (message.op !== "openTimeline") return send(message);
+      void decided.then((how) => send(how === "refuse" ? { ...message, roomId: "!nowhere:example.org" } : message));
+    };
+  });
+}
+const decideOpening = (page: Page, how: "open" | "refuse") =>
+  page.evaluate((how) => window.dispatchEvent(new CustomEvent("decide-opening", { detail: how })), how);
+
+// The conversation is on the screen before the core has it open: right after the page was
+// loaded for a moment, longer where the server is slow. Files given to it then were dropped
+// without a word, and keys pressed then did nothing (25 December 2026).
+test("what a conversation is given while it opens is kept, and goes in order once it is open", async ({ browser }) => {
+  const ann = await register(`ann${runId()}`);
+  const token = await apiToken(ann);
+  const room = await createPlainRoom(token, "Kiln");
+  await createPlainRoom(token, "Shelf");
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  await openRow(a, "Kiln");
+  await expect(composer(a)).toBeEnabled();
+  await holdOpening(a);
+  await a.reload();
+  await expect(composer(a)).toBeVisible();
+  const ready = a.getByRole("list", { name: "Files to send" });
+  const laid = () => ready.getByRole("listitem").getByRole("button").evaluateAll((all) => all.map((one) => one.getAttribute("aria-label")));
+
+  // Picked, dropped on the conversation, pasted in the box: all lie ready, in that order.
+  await a.locator('.composer input[type="file"][multiple]').setInputFiles(PICTURE);
+  await a.locator(".conversation-frame").evaluate((over) => {
+    const carried = new DataTransfer();
+    carried.items.add(new File(["glaze notes"], "notes.txt", { type: "text/plain" }));
+    over.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: carried }));
+  });
+  await composer(a).evaluate((box) => {
+    const carried = new DataTransfer();
+    carried.items.add(new File(["more"], "more.txt", { type: "text/plain" }));
+    box.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: carried }));
+  });
+  await expect.poll(laid, { timeout: 5_000 }).toEqual(["Remove picture.png", "Remove notes.txt", "Remove more.txt"]);
+
+  // Written and sent, without waiting for anything; and something after it, and after that
+  // words that are not sent.
+  await composer(a).click();
+  await a.keyboard.type("from the kiln");
+  await expect(composer(a)).toHaveValue("from the kiln");
+  await a.keyboard.press("Enter");
+  await expect(ready).toHaveCount(0);
+  await expect(composer(a)).toHaveValue("");
+  await a.keyboard.type("and still warm");
+  await a.keyboard.press("Enter");
+  await a.keyboard.type("half a thought");
+  // It says why nothing shows yet.
+  await expect(a.locator(".composer").getByRole("status")).toHaveText("Sending once the conversation is open…");
+  const sent = async () =>
+    (await rawEvents(token, room))
+      .reverse()
+      .filter((event) => event.type === "m.room.message")
+      .map((event) => `${String(event.content.filename ?? "")} ${String(event.content.body)}`.trim());
+  expect(await sent()).toEqual([]);
+
+  // Open: all of it goes, in the order it was given.
+  await decideOpening(a, "open");
+  await expect.poll(sent).toEqual(["picture.png from the kiln", "notes.txt notes.txt", "more.txt more.txt", "and still warm"]);
+  await expect(messages(a).getByText("and still warm")).toBeVisible();
+  await expect(a.locator(".composer").getByRole("status")).toHaveCount(0);
+  await expect(composer(a)).toHaveValue("half a thought");
+
+  // Left for another conversation before it is open: what was sent goes where it was sent.
+  await composer(a).fill("");
+  await a.reload();
+  await expect(composer(a)).toBeVisible();
+  await composer(a).click();
+  await a.keyboard.type("said in passing");
+  await a.keyboard.press("Enter");
+  await openRow(a, "Shelf");
+  await decideOpening(a, "open");
+  await expect.poll(sent).toContain("said in passing");
+  await expect(composer(a)).toHaveValue("");
+});
+
+test("a conversation that cannot be opened gives back what it was given meanwhile", async ({ browser }) => {
+  const ann = await register(`ann${runId()}`);
+  const token = await apiToken(ann);
+  const room = await createPlainRoom(token, "Kiln");
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  await openRow(a, "Kiln");
+  await expect(composer(a)).toBeEnabled();
+  await holdOpening(a);
+  await a.reload();
+  await expect(composer(a)).toBeVisible();
+  await a.locator('.composer input[type="file"][multiple]').setInputFiles(PICTURE);
+  const ready = a.getByRole("list", { name: "Files to send" });
+  await expect(ready.getByRole("listitem")).toHaveCount(1, { timeout: 5_000 });
+  await composer(a).click();
+  await a.keyboard.type("from the kiln");
+  await a.keyboard.press("Enter");
+  await a.keyboard.type("and still warm");
+  await a.keyboard.press("Enter");
+  await a.keyboard.type("half a thought");
+  await expect(composer(a)).toHaveValue("half a thought");
+
+  await decideOpening(a, "refuse");
+  const failed = a.locator(".error-view");
+  await expect(failed.getByText("Could not open the conversation")).toBeVisible();
+  // Asked again, all of it is there as it was given, and nothing was sent by itself.
+  await failed.getByRole("button", { name: "Try again" }).click();
+  await expect(composer(a)).toHaveValue("from the kiln\nand still warm\nhalf a thought");
+  await expect(ready.getByRole("button", { name: "Remove picture.png" })).toBeVisible();
+  await decideOpening(a, "open");
+  await expect(a.getByRole("button", { name: "Attach" })).toBeEnabled();
+  await expect(composer(a)).toHaveValue("from the kiln\nand still warm\nhalf a thought");
+  expect((await rawEvents(token, room)).filter((event) => event.type === "m.room.message")).toEqual([]);
+});
+
 // Every control that switches between things, pressed in another language than the tests
 // are written in: what it switches to must not hang on what it is called. (A tab that was
 // told apart by its English name once had no way back in Dutch.)
