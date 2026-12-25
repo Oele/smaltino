@@ -147,10 +147,10 @@ fn packs(state: &[Value], kind: &str) -> serde_json::Map<String, Value> {
         .filter(|event| event["type"] == kind)
         .map(|event| {
             let mut content = event["content"].clone();
-            content
-                .as_object_mut()
-                .unwrap()
-                .remove("net.oele.smaltino.copy");
+            // (What this app notes of its own writing.)
+            let whole = content.as_object_mut().unwrap();
+            whole.remove("net.oele.smaltino.copy");
+            whole.remove("net.oele.smaltino.after");
             (event["state_key"].as_str().unwrap().to_owned(), content)
         })
         .collect()
@@ -784,6 +784,343 @@ async fn older_versions_and_other_apps_write_beside_it() {
     ada.put("glove").await.unwrap();
     ada.settled(&["apron", "clay", "cup", "glove", "oven", "wheel"])
         .await;
+}
+
+const PACKS_WRITTEN: &str = "/rooms/[^/]+/state/m.room.image_pack/";
+
+/// Waits until a rule of the proxy's keeps a request waiting.
+async fn kept_waiting(proxy: &Proxy, what: &str, method: &str, path: &str) {
+    let query = json!({"method": method, "path": path});
+    proxy
+        .wait_for(what, &query, |passed| {
+            let last = passed.last()?;
+            (last.state != "done" && last.state != "gone").then_some(())
+        })
+        .await;
+}
+
+/// Two devices that write the same pack at the same moment: Matrix keeps what came last, and
+/// each had read what was there before the other's. Both changes stand, whichever came last,
+/// and also what was taken out.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_devices_that_write_the_same_pack_both_have_their_way() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let ada = one(&lab, "same", Some(proxy.url()), None).await;
+    ada.app
+        .put_in_own_pack(
+            ["clay", "cup", "glaze"].map(image).to_vec(),
+            None,
+            PackUse::Both,
+        )
+        .await
+        .unwrap();
+    let own = ada.settled(&["clay", "cup", "glaze"]).await;
+    let (tablet, _handle, _list) = syncing(&ada.store, &lab, &ada.name, PASSWORD).await;
+
+    // The first device has read the pack, and what it writes comes after all that the tablet
+    // did meanwhile: over it.
+    let rule = json!({"action": "stall", "method": "PUT", "path": PACKS_WRITTEN, "times": 1});
+    for (mine, theirs, left) in [
+        (
+            Change::Put("kiln"),
+            Change::Put("wheel"),
+            &["clay", "cup", "glaze", "kiln", "wheel"][..],
+        ),
+        (
+            Change::Remove("cup"),
+            Change::Put("oven"),
+            &["clay", "glaze", "kiln", "oven", "wheel"],
+        ),
+        (
+            Change::Put("sieve"),
+            Change::Remove("clay"),
+            &["glaze", "kiln", "oven", "sieve", "wheel"],
+        ),
+        (
+            Change::Remove("glaze"),
+            Change::Remove("oven"),
+            &["kiln", "sieve", "wheel"],
+        ),
+    ] {
+        let late = proxy.add(&rule).await;
+        let ((), mine) = tokio::join!(
+            async {
+                kept_waiting(&proxy, "the pack on its way", "PUT", PACKS_WRITTEN).await;
+                theirs.on(&tablet).await.unwrap();
+                proxy.remove(late).await;
+            },
+            mine.on(&ada.app)
+        );
+        mine.unwrap();
+        ada.settled(left).await;
+    }
+    ada.shows("both devices' changes", &["kiln", "sieve", "wheel"])
+        .await;
+
+    // An app that looks at nothing writes over it, before this one has looked: once more.
+    let before = packs(&ada.api.state(&own).await, LASTING)["emoji-and-stickers"].clone();
+    let mut theirs = before.clone();
+    theirs["images"]["apron"] = entry("apron");
+    let answered = proxy
+        .add(&json!({"action": "hold", "method": "PUT", "path": PACKS_WRITTEN, "times": 1}))
+        .await;
+    let (mine, ()) = tokio::join!(ada.put("bowl"), async {
+        kept_waiting(&proxy, "the pack written", "PUT", PACKS_WRITTEN).await;
+        for _ in 0..100 {
+            let all = ada.api.everything().await;
+            if all.contains("mxc://example.org/bowl") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        ada.api
+            .write(&own, LASTING, "emoji-and-stickers", &theirs)
+            .await;
+        proxy.remove(answered).await;
+    });
+    mine.unwrap();
+    ada.settled(&["apron", "bowl", "kiln", "sieve", "wheel"])
+        .await;
+
+    // One that never stands is one that was not added, and that is said.
+    let lost = proxy
+        .add(&json!({"action": "answer", "json": {"event_id": "$nowhere"}, "method": "PUT", "path": PACKS_WRITTEN}))
+        .await;
+    let never = ada.put("glove").await;
+    assert!(matches!(never, Err(Error::OwnPackBusy)), "{never:?}");
+    proxy.remove(lost).await;
+    ada.shows(
+        "nothing of that",
+        &["apron", "bowl", "kiln", "sieve", "wheel"],
+    )
+    .await;
+}
+
+enum Change<'a> {
+    Put(&'a str),
+    Remove(&'a str),
+}
+
+impl Change<'_> {
+    async fn on(&self, app: &App) -> Result<(), Error> {
+        match self {
+            Self::Put(name) => {
+                app.put_in_own_pack(vec![image(name)], None, PackUse::Both)
+                    .await
+            }
+            Self::Remove(name) => app.remove_from_own_pack(name).await,
+        }
+    }
+}
+
+/// A device that wrote over what another did, and stopped there, with no time to look: the next
+/// change, of whichever device, brings back what it wrote over.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_stopped_device_wrote_over_comes_back() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let ada = one(&lab, "stopped", Some(proxy.url()), None).await;
+    ada.put("cup").await.unwrap();
+    ada.put("kiln").await.unwrap();
+    ada.settled(&["cup", "kiln"]).await;
+    let (tablet, _handle, _list) = syncing(&ada.store, &lab, &ada.name, PASSWORD).await;
+    let late = proxy
+        .add(&json!({"action": "stall", "method": "PUT", "path": PACKS_WRITTEN, "times": 1}))
+        .await;
+    let (mine, stopped) = tokio::join!(ada.put("clay"), async {
+        kept_waiting(&proxy, "the pack on its way", "PUT", PACKS_WRITTEN).await;
+        Change::Put("wheel").on(&tablet).await.unwrap();
+        Change::Remove("kiln").on(&tablet).await.unwrap();
+        // From here on the server gives no answer but to the writing itself.
+        let no = json!({"errcode": "M_FORBIDDEN", "error": "Not now"});
+        let mut rules = Vec::new();
+        for path in ["/state$", "/messages"] {
+            let rule =
+                json!({"action": "fail", "status": 403, "json": no, "method": "GET", "path": path});
+            rules.push(proxy.add(&rule).await);
+        }
+        proxy.remove(late).await;
+        rules
+    });
+    mine.unwrap();
+    for rule in stopped {
+        proxy.remove(rule).await;
+    }
+    Change::Put("oven").on(&tablet).await.unwrap();
+    ada.settled(&["clay", "cup", "oven", "wheel"]).await;
+    ada.shows("all of it", &["clay", "cup", "oven", "wheel"])
+        .await;
+}
+
+/// A picture that another device puts at the last moment in the second of two rooms, which is
+/// being left: it comes along, also where the server is gone right after that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_put_in_a_room_that_is_being_left_comes_along() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let ada = one(&lab, "late", Some(proxy.url()), None).await;
+    ada.put("cup").await.unwrap();
+    let own = ada.settled(&["cup"]).await;
+    let leaves = "/leave$";
+    let mut all = vec!["cup".to_owned()];
+    // Nothing goes wrong; the room cannot be read any more; it is not written to the first one.
+    for (n, broken) in [None, Some(("GET", "/state$")), Some(("PUT", PACKS_WRITTEN))]
+        .into_iter()
+        .enumerate()
+    {
+        let names = |what: &str| format!("{what}{n}");
+        let other = ada
+            .api
+            .create(&json!({
+                "preset": "private_chat", "name": "My emoji", "creation_content": {"type": ROOM_TYPE},
+                "initial_state": [{"type": LASTING, "state_key": "emoji-and-stickers",
+                                   "content": old_pack(&[&names("clay")])}],
+            }))
+            .await;
+        all.push(names("clay"));
+        for _ in 0..100 {
+            if ada.shown().await.0.contains(&names("clay")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let left = proxy
+            .add(&json!({"action": "stall", "method": "POST", "path": leaves, "times": 1}))
+            .await;
+        let mine = names("wheel");
+        let (put, rule) = tokio::join!(ada.put(&mine), async {
+            kept_waiting(&proxy, "the room being left", "POST", leaves).await;
+            let pack = old_pack(&[&names("clay"), &names("late")]);
+            ada.api
+                .write(&other, LASTING, "emoji-and-stickers", &pack)
+                .await;
+            let rule = match broken {
+                Some((method, path)) => Some(
+                    proxy
+                        .add(
+                            &json!({"action": "fail", "status": 403, "method": method, "path": path,
+                                     "json": {"errcode": "M_FORBIDDEN", "error": "Not now"}}),
+                        )
+                        .await,
+                ),
+                None => None,
+            };
+            proxy.remove(left).await;
+            rule
+        });
+        put.unwrap();
+        if let Some(rule) = rule {
+            proxy.remove(rule).await;
+            ada.put(&names("oven")).await.unwrap();
+            all.push(names("oven"));
+        }
+        all.extend([names("late"), mine]);
+        all.sort();
+        let wanted: Vec<&str> = all.iter().map(String::as_str).collect();
+        assert_eq!(ada.settled(&wanted).await, own);
+        ada.shows("the late one", &wanted).await;
+    }
+}
+
+/// Rooms on the list for every room that this device does not know: of someone else's only
+/// what kind of room it is is asked, and one that does not answer stands in nobody's way. One
+/// for own emoji that cannot be read is not taken for an empty one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_that_does_not_answer_stands_in_nobodys_way() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let ada = one(&lab, "foreign", Some(proxy.url()), None).await;
+    ada.put("cup").await.unwrap();
+    let own = ada.settled(&["cup"]).await;
+    let ben = format!("ownbea{}", common::run());
+    register(&lab, &ben, PASSWORD).await;
+    let ben = api_login(&lab, &ben, PASSWORD).await;
+    let theirs =
+        common::api_create_public_room(&lab, &ben, "Theirs", &format!("t{}", common::run())).await;
+    let mut on = ada.api.kept(EVERYWHERE).await;
+    for foreign in [&*theirs, "!nowhere:example.org"] {
+        on["rooms"][foreign] = json!({"": {}});
+    }
+    ada.api.keep(EVERYWHERE, &on).await;
+    let broken = proxy
+        .add(&json!({"action": "fail", "status": 502, "json": "Bad gateway", "path": "/rooms/(!|%21)nowhere"}))
+        .await;
+    ada.put("kiln").await.unwrap();
+    assert_eq!(ada.shown().await.0, ["cup", "kiln"]);
+    let whole = proxy
+        .log(&json!({"method": "GET", "path": "/state$"}))
+        .await;
+    let of = |room: &str| {
+        room.trim_start_matches('!')
+            .split(':')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        whole
+            .iter()
+            .all(|passed| passed.path.contains(&of(&own)) || passed.path.contains(&of(&ada.room))),
+        "{whole:?}"
+    );
+    // They stay on the list, which is not this change's.
+    let on = ada.api.kept(EVERYWHERE).await;
+    assert_eq!(on["rooms"].as_object().unwrap().len(), 3, "{on}");
+    proxy.remove(broken).await;
+
+    // Its own that cannot be read: nothing is changed, and that is said.
+    let broken = proxy
+        .add(
+            &json!({"action": "fail", "status": 502, "json": "Bad gateway", "method": "GET",
+                     "path": format!("/rooms/[^/]*{}[^/]*/state$", of(&own))}),
+        )
+        .await;
+    assert!(ada.put("wheel").await.is_err());
+    proxy.remove(broken).await;
+    assert_eq!(ada.api.own_rooms().await, [own.clone()]);
+    ada.put("wheel").await.unwrap();
+    assert_eq!(ada.shown().await.0, ["cup", "kiln", "wheel"]);
+}
+
+/// What came of asking for a room is said as it is: not that there is no place for so many.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_is_down_is_no_full_pack() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let ada = one(&lab, "down", Some(proxy.url()), None).await;
+    let many: Vec<PackImage> = (0..700).map(|i| image(&format!("p{i:04}"))).collect();
+    let put = async || {
+        ada.app
+            .put_in_own_pack(many.clone(), None, PackUse::Both)
+            .await
+    };
+    for (what, status, errcode, full) in [
+        ("down", 502, None, false),
+        ("busy", 429, Some("M_LIMIT_EXCEEDED"), false),
+        ("not allowed", 403, Some("M_FORBIDDEN"), true),
+    ] {
+        let json = errcode.map_or(
+            json!("Bad gateway"),
+            |code| json!({"errcode": code, "error": "Not now"}),
+        );
+        let rule = proxy
+            .add(&json!({"action": "fail", "status": status, "json": json, "method": "POST", "path": "/createRoom"}))
+            .await;
+        let said = put().await;
+        assert_eq!(
+            matches!(said, Err(Error::OwnPackFull)),
+            full,
+            "{what}: {said:?}"
+        );
+        assert!(said.is_err(), "{what}");
+        // A few are kept all the same, with the account.
+        ada.put("cup").await.unwrap();
+        ada.app.remove_from_own_pack("cup").await.unwrap();
+        proxy.remove(rule).await;
+    }
+    put().await.unwrap();
+    assert_eq!(ada.shown().await.0.len(), 700);
 }
 
 /// A room that the user left, one that was upgraded, and one that someone else came into.

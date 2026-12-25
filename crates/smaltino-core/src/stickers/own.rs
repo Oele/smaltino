@@ -18,46 +18,61 @@
 //!   change is made, the result is written to the room and read back, the room is switched on,
 //!   and only then is the old place emptied. What was interrupted is finished by the next
 //!   change, and until then whatever is in both places is shown once.
+//! - **At the same moment** two devices can write the same pack, and Matrix keeps what came
+//!   last. So whoever wrote looks whether its own change stands, and goes round again where it
+//!   does not; and it looks in the room's history whether its writing took the place of
+//!   something it had not read ([`overwritten`]), and takes that along. Only then is the copy
+//!   written: a pack whose copy is not its own was written by someone who was stopped before
+//!   that look, and the next change takes it over from there.
 //! - **Older versions** go on writing to the account's data. What is there is shown, and taken
 //!   along at the next change.
 //! - **Two devices** can each make a room. All of them take the one that the server dated
 //!   first ([`Held`]); what is in the others is shown with it, and moved into it by the next
-//!   change, which then leaves them.
+//!   change, which then leaves them ([`Own::put_away`]).
 //! - **No room** can be made where the server refuses it, or while parental control holds. Then
 //!   the pack stays in the account's data, as before.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use futures_util::future::join_all;
 use matrix_sdk::{
     Client, Room, RoomState,
     config::RequestConfig,
     deserialized_responses::RawAnySyncOrStrippedState,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedUserId, RoomId, RoomVersionId, UserId,
-        api::client::{
-            membership::leave_room,
-            room::create_room::v3::{Request as CreateRoomRequest, RoomPreset},
-            state::{get_state_events, send_state_event},
+        EventId, MilliSecondsSinceUnixEpoch, OwnedRoomId, OwnedUserId, RoomId, RoomVersionId,
+        UserId,
+        api::{
+            client::{
+                config::get_global_account_data,
+                context::get_context,
+                membership::leave_room,
+                message::get_message_events,
+                room::create_room::v3::{Request as CreateRoomRequest, RoomPreset},
+                state::{get_state_event_for_key, get_state_events, send_state_event},
+            },
+            error::ErrorKind,
         },
         events::{
-            AnyStateEvent, GlobalAccountDataEventType, StateEventType,
+            AnyStateEvent, AnyTimelineEvent, GlobalAccountDataEventType, StateEventType,
             room::power_levels::{RoomPowerLevels, RoomPowerLevelsSource},
         },
         serde::{Base64, Raw},
     },
     sleep::sleep,
+    timeout::timeout,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
-    EVERYWHERE, EVERYWHERE_BEFORE, KEPT_CHECK_INTERVAL, KEPT_CHECKS, OWN_BEFORE, PACK, PACK_BEFORE,
-    PackUse, Packs,
+    ASKED_WITHIN, EVERYWHERE, EVERYWHERE_BEFORE, KEPT_CHECK_INTERVAL, KEPT_CHECKS, OWN_BEFORE,
+    PACK, PACK_BEFORE, PackUse, Packs,
     brought::owed_to_both,
     emoji_zip::unique_name,
-    from_sync, is_pack,
+    from_sync, is_pack, is_refused,
     manage::{CREDIT_CHARS, NAME_CHARS, picture_of, shown_line, use_of},
-    pack_name,
+    pack_name, read_everywhere,
 };
 use crate::{App, Error, Result, words::t};
 
@@ -67,6 +82,15 @@ const ROOM_TYPE: &str = "net.oele.smaltino.own_emoji";
 
 /// Where a copy of a pack says what was in it when it was written: see [`seal`].
 const SEAL: &str = "net.oele.smaltino.copy";
+
+/// Where a pack of the room says after which event it was written: the one its writer had
+/// read, with a [`seal`], so that it says nothing once another app has changed the pack.
+const AFTER: &str = "net.oele.smaltino.after";
+
+/// What a room says that is about to be left, since all it held is in another (this event's
+/// `room`). It tells such a room from one that the user left themselves, whose pictures are
+/// gone, as the room's topic has it.
+const MOVED: &str = "net.oele.smaltino.moved";
 
 /// How many pictures one's own pack may have: as many as can be saved as a ZIP, or imported.
 pub(super) const PICTURES_AT_MOST: usize = 1000;
@@ -79,8 +103,15 @@ const PACK_PICTURES: usize = 350;
 /// How large the pack may become where it stays in the account's data, in one piece.
 const ACCOUNT_BYTES: usize = 56 * 1024;
 
-/// How often a change starts over because something was written in the old place meanwhile.
+/// How often a change starts over because something was written meanwhile, by another device
+/// or in the old place.
 const ROUNDS: u32 = 5;
+
+/// How many pages of a room's history are looked through, and how long one is: mostly the last
+/// writing of a pack and the one before it say enough.
+const PAGES: u32 = 10;
+const FIRST_PAGE: u32 = 2;
+const PAGE: u32 = 30;
 
 /// Whether the user made this room, for their own emoji. (By the sender of the event that
 /// made it, which the server vouches for: a room that someone else gave this type is none.)
@@ -165,6 +196,8 @@ pub(super) struct Whole {
     face: Option<String>,
     /// What another app called the pack, while it is in the account's data.
     pub(super) name: Option<String>,
+    /// Whom the pictures that came in with this change are owed to.
+    owes: Option<String>,
 }
 
 impl Whole {
@@ -211,12 +244,7 @@ impl Whole {
             return;
         }
         let name = if self.pictures.contains_key(&clean) {
-            let mut used: HashSet<String> = self
-                .pictures
-                .keys()
-                .map(|name| name.to_ascii_lowercase())
-                .collect();
-            unique_name(clean, &mut used)
+            unique_name(clean, &mut self.names_taken())
         } else {
             clean
         };
@@ -231,6 +259,13 @@ impl Whole {
     /// Says whom pictures that came in are owed to, beside whom the others are.
     pub(super) fn owe(&mut self, credit: Option<&str>) {
         self.credit = owed_to_both(self.credit.as_deref(), credit);
+        self.owes = credit.map(str::to_owned);
+    }
+
+    /// The names that are taken, as [`unique_name`] has them.
+    pub(super) fn names_taken(&self) -> HashSet<String> {
+        let names = self.pictures.keys();
+        names.map(|name| name.to_ascii_lowercase()).collect()
     }
 
     /// Takes a picture out; whether it was there.
@@ -505,11 +540,15 @@ struct Shelf {
     /// Those under the name that lasts, by key, and the copies; a deleted one too.
     lasting: BTreeMap<String, Value>,
     copies: BTreeMap<String, Value>,
+    /// The event that each of those under the name that lasts stands in.
+    events: BTreeMap<String, String>,
     /// The packs that count: under the name that lasts, and one that another app made under
     /// the name of before alone.
     packs: BTreeMap<String, Value>,
     /// Copies that another app changed: they may hold what it added.
     changed: Vec<Value>,
+    /// What someone wrote over without having seen it, and did not get to put right.
+    unseen: Unseen,
 }
 
 impl Shelf {
@@ -528,7 +567,20 @@ impl Shelf {
                 })
                 .collect()
         };
-        let (lasting, copies) = (under(PACK), under(PACK_BEFORE));
+        let (mut lasting, copies) = (under(PACK), under(PACK_BEFORE));
+        for content in lasting.values_mut().filter_map(Value::as_object_mut) {
+            content.remove(AFTER);
+        }
+        let events = state
+            .iter()
+            .filter(|event| {
+                event.get_field::<String>("type").ok().flatten().as_deref() == Some(PACK)
+            })
+            .filter_map(|event| {
+                let key = event.get_field("state_key").ok()??;
+                Some((key, event.get_field("event_id").ok()??))
+            })
+            .collect();
         let mut packs = lasting.clone();
         packs.retain(|_, content| is_pack(content));
         let mut changed = Vec::new();
@@ -546,16 +598,163 @@ impl Shelf {
         Self {
             lasting,
             copies,
+            events,
             packs,
             changed,
+            unseen: Unseen::default(),
         }
     }
 
+    /// The packs whose copy is not theirs: whoever wrote them was stopped, or knows of no copies.
+    fn unfinished(&self) -> BTreeSet<String> {
+        let nothing = json!({});
+        self.lasting
+            .iter()
+            .filter(|(key, content)| *self.copies.get(*key).unwrap_or(&nothing) != copy_of(content))
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
     fn add_to(&self, whole: &mut Whole) {
-        for content in self.packs.values().chain(&self.changed) {
+        for (key, content) in &self.packs {
+            whole.take(&self.unseen.without_removed(key, content));
+        }
+        for content in &self.changed {
             whole.take(content);
         }
+        for (name, picture) in &self.unseen.added {
+            whole.add(name, picture.clone());
+        }
     }
+
+    /// The packs that count, as one.
+    fn as_whole(&self) -> Whole {
+        let mut whole = Whole::default();
+        for content in self.packs.values() {
+            whole.take(content);
+        }
+        whole
+    }
+}
+
+/// `content` with a word of the event it is written after, which is what its writer had read:
+/// none where there was nothing.
+fn written_after(content: &Value, event: Option<&String>) -> Value {
+    let mut noted = content.clone();
+    if let Some(whole) = noted.as_object_mut() {
+        whole.insert(
+            AFTER.to_owned(),
+            json!({ "event": event, "seal": seal(content) }),
+        );
+    }
+    noted
+}
+
+/// A pack as it was once written, in the room's history.
+struct Written {
+    key: String,
+    event: String,
+    /// The event it was written after, as its writer says (which may be none); nothing where
+    /// the writer does not say.
+    after: Option<Option<String>>,
+    content: Value,
+}
+
+impl Written {
+    fn read(event: &Raw<AnyTimelineEvent>) -> Option<Self> {
+        if event.get_field::<String>("type").ok()?? != PACK {
+            return None;
+        }
+        let mut content = event.get_field::<Value>("content").ok()??;
+        let said = content.as_object_mut()?.remove(AFTER);
+        let after = said
+            .filter(|said| said.get("seal") == Some(&seal(&content)))
+            .map(|said| Some(said.get("event")?.as_str()?.to_owned()));
+        Some(Self {
+            key: event.get_field("state_key").ok()??,
+            event: event.get_field("event_id").ok()??,
+            after,
+            content,
+        })
+    }
+
+    fn has(&self, url: &str) -> bool {
+        pictures_in(&self.content).any(|(_, picture)| picture.url() == url)
+    }
+}
+
+/// What was written over by someone who had not seen it.
+#[derive(Debug, Default, PartialEq)]
+struct Unseen {
+    /// Pictures that came in, by name, and are in none of the packs written since.
+    added: Vec<(String, Picture)>,
+    /// Those that were taken out, as pack and address, and came back by it.
+    removed: BTreeSet<(String, String)>,
+}
+
+impl Unseen {
+    fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty()
+    }
+
+    /// The content of the pack `key` without what was taken out of it. (A picture that was
+    /// moved to another pack is still in that one.)
+    fn without_removed(&self, key: &str, content: &Value) -> Value {
+        let mut content = content.clone();
+        if let Some(images) = content.get_mut("images").and_then(Value::as_object_mut) {
+            images.retain(|_, entry| {
+                let url = entry.get("url").and_then(Value::as_str).unwrap_or_default();
+                !self.removed.contains(&(key.to_owned(), url.to_owned()))
+            });
+        }
+        content
+    }
+}
+
+/// What was written over unseen in one pack, by its `history`, the latest first; none where that
+/// does not go back far enough and is not all there is (`whole`). What the room still holds,
+/// in whichever pack, is not lost (`held`, by address).
+///
+/// Each pack says after which event it was written. Where that is not the one it took the
+/// place of, others wrote in between, and its writer did not know: what they changed is the
+/// difference between the two. That goes back to the first pack whose writer knew what it
+/// replaced, since that writer has looked at what was before it.
+fn overwritten(history: &[Written], held: &HashSet<&str>, whole: bool) -> Option<Unseen> {
+    let mut unseen = Unseen::default();
+    for (at, written) in history.iter().enumerate() {
+        // (An app that does not say has read what was there, as far as anyone can tell.)
+        let Some(after) = &written.after else { break };
+        let earlier = &history[at + 1..];
+        let Some(replaced) = earlier.first() else {
+            return whole.then_some(unseen);
+        };
+        if after.as_ref() == Some(&replaced.event) {
+            break;
+        }
+        let read = earlier
+            .iter()
+            .find(|one| Some(&one.event) == after.as_ref());
+        if after.is_some() && read.is_none() {
+            // (Where the history does not have it any more, there is nothing to compare with.)
+            return whole.then_some(unseen);
+        }
+        for (name, picture) in pictures_in(&replaced.content) {
+            let url = picture.url();
+            let known = read.is_some_and(|read| read.has(url));
+            let since = held.contains(url) || history[..=at].iter().any(|later| later.has(url));
+            let told = unseen.added.iter().any(|(_, one)| one.url() == url);
+            if !known && !since && !told {
+                unseen.added.push((name.clone(), picture));
+            }
+        }
+        for (_, picture) in read.iter().flat_map(|read| pictures_in(&read.content)) {
+            let url = picture.url();
+            if !replaced.has(url) && written.has(url) {
+                unseen.removed.insert((written.key.clone(), url.to_owned()));
+            }
+        }
+    }
+    Some(unseen)
 }
 
 /// A room of the user's own emoji, as the server has it. Where there are several, the first
@@ -565,6 +764,9 @@ impl Shelf {
 #[derive(Debug)]
 struct Held {
     closed: bool,
+    /// Whether it has been left, by a device that moved what it held ([`MOVED`]): it may hold
+    /// what came in at the last moment.
+    left: bool,
     made: MilliSecondsSinceUnixEpoch,
     room: OwnedRoomId,
     shelf: Shelf,
@@ -575,10 +777,10 @@ impl Held {
         (self.closed, self.made, &self.room)
     }
 
-    /// The room with this state, unless the server knows better than this device: that `me` is
-    /// no longer in it, or no longer alone.
+    /// The room with this state, unless the server knows better than this device: that `me`
+    /// left it, but to move what it held, or is no longer alone in it.
     fn read(room: &RoomId, state: &[Raw<AnyStateEvent>], me: &UserId) -> Option<Self> {
-        let (mut made, mut replaced, mut joined) = (None, false, false);
+        let (mut made, mut replaced, mut joined, mut moved) = (None, false, false, false);
         let (mut rules, mut levels) = (None, RoomPowerLevelsSource::None);
         for event in state {
             let Some(kind) = event.get_field::<String>("type").ok().flatten() else {
@@ -600,6 +802,7 @@ impl Held {
                 "m.room.tombstone" => {
                     replaced = content().is_some_and(|c| c.get("replacement_room").is_some());
                 }
+                MOVED => moved = content().is_some_and(|c| c.get("room").is_some()),
                 "m.room.power_levels" => {
                     if let Ok(Some(content)) = event.get_field("content") {
                         levels = RoomPowerLevelsSource::Original(content);
@@ -618,14 +821,15 @@ impl Held {
                 _ => {}
             }
         }
-        joined.then_some(())?;
+        (joined || moved).then_some(())?;
         // (A server that upgrades a room may leave its maker without the right to change it.)
         let may_write = rules.is_none_or(|rules| {
             RoomPowerLevels::new(levels, &rules.authorization, [me.to_owned()])
                 .user_can_send_state(me, StateEventType::from(PACK))
         });
         Some(Self {
-            closed: replaced || !may_write,
+            closed: replaced || !may_write || !joined,
+            left: !joined,
             made: made?,
             room: room.to_owned(),
             shelf: Shelf::read(state),
@@ -643,12 +847,17 @@ fn made_at<T>(event: &Raw<T>) -> MilliSecondsSinceUnixEpoch {
 }
 
 /// Everything that is kept of the own pack, as the server has it.
+#[derive(Default)]
 struct Places {
     /// The room that counts.
     chosen: Option<Held>,
     others: Vec<Held>,
     /// The account's data, under the old name.
     old: Option<Value>,
+    /// Rooms on the list that the user has left, and that hold nothing to take along.
+    gone: Vec<OwnedRoomId>,
+    /// Why a room on the list could not be judged, if there is one: it may be one of these.
+    unsure: Option<Error>,
 }
 
 impl Places {
@@ -722,13 +931,92 @@ fn emptied(old: &Value) -> Value {
     json!({})
 }
 
+/// What the user asked, kept apart from what was there: to see whether it stands, and to ask
+/// it once more of what is there by then.
+struct Wish {
+    /// The pictures that came in, or were changed, by name.
+    put: BTreeMap<String, Picture>,
+    /// The addresses of those taken out, or that another came in the place of.
+    out: HashSet<String>,
+    /// All of it as the user had it then.
+    then: Whole,
+}
+
+impl Wish {
+    fn of(before: &Whole, then: Whole) -> Self {
+        let put = then.pictures.iter();
+        let put = put
+            .filter(|(name, picture)| before.pictures.get(*name) != Some(picture))
+            .map(|(name, picture)| (name.clone(), picture.clone()))
+            .collect();
+        let as_then = |name: &String, picture: &Picture| {
+            let after = then.pictures.get(name);
+            after.is_some_and(|after| after.url() == picture.url())
+        };
+        let out = before.pictures.iter();
+        let out = out
+            .filter(|(name, picture)| !as_then(name, picture))
+            .map(|(_, picture)| picture.url().to_owned())
+            .collect();
+        Self { put, out, then }
+    }
+
+    /// Whether this picture is one that was to go. (One picture can have two names, of which
+    /// one was taken out.)
+    fn is_out(&self, name: &str, picture: &Picture) -> bool {
+        let then = self.then.pictures.get(name);
+        self.out.contains(picture.url()) && !then.is_some_and(|then| then.url() == picture.url())
+    }
+
+    /// Whether `there` is as the user asked, whatever else is in it.
+    fn stands_in(&self, there: &Whole) -> bool {
+        let same = |held: &Picture, wanted: &Picture| {
+            held.url() == wanted.url() && held.usage == wanted.usage
+        };
+        let mut held = there.pictures.iter();
+        !held.any(|(name, picture)| self.is_out(name, picture))
+            && self.put.iter().all(|(name, wanted)| {
+                there.pictures.get(name).is_some_and(|held| {
+                    same(held, wanted)
+                        // Under a name with a number, where another device took this one.
+                        || (held.url() != wanted.url()
+                            && there.pictures.values().any(|held| same(held, wanted)))
+                })
+            })
+    }
+
+    /// Does it once more, to what is there now. A name that another device gave to another
+    /// picture meanwhile stays that one's: nobody asked to have that replaced.
+    fn again(&self, whole: &mut Whole) {
+        whole
+            .pictures
+            .retain(|name, picture| !self.is_out(name, picture));
+        for (name, picture) in &self.put {
+            let mut name = name.clone();
+            if let Some(held) = whole.pictures.get(&name)
+                && held.url() != picture.url()
+            {
+                let mut held = whole.pictures.iter();
+                name = held
+                    .find(|(_, held)| held.url() == picture.url())
+                    .map(|(name, _)| name.clone())
+                    .unwrap_or_else(|| unique_name(name, &mut whole.names_taken()));
+            }
+            whole.pictures.insert(name, picture.clone());
+        }
+        whole.owe(self.then.owes.as_deref());
+    }
+}
+
 /// How far a change came once it was kept.
 enum Tidied {
     /// All of it is where it belongs.
     Done,
-    /// Something was added elsewhere meanwhile, which is to be taken along now: in the old
-    /// place, or in a room that has been left (this).
-    More(Whole),
+    /// The change stands, and there is something to take along that was written meanwhile: in
+    /// the old place, in a room that has been left, or in the place of which this was written.
+    More,
+    /// Another device wrote at the same moment, and what the user asked does not stand.
+    Undone,
     /// The other places are still as they were, all or some: the next change goes on. With the
     /// reason, where the server gave one.
     Halted(Option<Error>),
@@ -775,17 +1063,19 @@ impl Own<'_> {
 
     async fn state(&self, room: &RoomId) -> Result<Vec<Raw<AnyStateEvent>>> {
         let request = get_state_events::v3::Request::new(room.to_owned());
-        Ok(self.0.send(request).await?.room_state)
+        let request = self.0.send(request).with_request_config(soon());
+        Ok(request.await?.room_state)
     }
 
     /// What the account keeps under a name, as the server has it.
     async fn kept_there(&self, kind: &str) -> Result<Option<Value>> {
-        let kept = self
-            .0
-            .account()
-            .fetch_account_data(GlobalAccountDataEventType::from(kind))
-            .await?;
-        Ok(kept.and_then(|raw| serde_json::from_str(raw.json().get()).ok()))
+        let me = self.0.user_id().ok_or(Error::NotSignedIn)?.to_owned();
+        let request = get_global_account_data::v3::Request::new(me, kind.into());
+        match self.0.send(request).with_request_config(soon()).await {
+            Ok(kept) => Ok(serde_json::from_str(kept.account_data.json().get()).ok()),
+            Err(e) if e.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
 
     async fn keep_there(&self, kind: &str, content: &Value) -> Result<()> {
@@ -800,44 +1090,175 @@ impl Own<'_> {
     /// All there is, asked of the server.
     async fn read(&self) -> Result<Places> {
         let me = self.0.user_id().ok_or(Error::NotSignedIn)?;
-        let old = self.kept_there(OWN_BEFORE).await?;
+        let mut there = Places {
+            old: self.kept_there(OWN_BEFORE).await?,
+            ..Places::default()
+        };
         let mut rooms: Vec<OwnedRoomId> = self
             .rooms()
             .iter()
             .map(|room| room.room_id().to_owned())
             .collect();
         // One that another device made may not have come here by sync yet, as on a device that
-        // was signed in a moment ago.
+        // was signed in a moment ago; and one that was left stays on the list until all it held
+        // is in another.
         let on = self.kept_there(EVERYWHERE).await?;
-        let on = on.as_ref().and_then(|on| on.get("rooms")?.as_object());
-        rooms.extend(
-            on.into_iter()
-                .flat_map(Map::keys)
-                .filter_map(|id| RoomId::parse(id).ok())
-                .filter(|id| self.0.get_room(id).is_none()),
-        );
+        let mut listed: BTreeSet<OwnedRoomId> = on
+            .iter()
+            .flat_map(read_everywhere)
+            .chain(Packs(self.0).everywhere().await)
+            .filter_map(|(id, _)| RoomId::parse(id).ok())
+            .collect();
+        listed.retain(|id| !rooms.contains(id));
+        let judged = join_all(listed.iter().map(async |id| match self.0.get_room(id) {
+            Some(room) => Ok(room.state() != RoomState::Joined && hidden(&room)),
+            None => self.is_for_own_emoji(id).await,
+        }));
+        for (id, judged) in listed.iter().zip(judged.await) {
+            match judged {
+                Ok(true) => rooms.push(id.clone()),
+                Ok(false) => {}
+                // Passed over: one room that does not answer would keep the user from every
+                // change. Nothing is lost by it if it is one of these: it is not written to
+                // nor taken off the list, and what is made beside it is put together with it
+                // once it answers.
+                Err(e) => {
+                    tracing::warn!("{id}, on the list for every room, does not answer: {e}");
+                    there.unsure = Some(e);
+                }
+            }
+        }
+        let states = join_all(rooms.iter().map(|room| self.state(room))).await;
         let mut held = Vec::new();
-        for room in rooms {
-            match self.state(&room).await {
-                Ok(state) => held.extend(Held::read(&room, &state, me)),
-                // Left on another device a moment ago.
-                Err(e) if is_refused(&e) => {}
+        for (room, state) in rooms.into_iter().zip(states) {
+            match state {
+                Ok(state) => match Held::read(&room, &state, me) {
+                    Some(one) => held.push(one),
+                    None if listed.contains(&room) => there.gone.push(room),
+                    None => {}
+                },
+                // Left, and not to be seen any more: on another device a moment ago, perhaps.
+                Err(e) if is_refused(&e) => {
+                    if listed.contains(&room) && self.0.get_room(&room).is_some() {
+                        there.gone.push(room);
+                    }
+                }
+                // (Never taken for an empty one, nor for none: nothing is changed then.)
                 Err(e) => return Err(e),
+            }
+        }
+        for one in &mut held {
+            let unfinished = one.shelf.unfinished();
+            if !unfinished.is_empty() {
+                one.shelf.unseen = self.unseen(&one.room, &one.shelf, &unfinished).await?;
             }
         }
         held.sort_by(|a, b| a.order().cmp(&b.order()));
         let mut held = held.into_iter().peekable();
-        let chosen = held.next_if(|first| !first.closed);
-        Ok(Places {
-            chosen,
-            others: held.collect(),
-            old,
-        })
+        there.chosen = held.next_if(|first| !first.closed);
+        there.others = held.collect();
+        Ok(there)
     }
 
-    /// Makes the room, with everything in it. None where that is not possible: a server may
-    /// refuse an account rooms of its own, which is no failure of what the user asked.
-    async fn make(&self, laid: &Laid) -> Option<OwnedRoomId> {
+    /// Whether a room that this device does not know is one for own emoji, by the one event that
+    /// says so: the whole state of someone else's room can be large. (Who made it, its state
+    /// says: [`Held::read`].)
+    async fn is_for_own_emoji(&self, room: &RoomId) -> Result<bool> {
+        let request = get_state_event_for_key::v3::Request::new(
+            room.to_owned(),
+            StateEventType::RoomCreate,
+            String::new(),
+        );
+        let asked = self.0.send(request).with_request_config(soon());
+        match timeout(asked.into_future(), ASKED_WITHIN).await {
+            Ok(Ok(made)) => {
+                let made = serde_json::from_str::<Value>(made.event_or_content.get());
+                Ok(made.is_ok_and(|made| made["type"] == ROOM_TYPE))
+            }
+            Ok(Err(e)) => match Error::from(e) {
+                e if is_refused(&e) => Ok(false),
+                e => Err(e),
+            },
+            Err(_) => Err(Error::NoAnswer),
+        }
+    }
+
+    /// What was written over unseen in these packs of a room ([`overwritten`]).
+    async fn unseen(
+        &self,
+        room: &RoomId,
+        shelf: &Shelf,
+        keys: &BTreeSet<String>,
+    ) -> Result<Unseen> {
+        let held: Vec<Picture> = shelf
+            .lasting
+            .values()
+            .flat_map(|content| pictures_in(content).map(|(_, picture)| picture))
+            .collect();
+        let held: HashSet<&str> = held.iter().map(Picture::url).collect();
+        let events = shelf.events.iter().filter(|(key, _)| keys.contains(*key));
+        let each = events.map(|(key, event)| self.unseen_in(room, key, event, &held));
+        let mut unseen = Unseen::default();
+        for one in join_all(each).await {
+            match one {
+                Ok(one) => {
+                    unseen.added.extend(one.added);
+                    unseen.removed.extend(one.removed);
+                }
+                // A server that does not tell: then there is no knowing.
+                Err(e) if is_refused(&e) => {
+                    tracing::warn!("the history of {room} is not told: {e}");
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(unseen)
+    }
+
+    /// The same of one pack, back from the event that it stands in. (Asked by that event: the
+    /// end of the room's history may be behind it for seconds, on a Synapse that is busy.)
+    async fn unseen_in(
+        &self,
+        room: &RoomId,
+        key: &str,
+        event: &str,
+        held: &HashSet<&str>,
+    ) -> Result<Unseen> {
+        let Ok(event) = EventId::parse(event) else {
+            return Ok(Unseen::default());
+        };
+        let types = Some(vec![PACK.to_owned()]);
+        let mut request = get_context::v3::Request::new(room.to_owned(), event);
+        // (Half of them are after it.)
+        request.limit = (FIRST_PAGE * 2).into();
+        request.filter.types.clone_from(&types);
+        let around = self.0.send(request).with_request_config(soon()).await?;
+        let of_it = |events: &[Raw<AnyTimelineEvent>]| -> Vec<Written> {
+            let packs = events.iter().filter_map(Written::read);
+            packs.filter(|written| written.key == key).collect()
+        };
+        let mut history = of_it(around.event.as_slice());
+        history.extend(of_it(&around.events_before));
+        let mut from = around.start;
+        for _ in 0..PAGES {
+            if let Some(unseen) = overwritten(&history, held, from.is_none()) {
+                return Ok(unseen);
+            }
+            let mut request = get_message_events::v3::Request::backward(room.to_owned());
+            request.from.clone_from(&from);
+            request.limit = PAGE.into();
+            request.filter.types.clone_from(&types);
+            let page = self.0.send(request).with_request_config(soon()).await?;
+            history.extend(of_it(&page.chunk));
+            from = page.end.filter(|end| Some(end) != from.as_ref());
+        }
+        Ok(overwritten(&history, held, true).unwrap_or_default())
+    }
+
+    /// Makes the room, with everything in it. None where the server refuses it, as it may
+    /// refuse an account rooms of its own: that is no failure of what the user asked. An error
+    /// where it may have been made, or could be another time.
+    async fn make(&self, laid: &Laid) -> Result<Option<OwnedRoomId>> {
         let state = |kind: &str, key: &str, content: &Value| {
             Raw::from_json_string(
                 json!({"type": kind, "state_key": key, "content": content}).to_string(),
@@ -863,19 +1284,20 @@ impl Own<'_> {
         .filter_map(|(kind, content)| state(kind, "", content).ok())
         .collect();
         for (key, content) in &laid.packs {
-            request.initial_state.push(state(PACK, key, content).ok()?);
-            request
-                .initial_state
-                .push(state(PACK_BEFORE, key, &copy_of(content)).ok()?);
+            for (kind, content) in [(PACK, content), (PACK_BEFORE, &copy_of(content))] {
+                let pack = state(kind, key, content).map_err(|_| Error::NoSuchPack)?;
+                request.initial_state.push(pack);
+            }
         }
         // Asked once: an answer that got lost may have made the room all the same, and a second
         // one would only have to be put together with it.
         let once = RequestConfig::new().disable_retry();
         match self.0.send(request).with_request_config(once).await {
-            Ok(made) => Some(made.room_id),
+            Ok(made) => Ok(Some(made.room_id)),
             Err(e) => {
                 tracing::info!("no room for the user's own emoji, which stay as they are: {e}");
-                None
+                let e = Error::from(e);
+                if refuses_rooms(&e) { Ok(None) } else { Err(e) }
             }
         }
     }
@@ -888,22 +1310,37 @@ impl Own<'_> {
             key.to_owned(),
             body,
         );
-        self.0.send(request).await?;
+        let request = self.0.send(request).with_request_config(soon());
+        request.await?;
         Ok(())
     }
 
-    /// Writes the packs of the room as they are to be, then their copies.
-    async fn write_all(&self, held: &Held, laid: &Laid) -> Result<()> {
-        for (key, content) in &laid.writes {
-            self.write(&held.room, PACK, key, content).await?;
-        }
+    /// Writes the packs of the room as they are to be, and says which. Each says what it was
+    /// written after; their copies are for later ([`Own::write_copies`]).
+    async fn write_all(&self, held: &Held, laid: &Laid) -> Result<BTreeSet<String>> {
         // One that another app made under the name of before alone gets the name that lasts.
-        for (key, content) in &laid.packs {
-            if !held.shelf.lasting.contains_key(key) && !laid.writes.iter().any(|(k, _)| k == key) {
+        let of_before = laid.packs.iter().filter(|(key, _)| {
+            !held.shelf.lasting.contains_key(*key) && !laid.writes.iter().any(|(k, _)| k == *key)
+        });
+        let writes = laid.writes.iter().map(|(key, content)| (key, content));
+        let mut written = BTreeSet::new();
+        for (key, content) in writes.chain(of_before) {
+            let after = held.shelf.events.get(key);
+            if after.is_none() && held.shelf.lasting.contains_key(key) {
+                // (A server that does not say which event it is.)
                 self.write(&held.room, PACK, key, content).await?;
+            } else {
+                let content = written_after(content, after);
+                self.write(&held.room, PACK, key, &content).await?;
             }
+            written.insert(key.clone());
         }
-        // (The user's change is made by now: a copy that is not written comes with the next.)
+        Ok(written)
+    }
+
+    /// Writes the copies of the packs, which says that each was looked at after it was written.
+    /// (The user's change is made by now: a copy that is not written comes with the next.)
+    async fn write_copies(&self, held: &Held, laid: &Laid) {
         for (key, content) in &laid.packs {
             let copy = copy_of(content);
             if held.shelf.copies.get(key) != Some(&copy)
@@ -920,7 +1357,26 @@ impl Own<'_> {
                 tracing::warn!("the copy of a deleted pack was not taken away: {e}");
             }
         }
-        Ok(())
+    }
+
+    /// Whether what was just written to the packs `keys` stands, and nothing that another
+    /// device wrote at the same moment went by it.
+    async fn look_after(
+        &self,
+        room: &RoomId,
+        keys: &BTreeSet<String>,
+        wish: &Wish,
+    ) -> Result<Tidied> {
+        let now = Shelf::read(&self.state(room).await?);
+        if !wish.stands_in(&now.as_whole()) {
+            return Ok(Tidied::Undone);
+        }
+        // (What it finds, the next reading finds as well: the copies are not written yet.)
+        Ok(if self.unseen(room, &now, keys).await?.is_empty() {
+            Tidied::Done
+        } else {
+            Tidied::More
+        })
     }
 
     /// Keeps the pack in the account's data, in one piece.
@@ -960,7 +1416,23 @@ impl Own<'_> {
     /// Keeps `whole`, in the room that counts or else in the account's data, and only once it
     /// stands there puts away the other places it was read from. An error is one of keeping
     /// it; what could not be put away is left to the next change.
-    async fn keep(&self, there: &Places, whole: &Whole, may_make: bool) -> Result<Tidied> {
+    ///
+    /// Wherever this stops, nothing is lost:
+    /// - among the packs, each picture is in one after every single write ([`Whole::lay_out`]);
+    /// - after the packs, their copies are still those of before, so that the next change looks
+    ///   whether something was written over ([`Shelf::unfinished`]);
+    /// - after the copies, the other places still hold what they held ([`Own::put_away`]).
+    async fn keep(
+        &self,
+        there: &Places,
+        whole: &Whole,
+        wish: &Wish,
+        may_make: bool,
+    ) -> Result<Tidied> {
+        let halted = |e: Error| {
+            tracing::warn!("the user's own emoji are kept, but not yet in one place: {e}");
+            Ok(Tidied::Halted(Some(e)))
+        };
         let none = BTreeMap::new();
         let laid = whole.lay_out(
             there
@@ -968,28 +1440,59 @@ impl Own<'_> {
                 .as_ref()
                 .map_or(&none, |held| &held.shelf.packs),
         );
+        let mut not_made = None;
         let room = match &there.chosen {
             Some(held) => {
-                self.write_all(held, &laid).await?;
+                let written = self.write_all(held, &laid).await?;
+                if !written.is_empty() {
+                    match self.look_after(&held.room, &written, wish).await {
+                        Ok(Tidied::Done) => {}
+                        Ok(other) => return Ok(other),
+                        Err(e) => return halted(e),
+                    }
+                }
+                self.write_copies(held, &laid).await;
                 Some(held.room.clone())
             }
             None if whole.is_empty() || !may_make => None,
-            None => self.make(&laid).await,
+            None => self.make(&laid).await.unwrap_or_else(|e| {
+                not_made = Some(e);
+                None
+            }),
         };
         if room.is_none() {
-            self.keep_with_account(there.old.as_ref(), whole).await?;
+            match (
+                self.keep_with_account(there.old.as_ref(), whole).await,
+                not_made,
+            ) {
+                // It was the room that was wanting, not a place in it.
+                (Err(Error::OwnPackFull), Some(e)) => return Err(e),
+                (kept, _) => kept?,
+            }
+            match self.kept_there(OWN_BEFORE).await {
+                Ok(kept) => {
+                    let mut now = Whole::default();
+                    now.take(&kept.unwrap_or_default());
+                    if !wish.stands_in(&now) {
+                        return Ok(Tidied::Undone);
+                    }
+                }
+                Err(e) => return halted(e),
+            }
         }
         match self.put_away(there, whole, room.as_deref(), &laid).await {
             Ok(tidied) => Ok(tidied),
-            Err(e) => {
-                tracing::warn!("the user's own emoji are kept, but not yet in one place: {e}");
-                Ok(Tidied::Halted(Some(e)))
-            }
+            Err(e) => halted(e),
         }
     }
 
     /// Has `whole` read back from where it was kept, and then switches the room on, empties
     /// the account's data and leaves the other rooms, in this order.
+    ///
+    /// A picture that another device puts in one of those rooms at the last moment is not lost,
+    /// wherever this stops: the room is on the list before it is left, says that it was moved,
+    /// and goes off the list only once all it held when it was left is in the room that counts.
+    /// Until then every change reads it ([`Own::read`]).
     async fn put_away(
         &self,
         there: &Places,
@@ -1025,60 +1528,74 @@ impl Own<'_> {
             return Ok(Tidied::Halted(None));
         }
 
-        let filled: Vec<&str> = laid
-            .packs
-            .iter()
-            .filter(|(_, content)| pictures_in(content).next().is_some())
-            .map(|(key, _)| key.as_str())
-            .collect();
-        self.switch_on(room.map(|room| (room, &*filled)), &there.others)
-            .await?;
+        let mut on: Vec<(&RoomId, Vec<&str>)> = Vec::new();
+        on.extend(room.map(|room| (room, filled(&laid.packs))));
+        let kept = on.len();
+        let to_leave = there.others.iter().filter(|held| !held.left);
+        on.extend(to_leave.map(|held| (&*held.room, filled(&held.shelf.packs))));
+        // (With nothing in it, it is on the list all the same.)
+        for (_, keys) in &mut on[kept..] {
+            if keys.is_empty() {
+                keys.push("");
+            }
+        }
+        let sure = !there.others.is_empty();
+        self.switch_on(&on, &there.gone, sure).await?;
 
         if let (Some(old), Some(_)) = (old, room) {
             // Written meanwhile, by an older version on another device: once more, with that.
             if self.kept_there(OWN_BEFORE).await?.as_ref() != Some(old) {
-                return Ok(Tidied::More(Whole::default()));
+                return Ok(Tidied::More);
             }
             self.keep_there(OWN_BEFORE, &emptied(old)).await?;
         }
 
-        // Once a room is left nothing can be added to it, but its state can still be read: so
-        // nothing that another device put in it at the last moment is lost.
+        // Once a room is left nothing can be added to it, but its state can still be read.
         let mut late = Whole::default();
-        for held in &there.others {
+        for held in there.others.iter().filter(|held| !held.left) {
+            let moved = json!({ "room": room });
+            match self.write(&held.room, MOVED, "", &moved).await {
+                // (Whoever may not write this may not put a picture there either.)
+                Err(e) if !is_refused(&e) => return Err(e),
+                _ => {}
+            }
             let request = leave_room::v3::Request::new(held.room.clone());
-            self.0.send(request).await?;
+            let request = self.0.send(request).with_request_config(soon());
+            request.await?;
             Shelf::read(&self.state(&held.room).await?).add_to(&mut late);
         }
-        if late.pictures.values().all(|picture| {
+        if !late.pictures.values().all(|picture| {
             let known = |held: &Picture| held.url() == picture.url();
             whole.pictures.values().any(known) || there.whole().pictures.values().any(known)
         }) {
-            Ok(Tidied::Done)
-        } else {
-            Ok(Tidied::More(late))
+            return Ok(Tidied::More);
         }
+        if sure {
+            let others = there.others.iter().map(|held| held.room.clone());
+            on.truncate(kept);
+            self.switch_on(&on, &others.collect::<Vec<_>>(), sure)
+                .await?;
+        }
+        Ok(Tidied::Done)
     }
 
-    /// Has the packs of the room with the user in every room, under both names, and no longer
-    /// those of `others`, nor of rooms for one's own emoji that were left.
-    async fn switch_on(&self, room: Option<(&RoomId, &[&str])>, others: &[Held]) -> Result<()> {
-        let mut gone: Vec<OwnedRoomId> = others.iter().map(|held| held.room.clone()).collect();
-        gone.extend(
-            self.0
-                .rooms()
-                .iter()
-                .filter(|room| room.state() != RoomState::Joined && hidden(room))
-                .map(|room| room.room_id().to_owned()),
-        );
+    /// Has these packs of these rooms with the user in every room, under both names, and no
+    /// longer those of the rooms that are `gone`. (`sure`: what this device has of the list
+    /// does not say whether there is anything to change.)
+    async fn switch_on(
+        &self,
+        on: &[(&RoomId, Vec<&str>)],
+        gone: &[OwnedRoomId],
+        sure: bool,
+    ) -> Result<()> {
         for kind in [EVERYWHERE, EVERYWHERE_BEFORE] {
             // What this device has of it says whether there is anything to change; the change is
             // made to what the server has, which another device may have written since.
             let here = Packs(self.0).kept(kind).await;
-            if switched(here, room, &gone).is_none() {
+            if !sure && switched(here, on, gone).is_none() {
                 continue;
             }
-            if let Some(content) = switched(self.kept_there(kind).await?, room, &gone) {
+            if let Some(content) = switched(self.kept_there(kind).await?, on, gone) {
                 self.keep_there(kind, &content).await?;
             }
         }
@@ -1086,11 +1603,36 @@ impl Own<'_> {
     }
 }
 
-/// The list of packs for every room, with these packs of `room` in it and nothing of the
-/// rooms that are `gone`; none where it says so already, or is no such list.
+/// For what is asked while the user waits, and every other setting with them: tried again a
+/// few times, not for the quarter of an hour that is the rule.
+fn soon() -> RequestConfig {
+    RequestConfig::short_retry()
+}
+
+/// The packs with a picture in them, by key.
+fn filled(packs: &BTreeMap<String, Value>) -> Vec<&str> {
+    packs
+        .iter()
+        .filter(|(_, content)| pictures_in(content).next().is_some())
+        .map(|(key, _)| key.as_str())
+        .collect()
+}
+
+/// Whether the server does not let the user make a room, whenever it is asked: not where it
+/// had no answer, was busy, or no longer knows who asks.
+fn refuses_rooms(error: &Error) -> bool {
+    matches!(error, Error::Http(e)
+    if e.as_client_api_error().is_some_and(|api| {
+        let status = api.status_code.as_u16();
+        (400..500).contains(&status) && !matches!(status, 401 | 408 | 429)
+    }))
+}
+
+/// The list of packs for every room, with these packs of these rooms in it (`on`) and nothing
+/// of the rooms that are `gone`; none where it says so already, or is no such list.
 fn switched(
     list: Option<Value>,
-    room: Option<(&RoomId, &[&str])>,
+    on: &[(&RoomId, Vec<&str>)],
     gone: &[OwnedRoomId],
 ) -> Option<Value> {
     let before = list.unwrap_or_else(|| json!({}));
@@ -1101,9 +1643,7 @@ fn switched(
         .or_insert_with(|| json!({}))
         .as_object_mut()?;
     rooms.retain(|id, _| !gone.iter().any(|room| room.as_str() == id));
-    if let Some((room, keys)) = room
-        && !keys.is_empty()
-    {
+    for (room, keys) in on.iter().filter(|(_, keys)| !keys.is_empty()) {
         let packs = rooms
             .entry(room.as_str())
             .or_insert_with(|| json!({}))
@@ -1118,12 +1658,6 @@ fn switched(
     (list != before).then_some(list)
 }
 
-/// Whether the server refused what was asked, as it does for a room that was left.
-fn is_refused(error: &Error) -> bool {
-    matches!(error, Error::Http(e)
-        if e.as_client_api_error().is_some_and(|api| matches!(api.status_code.as_u16(), 403 | 404)))
-}
-
 impl Packs<'_> {
     /// The user's own pack, as this device has it: every picture in it, wherever it is kept.
     pub(super) async fn own(&self) -> Whole {
@@ -1134,7 +1668,13 @@ impl Packs<'_> {
     /// among them that this app does not know as a picture stands in it too, since who saves
     /// the pack is to have all of it or hear that it cannot be had.
     pub(super) async fn own_there(&self) -> Result<Option<Value>> {
-        Ok(Own(self.0).read().await?.as_one())
+        let there = Own(self.0).read().await?;
+        let one = there.as_one();
+        match there.unsure {
+            // One that did not answer may be where they are.
+            Some(e) if there.chosen.is_none() => Err(e),
+            _ => Ok(one),
+        }
     }
 }
 
@@ -1150,51 +1690,40 @@ impl App {
         // Nothing is made while parental control holds, as no other room is.
         let may_make = self.parental.check().is_ok();
         let mut there = own.read().await?;
-        let mut whole = there.whole();
-        let before = whole.clone();
+        let before = there.whole();
+        let mut whole = before.clone();
         change(&mut whole)?;
-        let changed = whole.clone();
-        let is_as_changed = |name: &String, picture: &Picture| {
-            let after = changed.pictures.get(name);
-            after.is_some_and(|after| after.url() == picture.url())
-        };
-        // What the user took out, or put another in the place of.
-        let taken_out: HashSet<String> = before
-            .pictures
-            .iter()
-            .filter(|(name, picture)| !is_as_changed(name, picture))
-            .map(|(_, picture)| picture.url().to_owned())
-            .collect();
-        let mut tidied = own.keep(&there, &whole, may_make).await?;
-        // The change is made. What follows takes along what was added elsewhere meanwhile, and
-        // where that fails, the next change does it.
+        let wish = Wish::of(&before, whole.clone());
+        let mut tidied = own.keep(&there, &whole, &wish, may_make).await?;
+        // The change is made, or another device wrote over it. What follows does it again
+        // where that is so, and takes along what was added elsewhere meanwhile; where only the
+        // latter fails, the next change does it.
         for _ in 1..ROUNDS {
-            let Tidied::More(late) = tidied else { break };
-            tidied = match own.read().await {
-                Ok(now) => {
-                    there = now;
-                    whole = there.whole();
-                    for (name, picture) in late.pictures {
-                        whole.add(&name, picture);
-                    }
-                    // (The other places still have it.)
-                    whole.pictures.retain(|name, picture| {
-                        !taken_out.contains(picture.url()) || is_as_changed(name, picture)
-                    });
-                    match own.keep(&there, &whole, may_make).await {
-                        Ok(tidied) => tidied,
-                        Err(e) => Tidied::Halted(Some(e)),
-                    }
-                }
+            let undone = match tidied {
+                Tidied::More => false,
+                Tidied::Undone => true,
+                Tidied::Done | Tidied::Halted(_) => break,
+            };
+            let again = async {
+                there = own.read().await?;
+                whole = there.whole();
+                wish.again(&mut whole);
+                own.keep(&there, &whole, &wish, may_make).await
+            };
+            tidied = match again.await {
+                Ok(tidied) => tidied,
+                Err(e) if undone => return Err(e),
                 Err(e) => Tidied::Halted(Some(e)),
             };
         }
+        let taken_out = &wish.out;
         // A picture taken out that another place still has is not gone: it would be shown again.
         match tidied {
-            Tidied::Halted(reason) if there.elsewhere(&taken_out) => {
+            Tidied::Undone => return Err(Error::OwnPackBusy),
+            Tidied::Halted(reason) if there.elsewhere(taken_out) => {
                 return Err(reason.unwrap_or(Error::NoAnswer));
             }
-            Tidied::More(_) if there.elsewhere(&taken_out) => return Err(Error::NoAnswer),
+            Tidied::More if there.elsewhere(taken_out) => return Err(Error::NoAnswer),
             _ => {}
         }
         for _ in 0..KEPT_CHECKS {
@@ -1214,7 +1743,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashSet};
 
     use matrix_sdk::{
         Client,
@@ -1228,10 +1757,14 @@ mod tests {
     };
 
     use super::{
-        Held, PACK_PICTURES, PICTURES_AT_MOST, Places, ROOM_TYPE, SEAL, Shelf, Whole, copy_of,
-        emptied, hidden, switched, take_old,
+        Held, MOVED, PACK_PICTURES, PICTURES_AT_MOST, Picture, Places, ROOM_TYPE, SEAL, Shelf,
+        Whole, Wish, Written, copy_of, emptied, hidden, overwritten, pictures_in, refuses_rooms,
+        switched, take_old, written_after,
     };
-    use crate::stickers::{EMOTICON, PACK, PACK_BEFORE, PackUse, Packs, STICKER, tests::signed_in};
+    use crate::{
+        Error,
+        stickers::{EMOTICON, PACK, PACK_BEFORE, PackUse, Packs, STICKER, tests::signed_in},
+    };
 
     fn entry(id: &str) -> Value {
         json!({"url": format!("mxc://example.org/{id}"), "body": id, "info": {}})
@@ -1503,6 +2036,166 @@ mod tests {
         assert!(whole.is_empty());
     }
 
+    /// One writing of a pack, `after` the event that its writer had read (`"-"`: it does not
+    /// say, `""`: there was none).
+    fn written(event: &str, after: &str, pictures: &[&str]) -> Written {
+        let pictures: Vec<_> = pictures.iter().map(|id| (*id, *id)).collect();
+        let content = pack(PackUse::Both, &pictures);
+        let content = match after {
+            "-" => content,
+            "" => written_after(&content, None),
+            after => written_after(&content, Some(&after.to_owned())),
+        };
+        let event = json!({"type": PACK, "state_key": "e", "event_id": event, "content": content});
+        Written::read(&Raw::from_json_string(event.to_string()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn what_was_written_over_unseen_is_found_in_the_history() {
+        let found = |history: &[Written], whole: bool| {
+            let held: Vec<_> = pictures_in(&history[0].content).map(|(_, p)| p).collect();
+            let held = held.iter().map(Picture::url).collect();
+            overwritten(history, &held, whole).map(|unseen| {
+                let added = unseen.added.iter().map(|(name, _)| name.clone());
+                let removed = unseen.removed.iter();
+                let removed = removed.map(|(_, url)| url.rsplit('/').next().unwrap().to_owned());
+                (added.collect::<Vec<_>>(), removed.collect::<Vec<_>>())
+            })
+        };
+        let said = |added: &[&str], removed: &[&str]| {
+            let own = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+            Some((own(added), own(removed)))
+        };
+        let nothing = said(&[], &[]);
+        // Each had read the one before it, or does not say.
+        let first = || written("$1", "", &["cup", "kiln"]);
+        assert_eq!(found(&[first()], true), nothing);
+        let next = || written("$2", "$1", &["cup", "kiln", "wheel"]);
+        assert_eq!(found(&[next(), first()], false), nothing);
+        assert_eq!(
+            found(&[written("$3", "-", &["cup"]), next(), first()], false),
+            nothing
+        );
+        // Two that had both read the first: what the one that came first did is gone.
+        let late = || written("$3", "$1", &["clay", "cup", "kiln"]);
+        assert_eq!(
+            found(&[late(), next(), first()], false),
+            said(&["wheel"], &[])
+        );
+        let less = || written("$2", "$1", &["cup"]);
+        assert_eq!(
+            found(&[late(), less(), first()], false),
+            said(&[], &["kiln"])
+        );
+        // Three at once, of which the last had read the first as well; and one after that,
+        // whose writer knew what it replaced and so had looked.
+        let last = || written("$4", "$1", &["cup", "kiln", "oven"]);
+        let four = [last(), late(), next(), first()];
+        assert_eq!(found(&four, false), said(&["clay", "wheel"], &[]));
+        let after = written("$5", "$4", &["cup", "kiln", "oven"]);
+        let [a, b, c, d] = four;
+        assert_eq!(found(&[after, a, b, c, d], false), nothing);
+        // Both made the first pack at the same moment.
+        let other = written("$2", "", &["wheel"]);
+        assert_eq!(found(&[other, first()], true), said(&["cup", "kiln"], &[]));
+        // Without what its writer had read there is no knowing yet, or never.
+        assert_eq!(found(&[late(), next()], false), None);
+        assert_eq!(found(&[late(), next()], true), nothing);
+        assert_eq!(found(&[late()], false), None);
+        // What stands in another pack of the room was moved, and is not lost.
+        let held = HashSet::from(["mxc://example.org/wheel"]);
+        let unseen = overwritten(&[late(), next(), first()], &held, false).unwrap();
+        assert!(unseen.is_empty());
+        // Once another app has changed a pack, what it says of its writer says nothing.
+        let mut content = written_after(&pack(PackUse::Both, &[("a", "a")]), None);
+        content["images"]["b"] = entry("b");
+        let event = json!({"type": PACK, "state_key": "e", "event_id": "$1", "content": content});
+        let read = Written::read(&Raw::from_json_string(event.to_string()).unwrap()).unwrap();
+        assert!(read.after.is_none() && read.has("mxc://example.org/b"));
+        // The note is no part of the pack.
+        let noted = written_after(&pack(PackUse::Both, &[("a", "a")]), None);
+        let shelf = shelf(&BTreeMap::from([("e".to_owned(), noted)]), &BTreeMap::new());
+        assert_eq!(shelf.lasting["e"], pack(PackUse::Both, &[("a", "a")]));
+        assert_eq!(shelf.unfinished().len(), 1);
+    }
+
+    /// What the user asked, done once more to what another device made of the pack meanwhile.
+    #[test]
+    fn a_change_is_made_again_to_what_is_there_by_then() {
+        use PackUse::{Both, Sticker};
+        let before = whole(&[&pack(
+            Both,
+            &[("cup", "blue"), ("kiln", "hot"), ("oven", "hot")],
+        )]);
+        let mut then = before.clone();
+        let Value::Object(red) = entry("red") else {
+            unreachable!()
+        };
+        let Value::Object(clay) = entry("clay") else {
+            unreachable!()
+        };
+        then.put("cup".to_owned(), red, Both);
+        then.put("clay".to_owned(), clay, Sticker);
+        then.remove("oven");
+        let wish = Wish::of(&before, then.clone());
+        assert!(wish.stands_in(&then) && !wish.stands_in(&before));
+        // Meanwhile: the name was given to another picture, and one more came.
+        let mut now = whole(&[&pack(
+            Both,
+            &[
+                ("clay", "grey"),
+                ("cup", "blue"),
+                ("kiln", "hot"),
+                ("oven", "hot"),
+                ("wheel", "wheel"),
+            ],
+        )]);
+        assert!(!wish.stands_in(&now));
+        wish.again(&mut now);
+        assert_eq!(
+            told(&now),
+            [
+                one("clay", "grey", Both),
+                one("clay_2", "clay", Sticker),
+                one("cup", "red", Both),
+                one("kiln", "hot", Both),
+                one("wheel", "wheel", Both)
+            ]
+        );
+        assert!(wish.stands_in(&now));
+        let once = told(&now);
+        wish.again(&mut now);
+        assert_eq!(told(&now), once);
+    }
+
+    #[test]
+    fn only_a_refusal_says_that_there_can_be_no_room() {
+        use matrix_sdk::{
+            HttpError, RumaApiError,
+            ruma::{
+                api::error::{Error as Refusal, ErrorBody, FromHttpResponseError},
+                exports::http::StatusCode,
+            },
+        };
+        for (status, refused) in [
+            (400, true),
+            (403, true),
+            (401, false),
+            (408, false),
+            (429, false),
+            (500, false),
+            (502, false),
+        ] {
+            let body = ErrorBody::Json(json!({"errcode": "M_UNKNOWN"}));
+            let refusal = Refusal::new(StatusCode::from_u16(status).unwrap(), body);
+            let error = HttpError::Api(Box::new(FromHttpResponseError::Server(
+                RumaApiError::MatrixError(refusal),
+            )));
+            assert_eq!(refuses_rooms(&Error::Http(error)), refused, "{status}");
+        }
+        assert!(!refuses_rooms(&Error::NoAnswer));
+    }
+
     #[test]
     fn the_old_place_keeps_only_what_is_no_picture() {
         let old = json!({"pack": {"display_name": "Tools"},
@@ -1526,9 +2219,8 @@ mod tests {
     fn a_pack_to_save_has_what_is_no_picture_too() {
         let mut old = pack(PackUse::Both, &[("cup", "cup")]);
         let places = |old: &Value| Places {
-            chosen: None,
-            others: Vec::new(),
             old: Some(old.clone()),
+            ..Places::default()
         };
         assert_eq!(
             places(&old).as_one().unwrap()["images"]
@@ -1550,15 +2242,15 @@ mod tests {
         let gone = [room_id!("!second:example.org").to_owned()];
         let list =
             json!({"rooms": {"!kiln:example.org": {"": {}}, "!second:example.org": {"emoji": {}}}});
-        let on = switched(Some(list), Some((mine, &["emoji", "stickers"])), &gone).unwrap();
+        let on = switched(Some(list), &[(mine, vec!["emoji", "stickers"])], &gone).unwrap();
         assert_eq!(
             on,
             json!({"rooms": {"!kiln:example.org": {"": {}}, "!mine:example.org": {"emoji": {}, "stickers": {}}}})
         );
-        assert_eq!(switched(Some(on), Some((mine, &["emoji"])), &gone), None);
-        assert_eq!(switched(None, None, &gone), None);
+        assert_eq!(switched(Some(on), &[(mine, vec!["emoji"])], &gone), None);
+        assert_eq!(switched(None, &[], &gone), None);
         assert_eq!(
-            switched(None, Some((mine, &["emoji"])), &[]).unwrap(),
+            switched(None, &[(mine, vec!["emoji"])], &[]).unwrap(),
             json!({"rooms": {"!mine:example.org": {"emoji": {}}}})
         );
     }
@@ -1605,6 +2297,10 @@ mod tests {
         ] {
             assert!(read(&other).is_none(), "{other:?}");
         }
+        // One that was left since all it held was moved: that much may still be in it.
+        let moved = state(MOVED, "", &json!({"room": "!two:example.org"}));
+        let left = [mine.clone(), member("@me:example.org", "leave"), moved];
+        assert!(read(&left).is_some_and(|held| held.left && held.closed));
         // Replaced by an upgrade: it still counts, after every one that was not.
         let replaced = json!({"body": "moved", "replacement_room": "!two:example.org"});
         let upgraded = read(&[

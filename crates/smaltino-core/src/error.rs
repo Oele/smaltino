@@ -119,6 +119,8 @@ pub enum Error {
     Outside(String),
     /// So many pictures do not fit in the user's own pack.
     OwnPackFull,
+    /// Other devices of the user's changed their own pack each time that this one did.
+    OwnPackBusy,
     NoSuchPack,
     StickerNeedsAName,
     BadEmojiZip,
@@ -326,6 +328,7 @@ impl std::fmt::Display for Error {
             Self::Gifs(e) => t_with("GIFs: {problem}", &[("problem", e)]),
             Self::Outside(problem) => problem.clone(),
             Self::OwnPackFull => t("your own pack has no room for so many pictures: choose fewer"),
+            Self::OwnPackBusy => t("another device is changing your own pack: try again"),
             Self::NoSuchPack => t("that pack of stickers is not there (any more)"),
             Self::StickerNeedsAName => t("a sticker needs a name of letters or digits"),
             Self::BadEmojiZip => t("cannot read these emoji files or they are too large"),
