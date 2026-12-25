@@ -26712,6 +26712,19 @@ test("calls missed in a room are counted in one notification, which goes when th
   // Ben opens the room: it goes.
   await row(b, "Wheel").click();
   await expect.poll(missed).toEqual([]);
+  // A call missed while he looks at the room is said as well, and stands while she rings again:
+  // that the room is read there as it comes answers no call. Opened again, it goes.
+  await inVain();
+  await expect.poll(missed, { timeout: 30_000 }).toEqual([{ title: "Missed call", body: `${ann.name} in Wheel` }]);
+  await ringFor(annToken, wheel, ben);
+  await expect(ringing).toBeVisible({ timeout: 30_000 });
+  await b.waitForTimeout(3_000);
+  expect(await missed()).toEqual([{ title: "Missed call", body: `${ann.name} in Wheel` }]);
+  await expect(ringing).toHaveCount(0, { timeout: 30_000 });
+  await expect.poll(missed, { timeout: 30_000 }).toEqual([{ title: "2 missed calls", body: `${ann.name} in Wheel` }]);
+  await row(b, "Shed").click();
+  await row(b, "Wheel").click();
+  await expect.poll(missed).toEqual([]);
 
   // He keeps it open, and turns to another window. A call missed now is one again.
   await attention(b, false);

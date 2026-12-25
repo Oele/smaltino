@@ -208,7 +208,12 @@ final class Session {
         let there = Set(list.rooms.map(\.id))
         let done = waiting.subtracting(now).filter { there.contains($0) || !list.hasMore }
         waiting = waiting.subtracting(done).union(now)
-        for roomId in done { CallNotifications.answered(roomId, account: userId) }
+        // (Not where it was read in the conversation on screen here, as it came: a call missed
+        // there is only then being said, and stands until the room is opened again.)
+        let here = UIApplication.shared.applicationState == .active
+        for roomId in done where !(here && Push.shared.onScreen(roomId, of: userId)) {
+            CallNotifications.answered(roomId, account: userId)
+        }
         Push.shared.done(with: done, of: userId)
     }
 

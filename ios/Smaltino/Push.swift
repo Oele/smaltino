@@ -328,6 +328,12 @@ final class Push {
         CallNotifications.seen(roomId)
     }
 
+    /// The app is back on screen, with the conversations that were there when it left: what was
+    /// announced of them meanwhile is seen, as when they are opened (on Android and the web too).
+    func seenAgain() {
+        for conversation in shown.values { seen(conversation.roomId) }
+    }
+
     /// Nothing waits in these rooms of `userId` any more: what was announced of messages and
     /// invitations there, by `then` at the latest, goes. Not a call, which says itself what
     /// becomes of it (CallNotifications.swift), nor that an answer was not sent.

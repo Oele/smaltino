@@ -217,7 +217,7 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
                         // An invitation waits too: for its answer, which may be given on another device.
                         val waiting = room.membership == Membership.INVITED ||
                             room.unreadMessages > 0u || room.unreadNotifications > 0u || room.unreadMentions > 0u
-                        if (waiting) had.add(room.id) else if (had.remove(room.id)) seen(room.id, account)
+                        if (waiting) had.add(room.id) else if (had.remove(room.id)) read(room.id, account)
                     }
                     // Declined, withdrawn or left elsewhere: no longer in the list at all.
                     if (!list.hasMore) {
@@ -262,6 +262,17 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
         if (shownOf(roomId, account) != null) take(roomId.hashCode())
         take(missedId(account, roomId))
         take(replyErrorId(account, roomId))
+        recount()
+    }
+
+    /**
+     * What is in the room of this account has been read, here or on another device. Read in the
+     * conversation on screen here, as it came, the calls missed there stand: they are only then
+     * being said, and go when the room is opened again or a call there answered.
+     */
+    private fun read(roomId: String, account: String) {
+        if (inFront == 0 || onScreen != account to roomId) return seen(roomId, account)
+        if (shownOf(roomId, account) != null) take(roomId.hashCode())
         recount()
     }
 
