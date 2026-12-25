@@ -78,6 +78,8 @@ scripts/test-changes.py
 scripts/test-publish-android.py
 # No file of the three apps gains a spacing or a corner off the design system's scale.
 scripts/check-design.py
+# No screen of the Android app has a loop that stops it (Compose and a way out in the loop's line).
+scripts/check-compose.py
 # Every theme's words and edges stand out from their grounds (scripts/make-theme.sh made them so).
 scripts/check-theme.py
 # The page at links.smaltino.org reads a link to a room as the apps do (deploy/sign-in-links).
