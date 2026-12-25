@@ -315,11 +315,19 @@ final class LooseEndsTests: FurnitureTest {
         let composer = element("composer")
         XCTAssertEqual(composer.value as? String, "half a thought", "the box, before the conversation could not be opened")
         XCTAssertTrue(showing("Could not open the conversation").waitForExistence(timeout: 60), "said")
-        XCTAssertEqual(composer.value as? String, "it is warm\nand still warm\nhalf a thought", "the box, with all of it")
+        // (One after another, as each was sent.)
+        try await eventually("all of it in the box") { composer.value as? String == "it is warm\nand still warm\nhalf a thought" }
+        // (Once it has faded in: touched before that, the button is not touched.)
+        let again = app.buttons["Try again"]
+        try await eventually("the way to try again") { again.isHittable }
+        shot("not-opened")
+        again.tap()
+        XCTAssertTrue(again.waitForNonExistence(timeout: 15), "tried again")
+        XCTAssertEqual(composer.value as? String, "it is warm\nand still warm\nhalf a thought", "the box, still with all of it")
         shot("not-opened-given-back")
-
-        app.buttons["Try again"].tap()
-        app.buttons["send"].tap()
+        let send = app.buttons["send"]
+        try await eventually("the way to send") { send.isHittable }
+        send.tap()
         try await eventually("all of it at Nia", seconds: 60) {
             try await nia.messages(in: kilnId).contains("it is warm\nand still warm\nhalf a thought")
         }

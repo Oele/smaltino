@@ -174,7 +174,14 @@ final class BundledPreviewTests: FurnitureTest {
         }
         /// How many links the list of what can be done with a message offers.
         func offered(_ words: String) -> Int {
-            press(message(words), until: element("action-copy"), "what can be done with \(words)")
+            // (Held on its words, near their start: its middle may be a card, a button of its own.)
+            let said = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch
+            XCTAssertTrue(said.waitForExistence(timeout: 30), "the words of \(words)")
+            for _ in 0..<3 where !element("action-copy").exists {
+                said.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 12, dy: 10)).press(forDuration: 1)
+                if element("action-copy").waitForExistence(timeout: 8) { break }
+            }
+            XCTAssertTrue(element("action-copy").exists, "what can be done with \(words)")
             let found = app.buttons.matching(identifier: "action-copy-link").count
             element("action-copy").tap()
             XCTAssertTrue(element("action-copy").waitForNonExistence(timeout: 10), "the list gone")
