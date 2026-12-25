@@ -4019,7 +4019,7 @@ test("a link that a message hides is not named, previewed or asked about until i
   await previewsSaid(a.context());
   await a.context().route(/\/media\/preview_url/, (route) => {
     const url = new URL(route.request().url()).searchParams.get("url")!;
-    asked.push(url);
+    if (!asked.includes(url)) asked.push(url); // (Once each: a development server has React ask twice.)
     return route.fulfill({ json: { "og:title": `Page of ${url.slice(url.lastIndexOf("/") + 1, -run.length)}` } });
   });
   await signIn(a, ada);
