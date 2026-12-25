@@ -2198,6 +2198,64 @@ class ChatTest : AppTest() {
     }
 
     /**
+     * A person's or a room's address written out in a message is a link, as it was written: it
+     * opens the person, or shows the room. Among a sender's formatting too, but not in code or
+     * in what is hidden, until that is shown.
+     */
+    @Test
+    fun typedAddressesOpenPeopleAndRooms() {
+        val ann = register("ann$run", "ann-secret-1")
+        val ben = register("ben$run", "ben-secret-1")
+        val bens = peer("ben$run", "ben-secret-1")
+        signIn("ann$run", "ann-secret-1")
+        waitFor("an empty room list", hasText(t("No conversations yet.")))
+        val alias = "#clay$run:${ann.substringAfter(':')}"
+        val written = "Ask ($ben), see $alias."
+        val token = JSONObject(bens.session()).getString("access_token")
+        val room = runBlocking {
+            bens.createRoom("Clay $run", emptyList(), false, null, true, "clay$run")
+            bens.createRoom("Plans", listOf(ann), false, null)
+        }
+        fun say(body: String, html: String? = null) {
+            val content = JSONObject().put("msgtype", "m.text").put("body", body).put("m.mentions", JSONObject())
+            if (html != null) content.put("format", "org.matrix.custom.html").put("formatted_body", html)
+            val path = "/_matrix/client/v3/rooms/${java.net.URLEncoder.encode(room, "UTF-8")}/send/m.room.message"
+            send("PUT", "$path/typed-$run-${body.hashCode()}", content, token)
+        }
+        waitFor("the invitation", hasText("Plans"))
+        app.onNodeWithText("Plans").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        say("Dressed $alias", "Dressed <b>$alias</b> <code>$ben</code> <a href=\"https://example.org/help\">$ben</a> <span data-mx-spoiler>hid $ben</span>")
+        say(written)
+
+        waitFor("the message, as it was written", hasText(written))
+        fun links(some: String) = laidOut(some).layoutInput.text.let { words ->
+            words.getLinkAnnotations(0, words.length).sortedBy { it.start }
+                .map { words.text.substring(it.start, it.end) to (it.item as? LinkAnnotation.Clickable)?.tag }
+        }
+        assertEquals(listOf(ben to "person", alias to "matrix"), links("Ask ("))
+        shot("typed-addresses")
+        waitFor("the formatted one", hasText("Dressed", substring = true))
+        val dressed = links("Dressed")
+        assertEquals("the room's, once; and the person's in the sender's own link only", listOf(alias, ben), dressed.filter { it.second in listOf("matrix", "person", null) }.map { it.first })
+        assertEquals("the person's own is no link: it is code, a link elsewhere, or hidden", 0, dressed.count { it.second == "person" })
+
+        fun touch(part: String) {
+            val point = laidOut("Ask (").getBoundingBox(written.indexOf(part) + 1).center
+            wordsOf("Ask (").performTouchInput { click(point) }
+        }
+        touch(ben)
+        waitFor("who that is", hasText(ben, substring = true) and !hasAnyAncestor(hasTestTag("messages")))
+        app.onNodeWithText(t("Close")).performClick()
+        waitUntil("the conversation again") { app.onAllNodes(hasText(t("Close"))).fetchSemanticsNodes().isEmpty() }
+        touch(alias)
+        waitFor("the room, before it is joined", hasText("Clay $run") and hasAnyAncestor(hasTestTag("room-preview")))
+        app.onNodeWithText(t("Cancel")).performClick()
+    }
+
+    /**
      * Paragraphs, lists, quotes and code in a message keep the distances Element has, as on
      * the web and iOS: 16 under each, 4 between the things of a list, none under the last.
      * Measured as how much higher such a message's words are than two lines of words. The
