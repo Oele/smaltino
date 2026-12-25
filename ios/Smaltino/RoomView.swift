@@ -1103,7 +1103,7 @@ struct RoomView: View {
             guard !one.text.isEmpty else { continue }
             let now = draft.isEdit ? aside : words
             let before = !cameBack.words.isEmpty && now.hasPrefix(cameBack.words) ? cameBack.words : ""
-            let since = now.dropFirst(before.count).trimmed
+            let since = String(now.dropFirst(before.count)).trimmed
             cameBack.words = before.isEmpty ? one.text : "\(before)\n\(one.text)"
             let all = since.isEmpty ? cameBack.words : "\(cameBack.words)\n\(since)"
             if draft.isEdit { aside = all } else { words = all }
