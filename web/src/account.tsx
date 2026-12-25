@@ -6,6 +6,9 @@ import { Dialog } from "./Dialog";
 import { t } from "./i18n";
 import { Icon } from "./Icon";
 
+/** Said on the window as another account is chosen, before push is let go of and the page loads anew: what is open for this one closes. */
+export const LEAVING_ACCOUNT = "smaltino-leaving-account";
+
 /*
  * An account that the server's admin locked or suspended (the core's `restricted.rs`), as
  * Android's ui/Restricted.kt and iOS's Restricted.swift show it.
