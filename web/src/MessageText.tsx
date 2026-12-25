@@ -244,20 +244,26 @@ function openHidden(hidden: HTMLElement, keys: boolean) {
   hidden.addEventListener("blur", () => hidden.removeAttribute("tabindex"), { once: true });
 }
 
-/** Which of the parts hidden under `root` are open, by their numbers in the message (`MessageLink.hidden`). */
-function openedIn(root: HTMLElement): number[] {
-  return [...root.querySelectorAll("[data-mx-spoiler]")].flatMap((hidden, number) => (hidden.classList.contains("shown") ? [number] : []));
+/** The parts of a message its writer hid that its reader opened, by their numbers in it (`MessageLink.hidden`), and the formatting (`of`) they are parts of. */
+export type Opened = { of: string | null; parts: number[] };
+
+/** Which of the parts hidden under `root` are open. */
+function openedIn(root: HTMLElement, html: string | null): Opened {
+  const parts = [...root.querySelectorAll("[data-mx-spoiler]")];
+  return { of: html, parts: parts.flatMap((hidden, number) => (hidden.classList.contains("shown") ? [number] : [])) };
 }
 
 /**
  * The links of a message that its reader can see, each once: of one that hides a part of
- * itself, not those in a part that is not among `opened`. Undefined where it hides nothing
- * (the core then names none, `links`). A link that is not in sight is not named anywhere: not
- * in the message's menu, not by a preview of its page, and nobody is asked for one.
+ * itself, not those in a part that is not among `opened` (none of its parts once it was
+ * corrected, and has other formatting, `html`). Undefined where it hides nothing (the core then
+ * names none, `links`). A link that is not in sight is not named anywhere: not in the message's
+ * menu, not by a preview of its page, and nobody is asked for one.
  */
-export function linksInSight(links: MessageLink[] | null, opened: readonly number[]): string[] | undefined {
+export function linksInSight(links: MessageLink[] | null, opened: Opened, html: string | null): string[] | undefined {
   if (!links) return undefined;
-  return [...new Set(links.flatMap((link) => (link.hidden === null || opened.includes(link.hidden) ? [link.url] : [])))];
+  const parts = opened.of === html ? opened.parts : [];
+  return [...new Set(links.flatMap((link) => (link.hidden === null || parts.includes(link.hidden) ? [link.url] : [])))];
 }
 
 /** The beginnings of links into Matrix rather than to a page: matrix.to's, the project's own (the same), `matrix:`. */
@@ -298,8 +304,8 @@ export function MessageText({
   /** Nothing but emoji (the core says so, `emoji_only`): shown larger than words are. */
   large?: boolean;
   onPerson?: (userId: string) => void;
-  /** Called with the numbers of the hidden parts that are open, when that changes. */
-  onOpened?: (opened: number[]) => void;
+  /** Called with the hidden parts that are open, when that changes. */
+  onOpened?: (opened: Opened) => void;
 }) {
   const follow = useContext(MatrixLinks);
   const say = useContext(Toasts);
@@ -320,8 +326,7 @@ export function MessageText({
     prepareLinks(root);
     markInlineCode(root);
     coverHidden(root);
-    // (All covered again where the message was corrected.)
-    onOpened?.(openedIn(root));
+    onOpened?.(openedIn(root, html ?? null));
     // (The place is made once for each block: the effect may run twice on one page.)
     const coded = [...root.querySelectorAll("pre")].map((pre) => {
       let place = pre.querySelector<HTMLElement>(":scope > .code-place");
@@ -369,7 +374,7 @@ export function MessageText({
   }, [html, me, client]);
   const open = (hidden: HTMLElement, keys: boolean) => {
     openHidden(hidden, keys);
-    if (formatted.current) onOpened?.(openedIn(formatted.current));
+    if (formatted.current) onOpened?.(openedIn(formatted.current, html ?? null));
   };
   const toPerson = (event: MouseEvent<HTMLElement>) => {
     // What was hidden by its writer is shown by a click on it, and not before.

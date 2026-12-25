@@ -2657,11 +2657,11 @@ private fun EventRow(
     val mine = item.isOwn
     val introduced = !continues && !mine
     val ground = MaterialTheme.colorScheme.background
-    // What a long press does, as it is now: the listener for it is set up once.
     // What its writer hid and the reader opened, and the links that leaves in sight.
     val opened = rememberOpened(item.body)
     val inSight = remember(item.links, opened.value) { linksInSight(item.links, opened.value) }
     val act = { onActions(inSight) }
+    // What a long press does, as it is now: the listener for it is set up once.
     val actNow by rememberUpdatedState(act)
     val feel = LocalHapticFeedback.current
     // Whether the sender's menu is open, after a long press on their name or picture

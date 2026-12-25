@@ -14,7 +14,7 @@ import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { clockTime, dayAndTime, dayLabel, fileTitle, fullTime, inCallLine, isVisible, localpart, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
 import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recording, startRecording, useMedia, usePictureMedia } from "./media";
-import { codeBlocksIn, linksInSight, MatrixLinks, MessageText, type Named, People, URL_IN_TEXT, withScheme } from "./MessageText";
+import { codeBlocksIn, linksInSight, MatrixLinks, MessageText, type Named, type Opened, People, URL_IN_TEXT, withScheme } from "./MessageText";
 import {
   draftOf,
   keepDraft,
@@ -3139,9 +3139,10 @@ const EventRow = memo(function EventRow({
       if (keys[at] !== undefined && !before.has(keys[at])) grow(chip);
     });
   }, [item.reactions]);
-  // The parts its writer hid that the reader has opened, by number (MessageText.tsx).
-  const [opened, setOpened] = useState<number[]>([]);
-  const [keepOpened] = useState(() => (now: number[]) => setOpened((was) => (was.join() === now.join() ? was : now)));
+  // The parts its writer hid that the reader has opened (MessageText.tsx).
+  const [opened, setOpened] = useState<Opened>({ of: null, parts: [] });
+  // (Not drawn again for the many messages that hide nothing.)
+  const [keepOpened] = useState(() => (now: Opened) => setOpened((was) => (was.parts.length === 0 && now.parts.length === 0 ? was : now)));
   const sender = senderShown(item);
   const line = narration(item.body, sender, item.is_own);
   if (line !== undefined) {
@@ -3170,7 +3171,8 @@ const EventRow = memo(function EventRow({
   // (deleted, not decrypted, unknown), and each web address in them, as on Android.
   const copyable = quiet ? "" : text;
   // Of what its writer hid, only what the reader has opened (`linksInSight`).
-  const inSight = linksInSight(item.links, opened);
+  const formatting = "html" in item.body ? item.body.html : null;
+  const inSight = linksInSight(item.links, opened, formatting);
   const links = inSight?.slice(0, LINKS_OFFERED) ?? linksIn(copyable);
   const copyAddress = (link: string) => {
     setAsking(undefined);
@@ -3466,7 +3468,7 @@ const EventRow = memo(function EventRow({
           <LinkCard
             client={client}
             text={text}
-            html={"html" in item.body ? item.body.html : null}
+            html={formatting}
             inSight={inSight}
             bundled={item.link_preview}
             own={item.is_own}
