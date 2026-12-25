@@ -5,13 +5,13 @@ import SwiftUI
 
 /// Who may join: those the room is offered (the core says which: those for the members of a
 /// space where there is a space to name and the room's version knows the rule), and the one
-/// it has among them, each with the space it names.
-private func joiningChoices(_ now: RoomSettings) -> [(Joining, String, String)] {
+/// it has among them, each with the space it names. Of a space, in words that do not speak of a room.
+private func joiningChoices(_ now: RoomSettings, isSpace: Bool) -> [(Joining, String, String)] {
     let space = now.joiningSpace ?? ""
     let all: [(Joining, String, String)] = [
         (.invited, "invited", t("Only people who are invited")),
-        (.anyone, "anyone", t("Anyone who has the address or finds the room")),
-        (.asking, "asking", t("Anyone may ask; someone in the room lets them in")),
+        (.anyone, "anyone", isSpace ? t("Anyone who has the address or finds the space") : t("Anyone who has the address or finds the room")),
+        (.asking, "asking", isSpace ? t("Anyone may ask; someone in the space lets them in") : t("Anyone may ask; someone in the room lets them in")),
         (.spaceMembers, "space-members", t("Members of {space}", ["space": space])),
         (.askingOrSpaceMembers, "asking-space-members", t("Members of {space}; anyone else may ask", ["space": space])),
     ]
@@ -29,8 +29,8 @@ private func historyChoices() -> [(History, String, String)] {
 
 /// What each thing in a room takes, in the order it is listed: what it is called, the name
 /// the tests know it by, and where it stands among the levels.
-private func levelChoices() -> [(String, String, WritableKeyPath<Levels, Role>)] {
-    [
+private func levelChoices(isSpace: Bool) -> [(String, String, WritableKeyPath<Levels, Role>)] {
+    let all: [(String, String, WritableKeyPath<Levels, Role>)] = [
         (t("Write messages"), "say", \.say),
         (t("Invite people"), "invite", \.invite),
         (t("Remove people"), "remove", \.remove),
@@ -39,6 +39,8 @@ private func levelChoices() -> [(String, String, WritableKeyPath<Levels, Role>)]
         (t("Change name, topic and picture"), "describe", \.describe),
         (t("Change these settings"), "settings", \.settings),
     ]
+    // Nobody writes in a space: what goes for messages says nothing there.
+    return isSpace ? all.filter { $0.1 != "say" && $0.1 != "delete" } : all
 }
 
 /// The two pages a room's settings are on, as Element X has them: who may come in and read,
@@ -60,6 +62,8 @@ struct RoomSettingsPage: View {
     let session: Session
     let roomId: String
     var part: SettingsPart = .security
+    /// Whether it is a space (SpaceInfo.swift), which has no messages: what is about those is left out.
+    var isSpace = false
 
     @State private var settings: RoomSettings?
     @State private var problem: String?
@@ -91,7 +95,7 @@ struct RoomSettingsPage: View {
                 levels(now)
             } else if let now = settings {
                 Section {
-                    ForEach(joiningChoices(now), id: \.1) { joining, name, words in
+                    ForEach(joiningChoices(now, isSpace: isSpace), id: \.1) { joining, name, words in
                         ChoiceRow(label: words, chosen: now.joining == joining, id: "joining-\(name)") {
                             if now.joining != joining { change { try await client.setJoining(roomId: roomId, joining: joining) } }
                         }
@@ -104,19 +108,21 @@ struct RoomSettingsPage: View {
                 }
                 .disabled(busy || !now.maySetJoining)
                 .raised()
-                Section {
-                    ForEach(historyChoices(), id: \.1) { history, name, words in
-                        ChoiceRow(label: words, chosen: now.history == history, id: "history-\(name)") {
-                            if now.history != history { change { try await client.setHistory(roomId: roomId, history: history) } }
+                if !isSpace {
+                    Section {
+                        ForEach(historyChoices(), id: \.1) { history, name, words in
+                            ChoiceRow(label: words, chosen: now.history == history, id: "history-\(name)") {
+                                if now.history != history { change { try await client.setHistory(roomId: roomId, history: history) } }
+                            }
                         }
+                    } header: {
+                        SettingsHeader(t("Who may read what was said before"), id: "history-head")
+                    } footer: {
+                        Text(t("A change holds for what is said from now on.")).formNote()
                     }
-                } header: {
-                    SettingsHeader(t("Who may read what was said before"), id: "history-head")
-                } footer: {
-                    Text(t("A change holds for what is said from now on.")).formNote()
+                    .disabled(busy || !now.maySetHistory)
+                    .raised()
                 }
-                .disabled(busy || !now.maySetHistory)
-                .raised()
                 Section {
                     TextField(t("Address"), text: $address, prompt: .quiet(verbatim: "#name:your.server"))
                         .textInputAutocapitalization(.never)
@@ -142,34 +148,36 @@ struct RoomSettingsPage: View {
                 }
                 .disabled(busy || !now.maySetAddress)
                 .raised()
-                Section {
-                    if now.encrypted {
-                        Text(t("Encrypted end to end. That cannot be switched off."))
-                            .accessibilityIdentifier("room-encrypted")
-                    } else {
-                        Text(t("Not encrypted.")).accessibilityIdentifier("room-not-encrypted")
-                        if now.mayEncrypt {
-                            ListRow(t("Switch encryption on…"), leading: .icon("lock"), density: .oneLine, highlight: .card, wrap: true) {
-                                encrypting = true
-                            }
-                            .disabled(busy)
-                            .accessibilityIdentifier("encrypt-room")
-                        }
-                    }
-                    if let version = now.version {
-                        Text(t("Room version {version}.", ["version": version]))
-                            .foregroundStyle(Theme.onSurfaceVariant)
-                            .accessibilityIdentifier("room-version")
-                        // The way to a newer one, for those who may: a new room in its place.
-                        if now.mayUpgrade, let newer = now.upgradeTo {
-                            ListRow(t("Upgrade to version {version}…", ["version": newer]), leading: .icon("arrow.up.circle"),
-                                    density: .oneLine, highlight: .card, wrap: true) { upgrading = true }
+                if !isSpace {
+                    Section {
+                        if now.encrypted {
+                            Text(t("Encrypted end to end. That cannot be switched off."))
+                                .accessibilityIdentifier("room-encrypted")
+                        } else {
+                            Text(t("Not encrypted.")).accessibilityIdentifier("room-not-encrypted")
+                            if now.mayEncrypt {
+                                ListRow(t("Switch encryption on…"), leading: .icon("lock"), density: .oneLine, highlight: .card, wrap: true) {
+                                    encrypting = true
+                                }
                                 .disabled(busy)
-                                .accessibilityIdentifier("upgrade-room")
+                                .accessibilityIdentifier("encrypt-room")
+                            }
+                        }
+                        if let version = now.version {
+                            Text(t("Room version {version}.", ["version": version]))
+                                .foregroundStyle(Theme.onSurfaceVariant)
+                                .accessibilityIdentifier("room-version")
+                            // The way to a newer one, for those who may: a new room in its place.
+                            if now.mayUpgrade, let newer = now.upgradeTo {
+                                ListRow(t("Upgrade to version {version}…", ["version": newer]), leading: .icon("arrow.up.circle"),
+                                        density: .oneLine, highlight: .card, wrap: true) { upgrading = true }
+                                    .disabled(busy)
+                                    .accessibilityIdentifier("upgrade-room")
+                            }
                         }
                     }
+                    .raised()
                 }
-                .raised()
             }
         }
         .surfaces()
@@ -180,13 +188,13 @@ struct RoomSettingsPage: View {
     /// What it takes to do each thing: the page "Roles & permissions".
     private func levels(_ now: RoomSettings) -> some View {
         Section {
-            ForEach(levelChoices(), id: \.1) { label, name, level in
+            ForEach(levelChoices(isSpace: isSpace), id: \.1) { label, name, level in
                 Picker(label, selection: Binding(
                     get: { now.levels[keyPath: level] },
                     set: { role in
                         var levels = now.levels
                         levels[keyPath: level] = role
-                        change { try await client.setLevels(roomId: roomId, levels: levels) }
+                        change { try await client.setLevels(roomId: roomId, before: now.levels, levels: levels) }
                     })) {
                     Text(t("Everyone")).tag(Role.member)
                     Text(t("Moderators and admins")).tag(Role.moderator)

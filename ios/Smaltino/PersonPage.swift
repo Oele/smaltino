@@ -36,6 +36,9 @@ struct PersonPage: View {
     let info: RoomInfo
     /// What is asked or begun at once, from their menu in the conversation (PersonMenu.swift).
     var start: PersonAsk?
+    /// Whether it is a space they are looked at in, and not a room: the page speaks of that, and
+    /// nobody is slapped there (SpaceInfo.swift).
+    var inSpace = false
     /// Called when the page is done with: they were taken out, banned, slapped, or written to.
     let done: () -> Void
 
@@ -83,7 +86,7 @@ struct PersonPage: View {
         // (Nothing is said of where they stand before the room's people are known.)
         let absent = info.details != nil && member.membership != .invited && member.membership != .joined
         let banned = standing?.membership == .banned
-        let removal = invited ? t("Take back invitation") : t("Remove from room")
+        let removal = invited ? t("Take back invitation") : inSpace ? t("Remove from space") : t("Remove from room")
         List {
             Section {
                 WholePoints {
@@ -105,9 +108,7 @@ struct PersonPage: View {
                             Text(marks).font(.labelMedium).accessibilityIdentifier("person-marks")
                         }
                         if absent {
-                            Text(!banned ? t("Not in this room.")
-                                 : standing?.reason.map { t("Banned from this room. Reason: {reason}", ["reason": $0]) }
-                                 ?? t("Banned from this room."))
+                            Text(notHere(banned: banned))
                                 .font(.bodySmall)
                                 .foregroundStyle(Theme.onSurfaceVariant)
                                 .multilineTextAlignment(.center)
@@ -167,7 +168,7 @@ struct PersonPage: View {
                 // The trout, as mIRC had it, for someone who is in this room to feel it: an
                 // emote that names them, which makes their app ring. As on Android, the page
                 // is done with then.
-                if !member.isOwn && member.membership == .joined {
+                if !inSpace && !member.isOwn && member.membership == .joined {
                     row(t("Slap"), "fish") {
                         attempt(then: done) { try await client.slap(roomId: roomId, userId: userId) }
                     }
@@ -182,7 +183,7 @@ struct PersonPage: View {
                 }
                 // Also for someone who has left: banned, they cannot come back.
                 if standing?.canBan == true {
-                    row(t("Ban from room"), "nosign", danger: true) {
+                    row(inSpace ? t("Ban from space") : t("Ban from room"), "nosign", danger: true) {
                         reason = ""
                         asking = .ban
                     }
@@ -273,7 +274,7 @@ struct PersonPage: View {
             }
             Button(t("Cancel"), role: .cancel) {}
         }
-        .alert(t("Ban from room: {name}?", ["name": name]), isPresented: asked(.ban)) {
+        .alert(inSpace ? t("Ban from space: {name}?", ["name": name]) : t("Ban from room: {name}?", ["name": name]), isPresented: asked(.ban)) {
             TextField(t("Reason (optional)"), text: $reason)
             Button(t("Ban"), role: .destructive) {
                 let why = String(reason.trimmed.prefix(200))
@@ -302,6 +303,14 @@ struct PersonPage: View {
         .onChange(of: session.verification) { before, now in
             if now == .idle && before != .idle { verifying = false }
         }
+    }
+
+    /// What is said of someone who is not in the room, or the space.
+    private func notHere(banned: Bool) -> String {
+        guard banned else { return inSpace ? t("Not in this space.") : t("Not in this room.") }
+        guard let reason = standing?.reason else { return inSpace ? t("Banned from this space.") : t("Banned from this room.") }
+        return inSpace ? t("Banned from this space. Reason: {reason}", ["reason": reason])
+            : t("Banned from this room. Reason: {reason}", ["reason": reason])
     }
 
     /// A row of what can be done about them, with the drawing their menu has for it.

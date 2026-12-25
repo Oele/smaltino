@@ -186,11 +186,6 @@ struct RoomInfoView: View {
     /// Those who ask to join, and whether their list is open (Knocking.swift).
     @State private var asking = JoinRequests()
     @State private var requestsOpen = false
-    /// Whether a long topic is unfolded; and how high it is folded and whole, as last laid out
-    /// folded (unfolded, these stay as they were: the way back keeps its place).
-    @State private var topicUnfolded = false
-    @State private var topicFolded: CGFloat = 0
-    @State private var topicWhole: CGFloat = 0
     /// Whether the room is being heard of again ("Unmute"): its button waits meanwhile.
     @State private var unmuting = false
     /// The link to the room, made as the info opens, for its "Share".
@@ -249,7 +244,7 @@ struct RoomInfoView: View {
                             .accessibilityIdentifier("info-address")
                         }
                         if let topic = info.details?.topic, !topic.isEmpty {
-                            foldedTopic(topic)
+                            FoldedTopic(topic: topic)
                         }
                         // What kind of room it is, as Element X's marks say it: encrypted or not,
                         // and whether anyone may join. Side by side; one under the other at the
@@ -336,36 +331,6 @@ struct RoomInfoView: View {
 
     /// The name of the line that says what went wrong, to go to it.
     private static let saidRow = "problem"
-
-    /// How many lines of a long topic show until "Show more" is touched.
-    private static let topicLines = 3
-
-    /// The room's topic under its name: a long one folded to its first lines, with the way to
-    /// the rest and back under it, as Element X has it. One that fits shows whole, with no way.
-    /// Whether it is long is measured by laying it out whole beside the folded one, unseen (not
-    /// by ViewThatFits, which kept this list's head laying itself out again: see the marks).
-    @ViewBuilder private func foldedTopic(_ topic: String) -> some View {
-        Text(topic).font(.bodyMedium).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
-            .lineLimit(topicUnfolded ? nil : Self.topicLines)
-            .background {
-                if !topicUnfolded {
-                    Text(topic).font(.bodyMedium).multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .hidden()
-                        .accessibilityHidden(true)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { topicWhole = $0 }
-                }
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !topicUnfolded { topicFolded = $0 } }
-            .accessibilityIdentifier("room-topic")
-        // (A point over: what is laid out whole may come out a fraction higher than the same lines folded.)
-        if topicWhole > topicFolded + 1 {
-            Button(topicUnfolded ? t("Show less") : t("Show more")) { topicUnfolded.toggle() }
-                .buttonStyle(.borderless)
-                .font(.labelLarge)
-                .accessibilityIdentifier("topic-fold")
-        }
-    }
 
     /// What Element X has at once under the room's name, in a row of round buttons with their
     /// names under them (the attach panel's), in its order: how much is heard of it, its call,
@@ -514,7 +479,13 @@ struct RoomInfoView: View {
         .onChange(of: chosen) { takePicture() }
         // (What the list says once the server has it: the choice made here is that now.)
         .onChange(of: room?.isFavourite) { favouriteNow = nil }
-        .sheet(isPresented: $inviting) { invitation }
+        .sheet(isPresented: $inviting) {
+            InviteSheet(session: session, name: name, exclude: Set((info.details?.members ?? []).map(\.userId))) { person in
+                attempt(t("Invited {who}.", ["who": person.displayName ?? localpart(person.userId)])) {
+                    try await client.invite(roomId: roomId, userId: person.userId)
+                }
+            }
+        }
         .sheet(isPresented: $editing) {
             if let details = info.details {
                 EditRoom(details: details) { newName, newTopic in
@@ -646,30 +617,6 @@ struct RoomInfoView: View {
     private var peopleWords: String {
         guard let details = info.details else { return t("People") }
         return details.membersComplete ? t("People ({size})", ["size": details.members.count]) : t("People (loading…)")
-    }
-
-    /// Someone found, and invited at a touch; what came of it is said on the page under it.
-    private var invitation: some View {
-        NavigationStack {
-            Form {
-                PeoplePicker(session: session, label: t("Who do you want to invite?"),
-                             exclude: Set((info.details?.members ?? []).map(\.userId)), atOnce: true) { person in
-                    inviting = false
-                    attempt(t("Invited {who}.", ["who": person.displayName ?? localpart(person.userId)])) {
-                        try await client.invite(roomId: roomId, userId: person.userId)
-                    }
-                }
-                .raised()
-            }
-            .surfaces()
-            .navigationTitle(t("Invite to {name}", ["name": name]))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(t("Cancel")) { inviting = false }.onGlass().accessibilityIdentifier("cancel")
-                }
-            }
-        }
     }
 
     /// How the room is kept, asked until there is an answer (Android found one lost now and
@@ -825,11 +772,80 @@ struct RoomInfoView: View {
     }
 }
 
+/// The topic of a room or a space under its name: a long one folded to its first lines, with the
+/// way to the rest and back under it, as Element X has it. One that fits shows whole, with no way.
+/// Whether it is long is measured by laying it out whole beside the folded one, unseen (not
+/// by ViewThatFits, which kept the info's head laying itself out again: see its marks).
+struct FoldedTopic: View {
+    let topic: String
+    /// How many lines of a long topic show until "Show more" is touched.
+    private static let topicLines = 3
+    /// Whether it is unfolded; and how high it is folded and whole, as last laid out folded
+    /// (unfolded, these stay as they were: the way back keeps its place).
+    @State private var unfolded = false
+    @State private var folded: CGFloat = 0
+    @State private var whole: CGFloat = 0
+
+    var body: some View {
+        Text(topic).font(.bodyMedium).foregroundStyle(Theme.onSurfaceVariant).multilineTextAlignment(.center)
+            .lineLimit(unfolded ? nil : Self.topicLines)
+            .background {
+                if !unfolded {
+                    Text(topic).font(.bodyMedium).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { whole = $0 }
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if !unfolded { folded = $0 } }
+            .accessibilityIdentifier("room-topic")
+        // (A point over: what is laid out whole may come out a fraction higher than the same lines folded.)
+        if whole > folded + 1 {
+            Button(unfolded ? t("Show less") : t("Show more")) { unfolded.toggle() }
+                .buttonStyle(.borderless)
+                .font(.labelLarge)
+                .accessibilityIdentifier("topic-fold")
+        }
+    }
+}
+
+/// Someone found, and invited to a room or a space (`name`) at a touch; what came of it is said
+/// on the page under it.
+struct InviteSheet: View {
+    let session: Session
+    let name: String
+    /// Those in it already.
+    let exclude: Set<String>
+    let invite: (Person) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                PeoplePicker(session: session, label: t("Who do you want to invite?"), exclude: exclude, atOnce: true) { person in
+                    dismiss()
+                    invite(person)
+                }
+                .raised()
+            }
+            .surfaces()
+            .navigationTitle(t("Invite to {name}", ["name": name]))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(t("Cancel")) { dismiss() }.onGlass().accessibilityIdentifier("cancel")
+                }
+            }
+        }
+    }
+}
+
 /// One of the round buttons at the head of a room's info, as Element X has them, as it looks: its
 /// drawing in a tonal circle 56 across, its name under it, the whole column what is touched (the
 /// attach panel's, AttachPanel.swift). Its name on one line, made smaller where it must be, down
 /// to 0.8, rather than cut short.
-private struct HeadRound: View {
+struct HeadRound: View {
     let title: String
     let symbol: String
 
@@ -857,8 +873,10 @@ private struct HeadRound: View {
 }
 
 /// The room's name and topic, to change. What has not changed is not sent.
-private struct EditRoom: View {
+struct EditRoom: View {
     let details: RoomDetails
+    /// Whether it is a space, whose name is called so.
+    let space: Bool
     /// Called with the new name and the new topic, each only if it changed.
     let save: (String?, String?) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -866,25 +884,35 @@ private struct EditRoom: View {
     @State private var topic: String
     @FocusState private var naming: Bool
 
-    init(details: RoomDetails, save: @escaping (String?, String?) -> Void) {
+    /// What they were when this opened: a field the user leaves alone is not sent, also where
+    /// someone else changes it meanwhile.
+    @State private var nameWas: String
+    @State private var topicWas: String
+
+    init(details: RoomDetails, space: Bool = false, save: @escaping (String?, String?) -> Void) {
         self.details = details
+        self.space = space
         self.save = save
         _name = State(initialValue: details.name ?? "")
         _topic = State(initialValue: details.topic ?? "")
+        _nameWas = State(initialValue: details.name ?? "")
+        _topicWas = State(initialValue: details.topic ?? "")
     }
+
+    private var nameWords: String { space ? t("Space name") : t("Room name") }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField(t("Room name"), text: $name, prompt: .quiet(t("Room name")))
-                        .accessibilityLabel(t("Room name"))
+                    TextField(nameWords, text: $name, prompt: .quiet(nameWords))
+                        .accessibilityLabel(nameWords)
                         .disabled(!details.canRename)
                         .focused($naming)
                         .focusedAtOnce($naming, details.canRename)
                         .accessibilityIdentifier("edit-name")
                 } header: {
-                    SectionHeader(t("Room name"), tone: .primary, inCards: true)
+                    SectionHeader(nameWords, tone: .primary, inCards: true)
                 }
                 .raised()
                 Section {
@@ -908,8 +936,8 @@ private struct EditRoom: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(t("Save")) {
                         let (newName, newTopic) = (name.trimmed, topic.trimmed)
-                        save(details.canRename && newName != (details.name ?? "") ? newName : nil,
-                             details.canChangeTopic && newTopic != (details.topic ?? "") ? newTopic : nil)
+                        save(details.canRename && newName != nameWas.trimmed ? newName : nil,
+                             details.canChangeTopic && newTopic != topicWas.trimmed ? newTopic : nil)
                         dismiss()
                     }
                     .onGlass()
