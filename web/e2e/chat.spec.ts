@@ -6325,6 +6325,52 @@ test("what a notification shows is chosen for this browser: everything, name onl
   for (const hidden of [ann.name, "Wheel", "Glaze", "cone six", "invited"]) expect(said).not.toContain(hidden);
 });
 
+// What was read, or an invitation that was answered, on another device asks for nothing here any
+// more: its notification goes from the desktop by itself, as on Android. What still waits stays.
+test("a notification goes once its room was read, or its invitation answered, on another device", async ({ browser }) => {
+  test.setTimeout(180_000);
+  const run = runId();
+  const ann = await register(`goneann${run}`);
+  const ben = await register(`goneben${run}`);
+  const annToken = await apiToken(ann);
+  // Ben's other device, of no app.
+  const elsewhere = await apiToken(ben);
+  const wheel = await createPlainRoom(annToken, "Wheel", [ben]);
+  await joinRoom(elsewhere, wheel);
+  const b = await openPage(browser);
+  await recordNotifications(b);
+  await signIn(b, ben);
+  await b.getByRole("button", { name: "Turn on" }).click();
+  await expect(row(b, "Wheel")).toBeVisible();
+  const standing = async () => (await standingNotifications(b)).map((one) => one.body).sort();
+  const as = async (token: string, room: string, what: string, body: unknown = {}) => {
+    const answer = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/${what}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    expect(answer.ok).toBe(true);
+  };
+
+  const said = await sendRaw(annToken, wheel, { msgtype: "m.text", body: "the wheel is free" });
+  const kiln = await createPlainRoom(annToken, "Kiln", [ben]);
+  const glaze = await createPlainRoom(annToken, "Glaze", [ben]);
+  const shed = await createPlainRoom(annToken, "Shed", [ben]);
+  await createPlainRoom(annToken, "Attic", [ben]);
+  await expect.poll(standing).toEqual(["the wheel is free", "to Attic", "to Glaze", "to Kiln", "to Shed"]);
+
+  await as(elsewhere, wheel, `receipt/m.read/${encodeURIComponent(said)}`);
+  await expect.poll(standing).toEqual(["to Attic", "to Glaze", "to Kiln", "to Shed"]);
+  await as(elsewhere, kiln, "join");
+  await expect.poll(standing).toEqual(["to Attic", "to Glaze", "to Shed"]);
+  await as(elsewhere, glaze, "leave");
+  await expect.poll(standing).toEqual(["to Attic", "to Shed"]);
+  await as(annToken, shed, "kick", { user_id: ben.userId });
+  await expect.poll(standing).toEqual(["to Attic"]);
+  await b.waitForTimeout(1500);
+  expect(await standing()).toEqual(["to Attic"]);
+});
+
 /** Set either or both sounds, checking the choices before changing them. */
 async function notificationSounds(
   page: Page,

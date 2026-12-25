@@ -389,6 +389,68 @@ final class PushTests: AppTest {
         XCTAssertFalse(told.label.contains("Three coats."), "the Glaze's message among the notifications: \(told.label)")
     }
 
+    /// What was read, or an invitation that was answered, on another device asks for nothing
+    /// here any more: its notification goes by itself, as on Android. Also what came while the
+    /// app slept, once it is back and has caught up. What still waits stays.
+    func testWhatWasReadOrAnsweredElsewhereIsNoLongerAnnounced() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "tia\(run)"
+        let tia = try await lab.register(me, "tia-secret-1", signedIn: true)
+        let udo = try await lab.register("udo\(run)", "udo-secret-1", signedIn: true)
+        let wheel = try await udo.createRoom(named: "Wheel \(run)", invite: [tia.userId])
+        try await tia.join(wheel)
+
+        app.launchArguments += ["--push-gateway", gateway, "--push-token", String(repeating: "f6", count: 32),
+                                "--announce-arrivals", "--tell-notifications", "--announce", wheel]
+        signIn(lab, me, "tia-secret-1")
+        let turnOn = app.buttons["notice Turn on"]
+        XCTAssertTrue(turnOn.waitForExistence(timeout: 60), "the notice that offers notifications")
+        answer(turnOn, allowing: true)
+        XCTAssertTrue(turnOn.waitForNonExistence(timeout: 30), "the notice, once answered")
+        XCTAssertTrue(app.buttons["room Wheel \(run)"].waitForExistence(timeout: 60), "the Wheel, in the list")
+
+        let said = try await udo.send("The wheel is free.", to: wheel)
+        var invited: [String: String] = [:]
+        for name in ["Kiln", "Glaze", "Shed", "Attic"] {
+            invited[name] = try await udo.createRoom(named: "\(name) \(run)", invite: [tia.userId])
+        }
+        let told = element("notifications-told")
+        // What of these the notifications say now.
+        func announced() -> [String] {
+            let all = told.exists ? told.label : ""
+            return ["The wheel is free.", "Kiln \(run)", "Glaze \(run)", "Shed \(run)", "Attic \(run)"].filter(all.contains)
+        }
+        try await eventually("all five announced", seconds: 60) { announced().count == 5 }
+
+        func ask(_ someone: Someone, _ roomId: String, _ what: String, _ body: [String: Any] = [:]) async throws {
+            let room = roomId.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+            _ = try await lab.call("POST", "/_matrix/client/v3/rooms/\(room)/\(what)", body, token: someone.token)
+        }
+        try await ask(tia, wheel, "receipt/m.read/\(said.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)")
+        try await eventually("the message read elsewhere gone", seconds: 30) {
+            announced() == ["Kiln \(run)", "Glaze \(run)", "Shed \(run)", "Attic \(run)"]
+        }
+        try await ask(tia, invited["Kiln"]!, "join")
+        try await ask(tia, invited["Glaze"]!, "leave")
+        try await ask(udo, invited["Shed"]!, "kick", ["user_id": tia.userId])
+        try await eventually("the three invitations answered elsewhere gone", seconds: 30) { announced() == ["Attic \(run)"] }
+
+        // Announced while the app is off the screen, of a room where nothing waits: gone once
+        // it is back.
+        XCUIDevice.shared.press(.home)
+        let came = springboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] %@", "New message")).firstMatch
+        XCTAssertTrue(came.waitForExistence(timeout: 30), "the notification while away")
+        try await Task.sleep(for: .seconds(8))
+        app.activate()
+        XCTAssertTrue(app.buttons["room Wheel \(run)"].waitForExistence(timeout: 30), "the list, back")
+        try await eventually("what was read elsewhere meanwhile gone", seconds: 45) {
+            told.exists && !told.label.contains("New message")
+        }
+        XCTAssertEqual(announced(), ["Attic \(run)"], "the invitation that waits: \(told.label)")
+    }
+
     /// What a notification shows is chosen on the device, in the settings under the
     /// notifications, as in Signal and WhatsApp; the app keeps it where its extension reads
     /// it. With names only: who and where, and "New message" in the words' place. With

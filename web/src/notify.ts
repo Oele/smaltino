@@ -6,7 +6,7 @@
 // Element X; what comes for any other room is.
 
 import { t } from "./i18n";
-import type { Announcement, Client, Ring } from "./core";
+import type { Announcement, Client, Ring, RoomList, RoomSummary } from "./core";
 import { keepNotificationShows } from "./core/kept";
 import { localpart, oneLine } from "./format";
 import { mediaUrl } from "./media";
@@ -213,6 +213,33 @@ export async function seen(roomId: string): Promise<void> {
   announcedHere.delete(roomId);
   const worker = await showingWorker();
   for (const shown of (await worker?.getNotifications({ tag: roomId }).catch(() => [])) ?? []) shown.close();
+}
+
+/** Whether something waits in a room for the user: something unread, or an invitation for its answer. */
+const waits = (room: RoomSummary) =>
+  room.membership === "invited" || room.unread_messages > 0 || room.unread_notifications > 0 || room.unread_mentions > 0;
+
+/**
+ * Follows the room list, as Android does: where something waited and nothing does any more,
+ * it was read or answered, here or on another device, and what was announced of it goes, its
+ * missed calls too. A room gone from the whole list was declined, withdrawn or left.
+ */
+export function takenElsewhere(): (list: RoomList) => void {
+  let waiting = new Set<string>();
+  return ({ rooms, has_more }) => {
+    const there = new Map(rooms.map((room) => [room.id, room]));
+    const now = new Set(rooms.filter(waits).map((room) => room.id));
+    for (const id of waiting) {
+      if (now.has(id)) continue;
+      if (!there.has(id) && has_more) {
+        now.add(id);
+        continue;
+      }
+      void seen(id);
+      void takeMissed(id);
+    }
+    waiting = now;
+  };
 }
 
 /** How many calls a notification of missed calls counts, and for which account. */

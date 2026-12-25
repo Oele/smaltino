@@ -328,6 +328,26 @@ final class Push {
         CallNotifications.seen(roomId)
     }
 
+    /// Nothing waits in these rooms of `userId` any more: what was announced of messages and
+    /// invitations there, by `then` at the latest, goes. Not a call, which says itself what
+    /// becomes of it (CallNotifications.swift), nor that an answer was not sent.
+    func done(with rooms: Set<String>, of userId: String, before then: Date? = nil) {
+        guard !rooms.isEmpty else { return }
+        let center = UNUserNotificationCenter.current()
+        Task {
+            let done = await center.deliveredNotifications().filter { shown in
+                let content = shown.request.content
+                let told = content.userInfo
+                guard rooms.contains(content.threadIdentifier) || (told["room_id"] as? String).map(rooms.contains) == true,
+                      told[CallNotification.ring] == nil, told[CallNotification.missed] == nil,
+                      told[MessageNotification.notSent] == nil else { return false }
+                if let account = told["account"] as? String, account != userId { return false }
+                return then.map { shown.date < $0 } ?? true
+            }.map(\.request.identifier)
+            if !done.isEmpty { center.removeDeliveredNotifications(withIdentifiers: done) }
+        }
+    }
+
     /// The conversation `roomId` of `userId` is on screen, in the view that `view` marks.
     func showing(_ roomId: String, of userId: String, in view: UUID) {
         shown[view] = (userId, roomId)
