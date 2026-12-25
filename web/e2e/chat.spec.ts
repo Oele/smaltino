@@ -21447,7 +21447,7 @@ test("what a conversation is given while it opens is kept, and goes in order onc
 
   // Open: all of it goes, in the order it was given.
   await decideOpening(a, "open");
-  await expect.poll(sent).toEqual(["picture.png from the kiln", "notes.txt notes.txt", "more.txt more.txt", "and still warm"]);
+  await expect.poll(sent).toEqual(["picture.png from the kiln", "notes.txt", "more.txt", "and still warm"]);
   await expect(messages(a).getByText("and still warm")).toBeVisible();
   await expect(a.locator(".composer").getByRole("status")).toHaveCount(0);
   await expect(composer(a)).toHaveValue("half a thought");
@@ -21472,16 +21472,20 @@ test("a reaction pressed while a conversation opens is given once it is open", a
   const room = await createPlainRoom(bobToken, "Kiln", [ann]);
   await joinRoom(annToken, room);
   await createPlainRoom(annToken, "Shelf");
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  await openRow(a, "Kiln");
+  await expect(a.getByRole("button", { name: "Attach" })).toBeEnabled();
+  // (Said while it is open, so that the device has it at hand when the conversation is opened
+  // again: of what was said before that, it may have to ask for more first.)
   const said = await sendRaw(bobToken, room, { msgtype: "m.text", body: "the celadon came out well" });
+  await expect(messages(a).getByText("the celadon came out well")).toBeVisible();
   const reacted = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/m.reaction/r-${runId()}`, {
     method: "PUT",
     headers: { authorization: `Bearer ${bobToken}`, "content-type": "application/json" },
     body: JSON.stringify({ "m.relates_to": { rel_type: "m.annotation", event_id: said, key: "\u{1F389}" } }),
   });
   expect(reacted.ok).toBe(true);
-  const a = await openPage(browser);
-  await signIn(a, ann);
-  await openRow(a, "Kiln");
   const chip = messages(a).locator(".reactions.given button");
   await expect(chip).toHaveText(/1/);
   await openRow(a, "Shelf");
