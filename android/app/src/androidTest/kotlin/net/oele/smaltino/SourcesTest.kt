@@ -72,6 +72,7 @@ class SourcesTest : AppTest() {
             }
         }
         waitFor("the source", hasTestTag("event-source"))
+        overTheWholeScreen("the source", hasTestTag("event-source"))
     }
 
     private fun copied(): String {

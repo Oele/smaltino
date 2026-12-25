@@ -1932,6 +1932,7 @@ class FilesTest : AppTest() {
         waitFor("the way to the oldest picture", previous)
         app.onNodeWithTag("video-stage").performTouchInput { swipeRight() }
         waitFor("the earliest picture, skipping the text file", first)
+        overTheWholeScreen("the picture", SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, t("Picture")))
         app.onNode(previous).assertIsNotEnabled()
         app.onNode(next).assertIsEnabled()
         app.onNode(first).performTouchInput { swipeRight() }

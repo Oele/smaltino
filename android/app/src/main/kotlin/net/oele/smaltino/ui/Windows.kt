@@ -1,10 +1,15 @@
 package net.oele.smaltino.ui
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -14,6 +19,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
@@ -69,6 +76,38 @@ fun Dialog(onDismissRequest: () -> Unit, properties: DialogProperties = DialogPr
 }
 
 /**
+ * What a window over the whole screen is asked for with: under the system's bars too, where
+ * the screen behind it showed dimmed, as a grey band above and below a light page. What such
+ * a window holds keeps clear of the bars itself.
+ */
+val WholeScreen = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)
+
+/**
+ * A page over the whole screen, as Material's full-screen dialog: the bar with its [title], the
+ * cross that leaves it (called [closeLabel]) and its [action] ([FullScreenDialogHeader]), and
+ * under it what it holds, clear of the system's bars and of the keyboard.
+ */
+@Composable
+fun FullScreenDialog(
+    title: String,
+    closeLabel: String,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    action: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Dialog(onDismissRequest = onClose, properties = WholeScreen) {
+        Surface(Modifier.fillMaxSize().semantics { paneTitle = title }.then(modifier), color = MaterialTheme.colorScheme.surface) {
+            BarsOfWindow()
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                FullScreenDialogHeader(title, closeLabel, onClose, action = action)
+                content()
+            }
+        }
+    }
+}
+
+/**
  * Short sheets fit their contents. Taller ones open halfway, with Material's handle
  * to expand or collapse them. Keep the pane title on the moving content so its
  * accessibility bounds follow the sheet when dragged.
@@ -82,7 +121,7 @@ fun Dialog(onDismissRequest: () -> Unit, properties: DialogProperties = DialogPr
  *
  * Material chooses the colour of the status bar's icons (and the navigation bar's) for the
  * sheet's window once, as it opens. They follow the colours of an open sheet too
- * ([BarsOfSheet]).
+ * ([BarsOfWindow]).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,19 +138,19 @@ fun ModalBottomSheet(
         modifier = modifier,
         sheetState = sheetState,
     ) {
-        BarsOfSheet()
+        BarsOfWindow()
         content()
     }
 }
 
 /**
- * The icons of the bars over the sheet this is in, dark on a light sheet and light on a dark
- * one, as Material sets them when the sheet opens; here again whenever the sheet's colours
- * change while it is up (the device going dark at sunset, say), which left white icons on a
- * light screen until the sheet was closed.
+ * The icons of the bars over the sheet or page this is in, dark on a light one and light on a
+ * dark one, as Material sets them when a sheet opens; here again whenever the colours change
+ * while it is up (the device going dark at sunset, say), which left white icons on a light
+ * screen until the sheet was closed.
  */
 @Composable
-private fun BarsOfSheet() {
+fun BarsOfWindow() {
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
     val light = LocalContentColor.current.luminance() <= 0.5f
     LaunchedEffect(window, light) {

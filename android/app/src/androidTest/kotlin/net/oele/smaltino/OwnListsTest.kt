@@ -196,6 +196,7 @@ class OwnListsTest : AppTest() {
         themedShots("own-list-empty")
         app.onNode(hasText(t("Choose conversations")) and hasClickAction()).performClick()
         waitFor("its page", hasTestTag("own-list-edit"))
+        overTheWholeScreen("its page", hasTestTag("own-list-edit"))
         app.onNode(hasContentDescription(t("Cancel")) and hasClickAction()).performClick()
         waitUntil("the page gone") { gone(hasTestTag("own-list-edit")) }
 

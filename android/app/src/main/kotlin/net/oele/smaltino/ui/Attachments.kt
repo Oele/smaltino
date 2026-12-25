@@ -63,9 +63,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -99,7 +103,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.DialogProperties
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -793,10 +796,16 @@ private fun ViewerWindow(
             }
         }
     }
-    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = close, properties = WholeScreen) {
+        // (Black under the system's bars too, so their icons are light.)
+        CompositionLocalProvider(LocalContentColor provides Color.White) { BarsOfWindow() }
         Box(Modifier.fillMaxSize()) { content(here, close) }
     }
 }
+
+/** Clear of the system's bars (and a camera in the screen) at the [side] it lies at, and left and right. */
+@Composable
+private fun Modifier.clearOfBars(side: WindowInsetsSides) = windowInsetsPadding(WindowInsets.safeDrawing.only(side + WindowInsetsSides.Horizontal))
 
 /** Whether [body] still holds the very file [seen]: another put in its place is not the one looked at. */
 private fun sameFile(body: EventBody, seen: EventBody.Media): Boolean =
@@ -932,7 +941,7 @@ private class Pages(val previous: (() -> Unit)?, val next: (() -> Unit)?) {
 private fun PageButtons(pages: Pages, said: String?, modifier: Modifier) {
     CompositionLocalProvider(LocalContentColor provides Color.White) {
         Row(
-            modifier.fillMaxWidth().safeDrawingPadding().padding(start = Space.s, end = Space.s, top = Space.xxxl + Space.m),
+            modifier.fillMaxWidth().clearOfBars(WindowInsetsSides.Top).padding(start = Space.s, end = Space.s, top = Space.xxxl + Space.m),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val button = Modifier.background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(Radius.full))
@@ -1191,7 +1200,7 @@ private fun PictureViewer(
                 onOpenOriginal = null,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .safeDrawingPadding()
+                    .clearOfBars(WindowInsetsSides.Bottom)
                     .padding(start = Space.l, end = Space.l, bottom = Space.l)
                     .clip(RoundedCornerShape(Radius.s))
                     .background(MaterialTheme.colorScheme.surfaceContainer)
@@ -1284,7 +1293,7 @@ private fun VideoViewer(
     }
     val name = viewed.title
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = here.value }.background(Color.Black).semantics { paneTitle = t("Video") }) {
-        Box(Modifier.fillMaxSize().testTag("video-stage").swipeMedia(pages)) {
+        Box(Modifier.fillMaxSize().safeDrawingPadding().testTag("video-stage").swipeMedia(pages)) {
             val ready = file
             when {
                 problem != null -> Text(problem.orEmpty(), color = Color.White, modifier = Modifier.align(Alignment.Center))
@@ -1355,7 +1364,7 @@ private fun ViewerBar(
                 // (A touch on the bar is not one on the picture under it: one beside the way
                 // back is the way back's.)
                 .keepsTouches()
-                .safeDrawingPadding()
+                .clearOfBars(WindowInsetsSides.Top)
                 .padding(horizontal = Space.xs, vertical = Space.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
