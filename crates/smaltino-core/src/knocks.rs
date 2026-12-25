@@ -110,7 +110,7 @@ impl App {
         let_in: bool,
         reason: Option<String>,
     ) -> Result<()> {
-        let room = self.room(room_id)?;
+        let room = self.room_to_manage(room_id)?;
         let user: OwnedUserId = <&UserId>::try_from(user_id)?.to_owned();
         if let_in {
             room.invite_user_by_id(&user).await?;

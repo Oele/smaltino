@@ -368,14 +368,16 @@ impl App {
 
     /// Gives a room a name, or with an empty one takes its name away.
     pub async fn set_room_name(&self, room_id: &str, name: &str) -> Result<()> {
-        self.room(room_id)?.set_name(name.trim().to_owned()).await?;
+        self.room_to_manage(room_id)?
+            .set_name(name.trim().to_owned())
+            .await?;
         Ok(())
     }
 
     /// Gives a room a picture.
     pub async fn set_room_picture(&self, room_id: &str, mime: &str, bytes: Vec<u8>) -> Result<()> {
         let mime = mime.parse().map_err(|_| Error::BadMime(mime.to_owned()))?;
-        self.room(room_id)?
+        self.room_to_manage(room_id)?
             .upload_avatar(&mime, bytes, None)
             .await?;
         Ok(())
@@ -383,13 +385,15 @@ impl App {
 
     /// Says what a room is about; an empty topic clears it.
     pub async fn set_room_topic(&self, room_id: &str, topic: &str) -> Result<()> {
-        self.room(room_id)?.set_room_topic(topic.trim()).await?;
+        self.room_to_manage(room_id)?
+            .set_room_topic(topic.trim())
+            .await?;
         Ok(())
     }
 
     /// Takes someone out of a room, or takes back their invitation to it.
     pub async fn remove_member(&self, room_id: &str, user_id: &str) -> Result<()> {
-        self.room(room_id)?
+        self.room_to_manage(room_id)?
             .kick_user(<&UserId>::try_from(user_id)?, None)
             .await?;
         Ok(())
@@ -404,7 +408,7 @@ impl App {
         reason: Option<&str>,
     ) -> Result<()> {
         let reason = reason.map(str::trim).filter(|reason| !reason.is_empty());
-        self.room(room_id)?
+        self.room_to_manage(room_id)?
             .ban_user(<&UserId>::try_from(user_id)?, reason)
             .await?;
         Ok(())
@@ -412,7 +416,7 @@ impl App {
 
     /// Lifts a ban. They are not in the room by that; they may join or be invited again.
     pub async fn unban_member(&self, room_id: &str, user_id: &str) -> Result<()> {
-        self.room(room_id)?
+        self.room_to_manage(room_id)?
             .unban_user(<&UserId>::try_from(user_id)?, None)
             .await?;
         Ok(())

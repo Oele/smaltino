@@ -1296,8 +1296,13 @@ impl App {
     /// The spaces the user is in and may put rooms in, by their IDs.
     pub async fn spaces_to_add_to(&self) -> Vec<String> {
         let mut found = Vec::new();
+        // Parental control: not while it holds.
+        if self.parental.check().is_err() {
+            return found;
+        }
         for room in self.client.joined_rooms() {
             if room.is_space()
+                && !room.is_tombstoned()
                 && room
                     .power_levels_or_default()
                     .await
@@ -1310,7 +1315,7 @@ impl App {
     }
 
     /// Where a room of the user's can be found from elsewhere: their own server.
-    fn via(&self) -> Result<Vec<OwnedServerName>> {
+    pub(crate) fn via(&self) -> Result<Vec<OwnedServerName>> {
         let user = self.client.user_id().ok_or(Error::NotSignedIn)?;
         Ok(vec![user.server_name().to_owned()])
     }
@@ -1335,7 +1340,7 @@ impl App {
     pub async fn invite(&self, room_id: &str, user_id: &str) -> Result<()> {
         // Parental control: not while it holds.
         self.parental.check()?;
-        let room = self.room(room_id)?;
+        let room = self.room_to_manage(room_id)?;
         let user = <&UserId>::try_from(user_id)?;
         // The SDK first hands the newcomer the keys to what was said before (MSC4268), and
         // only then asks them in: where handing the keys over fails, no one is asked in at

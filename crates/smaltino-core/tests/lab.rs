@@ -13120,7 +13120,7 @@ async fn a_room_is_run_by_its_settings() {
     assert_eq!((levels.say, levels.invite), (Role::Member, Role::Member));
     levels.invite = Role::Moderator;
     levels.delete = Role::Admin;
-    mies.set_levels(&room, levels).await.unwrap();
+    mies.set_levels(&room, now.levels, levels).await.unwrap();
     assert_eq!(mies.room_settings(&room).await.unwrap().levels, levels);
     mies.set_role(&room, noor_id.as_str(), Role::Moderator)
         .await
@@ -13317,11 +13317,12 @@ async fn who_may_write_is_set_where_the_room_keeps_it() {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let mut levels =
+        let before =
             read.unwrap_or_else(|| panic!("encrypted {encrypted}: writing does not take 50"));
+        let mut levels = before;
 
         levels.say = Role::Admin;
-        app.set_levels(&room, levels).await.unwrap();
+        app.set_levels(&room, before, levels).await.unwrap();
         let kept = power_levels_at_server(&lab, &app, &room).await;
         for kind in &named {
             assert_eq!(kept["events"][kind], 100, "encrypted {encrypted}: {kept}");

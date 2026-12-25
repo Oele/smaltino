@@ -13,10 +13,7 @@ use matrix_sdk::{
     RoomState,
     ruma::{
         RoomId, RoomOrAliasId, ServerName, UInt,
-        api::client::{
-            directory::get_public_rooms_filtered::v3::Request as PublicRoomsRequest,
-            space::get_hierarchy::v1::Request as HierarchyRequest,
-        },
+        api::client::directory::get_public_rooms_filtered::v3::Request as PublicRoomsRequest,
         directory::Filter,
         events::GlobalAccountDataEventType,
         room::{JoinRuleSummary, RoomType},
@@ -31,9 +28,6 @@ use crate::{App, Error, Result, joins::Way, rooms::confirm_joined};
 
 /// How many public rooms are asked for at once.
 const PUBLIC_ROOMS: u32 = 50;
-
-/// How many rooms of a space are asked for.
-const SPACE_ROOMS: u32 = 200;
 
 /// How long the server is given to tell of a room before it is joined.
 const PREVIEW_WITHIN: Duration = Duration::from_secs(20);
@@ -263,46 +257,6 @@ impl App {
                         room.canonical_alias.as_ref().map(|alias| alias.as_str()),
                     ])
             })
-            .map(|room| PublicRoom {
-                joined: self
-                    .client
-                    .get_room(&room.room_id)
-                    .is_some_and(|known| known.state() == RoomState::Joined),
-                id: room.room_id.to_string(),
-                name: room.name.filter(|name| !name.trim().is_empty()),
-                topic: room.topic.filter(|topic| !topic.trim().is_empty()),
-                alias: room.canonical_alias.map(|alias| alias.to_string()),
-                avatar_url: room.avatar_url.map(|url| url.to_string()),
-                members: room.num_joined_members.into(),
-            })
-            .collect())
-    }
-
-    /// The rooms of a space, and of the spaces inside it, as the server tells them: also
-    /// those the user has not joined, which is how the rooms of a space are found. The
-    /// spaces themselves are left out.
-    pub async fn space_rooms(&self, space_id: &str) -> Result<Vec<PublicRoom>> {
-        let space = <&RoomId>::try_from(space_id)?.to_owned();
-        let mut request = HierarchyRequest::new(space.clone());
-        request.limit = Some(UInt::from(SPACE_ROOMS));
-        let found = self.client.send(request).await?;
-        // Each space says through which servers its rooms can be joined; without those a
-        // room on another server cannot be found by its ID.
-        {
-            let mut ways_in = self.ways_in.lock().unwrap();
-            for child in found.rooms.iter().flat_map(|chunk| &chunk.children_state) {
-                if let Ok(child) = child.deserialize()
-                    && !child.content.via.is_empty()
-                {
-                    ways_in.insert(child.state_key, child.content.via);
-                }
-            }
-        }
-        Ok(found
-            .rooms
-            .into_iter()
-            .map(|chunk| chunk.summary)
-            .filter(|room| room.room_id != space && room.room_type != Some(RoomType::Space))
             .map(|room| PublicRoom {
                 joined: self
                     .client

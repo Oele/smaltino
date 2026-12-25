@@ -69,6 +69,9 @@ import type { SearchAbilities } from "./generated/SearchAbilities";
 import type { SearchKind } from "./generated/SearchKind";
 import type { Security } from "./generated/Security";
 import type { SignOutRisk } from "./generated/SignOutRisk";
+import type { SpaceDeparture } from "./generated/SpaceDeparture";
+import type { SpaceHome } from "./generated/SpaceHome";
+import type { SpaceLeaving } from "./generated/SpaceLeaving";
 import type { IdentityReset } from "./generated/IdentityReset";
 import type { IdentityChange } from "./generated/IdentityChange";
 import type { PackUse } from "./generated/PackUse";
@@ -152,6 +155,10 @@ export type { SearchHit } from "./generated/SearchHit";
 export type { VerificationEmoji } from "./generated/VerificationEmoji";
 export type { Ring } from "./generated/Ring";
 export type { SignOutRisk } from "./generated/SignOutRisk";
+export type { LeavingRoom } from "./generated/LeavingRoom";
+export type { SpaceDeparture } from "./generated/SpaceDeparture";
+export type { SpaceHome } from "./generated/SpaceHome";
+export type { SpaceLeaving } from "./generated/SpaceLeaving";
 export type {
   Announcement,
   Device,
@@ -1257,9 +1264,9 @@ export class Client {
     return this.call("encryptRoom", [roomId]);
   }
 
-  /** Says which role it takes to do each thing in a room. */
-  setLevels(roomId: string, levels: Levels): Promise<void> {
-    return this.call("setLevels", [roomId, levels]);
+  /** Says which role it takes to do each thing in a room: what differs from `before`, the roles as they were shown, is written. */
+  setLevels(roomId: string, before: Levels, levels: Levels): Promise<void> {
+    return this.call("setLevels", [roomId, before, levels]);
   }
 
   /** Gives someone in a room a role: member, moderator or admin. */
@@ -1427,6 +1434,35 @@ export class Client {
   /** The rooms of a space, and of the spaces inside it: also those not joined yet. */
   spaceRooms(spaceId: string): Promise<PublicRoom[]> {
     return this.call("spaceRooms", [spaceId]);
+  }
+
+  /**
+   * What a space holds itself: its rooms and the spaces in it, a part at a time. `more` is
+   * what the part before said the next is asked for with; an old one is refused, and the
+   * space is then read anew.
+   */
+  spaceHome(spaceId: string, more?: string): Promise<SpaceHome> {
+    return this.call("spaceHome", [spaceId, more]);
+  }
+
+  /** Lists a room the user is in already in a space, one of spacesToAddTo. Who may join it stays as it is. */
+  addRoomToSpace(spaceId: string, roomId: string): Promise<void> {
+    return this.call("addRoomToSpace", [spaceId, roomId]);
+  }
+
+  /** Takes a room or a space out of a space, one of spacesToAddTo. Whoever is in it stays in it. */
+  removeRoomFromSpace(spaceId: string, roomId: string): Promise<void> {
+    return this.call("removeRoomFromSpace", [spaceId, roomId]);
+  }
+
+  /** What leaving a space would mean, and what can be left along with it. Nothing is left by asking. */
+  spaceLeaving(spaceId: string): Promise<SpaceLeaving> {
+    return this.call("spaceLeaving", [spaceId]);
+  }
+
+  /** Leaves a space, and with it exactly the rooms given, of those spaceLeaving named. */
+  leaveSpace(spaceId: string, roomIds: string[]): Promise<SpaceDeparture> {
+    return this.call("leaveSpace", [spaceId, roomIds]);
   }
 
   /** Joins a room by its address (`#room:server`) or ID, and resolves to its ID. */
