@@ -43,6 +43,8 @@ import kotlinx.coroutines.sync.withLock
 import livekit.org.webrtc.FrameCryptor
 import livekit.org.webrtc.FrameCryptorKeyDerivationAlgorithm
 import livekit.org.webrtc.FrameCryptorKeyProvider
+import livekit.org.webrtc.ScreenCapturerAndroid
+import livekit.org.webrtc.SurfaceTextureHelper
 import net.oele.smaltino.core.CallKey
 import net.oele.smaltino.core.CallLeaver
 import net.oele.smaltino.core.CallAway
@@ -963,9 +965,10 @@ internal class CallSession(
                     onStop = { scope.launch { if (ownConnection() === own && state.screen) change { copy(screen = false) } } },
                 )
                 me.setScreenShareEnabled(true, params)
-                val shown = me.getTrackPublication(Track.Source.SCREEN_SHARE)?.track != null
-                if (!shown) error(t("Something went wrong"))
+                val shown = me.getTrackPublication(Track.Source.SCREEN_SHARE)?.track as? LocalVideoTrack
+                    ?: error(t("Something went wrong"))
                 change { copy(screen = true, problem = null) }
+                scope.launch { drawStill(own, shown) }
             } else {
                 me.setScreenShareEnabled(false)
                 change { copy(screen = false, problem = null) }
@@ -974,6 +977,40 @@ internal class CallSession(
             if (e is kotlinx.coroutines.CancellationException) throw e
             change { copy(screen = false, problem = t("The screen could not be shown: {problem}", "problem" to (e.message ?: e.toString()))) }
         }
+    }
+
+    /**
+     * Goes on giving frames of our screen, `shown` to the others, while nothing on it changes.
+     * Android gives one only where something does: who came into the call while the screen
+     * stood still saw nothing of it until something moved, and nobody saw anything where it had
+     * come to rest before the SFU was ready for it. So where no frame came for a while, the
+     * last one is given once more, as WebRTC does by itself on the iPhone. (To give the capture
+     * the size it has once more did nothing: Android draws nothing anew for that.)
+     */
+    private suspend fun drawStill(own: Connection, shown: LocalVideoTrack) {
+        val capturer = shown.capturer as? ScreenCapturerAndroid ?: return
+        var given = capturer.numCapturedFrames
+        while (true) {
+            delay(STILL_MS)
+            if (own.room.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track !== shown) return
+            val now = capturer.numCapturedFrames
+            given = if (now > given) now else now + 1
+            // (Nothing for a capturer that has stopped: it has no pictures then.)
+            if (given > now) capturer.pictures()?.forceFrame()
+        }
+    }
+
+    /**
+     * Where the pictures of the screen come in, which can give the last of them again. WebRTC
+     * keeps that to itself, and LiveKit's library makes the capturer, so it is asked for by
+     * name; where a later release calls it otherwise, a still screen is as it was
+     * (CallsTest.aScreenThatStandsStillGoesOnBeingSent says so).
+     */
+    private fun ScreenCapturerAndroid.pictures(): SurfaceTextureHelper? = try {
+        ScreenCapturerAndroid::class.java.getDeclaredField("surfaceTextureHelper").apply { isAccessible = true }.get(this) as? SurfaceTextureHelper
+    } catch (e: ReflectiveOperationException) {
+        Log.w(TAG, "the last picture of the screen is out of reach: $e")
+        null
     }
 
     /** An emoji or a hand of ours. (What is seen of it, the core tells.) */
@@ -1031,6 +1068,10 @@ internal class CallSession(
         private const val TAG = "smaltino-call"
         private const val OWN_CAMERA = "own camera"
         private const val RELEASE_AFTER_MS = 1000L
+        private const val SCREEN_FPS = 15
+
+        /** How long our screen may stand still before a frame of it is asked for ([drawStill]). */
+        private const val STILL_MS = 1000L
 
         /**
          * A screen as the web sends one (LiveKit's 1080p at 15 frames a second, 2.5 Mbit/s),
@@ -1040,9 +1081,9 @@ internal class CallSession(
         private val OPTIONS = RoomOptions(
             screenShareTrackCaptureDefaults = LocalVideoTrackOptions(
                 isScreencast = true,
-                captureParams = VideoCaptureParameter(0, 0, 15, adaptOutputToDimensions = false),
+                captureParams = VideoCaptureParameter(0, 0, SCREEN_FPS, adaptOutputToDimensions = false),
             ),
-            screenShareTrackPublishDefaults = VideoTrackPublishDefaults(videoEncoding = VideoEncoding(2_500_000, 15)),
+            screenShareTrackPublishDefaults = VideoTrackPublishDefaults(videoEncoding = VideoEncoding(2_500_000, SCREEN_FPS)),
         )
 
         /**
