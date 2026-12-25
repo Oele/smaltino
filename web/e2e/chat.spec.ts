@@ -2337,6 +2337,7 @@ test("a slow second attachment is retried on its own and a pending upload can be
     if (browser.browserType().name() === "chromium") await second.screenshot({ path: testInfo.outputPath("pending-second-upload.png") });
     await second.getByRole("button", { name: "Stop sending" }).click();
     const dialog = page.getByRole("alertdialog", { name: "Stop sending this attachment?" });
+    await expect(dialog.getByLabel("Reason (optional)")).toHaveCount(0);
     await dialog.getByRole("button", { name: "Cancel" }).click();
     release();
     const failed = second.getByRole("group", { name: "This message was not sent" });
@@ -3152,6 +3153,17 @@ test("a voice message is listened to before it goes, and leaving does not lose i
   await expect.poll(async () => (await laidReadyKept(page)).files).toHaveLength(0);
 });
 
+// As another member of the room sees it. In older rooms, redacts is outside content.
+async function deletionOf(reader: User, eventId: string) {
+  const token = await apiToken(reader);
+  const [room] = await joinedRooms(token);
+  const matching = (await rawEvents(token, room!)).filter(
+    (event) => event.type === "m.room.redaction" && (event.content.redacts === eventId || ("redacts" in event && event.redacts === eventId)),
+  );
+  expect(matching).toHaveLength(1);
+  return matching[0]!.content;
+}
+
 // Answering a message, correcting one's own, reacting and deleting, as the other side sees it.
 test("replies, edits, reactions and deleting", async ({ browser }) => {
   const run = runId();
@@ -3348,12 +3360,43 @@ test("replies, edits, reactions and deleting", async ({ browser }) => {
   await expect(often.getByRole("button").first()).toHaveAccessibleName("fire engine");
   await expect(often.getByRole("button", { name: "fire", exact: true })).toBeVisible();
   await b2.keyboard.press("Escape");
-  await message(b, "too hot for the blue").hover();
-  await message(b, "too hot for the blue").getByRole("button", { name: "Delete" }).click();
-  await b.getByRole("alertdialog", { name: "Delete this message?" }).getByRole("button", { name: "Delete" }).click();
+
+  const reply = message(b, "too hot for the blue");
+  const replyId = await reply.getAttribute("data-event-id");
+  const deleting = b.getByRole("alertdialog", { name: "Delete this message?" });
+  const why = deleting.getByLabel("Reason (optional)");
+  await reply.hover();
+  await reply.getByRole("button", { name: "Delete" }).click();
+  await expect(why).toBeFocused();
+  await expect(why).toHaveAccessibleDescription("Others in the room can see the reason.");
+  await why.fill("changed my mind");
+  // Accepting an input method's suggestion must leave the reason editable.
+  for (const composing of [true, false]) {
+    const accepted = await why.evaluate((field, isComposing) => {
+      const enter = new KeyboardEvent("keydown", { key: "Enter", isComposing, bubbles: true, cancelable: true });
+      // Some input methods end composition before Enter and only supply 229.
+      if (!isComposing) Object.defineProperty(enter, "keyCode", { value: 229 });
+      return field.dispatchEvent(enter);
+    }, composing);
+    expect(accepted).toBe(true);
+    await expect(deleting.getByRole("button", { name: "Delete" })).toBeEnabled();
+  }
+  await deleting.getByRole("button", { name: "Cancel" }).click();
+  await expect(deleting).toHaveCount(0);
+  await expect(message(a, "too hot for the blue")).toBeVisible();
+  await reply.hover();
+  await reply.getByRole("button", { name: "Delete" }).click();
+  await expect(why).toHaveValue("");
+  await why.fill("  wrong temperature  ");
+  // Two activations before the button is redrawn must still make one redaction.
+  await deleting.getByRole("button", { name: "Delete" }).evaluate((button: HTMLButtonElement) => {
+    button.click();
+    button.click();
+  });
   await expect(messages(a).getByText("too hot for the blue")).toHaveCount(0);
   await expect(messages(a).getByText("Message deleted")).toBeVisible();
   await expect(messages(b).getByText("Message deleted")).toBeVisible();
+  expect(await deletionOf(alice, replyId!)).toHaveProperty("reason", "wrong temperature");
 });
 
 // The reactions one touch away under a message are the emoji picked most often (of those
@@ -7698,16 +7741,33 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
 
   // The one who made the room may delete what another wrote; that other may not delete hers.
   const line = (page: Page, text: string) => messages(page).getByRole("listitem").filter({ hasText: text });
+  const more = async (page: Page, text: string, what: string) => {
+    await line(page, text).locator(".text").first().hover();
+    await line(page, text).getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: what, exact: true }).click();
+  };
   await say(v, "a careless word");
   await say(u, "a careful word");
   await expect(line(v, "a careful word")).toBeVisible();
   await line(v, "a careful word").hover();
   await expect(line(v, "a careful word").getByRole("button", { name: "Copy text" })).toBeVisible();
   await expect(line(v, "a careful word").getByRole("button", { name: "Delete" })).toHaveCount(0);
-  await line(u, "a careless word").hover();
-  await line(u, "a careless word").getByRole("button", { name: "Delete" }).click();
-  await line(u, "a careless word").getByRole("button", { name: "Delete", exact: true }).last().click();
+
+  // A cancelled, private report must never supply a public reason for deleting.
+  await more(u, "a careless word", "Report");
+  const privateReport = u.getByRole("alertdialog", { name: "Report this message?" });
+  await privateReport.getByLabel("Reason (optional)").fill("private note to the server");
+  await u.keyboard.press("Escape");
+  await expect(privateReport).toHaveCount(0);
+  const carelessId = await line(u, "a careless word").getAttribute("data-event-id");
+  await more(u, "a careless word", "Delete");
+  const deleting = u.getByRole("alertdialog", { name: "Delete this message?" });
+  const why = deleting.getByLabel("Reason (optional)");
+  await expect(why).toHaveValue("");
+  await why.fill("   ");
+  await why.press("Enter");
   await expect(messages(v).getByText("a careless word")).toHaveCount(0);
+  expect(await deletionOf(vic, carelessId!)).not.toHaveProperty("reason");
 
   // "@room" is meant for everyone: it stands out at the other.
   await say(u, "@room the kiln opens at nine");
@@ -7724,11 +7784,6 @@ test("keeping a room: favourites, unread, how much to hear; a moderator deletes;
 
   // More to do with a message, from "More", the message's menu: a link to it, for others to open.
   await allowClipboard(u);
-  const more = async (page: Page, text: string, what: string) => {
-    await line(page, text).locator(".text").first().hover();
-    await line(page, text).getByRole("button", { name: "More", exact: true }).click();
-    await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: what, exact: true }).click();
-  };
   await more(u, "a careful word", "Copy link to message");
   await expect(toast(u)).toHaveText("Link copied.");
   expect(await u.evaluate(() => navigator.clipboard.readText())).toMatch(/^https:\/\/matrix\.to\/#\/!.+\/\$/);

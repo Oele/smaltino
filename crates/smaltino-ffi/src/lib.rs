@@ -3243,11 +3243,11 @@ impl Timeline {
 
     /// Deletes a sent message with a reason visible to the room, if supplied.
     pub async fn delete_message_with_reason(
-        &self,
+        self: Arc<Self>,
         id: String,
         reason: String,
     ) -> Result<(), ClientError> {
-        in_runtime(async { Ok(self.handle.delete_with_reason(&id, Some(&reason)).await?) }).await
+        in_runtime(async move { Ok(self.handle.delete_with_reason(&id, Some(&reason)).await?) }).await
     }
 
     /// Sends a picture, a video, sound or any other file.

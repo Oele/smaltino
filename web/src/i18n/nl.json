@@ -367,6 +367,8 @@
   "Reported, but this person could not be ignored.": "Gemeld, maar het negeren van deze persoon is niet gelukt.",
   "Report": "Melden",
   "Delete this message?": "Dit bericht verwijderen?",
+  "Delete this message for everyone?": "Dit bericht voor iedereen verwijderen?",
+  "Others in the room can see the reason.": "Anderen in de kamer kunnen de reden zien.",
   "1 reply": "1 antwoord",
   "{n} replies": "{n} antwoorden",
   "Reactions": "Reacties",

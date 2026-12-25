@@ -367,6 +367,8 @@
   "Reported, but this person could not be ignored.": "Se ha enviado la denuncia, pero no se ha podido ignorar a esta persona.",
   "Report": "Denunciar",
   "Delete this message?": "¿Borrar este mensaje?",
+  "Delete this message for everyone?": "¿Borrar este mensaje para todos?",
+  "Others in the room can see the reason.": "Las demás personas de la sala pueden ver el motivo.",
   "1 reply": "1 respuesta",
   "{n} replies": "{n} respuestas",
   "Reactions": "Reacciones",

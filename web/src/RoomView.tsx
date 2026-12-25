@@ -3691,17 +3691,8 @@ const EventRow = memo(function EventRow({
       {asking === "report" && reports && timeline && (
         <ReportMessageDialog client={client} timeline={timeline} item={item} onClose={() => setAsking(undefined)} />
       )}
-      {asking === "delete" && (
-        <ConfirmDialog
-          title={t("Delete this message?")}
-          text={t("It is deleted for everyone in the conversation.")}
-          action={t("Delete")}
-          onConfirm={async () => {
-            await timeline?.deleteMessage(item.id);
-            setAsking(undefined);
-          }}
-          onCancel={() => setAsking(undefined)}
-        />
+      {asking === "delete" && timeline && item.actionable && (item.is_own || mayDeleteOthers) && (
+        <DeleteMessageDialog timeline={timeline} id={item.id} onClose={() => setAsking(undefined)} />
       )}
       {reacted && (
         <WhoReacted
@@ -3769,6 +3760,33 @@ function ReportMessageDialog({ client, timeline, item, onClose }: {
         leading={{ check: { checked: ignore, onChange: setIgnore, label } }}
         headline={label}
         supporting={<bdi>{item.sender}</bdi>}
+      />
+    </ConfirmDialog>
+  );
+}
+
+/** The question before a message that was sent is deleted, with why if the user says: that is the room's to read. */
+function DeleteMessageDialog({ timeline, id, onClose }: { timeline: Timeline; id: string; onClose: () => void }) {
+  const [reason, setReason] = useState("");
+  return (
+    <ConfirmDialog
+      title={t("Delete this message?")}
+      text={t("It is deleted for everyone in the conversation.")}
+      action={t("Delete")}
+      lockWhileBusy
+      onConfirm={async () => {
+        await timeline.deleteMessageWithReason(id, reason.trim());
+        onClose();
+      }}
+      onCancel={onClose}
+    >
+      <TextInput
+        label={t("Reason (optional)")}
+        supporting={t("Others in the room can see the reason.")}
+        value={reason}
+        onChange={setReason}
+        limit={300}
+        autoComplete="off"
       />
     </ConfirmDialog>
   );

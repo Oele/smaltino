@@ -449,6 +449,19 @@ async function screens(browser: Browser, large: boolean) {
   await expect(own.getByRole("group", { name: "Message actions" })).toBeVisible();
   await g.screenshot({ path: `${SHOTS}/actions-phone-dark.png` });
 
+  // The moderator and the writer can both give a reason. Keep the message for the walk.
+  for (const [page, name] of [[a, "desktop"], [g, "phone-dark"]] as const) {
+    const message = line(page, "Then we can finish the border");
+    await message.locator(".text").hover();
+    await message.getByRole("button", { name: "Delete", exact: true }).click();
+    const deleting = page.getByRole("alertdialog", { name: "Delete this message?" });
+    await deleting.getByLabel("Reason (optional)").fill("The glass will arrive next week");
+    await expect(deleting.getByText("Others in the room can see the reason.")).toBeVisible();
+    await page.screenshot({ path: `${SHOTS}/delete-reason-${name}.png` });
+    await deleting.getByRole("button", { name: "Cancel" }).click();
+    await expect(deleting).toHaveCount(0);
+  }
+
   // Naming someone: the list while typing an @, then the name as a pill, and the message
   // marked for Grace on her side.
   await a.getByRole("textbox", { name: "Message" }).pressSequentially("Could @gr");
