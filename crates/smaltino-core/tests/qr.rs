@@ -1114,6 +1114,83 @@ async fn a_request_refused_around_a_renewal_goes_again_and_renews_once() {
     .await;
 }
 
+/// An app started again with an access token that ran out renews it at the first request it
+/// makes, which can be before anyone listens for renewals (Android's and the web's app begin
+/// to a moment after the start). They hear of that renewal all the same, once they listen: not
+/// kept, it leaves them a refresh token that is spent, and the next start signs the user out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renewal_made_before_anyone_listened_is_told_too() {
+    at_most(Box::pin(async {
+        let Some(lab) = oauth_lab() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let store = StoreConfig {
+            base: dir.path().to_str().unwrap().to_owned(),
+            key: None,
+        };
+        let name = format!("renewl{}", common::run());
+        register(&lab, &name, "renew-secret-1").await;
+        let app = renewing::signed_in_at_the_page(&store, &lab, &name, "renew-secret-1").await;
+        let mut kept = app.session().clone();
+        // (Nothing of the app before is left to renew with the same tokens.)
+        app.client()
+            .encryption()
+            .wait_for_e2ee_initialization_tasks()
+            .await;
+        drop(app);
+
+        // Twice: the second start is from what the first one was told to keep.
+        for start in ["the first start", "the second start"] {
+            "ran-out".clone_into(&mut kept.matrix.tokens.access_token);
+            let app = App::restore(kept.clone(), None).await.unwrap();
+            app.client()
+                .whoami()
+                .await
+                .unwrap_or_else(|e| panic!("{start}: refused: {e}"));
+            let now = app.client().session_tokens().unwrap();
+            assert!(now != kept.matrix.tokens, "{start}: not renewed");
+            let (on_session, mut told) = common::channel::<String>();
+            let _sub = app.subscribe_session(Box::new(on_session));
+            let told = wait_for(&mut told, "the renewal, told", |session| {
+                Session::from_json(session).ok()
+            })
+            .await;
+            assert!(told.matrix.tokens == now, "{start}: other tokens told");
+            app.client()
+                .encryption()
+                .wait_for_e2ee_initialization_tasks()
+                .await;
+            kept = told;
+        }
+    }))
+    .await;
+}
+
+/// What was renewed before anyone listened is told once, and nothing where nothing was: the
+/// session an app was started with is not told of as new.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_was_not_renewed_is_not_told_of() {
+    at_most(Box::pin(async {
+        let Some(lab) = oauth_lab() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let store = StoreConfig {
+            base: dir.path().to_str().unwrap().to_owned(),
+            key: None,
+        };
+        let name = format!("renewn{}", common::run());
+        register(&lab, &name, "renew-secret-1").await;
+        let app = renewing::signed_in_at_the_page(&store, &lab, &name, "renew-secret-1").await;
+        let told = Arc::new(AtomicUsize::new(0));
+        let counted = told.clone();
+        let _sub = app.subscribe_session(Box::new(move |_| {
+            counted.fetch_add(1, Ordering::Relaxed);
+        }));
+        app.client().whoami().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert_eq!(told.load(Ordering::Relaxed), 0, "nothing was renewed");
+    }))
+    .await;
+}
+
 /// The same for a device signed in by QR code, with its renewals shared as iOS's app has
 /// them: every renewal kept, and what is kept is what the app holds at the end.
 #[tokio::test(flavor = "multi_thread")]
