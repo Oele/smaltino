@@ -304,7 +304,8 @@ class SpacesTest : AppTest() {
         app.onNode(person).performClick()
         waitFor("Ben's role", hasTestTag("role-moderator"))
         app.onNodeWithTag("role-moderator").performClick()
-        waitUntil("the new moderator") { state(studio, "m.room.power_levels").getJSONObject("users").optInt(ben) == 50 }
+        // (Nobody named there before: a room's maker is above its power levels from version 12 on.)
+        waitUntil("the new moderator") { state(studio, "m.room.power_levels").optJSONObject("users")?.optInt(ben) == 50 }
         assertTrue("nobody is slapped in a space", gone(hasTestTag("slap")))
         app.onNodeWithText("Remove from space").performScrollTo().performClick()
         app.onNodeWithTag("remove-person-confirm").performScrollTo().performClick()
