@@ -1728,11 +1728,14 @@ input::placeholder, textarea::placeholder { color: var(--md-sys-color-on-surface
    it, so that nothing of the chip cuts off the larger area that takes a finger's touch.) */
 .chip-set { display: flex; flex-wrap: wrap; gap: var(--space-s); min-width: 0; }
 .chip-set.scroll { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-/* The list's filters stay on one line. Keep the focus ring and the 48px touch
-   area inside the scroller, and let a mouse reach the later choices too. */
-.conversation-filters { flex: none; padding: var(--space-s) var(--space-m); scroll-padding-inline: var(--space-m); }
+/* The list's filters stay on one line, with Clear beside them (under them where larger text
+   leaves no room). Keep the focus ring and the 48px touch area inside the scroller, and let a
+   mouse reach the later choices too. */
+.conversation-filters { flex: none; display: flex; flex-wrap: wrap; align-items: center; }
+.conversation-filters > .chip-set { flex: 1 1 9rem; padding: var(--space-s) var(--space-m); scroll-padding-inline: var(--space-m); }
+.conversation-filters > .chip { margin-inline: auto var(--space-m); }
 @media (pointer: fine) {
-  .conversation-filters.scroll { scrollbar-width: thin; }
+  .conversation-filters > .chip-set { scrollbar-width: thin; }
 }
 .chip-set > li { display: flex; min-width: 0; }
 .chip {

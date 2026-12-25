@@ -36,21 +36,24 @@ function showLatest(button: HTMLButtonElement | null) {
 
 export function ConversationFilters({ value, onChange }: { value: RoomListFilter[]; onChange: (value: RoomListFilter[]) => void }) {
   return (
-    <ChipSet className="conversation-filters" label={t("Conversation filters")} scroll>
-      {choices.map(([filter, label]) => (
-        <Chip
-          key={filter}
-          ref={value.at(-1) === filter ? showLatest : undefined}
-          kind="choice"
-          chosen={value.includes(filter)}
-          onFocus={showFocused}
-          onClick={() => onChange(toggle(value, filter))}
-        >
-          {label}
-        </Chip>
-      ))}
+    <div className="conversation-filters" role="group" aria-label={t("Conversation filters")}>
+      <ChipSet scroll>
+        {choices.map(([filter, label]) => (
+          <Chip
+            key={filter}
+            ref={value.at(-1) === filter ? showLatest : undefined}
+            kind="choice"
+            chosen={value.includes(filter)}
+            onFocus={showFocused}
+            onClick={() => onChange(toggle(value, filter))}
+          >
+            {label}
+          </Chip>
+        ))}
+      </ChipSet>
+      {/* Beside the choices, not among them: in reach also where they have scrolled, as on Android and iOS. */}
       {value.length > 0 && (
-        <Chip kind="suggestion" onFocus={showFocused} onClick={(event) => {
+        <Chip kind="suggestion" onClick={(event) => {
           // Clear disappears. Leave the focus at the start of the choices.
           event.currentTarget.parentElement?.querySelector("button")?.focus();
           onChange([]);
@@ -58,6 +61,6 @@ export function ConversationFilters({ value, onChange }: { value: RoomListFilter
           {t("Clear")}
         </Chip>
       )}
-    </ChipSet>
+    </div>
   );
 }

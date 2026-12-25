@@ -15036,6 +15036,8 @@ test("conversation filters combine, separate DMs from rooms and isolate invitati
   await expect(favourite).toBeInViewport({ ratio: 1 });
   await chooseFilter(page, "Favourites");
   await expect(favourite).toBeInViewport({ ratio: 1 });
+  // What takes them all away stands beside the choices, however far those have scrolled.
+  await expect(filterChip(page, "Clear")).toBeInViewport({ ratio: 1 });
 
   // Global search temporarily ignores the selection and restores it on close.
   await page.locator(".sidebar").getByRole("button", { name: "Search", exact: true }).click();
@@ -15268,6 +15270,13 @@ test("all six room filters are reachable by pointer and keyboard in a narrow sid
     await chip.scrollIntoViewIfNeeded();
     await expect(chip).toBeInViewport({ ratio: 1 });
     expect(await chip.locator(".chip-words").evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+  }
+  // Beside Clear too: it goes under the choices where both do not fit.
+  await chooseFilter(page, "Invitations");
+  for (const name of ["Invitations", "Clear"] as const) {
+    const chip = filterChip(page, name);
+    await expect(chip).toBeInViewport({ ratio: 1 });
+    expect(await chip.locator(".chip-words").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   }
 });
 
