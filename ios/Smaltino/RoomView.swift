@@ -172,6 +172,9 @@ final class Conversation {
         return ProcessInfo.processInfo.arguments.contains("--timeline-late") ? .milliseconds(600) : nil
     }()
     private static var fails = ProcessInfo.processInfo.environment["SMALTINO_TIMELINE_FAILS"] != nil
+    /// And with `SMALTINO_OLDER_LATE`, each page of older messages comes that many seconds late.
+    private static let olderLate: Duration? =
+        ProcessInfo.processInfo.environment["SMALTINO_OLDER_LATE"].flatMap(Double.init).map { .seconds($0) }
     #endif
 
     /// Opens the room as it goes on; or, with `at`, a part of it around that message
@@ -426,6 +429,9 @@ final class Conversation {
     func older() async {
         while let timeline, !loading, !atStart {
             loading = true
+            #if DEBUG
+            if let late = Self.olderLate { try? await Task.sleep(for: late) }
+            #endif
             let start = try? await timeline.paginateBackwards(count: 30)
             loading = false
             // (Opened anew meanwhile: the timeline asked is gone, and what it said is not of
