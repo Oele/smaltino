@@ -174,6 +174,9 @@ asaroton_start() {
     find "$MAIL" -name '*.eml' -mtime +1 -delete
     psql "$PG/postgres" -Atqc "SELECT 1 FROM pg_database WHERE datname='$DB'" | grep -q 1 \
         || psql "$PG/postgres" -qc "CREATE DATABASE $DB"
+    # Not waiting for the disk at each write: on a busy one that took seconds, and tests that
+    # go by time failed for it. A crash of PostgreSQL may cost a lab its last half second.
+    psql "$PG/postgres" -qc "ALTER DATABASE $DB SET synchronous_commit = off"
     cat > "$LAB/$SERVER.toml" <<TOML
 server_name = "smalt.lab"
 database_url = "$PG/$DB"

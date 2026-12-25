@@ -48,6 +48,8 @@ start() {
     mkdir -p "$DIR/data"
     psql "$PG/postgres" -qc "DROP DATABASE IF EXISTS $DB" >/dev/null
     psql "$PG/postgres" -qc "CREATE DATABASE $DB"
+    # (As scripts/lab.sh does, and why.)
+    psql "$PG/postgres" -qc "ALTER DATABASE $DB SET synchronous_commit = off"
     cat > "$DIR/asaroton.toml" <<TOML
 server_name = "oauth.lab"
 database_url = "$PG/$DB"
