@@ -93,6 +93,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.net.URLEncoder
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
@@ -1265,15 +1266,55 @@ class ChatTest : AppTest() {
         assertTrue("an own message ending at ${own.right} of ${wide.width}, on the right", own.right > wide.width * 0.6f)
         shot("mention-halo")
 
-        // Deleting asks first, and deletes for both.
-        app.onNode(hasText("yes, at the new place")).performTouchInput { longClick() }
-        waitFor("the offer to delete", hasText(t("Delete")))
-        expandSheet()
-        app.onNodeWithText(t("Delete")).performScrollTo().performClick()
-        waitFor("the question", hasText(t("Delete this message?")))
+        // Deleting asks first, and deletes for both; the reason, where one is given, is the
+        // room's to read.
+        fun askToDelete(message: String) {
+            app.onNode(hasText(message)).performTouchInput { longClick() }
+            waitFor("the offer to delete", hasText(t("Delete")))
+            expandSheet()
+            app.onNodeWithText(t("Delete")).performScrollTo().performClick()
+            waitFor("the question", hasText(t("Delete this message?")))
+            waitFor("who sees the reason", hasText(t("Others in the room can see the reason.")))
+            assertEquals("", app.onNodeWithTag("delete-reason").fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        }
+        fun redactionAtDee(id: String): JSONObject {
+            waitUntil("the message deleted at dee") { atDee().any { it.eventId == id && it.body is EventBody.Redacted } }
+            val token = JSONObject(dee.session()).getString("access_token")
+            val path = "/_matrix/client/v3/rooms/${URLEncoder.encode(room, "UTF-8")}/messages?dir=b&limit=20"
+            val events = JSONObject(send("GET", path, "", token)).getJSONArray("chunk")
+            // (What it deletes stands in its content since room version 11.)
+            return (0 until events.length()).map { events.getJSONObject(it) }.single {
+                it.optString("type") == "m.room.redaction" &&
+                    (it.optString("redacts") == id || it.getJSONObject("content").optString("redacts") == id)
+            }.getJSONObject("content")
+        }
+        val answer = "yes, at the new place"
+        val answerId = atDee().single { said(it) == answer }.eventId!!
+        askToDelete(answer)
+        app.onNodeWithTag("delete-reason").performTextReplacement("  change of plans  ")
+        keyboardSettled()
+        shotInEach("delete-reason")
         app.onNodeWithText(t("Delete")).performClick()
-        waitUntil("the message gone at dee") { atDee().none { said(it) == "yes, at the new place" } }
+        assertEquals("change of plans", redactionAtDee(answerId).getString("reason"))
         waitFor("the message gone here", hasText(t("Message deleted")))
+
+        val another = "two at the usual place"
+        app.onNodeWithTag("composer").performTextReplacement(another)
+        send()
+        waitUntil("the new message at dee") { atDee().any { said(it) == another } }
+        val anotherId = atDee().single { said(it) == another }.eventId!!
+        keyboardSettled()
+        askToDelete(another)
+        app.onNodeWithTag("delete-reason").performTextReplacement("discard this reason")
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the question gone") { app.onAllNodes(hasTestTag("delete-reason")).fetchSemanticsNodes().isEmpty() }
+        keyboardSettled()
+        assertTrue("the message still at dee", atDee().any { said(it) == another })
+        askToDelete(another)
+        app.onNodeWithTag("delete-reason").performTextReplacement("   ")
+        app.onNodeWithText(t("Delete")).performClick()
+        assertTrue("a blank reason left out", !redactionAtDee(anotherId).has("reason"))
+        waitUntil("the second message gone here") { app.onAllNodes(hasText(another)).fetchSemanticsNodes().isEmpty() }
         dees.close()
     }
     // Going back through a conversation, the day of what is at the top shows over it while

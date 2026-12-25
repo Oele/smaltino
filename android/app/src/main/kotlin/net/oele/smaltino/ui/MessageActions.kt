@@ -105,7 +105,8 @@ fun MessageActions(
     onReact: (String) -> Unit,
     onReply: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit,
+    /** Deletes it, with why if the user says: the room can read that. */
+    onDelete: (String) -> Unit,
     /** A link to the message, for others; null while the timeline is not open. */
     permalink: (suspend () -> String)?,
     /** The rooms it can be sent on to, and the sending. */
@@ -196,13 +197,27 @@ fun MessageActions(
     }
 
     if (confirming) {
+        // (Not one with the reason of a report, which nobody in the room is told.)
+        var why by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(t("Delete this message?")) },
-            text = { Text(t("It is deleted for everyone in the conversation.")) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.l)) {
+                    Text(t("It is deleted for everyone in the conversation."))
+                    TextInput(
+                        why,
+                        { why = it },
+                        Modifier.fillMaxWidth().testTag("delete-reason"),
+                        label = t("Reason (optional)"),
+                        supporting = t("Others in the room can see the reason."),
+                        limit = 300,
+                    )
+                }
+            },
             confirmButton = {
                 DangerTextButton(onClick = {
-                    onDelete()
+                    onDelete(why.trim())
                     onDismiss()
                 }) { Text(t("Delete")) }
             },

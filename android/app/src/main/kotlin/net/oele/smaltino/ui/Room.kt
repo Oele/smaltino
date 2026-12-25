@@ -1571,7 +1571,7 @@ private fun ConversationAt(
             onReact = { key -> react(item, key) },
             onReply = { draft = Draft.Reply(item) },
             onEdit = { draft = Draft.Edit(item) },
-            onDelete = { ask { it.deleteMessage(item.id) } },
+            onDelete = { reason -> ask { it.deleteMessageWithReason(item.id, reason) } },
             permalink = timeline?.let { open -> suspend { open.permalink(item.id) } },
             versions = timeline?.let { open -> suspend { open.editHistory(item.id) } },
             source = timeline?.takeIf { Developer.on }?.let { open -> suspend { open.eventSource(item.id) } },
