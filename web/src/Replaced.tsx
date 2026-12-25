@@ -93,7 +93,7 @@ export function NotMe({
       ) : (
         <ListRow className="outset" leading={{ icon: "key" }} headline={t("Change password")} onClick={onChangePassword} />
       )}
-      <ListRow className="outset" leading={{ icon: "again" }} headline={t("Start over with a new identity")} danger onClick={onStartOver} />
+      <ListRow className="outset" leading={{ icon: "again" }} headline={t("Start over with a new identity")} wrap danger onClick={onStartOver} />
     </div>
   );
 }

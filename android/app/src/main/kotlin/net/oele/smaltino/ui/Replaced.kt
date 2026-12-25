@@ -107,6 +107,7 @@ internal fun NotMe(client: Client, replaced: IdentityReplaced, suspect: Device?,
         Modifier.outset().testTag("not-me-start-over"),
         leading = Leading.Icon(Drawing.Again),
         danger = true,
+        wrap = true,
         onClick = onStartOver,
     )
     if (changing) {
