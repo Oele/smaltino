@@ -273,6 +273,7 @@ struct RoomSettingsPage: View {
                 problem = said(error)
             }
         }
+        .task(id: roomId) { await follow() }
         .alert(t("Switch encryption on…"), isPresented: $encrypting) {
             Button(t("Switch on")) { change { try await client.encryptRoom(roomId: roomId) } }
             Button(t("Cancel"), role: .cancel) {}
@@ -312,6 +313,22 @@ struct RoomSettingsPage: View {
         let now = try await client.roomSettings(roomId: roomId)
         settings = now
         address = now.address ?? ""
+    }
+
+    /// Whatever the room says of its settings later: changed by someone else, or first known
+    /// where the room was only just made. An address being typed stays. (Listening can wait on
+    /// sync in the SDK: begun off the main actor.)
+    private func follow() async {
+        let (updates, send) = AsyncStream.makeStream(of: RoomSettings.self, bufferingPolicy: .bufferingNewest(1))
+        let client = client, roomId = roomId
+        let listening = await Task.detached {
+            try? client.subscribeRoomSettings(roomId: roomId, listener: RoomSettingsHeard { send.yield($0) })
+        }.value
+        defer { listening?.cancel() }
+        for await now in updates {
+            if address == settings?.address ?? "" { address = now.address ?? "" }
+            settings = now
+        }
     }
 
     /// Moves the room to the newer version, and goes to the room that takes its place.

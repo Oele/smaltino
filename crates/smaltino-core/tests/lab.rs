@@ -20,10 +20,10 @@ use smaltino_core::{
     AccountState, Announcement, App, Attachment, Device, DeviceTrust, Error, EventBody,
     ExportPeriod, ExportProgress, History, IdentityChange, IdentityReset, Joining, MediaKind,
     Member, Membership, Mention, Notifying, PackUse, Person, Presence, Privacy, RecoveryStatus,
-    Role, RoomDetails, RoomList, RoomListFilter, RoomListHandle, RoomSummary, SearchFilter,
-    SearchKind, SendState, Session, Shield, SignOutRisk, Standing, Status, StoreConfig, SyncState,
-    Tending, ThemeChoice, Thumbnail, TimelineChange, TimelineHandle, TimelineItem, Verification,
-    Woken, announcement_for, pictures_for,
+    Role, RoomDetails, RoomList, RoomListFilter, RoomListHandle, RoomSettings, RoomSummary,
+    SearchFilter, SearchKind, SendState, Session, Shield, SignOutRisk, Standing, Status,
+    StoreConfig, SyncState, Tending, ThemeChoice, Thumbnail, TimelineChange, TimelineHandle,
+    TimelineItem, Verification, Woken, announcement_for, pictures_for,
 };
 use tokio::sync::watch;
 
@@ -14631,6 +14631,75 @@ async fn ones_own_pack_of_stickers_goes_everywhere() {
     lot.remove_from_own_pack("wave").await.unwrap();
     assert_eq!(lot.image_packs(&room).await.unwrap()[0].images, []);
     assert!(lot.remove_from_own_pack("wave").await.is_err());
+}
+
+/// The settings of a room are followed: what another changes is heard, whoever may do more now
+/// hears that too, and a room that was only just made comes to say all of them. What is written
+/// in it says nothing of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_settings_of_a_room_are_followed() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (wobke_name, sjoerdtje_name) = (format!("wobke{run}"), format!("sjoerdtje{run}"));
+    register(&lab, &wobke_name, "wobke-secret-1").await;
+    let sjoerdtje_id = register(&lab, &sjoerdtje_name, "sjoerdtje-secret-1").await;
+    let (wobke, _wobke_sub, _wobke_rooms) =
+        syncing(&store, &lab, &wobke_name, "wobke-secret-1").await;
+    let (sjoerdtje, _sjoerdtje_sub, mut sjoerdtje_rooms) =
+        syncing(&store, &lab, &sjoerdtje_name, "sjoerdtje-secret-1").await;
+    let room = wobke
+        .create_room(Some("Kiln shed"), &[sjoerdtje_id.to_string()], false, None)
+        .await
+        .unwrap();
+    // Asked for at once, before all of the room is there.
+    let (on_wobke, mut at_wobke) = collecting::<RoomSettings>();
+    let _wobke_listens = wobke.subscribe_room_settings(&room, on_wobke).unwrap();
+    wait_for(&mut at_wobke, "all of it hers to change", |all| {
+        let now = all.last()?;
+        (now.may_set_joining && now.may_set_levels && now.may_set_address).then_some(())
+    })
+    .await;
+
+    wait_for(&mut sjoerdtje_rooms, "sjoerdtje's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    sjoerdtje.join_room(&room).await.unwrap();
+    let (on_sjoerdtje, mut at_sjoerdtje) = collecting::<RoomSettings>();
+    let _sjoerdtje_listens = sjoerdtje
+        .subscribe_room_settings(&room, on_sjoerdtje)
+        .unwrap();
+    wait_for(&mut at_sjoerdtje, "what he sees of it", |all| {
+        let now = all.last()?;
+        (now.joining == Joining::Invited && !now.may_set_joining).then_some(())
+    })
+    .await;
+    wobke.set_joining(&room, Joining::Anyone).await.unwrap();
+    wait_for(&mut at_sjoerdtje, "that anyone may join now", |all| {
+        (all.last()?.joining == Joining::Anyone).then_some(())
+    })
+    .await;
+    wobke
+        .set_role(&room, sjoerdtje_id.as_str(), Role::Moderator)
+        .await
+        .unwrap();
+    wait_for(
+        &mut at_sjoerdtje,
+        "that he may change that himself",
+        |all| all.last()?.may_set_joining.then_some(()),
+    )
+    .await;
+    // What is written in it says nothing of them.
+    let told = |at: &watch::Receiver<Vec<RoomSettings>>| at.borrow().len();
+    let before = (told(&at_wobke), told(&at_sjoerdtje));
+    wobke.answer(&room, "the kiln is warm").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!((told(&at_wobke), told(&at_sjoerdtje)), before);
 }
 
 /// A room is run by those its rules let: who may come in, who may read what went before,

@@ -1789,6 +1789,20 @@ impl Client {
         to_js(&self.app.ignored_people().await.map_err(js_error)?)
     }
 
+    /// `on_update` receives a `RoomSettings` now and whenever the room says something else of
+    /// them.
+    #[wasm_bindgen(js_name = subscribeRoomSettings)]
+    pub fn subscribe_room_settings(
+        &self,
+        room_id: &str,
+        on_update: Function,
+    ) -> Result<Subscription, JsError> {
+        self.app
+            .subscribe_room_settings(room_id, callback(on_update))
+            .map(Subscription::new)
+            .map_err(js_error)
+    }
+
     /// Resolves to a `RoomSettings`: how a room is run, and what the user may change.
     #[wasm_bindgen(js_name = roomSettings)]
     pub async fn room_settings(&self, room_id: String) -> Result<JsValue, JsError> {

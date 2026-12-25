@@ -1342,6 +1342,11 @@ export class Client {
     return this.call("setAdultRoomsShown", [shown]);
   }
 
+  /** How a room is run, and what of that the user may change, now and on every change. */
+  onRoomSettings(roomId: string, listener: (settings: RoomSettings) => void): () => void {
+    return listen("subscribeRoomSettings", listener, [roomId]);
+  }
+
   /** How a room is run, and what of that the user may change. */
   roomSettings(roomId: string): Promise<RoomSettings> {
     return this.call("roomSettings", [roomId]);

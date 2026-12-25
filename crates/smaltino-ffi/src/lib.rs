@@ -859,6 +859,12 @@ pub trait CallListener: Send + Sync {
     fn on_update(&self, update: CallUpdate);
 }
 
+/// Receives a room's settings now and whenever they change.
+#[uniffi::export(with_foreign)]
+pub trait RoomSettingsListener: Send + Sync {
+    fn on_update(&self, settings: RoomSettings);
+}
+
 /// Receives a room's details now and whenever they change.
 #[uniffi::export(with_foreign)]
 pub trait RoomDetailsListener: Send + Sync {
@@ -2183,6 +2189,21 @@ impl Client {
     /// account's rules).
     pub async fn tending(self: Arc<Self>, room_id: String) -> Result<Tending, ClientError> {
         in_runtime(async move { Ok(self.app.tending(&room_id).await?) }).await
+    }
+
+    /// How a room is run, and what of that the user may change, now and on every change.
+    // A string from the foreign side arrives owned.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn subscribe_room_settings(
+        &self,
+        room_id: String,
+        listener: Arc<dyn RoomSettingsListener>,
+    ) -> Result<Arc<Subscription>, ClientError> {
+        let _runtime = RUNTIME.enter();
+        Ok(Subscription::new(self.app.subscribe_room_settings(
+            &room_id,
+            Box::new(move |settings| listener.on_update(settings)),
+        )?))
     }
 
     /// How a room is run, and what of that the user may change.

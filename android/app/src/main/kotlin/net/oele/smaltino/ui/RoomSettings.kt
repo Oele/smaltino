@@ -15,6 +15,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,11 +30,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
+import net.oele.smaltino.RoomSettingsListener
 import net.oele.smaltino.core.History
 import net.oele.smaltino.core.Joining
 import net.oele.smaltino.core.Levels
 import net.oele.smaltino.core.Role
 import net.oele.smaltino.core.RoomSettings
+import net.oele.smaltino.onMain
 
 // The choices, in the order they are offered, each with the name the tests know it by (as
 // iOS's RoomSettingsPage.swift has them).
@@ -153,12 +156,32 @@ fun RoomSettingsPage(
         settings = now
         address = now.address.orEmpty()
     }
+    fun follow(now: RoomSettings) {
+        if (address == settings?.address.orEmpty()) address = now.address.orEmpty()
+        settings = now
+    }
     LaunchedEffect(client, roomId) {
         try {
             load()
         } catch (e: ClientException) {
             problem = e.message
         }
+    }
+    // And whatever the room says of them later: changed by someone else, or first known where the
+    // room was only just made. (An address being typed stays.)
+    DisposableEffect(client, roomId) {
+        val listening = try {
+            client.subscribeRoomSettings(
+                roomId,
+                object : RoomSettingsListener {
+                    override fun onUpdate(settings: RoomSettings) = onMain { follow(settings) }
+                },
+            )
+        } catch (_: ClientException) {
+            // (Said by the first look.)
+            null
+        }
+        onDispose { listening?.cancel() }
     }
     // One change at a time, and the settings are read again after each.
     fun change(chosen: RoomSettings? = null, what: suspend () -> Unit) {

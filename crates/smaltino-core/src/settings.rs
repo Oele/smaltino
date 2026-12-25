@@ -2,7 +2,7 @@
 //! it goes by, whether it is encrypted, and who may do what in it. All of it is part of
 //! the room's state, and those whom its rules let change that, change it here.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use matrix_sdk::timeout::timeout;
 use matrix_sdk::{
@@ -26,7 +26,10 @@ use matrix_sdk::{
             room::{
                 history_visibility::HistoryVisibility,
                 join_rules::JoinRule,
-                power_levels::{RoomPowerLevels, RoomPowerLevelsEventContent, UserPowerLevel},
+                power_levels::{
+                    RoomPowerLevels, RoomPowerLevelsEventContent, SyncRoomPowerLevelsEvent,
+                    UserPowerLevel,
+                },
             },
         },
         int,
@@ -34,8 +37,11 @@ use matrix_sdk::{
     sleep::sleep,
 };
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
 
-use crate::{App, Error, Result, Role, posting::message_type};
+use crate::{
+    App, Callback, Error, Result, Role, Subscription, posting::message_type, upgrades::upgrade_to,
+};
 
 /// How often, and how far apart, a change is looked for in what sync has brought.
 const KNOWN_CHECKS: u32 = 50;
@@ -450,57 +456,116 @@ async fn spaces_named(client: &matrix_sdk::Client, spaces: &[OwnedRoomId]) -> Op
 /// How long the settings of a room wait for the server to say whether the room is listed.
 const LISTED_WAIT: Duration = Duration::from_secs(5);
 
+/// The settings of a room as this device has them; `listed` is what the server said of that.
+async fn settings_of(room: &Room, listed: bool) -> RoomSettings {
+    let levels = room.power_levels_or_default().await;
+    let own = room.own_user_id();
+    let may = |what: StateEventType| levels.user_can_send_state(own, what);
+    let encrypted = room.encryption_state().is_encrypted();
+    // The space whose members may join, or would, by what the room says of it.
+    let spaces = spaces_in(&space_allow(room).await);
+    let joining_space = spaces_named(&room.client(), &spaces).await;
+    RoomSettings {
+        joining: joining_of(room),
+        joining_choices: joining_choices(room.version().as_ref(), !spaces.is_empty()),
+        joining_space,
+        history: History::of(&room.history_visibility_or_default()),
+        address: room.canonical_alias().map(|alias| alias.to_string()),
+        listed,
+        encrypted,
+        levels: Levels {
+            say: role_for(say_level(&levels, encrypted)),
+            invite: role_for(levels.invite),
+            remove: role_for(levels.kick),
+            ban: role_for(levels.ban),
+            delete: role_for(levels.redact),
+            name: role_for(levels.for_state(StateEventType::RoomName)),
+            topic: role_for(levels.for_state(StateEventType::RoomTopic)),
+            avatar: role_for(levels.for_state(StateEventType::RoomAvatar)),
+            settings: role_for(levels.state_default),
+        },
+        may_set_joining: may(StateEventType::RoomJoinRules),
+        may_set_history: may(StateEventType::RoomHistoryVisibility),
+        may_set_address: may(StateEventType::RoomCanonicalAlias),
+        may_encrypt: !encrypted && may(StateEventType::RoomEncryption),
+        may_set_levels: may(StateEventType::RoomPowerLevels),
+        version: room.version().map(|v| v.to_string()),
+        upgrade_to: if room.successor_room().is_none() {
+            upgrade_to(room).await
+        } else {
+            None
+        },
+        may_upgrade: room.successor_room().is_none() && may(StateEventType::RoomTombstone),
+    }
+}
+
+/// Whether the homeserver lists the room: the one thing of its settings that the server has to
+/// be asked for (but for the name of a space the user is not in). They are not kept waiting for
+/// it: a server that is slow to say counts as "not listed", which the next look corrects.
+async fn is_listed(room: &Room) -> bool {
+    timeout(room.privacy_settings().get_room_visibility(), LISTED_WAIT)
+        .await
+        .is_ok_and(|asked| asked.is_ok_and(|listed| listed == Visibility::Public))
+}
+
+/// What sync keeps of a room that its settings are read from, all but the levels.
+fn told_of(room: &Room) -> impl PartialEq + use<> {
+    (
+        room.join_rule(),
+        room.history_visibility(),
+        room.canonical_alias(),
+        room.encryption_state().is_encrypted(),
+        room.version(),
+        room.successor_room().is_some(),
+    )
+}
+
 impl App {
     /// How a room is run, and what of that the user may change. Whether it is listed is
     /// asked of the server; the rest is the room's state as this device has it.
     pub async fn room_settings(&self, room_id: &str) -> Result<RoomSettings> {
         let room = self.room(room_id)?;
-        let levels = room.power_levels_or_default().await;
-        let own = room.own_user_id();
-        let may = |what: StateEventType| levels.user_can_send_state(own, what);
-        let encrypted = room.encryption_state().is_encrypted();
-        // The space whose members may join, or would, by what the room says of it.
-        let spaces = spaces_in(&space_allow(&room).await);
-        let joining_space = spaces_named(&self.client, &spaces).await;
-        // The one thing here that the server has to be asked for (but for the name of a
-        // space the user is not in). The settings are not kept waiting for it: a server
-        // that is slow to say counts as "not listed", which the next look corrects.
-        let privacy = room.privacy_settings();
-        let listed = timeout(privacy.get_room_visibility(), LISTED_WAIT)
-            .await
-            .is_ok_and(|asked| asked.is_ok_and(|listed| listed == Visibility::Public));
-        Ok(RoomSettings {
-            joining: joining_of(&room),
-            joining_choices: joining_choices(room.version().as_ref(), !spaces.is_empty()),
-            joining_space,
-            history: History::of(&room.history_visibility_or_default()),
-            address: room.canonical_alias().map(|alias| alias.to_string()),
-            listed,
-            encrypted,
-            levels: Levels {
-                say: role_for(say_level(&levels, encrypted)),
-                invite: role_for(levels.invite),
-                remove: role_for(levels.kick),
-                ban: role_for(levels.ban),
-                delete: role_for(levels.redact),
-                name: role_for(levels.for_state(StateEventType::RoomName)),
-                topic: role_for(levels.for_state(StateEventType::RoomTopic)),
-                avatar: role_for(levels.for_state(StateEventType::RoomAvatar)),
-                settings: role_for(levels.state_default),
-            },
-            may_set_joining: may(StateEventType::RoomJoinRules),
-            may_set_history: may(StateEventType::RoomHistoryVisibility),
-            may_set_address: may(StateEventType::RoomCanonicalAlias),
-            may_encrypt: !encrypted && may(StateEventType::RoomEncryption),
-            may_set_levels: may(StateEventType::RoomPowerLevels),
-            version: room.version().map(|v| v.to_string()),
-            upgrade_to: if room.successor_room().is_none() {
-                self.upgrade_to(room.room_id()).await
-            } else {
-                None
-            },
-            may_upgrade: room.successor_room().is_none() && may(StateEventType::RoomTombstone),
-        })
+        let listed = is_listed(&room).await;
+        Ok(settings_of(&room, listed).await)
+    }
+
+    /// [`App::room_settings`] now, and again whenever the room says something else of them:
+    /// changed by someone else, or first known where the room was only just made or joined.
+    pub fn subscribe_room_settings(
+        &self,
+        room_id: &str,
+        on_update: Callback<RoomSettings>,
+    ) -> Result<Subscription> {
+        let room = self.room(room_id)?;
+        let client = self.client.clone();
+        Ok(Subscription::spawn(async move {
+            let levels = Arc::new(Notify::new());
+            let _levels =
+                client.event_handler_drop_guard(client.add_room_event_handler(room.room_id(), {
+                    let levels = levels.clone();
+                    move |_: SyncRoomPowerLevelsEvent| {
+                        levels.notify_one();
+                        async {}
+                    }
+                }));
+            let mut info = room.subscribe_info();
+            let mut last = None;
+            loop {
+                let told = told_of(&room);
+                let now = settings_of(&room, is_listed(&room).await).await;
+                if last.as_ref() != Some(&now) {
+                    last = Some(now.clone());
+                    on_update(now);
+                }
+                // (Most of what is new of a room is a message, and says nothing of this.)
+                while told_of(&room) == told {
+                    tokio::select! {
+                        () = levels.notified() => break,
+                        next = info.next() => if next.is_none() { return },
+                    }
+                }
+            }
+        }))
     }
 
     /// Waits until this device has a change of a room's settings back from sync, as far

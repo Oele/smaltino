@@ -15090,19 +15090,23 @@ test("a room's settings and a member's role are changed by who may", async ({ br
   await expect(rolesAtYke.getByLabel("Invite people")).toHaveValue("moderator");
   await rolesAtYke.getByRole("button", { name: "Close" }).click();
 
-  // Zoe is made a moderator, from her own panel; then some of the room is hers to run.
+  // Zoe is made a moderator, from her own panel; then some of the room is hers to run: on the
+  // page that she has open already.
+  const open = await settingsOf(z);
+  await expect(joining(open).getByRole("radio").first()).toBeDisabled();
   await messages(y).getByRole("button", { name: zoe.name }).first().click();
   const about = y.getByRole("complementary", { name: `About ${zoe.name}` });
   await about.getByRole("radiogroup", { name: "Role" }).getByRole("radio", { name: "Moderator" }).click();
   await expect(about.getByText("Moderator", { exact: true }).first()).toBeVisible();
-  await expect(async () => {
-    const now = await settingsOf(z);
-    try {
-      await expect(joining(now).getByRole("radio").first()).toBeEnabled({ timeout: 1000 });
-    } finally {
-      await now.getByRole("button", { name: "Close" }).click();
-    }
-  }).toPass({ timeout: 20_000 });
+  await expect(joining(open).getByRole("radio").first()).toBeEnabled();
+  // What Yke changes meanwhile shows there too, and leaves an address that is being typed alone.
+  await open.getByLabel("Room address").fill("#half-an-add");
+  atYke = await settingsOf(y);
+  await reading(atYke).getByRole("radio", { name: "Members, all of it" }).check();
+  await expect(reading(open).getByRole("radio", { name: "Members, all of it" })).toBeChecked();
+  await expect(open.getByLabel("Room address")).toHaveValue("#half-an-add");
+  await atYke.getByRole("button", { name: "Close" }).click();
+  await open.getByRole("button", { name: "Close" }).click();
   // The levels themselves stay with the admins.
   const levelsAtZoe = await rolesOf(z);
   await expect(levelsAtZoe.getByLabel("Invite people")).toBeDisabled();

@@ -123,6 +123,18 @@ export function RoomSettingsSection({
   useEffect(() => {
     load().catch((e) => setProblem(e instanceof Error ? e.message : String(e)));
   }, [load]);
+  // And whatever the room says of them later: changed by someone else, or first known where the
+  // room was only just made. (An address being typed stays.)
+  useEffect(() => {
+    let before: string | undefined;
+    return client.onRoomSettings(roomId, (now) => {
+      const address = now.address ?? "";
+      const known = before;
+      before = address;
+      setSettings(now);
+      setAddress((typed) => (typed === (known ?? "") ? address : typed));
+    });
+  }, [client, roomId]);
   /**
    * What was just chosen, shown as chosen while the server is asked: a radio or a select
    * showed the choice before it until the server had answered.
