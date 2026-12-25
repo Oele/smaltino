@@ -28,6 +28,7 @@ async fn a_server_says_how_one_signs_in() {
                 password: false,
                 browser: true,
                 sso: false,
+                create: true,
             }
         );
     }
@@ -39,6 +40,7 @@ async fn a_server_says_how_one_signs_in() {
                 password: false,
                 browser: false,
                 sso: true,
+                create: false,
             }
         );
     }
@@ -50,6 +52,7 @@ async fn a_server_says_how_one_signs_in() {
                 password: true,
                 browser: false,
                 sso: false,
+                create: false,
             }
         );
     }
@@ -77,6 +80,7 @@ async fn a_sign_in_begins_at_the_servers_own_page() {
     .unwrap();
     let url = url::Url::parse(begun.url()).unwrap();
     let asked: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
+    assert!(!asked.contains_key("prompt"));
     assert_eq!(asked["response_type"], "code");
     assert_eq!(asked["redirect_uri"], "http://localhost:5173/oauth.html");
     assert_eq!(asked["code_challenge_method"], "S256");
@@ -101,6 +105,72 @@ async fn a_sign_in_begins_at_the_servers_own_page() {
         "{:?}",
         refused.err()
     );
+}
+
+/// Ask the authentication service for its registration page. No browser form is
+/// submitted. Both new-device flows use the regular callback, with separate states.
+#[tokio::test(flavor = "multi_thread")]
+async fn account_creation_asks_for_the_servers_own_registration_page() {
+    let Some(mas) = mas_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let back = "http://localhost:5173/oauth.html";
+    let home = "http://localhost:5173/";
+    let signup = App::begin_signup(&store, &mas, back, home, false)
+        .await
+        .unwrap();
+    let login = App::begin_oauth(&store, &mas, back, home, false)
+        .await
+        .unwrap();
+    let page = url::Url::parse(signup.url()).unwrap();
+    let usual = url::Url::parse(login.url()).unwrap();
+    assert_eq!(page.origin(), usual.origin());
+    assert_eq!(page.path(), usual.path());
+    assert!(!usual.query_pairs().any(|(key, _)| key == "prompt"));
+    let mut params = page
+        .query_pairs()
+        .into_owned()
+        .filter(|(key, _)| key == "prompt");
+    assert_eq!(params.next().unwrap().1, "create");
+    assert_eq!(params.next(), None);
+    let asked: std::collections::HashMap<_, _> = page.query_pairs().into_owned().collect();
+    assert_eq!(asked["redirect_uri"], back);
+    assert_eq!(asked["response_type"], "code");
+    assert_eq!(asked["code_challenge_method"], "S256");
+    assert_ne!(asked["code_challenge"], "");
+    assert_ne!(asked["state"], "");
+    let reply = format!("{back}?code=x&state={}", asked["state"]);
+    assert!(signup.answers(&reply));
+    assert!(!login.answers(&reply));
+}
+
+/// The QR fixture offers OAuth for existing accounts without advertising creation.
+/// A stale selection must not silently open an ordinary sign-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn oauth_alone_does_not_offer_account_creation() {
+    let Ok(server) = std::env::var("SMALTINO_OAUTH_LAB_URL") else {
+        return;
+    };
+    let ways = sign_in_ways(&server).await.unwrap();
+    assert!(ways.browser);
+    assert!(!ways.create);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let result = App::begin_signup(
+        &store,
+        &server,
+        "net.oele.smaltino:/oauth",
+        "https://smaltino.org/",
+        true,
+    )
+    .await;
+    assert!(matches!(result, Err(smaltino_core::Error::NoSignUp)));
 }
 
 /// The older way through a browser (single sign-on) comes back with a token that signs in

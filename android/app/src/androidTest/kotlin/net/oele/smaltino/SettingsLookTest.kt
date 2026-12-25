@@ -299,7 +299,7 @@ class SettingsLookTest : AppTest() {
         waitUntil("recovery to be set up") { first.security.get()?.recovery == RecoveryStatus.ENABLED }
 
         // Signed in on the app as a second device: told it is not verified, and taken there.
-        signIn("pia$run", "pia-secret-1")
+        signInAnotherDevice("pia$run", "pia-secret-1")
         waitFor("word that this device is not verified", hasText(t("Confirm it is you to read your message history on this device.")))
         app.onNodeWithText(t("Verify")).performClick()
         waitFor("the account", hasText(t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it."), substring = true))

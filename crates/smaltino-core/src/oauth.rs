@@ -20,7 +20,15 @@ use matrix_sdk::{
         ClientId, ClientRegistrationData, CsrfToken, OAuthSession, UserSession,
         registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType},
     },
-    ruma::{api::client::session::get_login_types::v3::LoginType, serde::Raw},
+    ruma::{
+        api::client::{
+            discovery::get_authorization_server_metadata::v1::{
+                AuthorizationServerMetadata, Prompt,
+            },
+            session::get_login_types::v3::LoginType,
+        },
+        serde::Raw,
+    },
     store::RoomLoadSettings,
     utils::UrlOrQuery,
 };
@@ -39,6 +47,8 @@ use crate::{
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+// (Each a way of its own, that the server has or has not.)
+#[allow(clippy::struct_excessive_bools)]
 pub struct SignInWays {
     /// With a name and a password, typed into this app.
     pub password: bool,
@@ -47,6 +57,14 @@ pub struct SignInWays {
     /// The older way to the same end ("single sign-on"): the server sends the browser on
     /// to where its accounts are kept, and it comes back with a token to sign in with.
     pub sso: bool,
+    /// An account can be made at that page: the server says it takes `prompt=create`, which a
+    /// server that lets nobody make one leaves out.
+    pub create: bool,
+}
+
+/// Whether the server says that people can make an account at its own page.
+fn offers_signup(metadata: &AuthorizationServerMetadata) -> bool {
+    metadata.prompt_values_supported.contains(&Prompt::Create)
 }
 
 /// Asks a server how one can sign in there. `homeserver` is a name or an address, as for
@@ -59,7 +77,7 @@ pub async fn sign_in_ways(homeserver: &str) -> Result<SignInWays> {
     let builder = builder.http_client(crate::http::client().map_err(Error::Tls)?);
     let client = builder.build().await?;
     crate::transport::check(&client.homeserver())?;
-    let browser = client.oauth().server_metadata().await.is_ok();
+    let metadata = client.oauth().server_metadata().await;
     // A server that leaves sign-ins to its authentication service may not answer this at all.
     let ways = client.matrix_auth().get_login_types().await;
     let has = |wanted: fn(&LoginType) -> bool| {
@@ -68,8 +86,9 @@ pub async fn sign_in_ways(homeserver: &str) -> Result<SignInWays> {
     };
     Ok(SignInWays {
         password: has(|way| matches!(way, LoginType::Password(_))),
-        browser,
+        browser: metadata.is_ok(),
         sso: has(|way| matches!(way, LoginType::Sso(_))),
+        create: metadata.as_ref().is_ok_and(offers_signup),
     })
 }
 
@@ -111,15 +130,47 @@ impl App {
         home: &str,
         on_a_device: bool,
     ) -> Result<OAuthSignIn> {
-        let store_name = app::new_store_name(store);
-        let client = app::build_client(
-            homeserver,
-            &store_name,
-            store.key.as_deref(),
-            app::Server::AsTyped,
+        let (client, store_name) = new_device(store, homeserver).await?;
+        begin_oauth_with(
+            client,
+            store_name,
+            comes_back_to,
+            home,
+            on_a_device,
+            None,
+            None,
         )
-        .await?;
-        begin_oauth_with(client, store_name, comes_back_to, home, on_a_device, None).await
+        .await
+    }
+
+    /// As [`App::begin_oauth`], to make an account at the server's own page (OAuth 2.0's
+    /// `prompt=create`), which signs in with it at once: always as a new device, and only
+    /// where the server says it lets people make one ([`SignInWays::create`]). Another server
+    /// would show its page for signing in, which leads someone without an account nowhere.
+    pub async fn begin_signup(
+        store: &StoreConfig,
+        homeserver: &str,
+        comes_back_to: &str,
+        home: &str,
+        on_a_device: bool,
+    ) -> Result<OAuthSignIn> {
+        let (client, store_name) = new_device(store, homeserver).await?;
+        // Asked here once more: what the form heard may be of a while ago.
+        match client.oauth().server_metadata().await {
+            Ok(metadata) if offers_signup(&metadata) => {}
+            Err(e) if !e.is_not_supported() => return Err(crate::transport::sign_in_error(e)),
+            _ => return Err(Error::NoSignUp),
+        }
+        begin_oauth_with(
+            client,
+            store_name,
+            comes_back_to,
+            home,
+            on_a_device,
+            None,
+            Some(Prompt::Create),
+        )
+        .await
     }
 
     /// As [`App::begin_oauth`], to sign in again as the device that `session` describes,
@@ -144,6 +195,7 @@ impl App {
             home,
             on_a_device,
             Some(session),
+            None,
         )
         .await
     }
@@ -158,14 +210,7 @@ impl App {
         comes_back_to: &str,
         device_name: &str,
     ) -> Result<OAuthSignIn> {
-        let store_name = app::new_store_name(store);
-        let client = app::build_client(
-            homeserver,
-            &store_name,
-            store.key.as_deref(),
-            app::Server::AsTyped,
-        )
-        .await?;
+        let (client, store_name) = new_device(store, homeserver).await?;
         begin_sso_with(client, store_name, comes_back_to, Some(device_name), None).await
     }
 
@@ -211,8 +256,22 @@ impl App {
     }
 }
 
-/// [`App::begin_oauth`] and [`App::begin_oauth_again`], with the client made for them: for
-/// a new device, or `again` as the device of that session.
+/// The client for a sign-in as a new device, with a store of its own, whose name comes with it.
+async fn new_device(store: &StoreConfig, homeserver: &str) -> Result<(Client, String)> {
+    let store_name = app::new_store_name(store);
+    let client = app::build_client(
+        homeserver,
+        &store_name,
+        store.key.as_deref(),
+        app::Server::AsTyped,
+    )
+    .await?;
+    Ok((client, store_name))
+}
+
+/// [`App::begin_oauth`], [`App::begin_signup`] and [`App::begin_oauth_again`], with the client
+/// made for them: for a new device, or `again` as the device of that session. `prompt` is what
+/// the server's page is asked to show, where not simply to sign in.
 async fn begin_oauth_with(
     client: Client,
     store_name: String,
@@ -220,6 +279,7 @@ async fn begin_oauth_with(
     home: &str,
     on_a_device: bool,
     again: Option<Session>,
+    prompt: Option<Prompt>,
 ) -> Result<OAuthSignIn> {
     let comes_back_to = Url::parse(comes_back_to).map_err(|_| Error::NotAnAddress)?;
     let home = Url::parse(home).map_err(|_| Error::NotAnAddress)?;
@@ -240,14 +300,16 @@ async fn begin_oauth_with(
     let device = again
         .as_ref()
         .map(|session| session.matrix.meta.device_id.clone());
-    let asked = client
-        .oauth()
-        .login(
-            comes_back_to,
-            device,
-            Some(ClientRegistrationData::new(about)),
-            None,
-        )
+    let mut request = client.oauth().login(
+        comes_back_to,
+        device,
+        Some(ClientRegistrationData::new(about)),
+        None,
+    );
+    if let Some(prompt) = prompt {
+        request = request.prompt(vec![prompt]);
+    }
+    let asked = request
         .build()
         .await
         .map_err(crate::transport::sign_in_error)?;

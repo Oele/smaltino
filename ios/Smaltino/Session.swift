@@ -25,6 +25,10 @@ final class Session {
     /// Whether this device is vouched for and the account has a recovery key; nil until the
     /// core has said.
     private(set) var security: Security?
+    /// Whether this device has just signed in and is to be confirmed before its conversations
+    /// show (DeviceCheckView.swift): until it is, or is gone on without. Not kept over a start of
+    /// the app, whose conversations say what is left to confirm.
+    var confirming = false
     /// The comparison of emoji that may be under way.
     private(set) var verification: Verification = .idle
     /// The person the verification under way is with; nil when it is with a device of this
@@ -445,7 +449,8 @@ struct Party: Equatable {
 }
 
 /// What, if anything, the user should do about the safety of the account right now: words,
-/// the button's, and the banner's drawing (an SF Symbol). As on Android (ui/Trust.kt).
+/// the button's, and the banner's drawing (an SF Symbol). As on Android (ui/Trust.kt). (An
+/// identity replaced on another device asks something first: ReplacedView.swift.)
 func advice(_ security: Security) -> (text: String, action: String, symbol: String)? {
     if security.device == .unverified || (security.device == .verified && security.recovery == .incomplete) {
         return (t("Confirm it is you to read your message history on this device."), t("Verify"), "lock.shield")

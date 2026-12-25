@@ -117,7 +117,13 @@ object Ringing {
     /** Silence the ring but keep hearing of a hangup until the conversation can actually join. */
     fun answer(rung: Rung) {
         val app = app ?: return
-        if (!rung.stillOn(rings.value) || client(rung.account) == null) return
+        val client = client(rung.account) ?: return
+        if (!rung.stillOn(rings.value)) return
+        // Past the step after signing in, should it still be open (ui/DeviceCheck.kt): the call would
+        // wait behind it, and be joined with the microphone on whenever the step was done. The
+        // conversations go on saying that this device is not verified. (Only now: the device and
+        // the app are unlocked where the answer came from outside, see MainActivity.onResume.)
+        app.account.confirmed(client)
         app.account.show(rung.account)
         waiting.value = rung
         app.notifier.wanted.value = rung.ring.roomId

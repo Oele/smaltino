@@ -109,6 +109,11 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 /* Sign-in */
 .login { width: min(100%, 22rem); display: grid; gap: var(--space-l); }
 .login h1 { font-size: 2rem; letter-spacing: -0.02em; color: var(--accent); }
+/* The step after signing in (ConfirmDevice.tsx): the account's name breaks rather than run off a narrow device. */
+.confirm-device { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.confirm-device .login { width: min(100%, 28rem); grid-template-columns: minmax(0, 1fr); gap: var(--space-m); }
+.confirm-device header.stack { gap: var(--space-xs); }
+.confirm-device .stack { min-width: 0; grid-template-columns: minmax(0, 1fr); }
 /* An account that is locked (account.tsx): what happened, in place of everything else. */
 .account-locked .login { justify-items: center; text-align: center; }
 .account-locked h1 { font-size: 1.5rem; letter-spacing: 0; color: var(--md-sys-color-on-surface); }
@@ -530,6 +535,8 @@ button.link { background: none; color: var(--accent); padding: var(--button-bloc
 /* Small shared pieces */
 .actions { display: inline-flex; align-items: center; gap: var(--space-s); flex-wrap: wrap; }
 .stack { display: grid; gap: var(--space-l); }
+/* What to do, in order: numbered, its numbers in line with the words around it. */
+.steps { display: grid; gap: var(--space-s); padding-inline-start: 1.5em; font: var(--md-sys-typescale-body-medium); list-style: decimal; }
 /* Choices of one among a few in a dialog, under their header: list rows with the choice at
    their start, in line with the dialog's title (exporting a conversation, an emoji of one's
    own: ListRow.tsx). */

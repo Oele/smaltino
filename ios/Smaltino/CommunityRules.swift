@@ -33,15 +33,12 @@ struct AgreedToRules<Content: View>: View {
 
 /// The rules, short: no tolerance for objectionable content or abusive users, how to report and
 /// ignore, that the server's moderators get reports, and a link to them in full. "I agree" goes
-/// on; the way back is signing out, asked first where that would cost encrypted messages, in
-/// the words the account's own "Sign out" uses.
+/// on; the way back is signing out (`SignOutInstead`).
 private struct CommunityRules: View {
-    @Environment(Account.self) private var account
     let session: Session
     let agreed: () -> Void
     @State private var busy = false
     @State private var problem: String?
-    @State private var question: SignOutRisk?
 
     var body: some View {
         ScrollView {
@@ -86,34 +83,49 @@ private struct CommunityRules: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(busy)
                 .accessibilityIdentifier("rules-agree")
-                Button(t("Sign out")) {
-                    busy = true
-                    Task {
-                        let risk = await session.client.signOutRisk()
-                        if risk == .nothingEncrypted {
-                            await account.signOut(session)
-                        } else {
-                            question = risk
-                            busy = false
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .disabled(busy)
-                .accessibilityIdentifier("rules-sign-out")
+                SignOutInstead(session: session, id: "rules-sign-out", busy: $busy)
             }
             .padding(Space.xl)
             .frame(maxWidth: 400)
             .frame(maxWidth: .infinity)
         }
         .accessibilityIdentifier("community-rules")
+    }
+}
+
+/// The way out of what is asked before the conversations show (the rules, and whether this device
+/// is the user's: DeviceCheckView.swift): signing out, asked first where that would cost
+/// encrypted messages, in the words the account's own "Sign out" uses.
+struct SignOutInstead: View {
+    @Environment(Account.self) private var account
+    let session: Session
+    let id: String
+    @Binding var busy: Bool
+    @State private var question: SignOutRisk?
+
+    var body: some View {
+        Button(t("Sign out")) {
+            busy = true
+            Task {
+                let risk = await session.client.signOutRisk()
+                if risk == .nothingEncrypted {
+                    await account.signOut(session)
+                } else {
+                    question = risk
+                    busy = false
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .disabled(busy)
+        .accessibilityIdentifier(id)
         .alert(title, isPresented: Binding(get: { question != nil }, set: { if !$0 { question = nil } })) {
             Button(question == .lastDevice ? t("Sign out anyway") : t("Sign out"), role: question == .lastDevice ? .destructive : nil) {
                 question = nil
                 busy = true
                 Task { await account.signOut(session) }
             }
-            .accessibilityIdentifier("rules-sign-out-confirm")
+            .accessibilityIdentifier(id + "-confirm")
             Button(t("Cancel"), role: .cancel) {}
         } message: {
             Text(message)

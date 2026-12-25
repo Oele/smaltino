@@ -27,6 +27,8 @@ sealed interface Stage {
     /**
      * The sign-in form. `notice` is something to tell the user on it; `back` is an account to
      * go back to: the one that was on screen, when this is for adding one to it. With
+     * `noticeServer`, the notice is what a sign-in at that server's page ended with, and not
+     * for a form that has moved on to another server ([Account.dismissBrowserNotice]). With
      * `again`, the form is for signing in again as that account's device ([Again]); with
      * `unread`, it is for an account whose kept session could not be read ([Unread]).
      */
@@ -35,9 +37,11 @@ sealed interface Stage {
         val back: String? = null,
         val again: Again? = null,
         val unread: Unread? = null,
+        val noticeServer: String? = null,
     ) : Stage
 
-    data class SignedIn(val client: Client) : Stage
+    /** Signed in; with `confirming`, this device is to be confirmed before the conversations show (ui/DeviceCheck.kt). */
+    data class SignedIn(val client: Client, val confirming: Boolean = false) : Stage
 }
 
 /**
@@ -94,6 +98,13 @@ class Account(context: Context, private val notifier: Notifier) {
 
     /** Everyone who is signed in, by Matrix ID, in the order they signed in on this device. */
     private val clients = LinkedHashMap<String, Client>()
+
+    /**
+     * Those that have just signed in as a new device, which is to be confirmed before their
+     * conversations show, or gone on without ([confirmed]). Not kept over a start of the app:
+     * an account brought back shows its conversations, which say what is left to confirm.
+     */
+    private val unconfirmed = mutableSetOf<Client>()
 
     /**
      * The accounts that are to sign in again ([Again]), by Matrix ID, with their servers. Their
@@ -487,7 +498,7 @@ class Account(context: Context, private val notifier: Notifier) {
     suspend fun signInAgain(again: Again, password: String) {
         val held = keptOf(again.userId, again)
         putAwayFirst(again.userId)
-        take(Client.loginAgain(held.session, held.storeKey, null, password), held.storeKey)
+        take(Client.loginAgain(held.session, held.storeKey, null, password), held.storeKey, fresh = false)
     }
 
     /**
@@ -526,8 +537,11 @@ class Account(context: Context, private val notifier: Notifier) {
         }
     }
 
-    /** Keeps a client that has just signed in, with the key of its store, and puts it on screen. */
-    private suspend fun take(client: Client, storeKey: ByteArray?) {
+    /**
+     * Keeps a client that has just signed in, with the key of its store, and puts it on screen;
+     * as a new device (`fresh`), to be confirmed first.
+     */
+    private suspend fun take(client: Client, storeKey: ByteArray?, fresh: Boolean = true) {
         // Signed in again to an account that is here already: the new device takes its place.
         clients[client.userId()]?.let { before ->
             leaving.withLock {
@@ -565,26 +579,49 @@ class Account(context: Context, private val notifier: Notifier) {
             withContext(Dispatchers.IO) { previous.deleteRecursively() }
         }
         onScreen { puttingAway.remove(client.userId()) }
-        enter(client, storeKey)
+        enter(client, storeKey, fresh)
         onScreen { show(client.userId()) }
     }
 
     /** Keep the chosen redirect with the attempt, even if Android's link settings change meanwhile. */
-    private data class BrowserAttempt(val signIn: OAuthSignIn, val storeKey: ByteArray?, val callback: BrowserCallback)
+    private data class BrowserAttempt(
+        val signIn: OAuthSignIn,
+        val storeKey: ByteArray?,
+        val callback: BrowserCallback,
+        /** The server it is at, as typed. */
+        val server: String,
+        /** As a new device, not again as the one from before ([Again]). */
+        val fresh: Boolean,
+    )
 
     private var inBrowser: BrowserAttempt? = null
 
     /**
+     * What a sign-in at `server`'s page ended with is said no more: the form is for another
+     * server now, or another try begins (which may end with the same words, to be said anew).
+     */
+    internal fun dismissBrowserNotice(server: String) {
+        val form = current.value as? Stage.SignedOut ?: return
+        if (form.noticeServer == server) current.compareAndSet(form, form.copy(notice = null, noticeServer = null))
+    }
+
+    /**
      * Begins signing in at the server's own page, as a new device, and gives the page's
      * address, for a browser. The browser comes back to an address that only this app
-     * opens ([cameBack]). Throws [ClientException] with what the server or the core said.
+     * opens ([cameBack]). With `signup` it is the page for making an account, where the server
+     * has one (`SignInWays.create`): what comes back is signed in to it. Throws
+     * [ClientException] with what the server or the core said.
      */
     internal suspend fun signInInBrowser(
         server: String,
         sso: Boolean = false,
         callback: BrowserCallback = BrowserCallback.forDevice(context),
         again: Again? = null,
+        signup: Boolean = false,
     ): String {
+        // (A new account goes with neither a device from before nor the older way.)
+        require(!signup || (again == null && !sso))
+        dismissBrowserNotice(server.trim())
         // Again as the device of an account whose server ended its sign-in ([Again]): with its store.
         val held = again?.let { keptOf(it.userId, it) }
         // (Its store is opened anew for it: see [putAwayFirst].)
@@ -595,9 +632,10 @@ class Account(context: Context, private val notifier: Notifier) {
             held != null && again?.oauth == true -> beginOauthAgain(held.session, storeKey, null, callback.redirect, callback.clientUri)
             held != null -> beginSsoAgain(held.session, storeKey, null, callback.redirect)
             sso -> beginSso(stores.path, storeKey, server, callback.redirect, deviceName())
+            signup -> beginSignup(stores.path, storeKey, server, callback.redirect, callback.clientUri)
             else -> beginOauth(stores.path, storeKey, server, callback.redirect, callback.clientUri)
         }
-        inBrowser = BrowserAttempt(begun, storeKey, callback)
+        inBrowser = BrowserAttempt(begun, storeKey, callback, server.trim(), fresh = held == null)
         settings.edit().putString(LAST_SERVER, server).apply()
         return begun.url()
     }
@@ -609,23 +647,24 @@ class Account(context: Context, private val notifier: Notifier) {
      * that), or an answer to no sign-in (which ended the one going on). Those are let be.
      */
     fun cameBack(with: String) {
-        val (begun, storeKey, callback) = inBrowser ?: return
+        val (begun, storeKey, callback, server, fresh) = inBrowser ?: return
         if (!callback.matches(with) || !begun.answers(with)) return
         inBrowser = null
         val form = current.value as? Stage.SignedOut
         scope.launch {
             try {
-                take(begun.finish(with), storeKey)
+                take(begun.finish(with), storeKey, fresh)
             } catch (e: ClientException) {
-                onScreen { current.value = Stage.SignedOut(e.message, form?.back, form?.again, form?.unread) }
+                onScreen { current.value = Stage.SignedOut(e.message, form?.back, form?.again, form?.unread, noticeServer = server) }
             }
         }
     }
 
     /** Takes a client among those that are signed in: it syncs, announces and can be woken. */
-    private suspend fun enter(client: Client, storeKey: ByteArray?) {
+    private suspend fun enter(client: Client, storeKey: ByteArray?, fresh: Boolean = false) {
         val user = client.userId()
         onScreen {
+            if (fresh) unconfirmed.add(client)
             clients[user] = client
             signedIn.value = listed()
         }
@@ -736,7 +775,16 @@ class Account(context: Context, private val notifier: Notifier) {
         connection.value = states[userId] ?: SyncState.Idle
         catchingUpShown.value = catching[userId] == true
         restriction.value = restrictions[userId] ?: AccountState.Usable
-        current.value = Stage.SignedIn(client)
+        current.value = Stage.SignedIn(client, confirming = client in unconfirmed)
+    }
+
+    /**
+     * The step after signing in is done with ([Stage.SignedIn.confirming]): the device was
+     * confirmed, or the user goes on without. Changes nothing of its trust, which is the core's.
+     */
+    internal fun confirmed(client: Client) {
+        unconfirmed.remove(client)
+        if ((current.value as? Stage.SignedIn)?.client === client) current.value = Stage.SignedIn(client)
     }
 
     /** Shows the sign-in form for a further account, with a way back to the one on screen. */
@@ -887,6 +935,7 @@ class Account(context: Context, private val notifier: Notifier) {
     private suspend fun drop(client: Client) {
         val user = client.userId()
         onScreen {
+            unconfirmed.remove(client)
             clients.remove(user)
             signedIn.value = listed()
             states.remove(user)

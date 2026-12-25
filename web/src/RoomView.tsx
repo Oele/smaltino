@@ -14,8 +14,23 @@ import { Button } from "./Button";
 import { ConfirmDialog, Dialog } from "./Dialog";
 import { clockTime, dayAndTime, dayLabel, fileTitle, fullTime, inCallLine, isVisible, localpart, messageText, narration, oneLine, readAt, senderShown, withoutEmptyDays } from "./format";
 import { canRecord, download, fileSize, NothingRecorded, playTime, readFile, type Recording, startRecording, useMedia, usePictureMedia } from "./media";
-import { codeBlocksIn, MatrixLinks, MessageText, type Named, People, URL_IN_TEXT, withScheme } from "./MessageText";
-import { draftOf, keepDraft, keepLaidReady, keepMentions, keepSelection, type LaidReady, laidReadyIn, mentionsOf, restoredIn, selectionOf } from "./drafts";
+import { codeBlocksIn, linksInSight, MatrixLinks, MessageText, type Named, type Opened, People, URL_IN_TEXT, withScheme } from "./MessageText";
+import {
+  draftOf,
+  keepDraft,
+  keepLaidReady,
+  keepMentions,
+  keepSelection,
+  type LaidReady,
+  laidReadyIn,
+  laidReadyKey,
+  mentionsOf,
+  restoredIn,
+  selectionOf,
+  takesBack,
+  toGiveBack,
+  type Unsent,
+} from "./drafts";
 import { LinkCard, OutgoingCard, RoomContext, outgoingChoice, outgoingFrom, useOutgoing, type Outgoing } from "./LinkCard";
 import { LiveLocationCard, LocationDialog, PlaceCard, SharingHere, placeTitle } from "./Places";
 import { marked } from "./formatting";
@@ -974,6 +989,9 @@ function forwardable(item: EventItem): boolean {
   return item.actionable && item.body.type !== "redacted";
 }
 
+/** The conversation's timeline once it is open, for what is done with a message before that. */
+const Opening = createContext<() => Promise<Timeline>>(() => Promise.reject(new Error("no conversation is being opened")));
+
 function Conversation({
   client,
   roomId,
@@ -1019,6 +1037,12 @@ function Conversation({
   const [around, setAround] = useState<Timeline>();
   const items = at === undefined ? liveItems : aroundItems;
   const timeline = at === undefined ? live : around;
+  // The opening of each: the core shows what the room holds before it hands the timeline over,
+  // up to seconds before on a slow connection, and what is sent meanwhile waits for it (Composer).
+  const openings = useRef<{ live?: Promise<Timeline>; around?: Promise<Timeline> }>({});
+  const whichOpens = useRef<"live" | "around">("live");
+  whichOpens.current = at === undefined ? "live" : "around";
+  const [whenOpen] = useState(() => () => openings.current[whichOpens.current] ?? Promise.reject<Timeline>(new Error("the conversation is not being opened")));
   // The room that replaced this one, if one did.
   const replacedBy = useContext(KnownRooms).find((r) => r.id === roomId)?.replaced_by ?? undefined;
   const [problem, setProblem] = useState<string>();
@@ -1161,6 +1185,12 @@ function Conversation({
     };
   }, [client, roomId, moved]);
 
+  // It could not be opened: said in its place. An answer or a change begun in it is given up,
+  // as its message is not known in the conversation opened after this.
+  function notOpened(why: string) {
+    setProblem(why);
+    setDraft({ kind: "new" });
+  }
   // How many times it was asked to open again, after it could not be ("Try again").
   const [attempts, setAttempts] = useState(0);
   // Of those, the ones that open the room as it goes on anew: not where only the part around
@@ -1172,16 +1202,19 @@ function Conversation({
     setLive(undefined);
     setLiveItems([]);
     setProblem(undefined);
-    client.openTimeline(roomId, (next) => !closed && setLiveItems(next), thread).then(
+    const opening = client.openTimeline(roomId, (next) => !closed && setLiveItems(next), thread);
+    openings.current.live = opening;
+    opening.then(
       (t) => {
-        if (closed) return t.close();
+        // (Left before it was open: what was sent in it meanwhile goes first, sendOrder.ts.)
+        if (closed) return void inOrder(roomId, async () => t.close());
         setLive((opened = t));
         t.leftAt().then(
           (left) => !closed && setLeftAt(left),
           () => undefined,
         );
       },
-      (e) => !closed && setProblem(openingFailure(e, thread !== undefined)),
+      (e) => !closed && notOpened(openingFailure(e, thread !== undefined)),
     );
     return () => {
       closed = true;
@@ -1207,12 +1240,14 @@ function Conversation({
     let closed = false;
     let opened: Timeline | undefined;
     setProblem(undefined);
-    client.openTimeline(roomId, (next) => !closed && setAroundItems(next), thread, at).then(
+    const opening = client.openTimeline(roomId, (next) => !closed && setAroundItems(next), thread, at);
+    openings.current.around = opening;
+    opening.then(
       (t) => {
-        if (closed) return t.close();
+        if (closed) return void inOrder(roomId, async () => t.close());
         setAround((opened = t));
       },
-      (e) => !closed && setProblem(openingFailure(e, true)),
+      (e) => !closed && notOpened(openingFailure(e, true)),
     );
     return () => {
       closed = true;
@@ -1318,6 +1353,7 @@ function Conversation({
       {/* The messages, and what is said for a moment over their foot. */}
       <div className="conversation-frame">
       <RoomContext.Provider value={roomId}>
+      <Opening.Provider value={whenOpen}>
        <PersonWays.Provider value={ways}>
        <People.Provider value={people}>
         <Moderating.Provider value={moderating}>
@@ -1362,6 +1398,7 @@ function Conversation({
         </Moderating.Provider>
        </People.Provider>
        </PersonWays.Provider>
+      </Opening.Provider>
       </RoomContext.Provider>
       {/* Who is typing is told of the room, not of one thread in it: over the foot of the
           messages, in the place they keep for it under the latest. */}
@@ -1426,6 +1463,7 @@ function Conversation({
         roomId={roomId}
         thread={thread}
         timeline={timeline}
+        whenOpen={whenOpen}
         namer={namer}
         draft={draft}
         onDone={(sent) => setDraft((current) => current === sent ? { kind: "new" } : current)}
@@ -3073,11 +3111,14 @@ const EventRow = memo(function EventRow({
   const setProblem = (problem?: string) => {
     if (problem) say(problem);
   };
-  const act = (action: Promise<void> | undefined) => {
+  const act = (action: Promise<void>) => {
     setAsking(undefined);
     setProblem(undefined);
-    action?.catch((e) => setProblem(e instanceof Error ? e.message : String(e)));
+    action.catch((e) => setProblem(e instanceof Error ? e.message : String(e)));
   };
+  // Done with the open timeline: at once where it is there, else as soon as it is.
+  const whenOpen = useContext(Opening);
+  const inOpen = (action: (open: Timeline) => Promise<void>) => act(timeline ? action(timeline) : whenOpen().then(action));
   // The menu a right click on the message brings up, or "More" beside it: where, and on what
   // in it (a link), which the menu then has something to offer for.
   const [menu, setMenu] = useState<{ at: MenuPoint; link?: string }>();
@@ -3109,6 +3150,10 @@ const EventRow = memo(function EventRow({
       if (keys[at] !== undefined && !before.has(keys[at])) grow(chip);
     });
   }, [item.reactions]);
+  // The parts its writer hid that the reader has opened (MessageText.tsx).
+  const [opened, setOpened] = useState<Opened>({ of: null, parts: [] });
+  // (Not drawn again for the many messages that hide nothing.)
+  const [keepOpened] = useState(() => (now: Opened) => setOpened((was) => (was.parts.length === 0 && now.parts.length === 0 ? was : now)));
   const sender = senderShown(item);
   const line = narration(item.body, sender, item.is_own);
   if (line !== undefined) {
@@ -3136,7 +3181,10 @@ const EventRow = memo(function EventRow({
   // What can be copied: the words, not what stands in for a message that is not there
   // (deleted, not decrypted, unknown), and each web address in them, as on Android.
   const copyable = quiet ? "" : text;
-  const links = linksIn(copyable);
+  // Of what its writer hid, only what the reader has opened (`linksInSight`).
+  const formatting = "html" in item.body ? item.body.html : null;
+  const inSight = linksInSight(item.links, opened, formatting);
+  const links = inSight?.slice(0, LINKS_OFFERED) ?? linksIn(copyable);
   const copyAddress = (link: string) => {
     setAsking(undefined);
     setProblem(undefined);
@@ -3177,6 +3225,7 @@ const EventRow = memo(function EventRow({
       lead={item.body.type === "emote" ? sender : undefined}
       large={item.emoji_only}
       onPerson={onPerson}
+      onOpened={keepOpened}
     />
   ) : null;
   // Its time in the ground's bottom right corner, as in Element X: beside the last line
@@ -3411,8 +3460,8 @@ const EventRow = memo(function EventRow({
             body={item.body}
             me={client.userId}
             mayVote={Boolean(timeline) && item.actionable}
-            onVote={(answers) => act(timeline?.vote(item.id, answers))}
-            onEnd={item.is_own ? () => act(timeline?.endPoll(item.id)) : undefined}
+            onVote={(answers) => inOpen((open) => open.vote(item.id, answers))}
+            onEnd={item.is_own ? () => inOpen((open) => open.endPoll(item.id)) : undefined}
           />
         )}
         {text &&
@@ -3427,17 +3476,24 @@ const EventRow = memo(function EventRow({
             words
           ))}
         {text && item.body.type !== "media" && (
-          <LinkCard client={client} text={text} html={"html" in item.body ? item.body.html : null} bundled={item.link_preview} own={item.is_own} />
+          <LinkCard
+            client={client}
+            text={text}
+            html={formatting}
+            inSight={inSight}
+            bundled={item.link_preview}
+            own={item.is_own}
+          />
         )}
         {failed && (
           // It is tried again by itself, after a while; the user need not wait for that,
           // and need not keep what they no longer want sent.
           <span className="state failed" role="group" aria-label={t("This message was not sent")}>
             {t("Not sent")}
-            <button className="link" onClick={() => act(timeline?.retry(item.id))}>
+            <button className="link" onClick={() => inOpen((open) => open.retry(item.id))}>
               {t("Try again")}
             </button>
-            <Button kind="text" danger onClick={() => act(timeline?.deleteMessage(item.id))}>
+            <Button kind="text" danger onClick={() => inOpen((open) => open.deleteMessage(item.id))}>
               {t("Delete")}
             </Button>
           </span>
@@ -3511,7 +3567,7 @@ const EventRow = memo(function EventRow({
                   ? say(suspendedWords())
                   : !adding.may_react
                     ? say(t("Only some members can react in this conversation."))
-                    : act(timeline?.toggleReaction(item.id, r.key))
+                    : inOpen((open) => open.toggleReaction(item.id, r.key))
               }
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -3549,7 +3605,7 @@ const EventRow = memo(function EventRow({
           onReact={(key) => {
             // Picked, as one from all of them is: counted once more.
             picked(client, key);
-            act(timeline?.toggleReaction(item.id, key));
+            inOpen((open) => open.toggleReaction(item.id, key));
           }}
           onMore={setPickingAt}
         />
@@ -3560,7 +3616,7 @@ const EventRow = memo(function EventRow({
           userId={client.userId}
           onPick={(key) => {
             setPickingAt(undefined);
-            act(timeline?.toggleReaction(item.id, key));
+            inOpen((open) => open.toggleReaction(item.id, key));
           }}
           custom={
             here
@@ -3569,7 +3625,7 @@ const EventRow = memo(function EventRow({
                   roomId: here,
                   onPick: (image) => {
                     setPickingAt(undefined);
-                    act(timeline?.toggleReaction(item.id, image.url));
+                    inOpen((open) => open.toggleReaction(item.id, image.url));
                   },
                 }
               : undefined
@@ -4456,6 +4512,7 @@ function Composer({
   roomId,
   thread,
   timeline,
+  whenOpen,
   namer,
   draft,
   onDone,
@@ -4471,6 +4528,8 @@ function Composer({
   /** For a thread: the event ID of the message it hangs under. */
   thread?: string;
   timeline?: Timeline;
+  /** The timeline once it is open, for what is sent before `timeline` is there. */
+  whenOpen: () => Promise<Timeline>;
   /** Where the box leaves the way to name someone in it, for their menu among the messages. */
   namer?: { current: ((person: Member, among: Member[]) => void) | undefined };
   draft: Draft;
@@ -4596,6 +4655,49 @@ function Composer({
   useEffect(() => {
     if (takenUp) keepLaidReady(client.userId, kept, picked);
   }, [client, kept, picked, takenUp]);
+  // (Left before that: what was laid ready meanwhile is kept, after what was there.)
+  const untaken = useRef<Picked[]>([]);
+  untaken.current = takenUp ? [] : picked;
+  useEffect(
+    () => () => {
+      const things = untaken.current;
+      if (things.length === 0) return;
+      const there = laidReadyIn(client.userId, kept).filter((one) => !things.some((other) => other.key === one.key));
+      keepLaidReady(client.userId, kept, [...there, ...things]);
+    },
+    [client, kept],
+  );
+  // What was sent from here and could not go is in the box again, before what was written and
+  // laid ready since (drafts.ts).
+  useEffect(
+    () =>
+      takesBack(client.userId, kept, ({ words, mentions: pointedAt, things }) => {
+        setPicked((were) => [...things.filter((one) => !were.some((other) => other.key === one.key)), ...were]);
+        // (While a message is changed the box has that one's words: what was written before is
+        // kept, and back once the change is done.)
+        if (draft.kind === "edit" || !words) return;
+        const field = box.current;
+        if (field && document.activeElement === field) {
+          const moved = words.length + 1;
+          placeSelection.current = [field.selectionStart + moved, field.selectionEnd + moved];
+        }
+        setText((now) => (now.trim() ? `${words}\n${now}` : words));
+        setMentions((were) => [...pointedAt, ...were]);
+      }),
+    [client, kept, draft.kind],
+  );
+  // How much of what was sent waits for the conversation to be open: said in the box.
+  const [waiting, setWaiting] = useState(0);
+  /** The open timeline for what is sent now: at once where it is there, else as soon as it is. */
+  function opened(): Promise<Timeline> {
+    if (timeline) return Promise.resolve(timeline);
+    const opening = whenOpen();
+    setWaiting((now) => now + 1);
+    const settled = () => setWaiting((now) => now - 1);
+    // (That it could not be opened is said in the conversation's place.)
+    opening.then(settled, settled);
+    return opening;
+  }
   const [recordedFor, setRecordedFor] = useState(0);
   useEffect(() => {
     if (!recording) return;
@@ -4651,9 +4753,12 @@ function Composer({
   }
 
   async function sendRecording() {
-    if (!recording || !timeline) return;
+    if (!recording) return;
     live.current = undefined;
     setRecording(undefined);
+    const open = opened();
+    const giveBack = toGiveBack(client.userId, kept);
+    let said: File | undefined;
     // Ended at once; sent in its place among what is sent here (sendOrder.ts). (A recording
     // that fails to end is told of below, once its turn has come.)
     const ended = recording.stop();
@@ -4663,11 +4768,15 @@ function Composer({
         const recorded = await ended;
         if (!recorded) return;
         const { name, mime, bytes, duration, waveform } = recorded;
+        said = new File([bytes as BlobPart], name, { type: mime });
+        const timeline = await open;
         // Sent, it brings the reader to the latest, as what is written does.
         toLatest();
         await timeline.sendFile({ name, mime, bytes, duration, voice: waveform });
       });
     } catch (e) {
+      // Not lost: it lies ready above the box, as a file.
+      if (said) giveBack({ things: [{ key: laidReadyKey(), file: said }] });
       // (As on Android and iOS, a recording with no sound in it is not sent.)
       setProblem(e instanceof NothingRecorded ? t("Nothing was recorded.") : e instanceof Error ? e.message : String(e));
     }
@@ -4743,7 +4852,7 @@ function Composer({
 
   /** Lays files ready above the box, and puts the cursor in it: Enter sends them. */
   function attach(files: File[]) {
-    if (!timeline || files.length === 0) return;
+    if (files.length === 0) return;
     if (draft.kind === "edit") {
       setProblem(t("A picture can't be added while editing a message."));
       return;
@@ -4752,7 +4861,7 @@ function Composer({
     setPicked((were) => [
       ...were,
       ...files.map((file) => ({
-        key: `${Date.now()}-${Math.random()}`,
+        key: laidReadyKey(),
         file,
         url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
       })),
@@ -4832,8 +4941,16 @@ function Composer({
   }
 
   /** Sends one picked attachment. An explicit reply uses the same target for every file. */
-  async function sendOne(open: Timeline, one: Picked, caption: string | undefined, target: string | undefined) {
+  async function sendOne(
+    opening: Promise<Timeline>,
+    one: Picked,
+    caption: string | undefined,
+    target: string | undefined,
+    giveBack: (unsent: Unsent) => void,
+    pointedAt: Mention[],
+  ) {
     try {
+      const open = await opening;
       if (one.file) {
         setPreparing((now) => now + 1);
         const read = await readFile(one.file).finally(() => setPreparing((now) => now - 1));
@@ -4858,8 +4975,7 @@ function Composer({
     } catch (e) {
       // Only a file that never reached the queue is laid ready again.
       setProblem(e instanceof Error ? e.message : String(e));
-      setPicked((were) => [...were, one]);
-      if (caption) setText((now) => now || caption);
+      giveBack({ words: caption, mentions: caption ? pointedAt : [], things: [one] });
       return false;
     }
   }
@@ -5014,7 +5130,11 @@ function Composer({
 
   function send() {
     const message = text.trim();
-    if (!timeline || (!message && !hasFiles)) return;
+    if (!message && !hasFiles) return;
+    // Sent before the conversation is open, it waits for that in its place among what is sent
+    // here; what cannot go is back in the box, or waits there where that was left (drafts.ts).
+    const open = opened();
+    const giveBack = toGiveBack(client.userId, kept);
     // What is sent comes in at the end, and its writer is brought there to see it, from
     // wherever in the conversation they were reading (as in Element). Not for the new
     // words of a message: those stand where the message does.
@@ -5022,7 +5142,7 @@ function Composer({
     if (hasFiles) {
       // Reserve all send turns now, before the first file is read. The words are the
       // first file's caption, including when every file answers the same message.
-      const sent = picked.map((one, i) => inOrder(roomId, () => sendOne(timeline, one, i === 0 ? message || undefined : undefined, replyTo)));
+      const sent = picked.map((one, i) => inOrder(roomId, () => sendOne(open, one, i === 0 ? message || undefined : undefined, replyTo, giveBack, mentions)));
       setPicked([]);
       setProblem(undefined);
       setText("");
@@ -5054,19 +5174,19 @@ function Composer({
     // (turns.rs), and here they wait only behind what is made ready before it is sent, a
     // file that is read (sendOrder.ts).
     const writing = draft;
-    const sending = inOrder(roomId, () =>
-      writing.kind === "edit"
-        ? timeline.edit(writing.item.id, message, preview)
-        : client.runCommand(roomId, message).then((outcome) => {
-            if (outcome.done) return onCommanded(outcome);
-            return writing.kind === "reply" ? timeline.sendReply(writing.to.id, message, pointedAt, preview) : timeline.sendText(message, pointedAt, preview);
-          }),
-    );
+    const sending = inOrder(roomId, async () => {
+      const timeline = await open;
+      if (writing.kind === "edit") return timeline.edit(writing.item.id, message, preview);
+      const outcome = await client.runCommand(roomId, message);
+      if (outcome.done) return onCommanded(outcome);
+      return writing.kind === "reply" ? timeline.sendReply(writing.to.id, message, pointedAt, preview) : timeline.sendText(message, pointedAt, preview);
+    });
     if (writing.kind !== "reply") onDone(writing);
     sending.then(() => {
       if (writing.kind === "reply") onDone(writing);
     }, (e) => {
       setProblem(e instanceof Error ? e.message : String(e));
+      if (writing.kind !== "edit") return giveBack({ words: message, mentions: pointedAt });
       setText(message);
       setMentions(pointedAt);
     });
@@ -5161,6 +5281,7 @@ function Composer({
         send();
       }}
     >
+      {waiting > 0 && <LoadingInline className="preparing" words={t("Sending once the conversation is open…")} />}
       {preparing > 0 && <LoadingInline className="preparing" words={t("Getting the file ready…")} />}
       {problem && <ErrorText text={problem} assertive />}
       {choices.length > 0 && (
@@ -5233,7 +5354,7 @@ function Composer({
           // or taken out again.
           onSticker={(sticker) => {
             setProblem(undefined);
-            setPicked((were) => [...were, { key: `${Date.now()}-${Math.random()}`, sticker }]);
+            setPicked((were) => [...were, { key: laidReadyKey(), sticker }]);
           }}
           onGif={(gif) => attach([gif])}
           onClose={() => {
@@ -5461,7 +5582,6 @@ function Composer({
               aria-autocomplete="list"
               aria-controls={choices.length > 0 ? listId : undefined}
               aria-activedescendant={choices.length > 0 ? `${listId}-${current}` : undefined}
-              disabled={!timeline}
             />
             </div>
             {/* (By the button, a click beside the picker closes it; under the box, the button does.) */}
@@ -5484,7 +5604,7 @@ function Composer({
                   type: "submit",
                   icon: draft.kind === "edit" ? "save" : "send",
                   label: draft.kind === "edit" ? t("Save") : t("Send"),
-                  disabled: !timeline || (!text.trim() && !hasFiles),
+                  disabled: !text.trim() && !hasFiles,
                 })}
           />
           </div>

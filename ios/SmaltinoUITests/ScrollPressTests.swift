@@ -28,7 +28,7 @@ final class ScrollPressTests: RoomTest {
         _ = try await first.client.newRecoveryKey()
         try await eventually("recovery to be set up") { first.security?.recovery == .enabled }
 
-        signIn(lab, name, "sol-secret-1")
+        signIn(lab, name, "sol-secret-1", device: .later)
         let verify = element("notice Verify")
         XCTAssertTrue(verify.waitForExistence(timeout: 60), "word that this device is not verified")
         tap(verify, until: showing("This device is not verified yet."), "the security screen")

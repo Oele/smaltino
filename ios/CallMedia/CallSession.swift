@@ -41,6 +41,9 @@ struct CallState {
     var connected = false
     /// Whether our microphone is kept silent.
     var muted = false
+    /// Whether the call is held, for another call of the device's: nothing of it is played, and
+    /// nothing of the microphone sent (`muted` says what is wanted of that otherwise).
+    var held = false
     /// Whether our camera is on.
     var camera = false
     /// Whether it is the one on the back of the device, rather than the one facing us.
@@ -225,6 +228,10 @@ final class CallSession {
     /// A tone in the microphone's place, and pictures made here in the camera's, on a
     /// machine that has neither (the tests' simulator: CallTone.swift, CallFrames.swift).
     private let standIn: Bool
+    /// Whether iOS has the call on its own call screen, and gives it its sound (CallAudio.swift);
+    /// else LiveKit's library sees to the sound itself.
+    private let systemSound: Bool
+    private var routes: NSObjectProtocol?
     private let tell: (CallState) -> Void
     private(set) var state: CallState
 
@@ -253,10 +260,11 @@ final class CallSession {
     private var screenFrames: CallFrames?
 
     init(client: Client, roomId: String, roomName: String, encrypted: Bool, standIn: Bool,
-         tell: @escaping (CallState) -> Void) {
+         systemSound: Bool = false, tell: @escaping (CallState) -> Void) {
         self.client = client
         self.encrypted = encrypted
         self.standIn = standIn
+        self.systemSound = systemSound
         self.tell = tell
         state = CallState(account: client.userId(), roomId: roomId, roomName: roomName)
         // (Before any connection is made: see there.)
@@ -287,7 +295,18 @@ final class CallSession {
         // Where the sound goes: a phone has an earpiece besides the loudspeaker, and LiveKit
         // has the loudspeaker until told otherwise.
         state.speakerChoice = UIDevice.current.userInterfaceIdiom == .phone
-        state.speaker = AudioManager.shared.isSpeakerOutputPreferred
+        state.speaker = systemSound ? CallAudio.onSpeaker : AudioManager.shared.isSpeakerOutputPreferred
+        if systemSound {
+            // Chosen here or on iOS's call screen, or a headset put on: as iOS has it.
+            routes = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.ended, self.state.speaker != CallAudio.onSpeaker else { return }
+                    self.change { $0.speaker = CallAudio.onSpeaker }
+                }
+            }
+        }
         tell(state)
         if standIn { CallTone.shared.begin() }
         let told = told
@@ -612,7 +631,7 @@ final class CallSession {
                         $0.problem = nil
                     }
                     // What went out before goes out again.
-                    if wantsMicrophone && microphoneAllowed { await beHeard(own) }
+                    if wantsMicrophone && microphoneAllowed && !state.held { await beHeard(own) }
                     if state.camera { await publishCamera(true) }
                 } else {
                     // Only while a member who is still in the call is reached through it.
@@ -666,7 +685,7 @@ final class CallSession {
                 }
                 if muted {
                     try await own.room.localParticipant.setMicrophone(enabled: false, captureOptions: microphoneOptions)
-                } else {
+                } else if !state.held {
                     await beHeard(own)
                 }
                 // (What was asked for since says so itself; a microphone that could not be
@@ -678,6 +697,23 @@ final class CallSession {
                 }
             } catch {
                 microphoneFailed(callSaid(error))
+            }
+        })
+    }
+
+    /// Holds the call for another of the device's, or takes it up again (iOS's call screen says
+    /// so): the microphone is silent meanwhile, and heard again after, unless it was muted.
+    /// What the others say is not played, as iOS takes the sound away (CallAudio.swift).
+    func hold(_ on: Bool) {
+        guard !ended, state.held != on else { return }
+        NSLog("smaltino-call: the call is %@", on ? "held" : "taken up again")
+        change { $0.held = on }
+        work.append(Task {
+            guard let own = await settledOwn(), state.held == on, !ended, wantsMicrophone, microphoneAllowed else { return }
+            if on {
+                _ = try? await own.room.localParticipant.setMicrophone(enabled: false, captureOptions: microphoneOptions)
+            } else {
+                await beHeard(own)
             }
         })
     }
@@ -722,7 +758,11 @@ final class CallSession {
     /// Has what the others say come from the loudspeaker, or from the earpiece (or a headset
     /// that is connected, which iOS then chooses whatever this says).
     func speak(_ on: Bool) {
-        AudioManager.shared.isSpeakerOutputPreferred = on
+        if systemSound {
+            CallAudio.speak(on)
+        } else {
+            AudioManager.shared.isSpeakerOutputPreferred = on
+        }
         change { $0.speaker = on }
     }
 
@@ -949,6 +989,8 @@ final class CallSession {
         hangUp()
         telling.finish()
         if standIn { CallTone.shared.end() }
+        if let routes { NotificationCenter.default.removeObserver(routes) }
+        routes = nil
         // Asked to leave, it ends without a word, unless it was left for a reason; what broke
         // it off otherwise is said.
         change {

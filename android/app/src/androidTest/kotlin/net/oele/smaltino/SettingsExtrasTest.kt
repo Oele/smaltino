@@ -75,6 +75,7 @@ class SettingsExtrasTest : AppTest() {
         waitFor("the eye that shows it", hasContentDescription(t("Show password")))
         checkSecret("password", "eye-secret-1", hidden = true)
         app.onNodeWithText(t("Sign in")).performClick()
+        confirmLater()
 
         waitFor("word that this device is not verified", hasText(t("Confirm it is you to read your message history on this device.")))
         app.onNodeWithText(t("Verify")).performClick()

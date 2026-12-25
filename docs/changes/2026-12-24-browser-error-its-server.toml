@@ -1,0 +1,4 @@
+platforms = ["android"]
+en = "An error from one server's sign-in page no longer shows on the form for another server."
+nl = "Een fout van de aanmeldpagina van de ene server staat niet meer bij het aanmelden op een andere server."
+es = "Un error de la página de inicio de sesión de un servidor ya no aparece al iniciar sesión en otro."

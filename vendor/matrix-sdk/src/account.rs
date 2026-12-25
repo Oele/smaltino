@@ -19,6 +19,9 @@
 // `fetch_account_data_unless_synced_absent` asks the server for an event only where
 // neither sync nor the server already showed that there is none. See vendor/README.md and
 // vendor/matrix-sdk.patch in the smaltino repository.
+//
+// Changed for smaltino on 2026-12-25: a room marked as direct is one at once, before a sync
+// says so (`mark_as_dm`). Same places.
 
 use futures_core::Stream;
 use futures_util::{StreamExt, stream};
@@ -1242,7 +1245,8 @@ impl Account {
         // TODO: We should probably save the fact that we need to send this out
         // because otherwise we might end up in a state where we have a DM that
         // isn't marked as one.
-        self.set_account_data(content).await?;
+        self.set_account_data(content.clone()).await?;
+        self.client.took_direct_rooms(&content).await;
 
         Ok(())
     }

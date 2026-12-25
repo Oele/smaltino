@@ -19,17 +19,25 @@ use matrix_sdk::{
         },
         events::GlobalAccountDataEventType,
         serde::Raw,
+        time::Instant,
     },
     sleep::sleep,
+    timeout::timeout,
 };
 use serde::Serialize;
 
-use crate::{App, Callback, Error, Result, Subscription, app::while_leaving};
+use crate::{
+    App, Callback, Error, IdentityReplaced, Result, Subscription, app::while_leaving, replaced,
+};
 
 /// How often, and how far apart, `recover` looks for this device's keys on the server
 /// before it goes ahead without them.
 const OWN_KEYS_CHECKS: u32 = 40;
 const OWN_KEYS_INTERVAL: Duration = Duration::from_millis(250);
+
+/// How long the device that has just made the account's identity may take to be vouched for by
+/// it before it is said not to be.
+const OWN_IDENTITY_SIGNS: Duration = Duration::from_secs(10);
 
 /// Whether the user's own identity has vouched for this device. Other people's clients show
 /// messages from a device that is not verified with a warning.
@@ -64,12 +72,17 @@ pub enum RecoveryStatus {
 /// The state behind every "is my account safe" prompt.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Security {
     pub device: DeviceTrust,
     pub recovery: RecoveryStatus,
     /// Whether message keys are being saved to the server-side backup from this device.
     pub backing_up: bool,
+    /// Where this device was confirmed, and the account's identity was replaced on another one
+    /// after that: what is known of it, for the user to say whether that was them. `device` is
+    /// unverified then, whatever the new identity vouches for. Gone once this device is
+    /// confirmed again.
+    pub replaced: Option<IdentityReplaced>,
 }
 
 fn read(encryption: &Encryption) -> Security {
@@ -89,7 +102,17 @@ fn read(encryption: &Encryption) -> Security {
             encryption.backups().state(),
             BackupState::Enabled | BackupState::Downloading
         ),
+        // (Read from the store: `App::subscribe_security`.)
+        replaced: None,
     }
+}
+
+/// Whether this device holds the keys the account's identity vouches with.
+async fn holds_identity(encryption: &Encryption) -> bool {
+    encryption
+        .cross_signing_status()
+        .await
+        .is_some_and(|keys| keys.has_self_signing)
 }
 
 /// What signing this device out would cost, which decides what the user is asked first
@@ -138,10 +161,25 @@ pub(crate) struct WaitingReset {
 
 impl App {
     /// Reports the security state now and on every change.
+    ///
+    /// An account's first device makes the identity and signs itself with it, and hears of its
+    /// own signature when it next asks for the account's keys. In between, for a moment or for
+    /// seconds on a slow line, the SDK calls it unverified, and the apps would ask its user to
+    /// confirm it: with what, on a first device? So a device of which nothing is known yet,
+    /// and that holds the identity's own keys, stays unknown until its signature is there; or
+    /// until that has taken [`OWN_IDENTITY_SIGNS`], for one whose signature never got there.
+    ///
+    /// Whether the account's identity was replaced since this device was confirmed is in the
+    /// store, and takes a moment to look up: until then a device that nothing vouches for is
+    /// `Unknown`, so that nobody is asked to confirm it before it is known what to say of it.
     pub fn subscribe_security(&self, on_change: Callback<Security>) -> Subscription {
-        let encryption = self.client.encryption();
+        let client = self.client.clone();
+        let encryption = client.encryption();
         let mut last = read(&encryption);
-        on_change(last);
+        if last.device == DeviceTrust::Unverified {
+            last.device = DeviceTrust::Unknown;
+        }
+        on_change(last.clone());
         let changes = stream::select(
             stream::select(
                 encryption.verification_state().map(|_| ()),
@@ -150,12 +188,49 @@ impl App {
             encryption.backups().state_stream().map(|_| ()),
         );
         Subscription::spawn(async move {
+            // (The identity itself too: confirmed here, it is no longer in question, before
+            // anything else changes.)
+            let changes = stream::select(changes, replaced::news_of_the_identity(&client).await);
             pin_mut!(changes);
-            while changes.next().await.is_some() {
-                let now = read(&encryption);
+            let mut looked_before = false;
+            let mut signing_since = None;
+            loop {
+                let mut now = read(&encryption);
+                now.replaced = match replaced::look(&client, looked_before).await {
+                    Ok(replaced) => replaced,
+                    // (The stores closed for a pause, say.)
+                    Err(e) => {
+                        tracing::warn!("could not look at the account's identity: {e}");
+                        last.replaced.clone()
+                    }
+                };
+                looked_before = true;
+                let mut signs_within = None;
+                if now.replaced.is_some() {
+                    // The new identity can vouch for this device without being asked to, and
+                    // that says nothing while nobody here has said the identity is theirs.
+                    now.device = DeviceTrust::Unverified;
+                } else if now.device == DeviceTrust::Unverified
+                    && last.device == DeviceTrust::Unknown
+                    && holds_identity(&encryption).await
+                {
+                    let since = *signing_since.get_or_insert_with(Instant::now);
+                    signs_within = OWN_IDENTITY_SIGNS.checked_sub(since.elapsed());
+                    if signs_within.is_some() {
+                        now.device = DeviceTrust::Unknown;
+                    }
+                }
                 if now != last {
-                    last = now;
+                    last = now.clone();
                     on_change(now);
+                }
+                let more = match signs_within {
+                    // (Its time is up: looked at once more.)
+                    Some(wait) => timeout(changes.next(), wait).await.unwrap_or(Some(())),
+                    None => changes.next().await,
+                };
+                if more.is_none() {
+                    return;
                 }
             }
         })

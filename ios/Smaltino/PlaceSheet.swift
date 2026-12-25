@@ -173,11 +173,16 @@ struct PlaceSheet: View {
     }
 
     private func send(_ latitude: Double, _ longitude: Double, _ accuracy: Double?, whereIAm: Bool) {
-        guard let timeline = conversation.timeline else { return }
         busy = true
         problem = nil
         let about = words.trimmed
         SendOrder.run(in: roomId) {
+            // (Chosen before the conversation was open: it goes once it is.)
+            guard let timeline = await conversation.atHand() else {
+                problem = t("Could not open the conversation")
+                busy = false
+                return
+            }
             do {
                 try await timeline.sendLocation(latitude: latitude, longitude: longitude, uncertainty: accuracy,
                                                 description: about.isEmpty ? nil : about, whereIAm: whereIAm, replyTo: replyTo)

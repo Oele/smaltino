@@ -12,13 +12,84 @@ final class TrustTests: AppTest {
         return first
     }
 
-    /// Signs in on the app as a second device, and goes where it is told it is not verified.
-    private func signInUnverified(_ lab: Lab, _ name: String, _ password: String) {
-        signIn(lab, name, password)
-        let verify = element("notice Verify")
-        XCTAssertTrue(verify.waitForExistence(timeout: 60), "word that this device is not verified")
+    /// An account's first device has nothing to be confirmed with: its rooms show at once.
+    func testTheFirstDeviceDoesNotNeedConfirmation() async throws {
+        let lab = try Lab()
+        let name = "fia\(Lab.run)"
+        try await lab.register(name, "fia-secret-1")
+        signIn(lab, name, "fia-secret-1")
+        XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "the first device verified itself")
+        XCTAssertFalse(element("device-check-title").exists || element("notice Verify").exists)
+    }
+
+    /// Who cannot confirm a new device goes on without: told first what that means, and by the
+    /// room list that it is still to be done, also after a start of the app.
+    func testContinuingWithoutConfirmationKeepsTheWarning() async throws {
+        let lab = try Lab()
+        let name = "ira\(Lab.run)"
+        try await accountWithEncryptedRoom(lab, name, "ira-secret-1", room: "Glazes")
+        let first = try await Peer.signIn(lab, name, "ira-secret-1")
+        try await eventually("the first device verified", seconds: 60) { first.security?.device == .verified }
+        signIn(lab, name, "ira-secret-1", device: .confirm)
+        let room = app.buttons["room Glazes"]
+        let help = element("cannot-confirm")
+        let later = element("continue-unconfirmed")
+        XCTAssertFalse(room.exists)
         XCTAssertTrue(showing("Confirm it is you to read your message history on this device.").exists)
-        tap(verify, until: showing("This device is not verified yet."), "the security screen")
+        XCTAssertTrue(element("verify-with-key").exists && element("verify-with-device").exists)
+        XCTAssertTrue(element("device-check-sign-out").exists)
+        XCTAssertEqual(help.label, "Can't confirm?")
+        shot("confirm-device")
+
+        if !help.isHittable { reach(help, "help with confirmation") }
+        tap(help, until: later, "help before continuing")
+        XCTAssertTrue(showing("Some messages may be unreadable. You can verify this device later in your account.").exists)
+        XCTAssertEqual(later.label, "Continue without confirming")
+        XCTAssertFalse(room.exists)
+        shot("confirm-help")
+        tap(element("device-check-back"), until: help, "back to verification")
+        XCTAssertFalse(room.exists || later.exists)
+        tap(help, until: later, "the way out")
+        tap(later, until: room, "the rooms after a deliberate choice")
+        let verify = element("notice Verify")
+        XCTAssertTrue(verify.waitForExistence(timeout: 60), "the warning remains")
+        shot("confirm-later")
+
+        app.terminate()
+        app.launchArguments = ["--mute"]
+        app.launch()
+        XCTAssertTrue(room.waitForExistence(timeout: 60), "a restored device is not asked again")
+        XCTAssertFalse(element("device-check-title").exists)
+        tap(verify, until: element("recovery-key-entry"), "verification is still offered")
+        XCTAssertTrue(element("security-close").exists)
+    }
+
+    /// Another device's offer to verify this one shows in the step; turned down, the step stays,
+    /// and signing out from it leads back to the form.
+    func testAnIncomingVerificationCanBeDeclinedBeforeSignOut() async throws {
+        let lab = try Lab()
+        let name = "liv\(Lab.run)"
+        let mine = try await lab.register(name, "liv-secret-1", signedIn: true)
+        let first = try await Peer.signIn(lab, name, "liv-secret-1")
+        try await eventually("the first device verified", seconds: 60) { first.security?.device == .verified }
+        signIn(lab, name, "liv-secret-1", device: .confirm)
+        let response = try await lab.call("GET", "/_matrix/client/v3/devices", token: mine.token)
+        let devices = try XCTUnwrap(response["devices"] as? [[String: Any]])
+        let appDevice = devices.first { ($0["display_name"] as? String)?.hasPrefix("Smaltino on") == true }
+        let id = try XCTUnwrap(appDevice?["device_id"] as? String)
+        // The first device learns the new one's keys over sync.
+        try await eventually("the first device can offer verification", seconds: 60) {
+            do {
+                try await first.client.requestVerificationOf(deviceId: id)
+                return true
+            } catch { return false }
+        }
+        XCTAssertTrue(element("verification-accept").waitForExistence(timeout: 60), "the incoming offer")
+        XCTAssertFalse(app.buttons["account"].exists)
+        shot("confirm-incoming")
+        tap(app.buttons["That is not me"], until: element("recovery-key-entry"), "declining keeps the step open")
+        XCTAssertFalse(app.buttons["account"].exists || element("device-check-continue").exists)
+        tap(element("device-check-sign-out"), until: app.textFields["server"], "sign out before opening the rooms")
     }
 
     func testTheRecoveryKeyVerifiesANewSignIn() async throws {
@@ -28,7 +99,7 @@ final class TrustTests: AppTest {
         let key = try await first.client.newRecoveryKey()
         try await eventually("recovery to be set up") { first.security?.recovery == .enabled }
 
-        signInUnverified(lab, name, "cas-secret-1")
+        signIn(lab, name, "cas-secret-1", device: .confirm)
         shot("unverified")
         let entry = element("recovery-key-entry")
         entry.tap()
@@ -36,6 +107,8 @@ final class TrustTests: AppTest {
         element("verify-with-key").tap()
         XCTAssertTrue(element("device-verified").waitForExistence(timeout: 60), "this device verified")
         shot("verified")
+        tap(element("device-check-continue"), until: app.buttons["account"], "the verified device enters the room list")
+        XCTAssertFalse(element("notice Verify").exists || element("device-check-title").exists)
     }
 
     /// With the recovery key lost and no other device at hand, the new sign-in starts over
@@ -48,7 +121,11 @@ final class TrustTests: AppTest {
         _ = try await first.client.newRecoveryKey()
         try await eventually("recovery to be set up") { first.security?.recovery == .enabled }
 
-        signInUnverified(lab, name, "nia-secret-1")
+        signIn(lab, name, "nia-secret-1", device: .later)
+        let verify = element("notice Verify")
+        XCTAssertTrue(verify.waitForExistence(timeout: 60), "word that this device is not verified")
+        XCTAssertTrue(showing("Confirm it is you to read your message history on this device.").exists)
+        tap(verify, until: showing("This device is not verified yet."), "the security screen")
         element("reset-identity").tap()
         // (Asked once more in an alert, as Android's and the web's dialog.)
         XCTAssertTrue(showing("people who verified you are told").waitForExistence(timeout: 10), "what starting over means")
@@ -69,13 +146,93 @@ final class TrustTests: AppTest {
         try await eventually("the first device no longer vouched for") { first.security?.device == .unverified }
     }
 
+    /// The account's identity is replaced on another device: this one, confirmed before, says so
+    /// and on which device, over the list and after a new start. "No" leads to what to do: that
+    /// device signed out, which stands first, then the password, and last starting over with a new
+    /// identity, which is asked about first; nothing is chosen or done by itself. "Yes" leads to
+    /// confirming this device again, after which nothing is said any more.
+    func testAConfirmedDeviceSaysThatTheIdentityWasReplaced() async throws {
+        let lab = try Lab()
+        let name = "oda\(Lab.run)"
+        try await lab.register(name, "oda-secret-1")
+        signIn(lab, name, "oda-secret-1")
+        XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "this device confirmed")
+        XCTAssertFalse(element("identity-replaced").exists)
+        let other = try await Peer.signIn(lab, name, "oda-secret-1")
+        try await eventually("the other device not confirmed") { other.security?.device == .unverified }
+        if try await other.client.resetIdentity() != .done {
+            try await other.client.confirmIdentityReset(password: "oda-secret-1")
+        }
+        let key = try await other.client.newRecoveryKey()
+
+        let words = element("identity-replaced-words")
+        XCTAssertTrue(words.waitForExistence(timeout: 60), "word that the identity was replaced")
+        XCTAssertTrue(words.label.contains("Your account's identity was replaced"), words.label)
+        XCTAssertTrue(words.label.contains("Was that you, on “test peer”?"), words.label)
+        XCTAssertFalse(showing("Confirm it is you to read").exists)
+        for which in ["Light", "Dark"] {
+            appearance(which)
+            XCTAssertTrue(words.waitForExistence(timeout: 10))
+            shot("identity-replaced-\(which.lowercased())")
+        }
+        app.terminate()
+        app.launchArguments = ["--mute"]
+        app.launch()
+        XCTAssertTrue(words.waitForExistence(timeout: 60), "the question after a new start")
+        XCTAssertTrue(words.label.contains("Was that you, on “test peer”?"), words.label)
+
+        tap(app.buttons["replaced-no"], until: element("not-me-steps"), "what to do")
+        XCTAssertTrue(showing("Select “test peer” below and sign it out").exists)
+        XCTAssertFalse(element("reset-identity").exists || app.buttons["sign out chosen"].exists, "nothing further, and nothing chosen")
+        let suspect = element("device \(other.client.deviceId())")
+        XCTAssertTrue(suspect.waitForExistence(timeout: 60), "that device, listed")
+        XCTAssertEqual(element("devices suspect").label, "Where it was probably done")
+        XCTAssertLessThan(suspect.frame.minY, element("devices current").frame.minY, "that device stands before this one")
+        shot("identity-replaced-no")
+        if !suspect.isHittable { reach(suspect, "that device") }
+        suspect.tap()
+        tap(app.buttons["sign out chosen"], until: app.secureTextFields["sign-out password"], "the password asked for")
+        app.secureTextFields["sign-out password"].tap()
+        app.secureTextFields["sign-out password"].typeText("oda-secret-1")
+        app.buttons["sign out confirm"].tap()
+        XCTAssertTrue(showing("“test peer” is signed out.").waitForExistence(timeout: 60), "word that it is signed out")
+        tap(element("not-me-password"), until: element("password-old"), "the password to be changed")
+        element("cancel").tap()
+        XCTAssertTrue(showing("Then start over with a new identity.").exists, "the last step")
+        let last = element("not-me-start-over")
+        if !last.isHittable { reach(last, "the way to it") }
+        tap(last, until: showing("Do this once nobody else is signed in to your account."), "what starting over means here")
+        XCTAssertTrue(app.alerts.buttons["reset-start"].firstMatch.exists)
+        shot("identity-replaced-start-over")
+        app.alerts.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(element("replaced-note").waitForExistence(timeout: 10), "the security page under it")
+        element("security-close").tap()
+
+        // (Still asked: signing it out settles nothing by itself.)
+        closeAccount()
+        XCTAssertTrue(words.waitForExistence(timeout: 10), "the question once more")
+        tap(app.buttons["replaced-yes"], until: element("replaced-note"), "what happened, in full")
+        shot("identity-replaced-yes")
+        let entry = element("recovery-key-entry")
+        if !entry.isHittable { reach(entry, "the field for the recovery key") }
+        entry.tap()
+        entry.typeText(key)
+        element("verify-with-key").tap()
+        XCTAssertTrue(element("device-verified").waitForExistence(timeout: 60), "this device confirmed again")
+        element("security-close").tap()
+        XCTAssertTrue(app.buttons["account"].waitForExistence(timeout: 10))
+        XCTAssertFalse(element("identity-replaced").exists, "nothing said any more")
+    }
+
     func testComparingEmojiWithAnotherDeviceVerifiesANewSignIn() async throws {
         let lab = try Lab()
         let name = "dee\(Lab.run)"
         let first = try await firstDevice(lab, name, "dee-secret-1")
 
-        signInUnverified(lab, name, "dee-secret-1")
-        element("verify-with-device").tap()
+        signIn(lab, name, "dee-secret-1", device: .confirm)
+        let other = element("verify-with-device")
+        if !other.isHittable { reach(other, "verify with another device") }
+        other.tap()
         XCTAssertTrue(element("verification-waiting").waitForExistence(timeout: 30), "word to accept on the other device")
 
         // The first device is asked, and accepts.
@@ -108,9 +265,9 @@ final class TrustTests: AppTest {
         try await first.client.confirmVerification()
         XCTAssertTrue(element("verification-done").waitForExistence(timeout: 60), "the outcome")
         element("verification-continue").tap()
-        // Vouched for now. The account has no recovery key, so what the screen offers next is
-        // to make one.
-        XCTAssertTrue(element("create-recovery-key").waitForExistence(timeout: 60), "the offer of a recovery key")
+        // Vouched for now: on to the rooms, which offer what is left to do, a recovery key.
+        XCTAssertTrue(element("notice Set up recovery").waitForExistence(timeout: 60), "the rooms, with the offer of recovery")
+        XCTAssertFalse(element("notice Verify").exists)
     }
 
     /// Makes an account with an encrypted room of its own, through the API: with the token of
@@ -219,7 +376,7 @@ final class TrustTests: AppTest {
         let name = "ulla\(Lab.run)"
         try await accountWithEncryptedRoom(lab, name, "ulla-secret-1", room: "Glazes")
         let other = try await Peer.signIn(lab, name, "ulla-secret-1")
-        signIn(lab, name, "ulla-secret-1")
+        signIn(lab, name, "ulla-secret-1", device: .later)
         XCTAssertTrue(app.buttons["room Glazes"].waitForExistence(timeout: 60), "the room, in the list")
         let lighter = app.alerts["Sign out?"]
         for (which, look) in [("Light", "light"), ("Dark", "dark"), ("Black", "black")] {

@@ -1,0 +1,4 @@
+platforms = ["web"]
+en = "Signing in at your server's own page can be cancelled from Smaltino, which says so."
+nl = "Aanmelden op de eigen pagina van je server kun je in Smaltino annuleren; dat wordt er dan ook gezegd."
+es = "Puedes cancelar desde Smaltino el inicio de sesión en la página de tu servidor, y la aplicación te lo indica."

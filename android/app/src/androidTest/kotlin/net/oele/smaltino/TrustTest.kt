@@ -3,6 +3,7 @@ package net.oele.smaltino
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasText
@@ -23,6 +24,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.runBlocking
+import net.oele.smaltino.core.Device
 import net.oele.smaltino.core.DeviceTrust
 import net.oele.smaltino.core.IdentityReset
 import net.oele.smaltino.core.Membership
@@ -115,11 +117,98 @@ class TrustTest : AppTest() {
 
     /** Signs in on the app as a second device, and goes where it is told it is not verified. */
     private fun signInUnverified(name: String, password: String) {
-        signIn(name, password)
+        signInAnotherDevice(name, password)
         waitFor("word that this device is not verified", hasText(t("Confirm it is you to read your message history on this device.")))
         shotInEach("banner-verify")
         app.onNodeWithText(t("Verify")).performClick()
         waitFor("the account", hasText(t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it.").substringBefore(". ") + ".", substring = true))
+    }
+
+    /** An account's first device has nothing to be confirmed with: its conversations show at once. */
+    @Test
+    fun aFirstDeviceNeedsNoConfirmation() {
+        register("mia$run", "mia-secret-1")
+        signIn("mia$run", "mia-secret-1")
+        waitFor("the conversation list", hasText(t("No conversations yet.")))
+        waitFor("the offer of recovery", hasText(t("If you lose this device now, your message history is lost with it.")))
+        app.onAllNodesWithTag("device-check").assertCountEquals(0)
+        shot("signin-first-device")
+    }
+
+    /** The recovery key confirms a new device before its conversations show, which say nothing of it any more. */
+    @Test
+    fun theRecoveryKeyConfirmsADeviceAsItSignsIn() {
+        val first = firstDevice("lea$run", "lea-secret-1")
+        val key = runBlocking { first.client.newRecoveryKey() }
+        waitUntil("recovery enabled") { first.security.get()?.recovery == RecoveryStatus.ENABLED }
+        runBlocking { first.client.createRoom("Kiln", emptyList(), true, null) }
+
+        signIn("lea$run", "lea-secret-1")
+        waitFor("the step before the conversations", hasTestTag("cannot-confirm"))
+        app.onAllNodesWithTag("me").assertCountEquals(0)
+        app.onAllNodesWithText("Kiln").assertCountEquals(0)
+        app.onAllNodesWithTag("reset-identity").assertCountEquals(0)
+        shotInEach("signin-device-check")
+        // A key that is not the account's is refused, and the step stays.
+        app.onNodeWithTag("recovery-key-entry").performTextReplacement("not a key at all")
+        app.onNode(hasText(t("Verify this device")) and hasClickAction()).performScrollTo().performClick()
+        waitFor("the key refused", hasText(t("that is not this account's recovery key"), substring = true))
+        app.onAllNodesWithTag("me").assertCountEquals(0)
+        app.onNodeWithTag("recovery-key-entry").performTextReplacement(key)
+        app.onNode(hasText(t("Verify this device")) and hasClickAction()).performScrollTo().performClick()
+        // It says so before it goes on.
+        waitFor("word that this device is verified", hasTestTag("device-check-continue"))
+        shot("signin-device-confirmed")
+        app.onNodeWithTag("device-check-continue").performClick()
+        waitFor("the encrypted room", hasText("Kiln"))
+        app.onAllNodesWithTag("device-check").assertCountEquals(0)
+        app.onNodeWithTag("me").performClick()
+        accountTab("devices")
+        waitFor("this device verified") { inGroup("current", hasText(t("Verified"))) }
+    }
+
+    /**
+     * Who cannot confirm a new device goes on without: told first what that means, and by the
+     * conversations that it is still to be done, also after a start of the app.
+     */
+    @Test
+    fun aNewDeviceCanBeConfirmedLater() {
+        val first = firstDevice("liv$run", "liv-secret-1")
+        val room = runBlocking { first.client.createRoom("Glazes", emptyList(), true, null) }
+        signIn("liv$run", "liv-secret-1")
+        waitFor("the step before the conversations", hasTestTag("cannot-confirm"))
+        val client = (account.stage.value as Stage.SignedIn).client
+        val rooms = AtomicReference<List<RoomSummary>>(emptyList())
+        val watching = client.subscribeRooms(object : RoomListListener {
+            override fun onUpdate(list: RoomList) = rooms.set(list.rooms)
+        })
+        try {
+            waitUntil("the encrypted room heard of") { rooms.get().any { it.id == room } }
+        } finally {
+            watching.cancel()
+        }
+        app.onAllNodesWithText("Glazes").assertCountEquals(0)
+        // Signing out from here asks what it asks from the account.
+        app.onNodeWithTag("device-check-sign-out").performScrollTo().performClick()
+        waitFor("the question", hasTestTag("sign-out-question"))
+        app.onNodeWithTag("sign-out-cancel").performClick()
+        waitUntil("the question gone") { app.onAllNodesWithTag("sign-out-question").fetchSemanticsNodes().isEmpty() }
+        app.onNodeWithTag("cannot-confirm").performScrollTo().performClick()
+        waitFor("what going on without means", hasText(t("Some messages may be unreadable. You can verify this device later in your account.")))
+        waitFor("the choice", hasText(t("Continue without confirming")))
+        shotInEach("signin-device-help")
+        // Android's "back" leads back to the step, never past it.
+        back()
+        waitFor("the step again", hasTestTag("cannot-confirm"))
+        app.onAllNodesWithText("Glazes").assertCountEquals(0)
+        confirmLater()
+        waitFor("the room", hasText("Glazes"))
+        waitFor("what is left to do", hasText(t("Confirm it is you to read your message history on this device.")))
+        startAgain()
+        waitFor("the conversations after a start", hasText("Glazes"))
+        app.onNodeWithTag("me").performClick()
+        accountTab("devices")
+        waitFor("this device not verified yet") { inGroup("current", hasText(t("Not verified"))) }
     }
 
     @Test
@@ -146,8 +235,8 @@ class TrustTest : AppTest() {
     }
 
     /** Signs in through the form, with an encrypted room of the account's made on this device. */
-    private fun signInWithEncryptedRoom(name: String, password: String, room: String) {
-        signIn(name, password)
+    private fun signInWithEncryptedRoom(name: String, password: String, room: String, another: Boolean = false) {
+        if (another) signInAnotherDevice(name, password) else signIn(name, password)
         waitFor("an empty room list", hasText(t("No conversations yet.")))
         runBlocking { (account.stage.value as Stage.SignedIn).client.createRoom(room, emptyList(), true, null) }
         waitFor("the room in the list", hasText(room))
@@ -237,7 +326,7 @@ class TrustTest : AppTest() {
     fun signingOutWarnsWhenEncryptedMessagesWouldBeLost() {
         register("ulla$run", "ulla-secret-1")
         val other = peer("ulla$run", "ulla-secret-1")
-        signInWithEncryptedRoom("ulla$run", "ulla-secret-1", "Glazes")
+        signInWithEncryptedRoom("ulla$run", "ulla-secret-1", "Glazes", another = true)
         askToSignOut()
         waitFor("the lighter question", hasText(t("Sign out?")))
         waitFor("where the messages stay", hasText(t("There is no recovery key, so your encrypted messages stay readable on your other devices only."), substring = true))
@@ -302,11 +391,122 @@ class TrustTest : AppTest() {
         waitUntil("the first device no longer vouched for") { first.security.get()?.device == DeviceTrust.UNVERIFIED }
     }
 
+    /**
+     * The account's identity is replaced on another device: this one, confirmed before, says so
+     * and on which device, over the list and after a new start. "No" leads to what to do: that
+     * device signed out, which stands first, then the password, and last starting over with a new
+     * identity, which is asked about first; nothing is chosen or done by itself. "Yes" leads to
+     * confirming this device again, after which nothing is said any more.
+     */
+    @Test
+    fun aConfirmedDeviceSaysThatTheIdentityWasReplaced() {
+        register("oda$run", "oda-secret-1")
+        signIn("oda$run", "oda-secret-1")
+        waitFor("this device confirmed", hasText(t("If you lose this device now, your message history is lost with it.")))
+        app.onAllNodesWithTag("identity-replaced").assertCountEquals(0)
+        val other = First(peer("oda$run", "oda-secret-1"))
+        waitUntil("the other device not confirmed") { other.security.get()?.device == DeviceTrust.UNVERIFIED }
+        val key = runBlocking {
+            if (other.client.resetIdentity() != IdentityReset.Done) other.client.confirmIdentityReset("oda-secret-1")
+            other.client.newRecoveryKey()
+        }
+        val question = hasText(t("Was that you, on “{name}”?", "name" to "test peer"))
+        waitFor("word that the identity was replaced", question)
+        app.onNodeWithText(t("Your account's identity was replaced")).assertExists()
+        app.onAllNodesWithText(t("Confirm it is you to read your message history on this device.")).assertCountEquals(0)
+        shotInEach("identity-replaced")
+        // Still so after a new start, in Android's largest text and in its usual one.
+        fontScale(2f)
+        try {
+            startAgain()
+            waitFor("the question in large text", question)
+            shot("identity-replaced-large")
+        } finally {
+            fontScale(1f)
+        }
+        startAgain()
+        waitFor("the question after a new start", question)
+
+        app.onNodeWithText(t("No")).performClick()
+        waitFor("what to do", hasText(t("Select “{name}” below and sign it out, with every other device that is not yours.", "name" to "test peer")))
+        app.onAllNodesWithTag("reset-identity").assertCountEquals(0)
+        waitFor("that device by itself") { inGroup("suspect", hasTestTag("device ${other.client.deviceId()}")) }
+        assertTrue("it is among the others no more", !inGroup("unverified", hasText("test peer")) && !inGroup("verified", hasText("test peer")))
+        app.onAllNodesWithTag("signing out").assertCountEquals(0)
+        shotInEach("identity-replaced-no")
+        app.onNodeWithTag("not-me-password").performScrollTo().performClick()
+        waitFor("the password to be changed", hasText(t("Current password")))
+        app.onNodeWithText(t("Cancel")).performClick()
+        app.onNodeWithTag("device ${other.client.deviceId()}").performScrollTo().performClick()
+        waitFor("it chosen", hasText(t("1 device selected")))
+        app.onNodeWithTag("sign out chosen").performScrollTo().performClick()
+        waitFor("the password asked for", hasTestTag("sign-out password"))
+        app.onNodeWithTag("sign-out password").performTextReplacement("oda-secret-1")
+        app.onNodeWithTag("sign out confirm").performClick()
+        waitFor("word that it is signed out", hasText(t("“{name}” is signed out. Sign out every other device that is not yours as well.", "name" to "test peer")))
+        waitFor("the last step", hasText(t("Then start over with a new identity.")))
+        app.onNodeWithTag("not-me-start-over").performScrollTo().performClick()
+        waitFor("what starting over means here", hasText(t("Do this once nobody else is signed in to your account. Your other devices then have to be confirmed again, and people who verified you are told that your identity changed and asked to verify you again.")))
+        app.onNodeWithTag("reset-start").assertExists()
+        shotInEach("identity-replaced-start-over")
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitFor("the Security tab under it", hasTestTag("replaced-note"))
+
+        // (Still asked: signing it out settles nothing by itself.)
+        back()
+        waitFor("the question once more", question)
+        app.onNodeWithText(t("Yes")).performClick()
+        waitFor("what happened, in full", hasTestTag("replaced-note"))
+        shotInEach("identity-replaced-yes")
+        app.onNodeWithTag("recovery-key-entry").performScrollTo().performTextReplacement(key)
+        app.onNodeWithText(t("Verify this device")).performScrollTo().performClick()
+        waitFor("this device confirmed again", hasText(t("This device is verified.").removeSuffix("."), substring = true))
+        back()
+        waitUntil("nothing said any more") { app.onAllNodesWithTag("identity-replaced").fetchSemanticsNodes().isEmpty() }
+    }
+
+    /** A device that is verified offers to verify the new one, which takes that in the step after signing in. */
+    @Test
+    fun aNewDeviceCanAcceptAnOfferToVerify() {
+        val first = firstDevice("luz$run", "luz-secret-1")
+        signIn("luz$run", "luz-secret-1")
+        waitFor("the step before the conversations", hasTestTag("cannot-confirm"))
+        val id = (account.stage.value as Stage.SignedIn).client.deviceId()
+        val seen = AtomicReference<List<Device>>(emptyList())
+        val watching = first.client.subscribeDevices(object : DevicesListener {
+            override fun onUpdate(devices: List<Device>) = seen.set(devices)
+        })
+        try {
+            waitUntil("the new device at the first one") { seen.get().any { it.id == id && it.trust == DeviceTrust.UNVERIFIED } }
+            runBlocking { first.client.requestVerificationOf(id) }
+            waitFor("the offer from the first device", hasText(first.client.deviceId(), substring = true))
+            app.onAllNodesWithTag("me").assertCountEquals(0)
+            shot("signin-device-offer")
+            app.onNodeWithText(t("Accept")).performScrollTo().performClick()
+            waitFor("the comparison", hasTestTag("emoji"))
+            waitUntil("the emoji at the first device") { first.verification.get() is Verification.Comparing }
+            val theirs = (first.verification.get() as Verification.Comparing).emoji
+            assertTrue("seven emoji", theirs.size == 7)
+            for ((description, times) in theirs.groupingBy { it.description }.eachCount()) {
+                app.onAllNodesWithText(description).assertCountEquals(times)
+            }
+            runBlocking { first.client.confirmVerification() }
+            app.onNodeWithText(t("They match")).performScrollTo().performClick()
+            waitFor("the outcome", hasText(t("Done: the two devices have verified each other.")))
+            app.onNodeWithText(t("Continue")).performScrollTo().performClick()
+            waitFor("the conversation list", hasText(t("No conversations yet.")))
+            waitUntil("the new device vouched for") { seen.get().any { it.id == id && it.trust == DeviceTrust.VERIFIED } }
+        } finally {
+            watching.cancel()
+        }
+    }
+
     @Test
     fun comparingEmojiWithAnotherDeviceVerifiesANewSignIn() {
         val first = firstDevice("dee$run", "dee-secret-1")
 
-        signInUnverified("dee$run", "dee-secret-1")
+        signIn("dee$run", "dee-secret-1")
+        waitFor("the step before the conversations", hasTestTag("cannot-confirm"))
         app.onNodeWithText(t("Verify with another device")).performScrollTo().performClick()
         waitFor("word to accept on the other device", hasText(t("Open Smaltino, Element or another Matrix app on a device where you are signed in and verified, and accept the request that appears there."), substring = true))
 
@@ -348,6 +548,8 @@ class TrustTest : AppTest() {
         runBlocking { first.client.confirmVerification() }
         waitFor("the outcome", hasText(t("Done: the two devices have verified each other.")))
         app.onNodeWithText(t("Continue")).performScrollTo().performClick()
+        waitFor("the conversations", hasTestTag("me"))
+        app.onNodeWithTag("me").performClick()
         // Vouched for now, as its line among the devices says. The account has no recovery
         // key, so what the screen offers next is to make one.
         accountTab("devices")

@@ -85,13 +85,13 @@ async function signInVerified(page: Page, w: World) {
   await page.getByLabel("Username").fill(w.username);
   await page.getByLabel("Password").fill(w.password);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(rooms(page)).toBeVisible({ timeout: 60_000 });
-  await page.getByRole("button", { name: "Verify", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Verify this device" })).toBeVisible({ timeout: 60_000 });
+  await expect(rooms(page)).toHaveCount(0);
   await page.getByLabel("Recovery key").fill(w.recovery_key);
   await page.getByRole("button", { name: "Verify this device" }).click();
-  const account = page.getByRole("dialog", { name: "Account" });
-  await expect(account.getByRole("status")).toContainText("This device is verified", { timeout: 60_000 });
-  await account.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByRole("main").getByRole("status")).toContainText("This device is verified", { timeout: 60_000 });
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(rooms(page)).toBeVisible({ timeout: 60_000 });
   // (Not over a row, which would be lit.)
   await page.mouse.move(0, 0);
 }

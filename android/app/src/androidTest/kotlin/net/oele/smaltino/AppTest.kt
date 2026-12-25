@@ -232,6 +232,10 @@ abstract class AppTest {
      * with it the account; what the app shows it has to know from what it kept on disk.
      */
     protected fun startAgain() {
+        // What the last touch or word set going goes on first, as it does within a frame outside
+        // the tests: the rule's second version does it only when it is waited for, and what was
+        // typed right before was lost with the screen, not kept as a draft.
+        app.waitForIdle()
         (again ?: app.activityRule.scenario).close()
         again = ActivityScenario.launch(MainActivity::class.java)
     }
@@ -260,6 +264,22 @@ abstract class AppTest {
             app.onNode(handle).performSemanticsAction(SemanticsActions.Expand)
             app.waitForIdle()
         }
+    }
+
+    /** Past the step after signing in, without confirming this device: it stays unverified. */
+    protected fun confirmLater() {
+        waitFor("the way past the step after signing in", hasTestTag("cannot-confirm"))
+        assertTrue("no conversations yet", app.onAllNodes(hasTestTag("me")).fetchSemanticsNodes().isEmpty())
+        app.onNodeWithTag("cannot-confirm").performScrollTo().performClick()
+        waitFor("the choice to go on without", hasTestTag("continue-unconfirmed"))
+        app.onNodeWithTag("continue-unconfirmed").performScrollTo().performClick()
+        waitUntil("the step gone") { app.onAllNodes(hasTestTag("device-check")).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /** Signs in through the form to an account that has a verified device elsewhere, and goes on without confirming this one. */
+    protected fun signInAnotherDevice(name: String, password: String) {
+        signIn(name, password)
+        confirmLater()
     }
 
     /**

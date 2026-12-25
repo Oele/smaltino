@@ -71,9 +71,16 @@ struct RootView: View {
                 // The community rules first, where the account has not agreed to them
                 // (CommunityRules.swift).
                 AgreedToRules(session: session) {
-                    RoomsView(session: session)
-                        // Suspended: what others would see is not offered (Restricted.swift).
-                        .environment(\.suspended, session.account == .suspended)
+                    // And this device, where it has just signed in.
+                    if session.confirming {
+                        DeviceCheckView(session: session)
+                            // Being called meanwhile: heard, so it is to be answered or declined too.
+                            .overlay(alignment: .top) { RingingBar(session: session) }
+                    } else {
+                        RoomsView(session: session)
+                            // Suspended: what others would see is not offered (Restricted.swift).
+                            .environment(\.suspended, session.account == .suspended)
+                    }
                 }
                 // A new session is a new screen: nothing of the one before carries over.
                 .id(ObjectIdentifier(session))

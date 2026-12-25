@@ -1,0 +1,4 @@
+platforms = ["web", "android", "ios"]
+en = "A search made just after Smaltino opens now also finds messages in encrypted conversations that arrived while it was closed."
+nl = "Zoek je meteen na het openen van Smaltino, dan vind je nu ook berichten in versleutelde gesprekken die binnenkwamen terwijl het dicht was."
+es = "Si buscas justo después de abrir Smaltino, ahora también encuentras los mensajes de conversaciones cifradas que llegaron mientras estaba cerrado."

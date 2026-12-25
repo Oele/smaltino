@@ -26,7 +26,7 @@ final class SettingsLookTests: RoomTest {
         try await eventually("recovery to be set up", seconds: 60) { first.security?.recovery == .enabled }
 
         // Signed in on the app as a second device: told it is not verified, and taken there.
-        signIn(lab, me, "pia-secret-1")
+        signIn(lab, me, "pia-secret-1", device: .later)
         let verify = element("notice Verify")
         XCTAssertTrue(verify.waitForExistence(timeout: 60), "word that this device is not verified")
         tap(verify, until: showing("This device is not verified yet."), "the security screen")
@@ -341,7 +341,7 @@ final class SettingsLookTests: RoomTest {
         try await bo.send("the kiln is warm", to: roomId)
 
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
-        signIn(lab, me, "pib-secret-1")
+        signIn(lab, me, "pib-secret-1", device: .later)
         // This device verified with the key, so that it may verify the others.
         let verify = element("notice Verify")
         XCTAssertTrue(verify.waitForExistence(timeout: 60), "word that this device is not verified")
@@ -966,7 +966,7 @@ final class SettingsLookTests: RoomTest {
         try await eventually("recovery to be set up", seconds: 60) { first.security?.recovery == .enabled }
         app.terminate()
         app.launchArguments = ["--forget-everything", "--mute"]
-        signIn(lab, me, "ivy-secret-1")
+        signIn(lab, me, "ivy-secret-1", device: .later)
         XCTAssertTrue(element("notice Verify").waitForExistence(timeout: 60), "word that this device is not verified")
 
         let unverified = showing("This device is not verified yet.")
@@ -1183,7 +1183,7 @@ final class SettingsLookTests: RoomTest {
         try await eventually("recovery to be set up", seconds: 60) { first.security?.recovery == .enabled }
         app.terminate()
         app.launchArguments = ["--forget-everything", "--mute"]
-        signIn(lab, me, "una-secret-1")
+        signIn(lab, me, "una-secret-1", device: .later)
         XCTAssertTrue(element("notice Verify").waitForExistence(timeout: 60), "word that this device is not verified")
         relaunch(in: "black")
 

@@ -40,12 +40,14 @@ function busy(): boolean {
   const open = document.querySelector("dialog[open], [role=dialog], [aria-busy=true]") !== null;
   const playing = [...document.querySelectorAll<HTMLMediaElement>("audio, video")].some((media) => !media.paused);
   const recording = document.querySelector(".recording") !== null;
+  // Sent, and not on its way yet: a file being read, or a conversation that is still opening.
+  const going = document.querySelector(".composer .preparing") !== null;
   // Files laid ready to be sent, here or in a conversation that is not open, are kept as
   // they are laid ready and are there again after a reload (drafts.ts): they hold one back
   // only while they are being written, or where they could not be kept (past the cap, or in
   // a browser that keeps nothing).
   const unkept = anythingUnkept();
-  return typed || open || playing || recording || unkept;
+  return typed || open || playing || recording || going || unkept;
 }
 
 async function served(): Promise<string | undefined> {

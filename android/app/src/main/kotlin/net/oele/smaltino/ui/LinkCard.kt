@@ -91,15 +91,25 @@ fun formattedOf(body: EventBody): String? = when (body) {
  * formatted ones do not show. A sender who wanted none shown, or sent one of a link the
  * message does not hold, gets none, and the server is not asked. A picture sent along is the
  * sender's choice, not the page's: it waits as other pictures do where the account hides
- * them (PictureRules.kt), unless the message is the user's own (`own`).
+ * them (PictureRules.kt), unless the message is the user's own (`own`). Of a message that
+ * hides a part of itself, only a link that its reader can see has a card, and only those are
+ * asked about: [inSight] ([linksInSight]).
  */
 @Composable
-fun LinkCard(client: Client, text: String, html: String?, bundled: BundledPreview = BundledPreview.Absent, own: Boolean = false) {
+fun LinkCard(
+    client: Client,
+    text: String,
+    html: String?,
+    bundled: BundledPreview = BundledPreview.Absent,
+    own: Boolean = false,
+    inSight: List<String>? = null,
+) {
     val roomId = LocalRoomId.current
     if (roomId.isEmpty()) return
     when (bundled) {
         is BundledPreview.Refused -> return
         is BundledPreview.Given -> {
+            if (inSight != null && bundled.preview.url !in inSight) return
             PreviewCard(
                 client,
                 bundled.preview,
@@ -111,7 +121,12 @@ fun LinkCard(client: Client, text: String, html: String?, bundled: BundledPrevie
         else -> {}
     }
     // The link the sender pointed at, without a preview of it; else the message's own.
-    val (asked, formatted) = (bundled as? BundledPreview.AskFor)?.let { it.url to null } ?: (text to html)
+    val pointedAt = (bundled as? BundledPreview.AskFor)?.url
+    val (asked, formatted) = when {
+        inSight != null -> (if (pointedAt == null) inSight.firstOrNull() else pointedAt.takeIf { it in inSight })?.let { it to null } ?: return
+        pointedAt != null -> pointedAt to null
+        else -> text to html
+    }
     if (!(ADDRESS.containsMatchIn(asked) || formatted?.contains("href=") == true)) return
     val sealedToo = Previews.sealedToo(LocalContext.current)
     val preview by produceState<LinkPreview?>(null, client, roomId, asked, formatted, sealedToo) {

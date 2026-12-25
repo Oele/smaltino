@@ -105,20 +105,15 @@ final class StoreShotsTests: RoomTest {
         app.secureTextFields["password"].tap()
         app.secureTextFields["password"].typeText(given.password)
         app.buttons["sign-in"].tap()
-        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 60), "the room list")
-        notNowToSavingThePassword()
-
+        waitForConfirmation()
         // Let in with the recovery key: the world is said once this device is verified.
-        let verify = element("notice Verify")
-        XCTAssertTrue(verify.waitForExistence(timeout: 60), "word that this device is not verified")
-        tap(verify, until: showing("This device is not verified yet."), "the security screen")
         let entry = element("recovery-key-entry")
         entry.tap()
         entry.typeText(given.key)
         element("verify-with-key").tap()
         XCTAssertTrue(element("device-verified").waitForExistence(timeout: 60), "this device verified")
-        app.buttons["security-close"].tap()
-        XCTAssertTrue(app.buttons["security-close"].waitForNonExistence(timeout: 10), "the security screen, gone")
+        tap(element("device-check-continue"), until: app.buttons["account"], "the rooms after verification")
+        XCTAssertFalse(element("notice Verify").exists)
 
         // Everything said, and come: the voice message that ends it, in the group's row.
         let said = NSPredicate(format: "label CONTAINS %@", "Voice message")

@@ -625,8 +625,9 @@ struct RoomInfoView: View {
                     .accessibilityHint(t("Show the emoji and stickers"))
                     .accessibilityIdentifier("packs-row")
             }
-            // How the room is run, for a room of more than two.
-            if room?.isDirect != true && !ParentalControl.shared.locked {
+            // How the room is run, for a room of more than two (once it is known to be one: it is
+            // not in the list yet in the moment after it was made).
+            if room?.isDirect == false && !ParentalControl.shared.locked {
                 row(t("Security & privacy"), "lock", trailing: .chevron()) { go(.settings) }
                     .accessibilityHint(t("Show who may join and read"))
                     .accessibilityIdentifier("room-settings")

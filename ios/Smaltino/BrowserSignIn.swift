@@ -3,6 +3,16 @@ import SwiftUI
 
 /// The return address registered with the server and matched by the browser for the same sign-in.
 enum BrowserSignIn {
+    /// What the server's page is opened for: signing in, making an account and signing in to it,
+    /// or signing in the older way (single sign-on).
+    enum Route { case oauth, signup, sso }
+
+    /// Whether the form offers to make an account: at a server whose own page does that, and not
+    /// (`fresh`) where it is for an account that is here already.
+    static func offersSignup(_ ways: SignInWays?, fresh: Bool) -> Bool {
+        fresh && ways?.browser == true && ways?.create == true
+    }
+
     static let customScheme = "net.oele.smaltino"
     private static let host = "links.smaltino.org"
     private static let path = "/oauth"

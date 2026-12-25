@@ -250,6 +250,94 @@ final class LooseEndsTests: FurnitureTest {
         XCTAssertFalse(ready.waitForExistence(timeout: 5), "nothing ready once sent")
     }
 
+    /// What is sent while a conversation is on screen but not open yet goes once it is open, in
+    /// the order in which it was sent; also where the conversation was left meanwhile. The core
+    /// shows what a room holds before it can be written in, and what was sent then was lost
+    /// without a word.
+    func testWhatIsSentWhileAConversationOpensGoesOnceItIsOpen() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "mia\(run)"
+        try await lab.register(me, "mia-secret-1")
+        let nia = try await lab.register("nia\(run)", "nia-secret-1", signedIn: true)
+        let myId = "@\(me):\(nia.server)"
+        let (kiln, shed) = ("Kiln \(run)", "Shed \(run)")
+        let kilnId = try await nia.createRoom(named: kiln, invite: [myId])
+        try await nia.send("in the kiln room", to: kilnId)
+        let shedId = try await nia.createRoom(named: shed, invite: [myId])
+        try await nia.send("in the shed", to: shedId)
+
+        // Each conversation's timeline is at hand only long after its messages are shown.
+        app.launchEnvironment["SMALTINO_TIMELINE_LATE"] = "15"
+        signIn(lab, me, "mia-secret-1")
+        accept(shed, saying: "in the shed")
+        back()
+        accept(kiln, saying: "in the kiln room")
+        write("it is warm", in: "composer")
+        app.buttons["send"].tap()
+        write("and still warm", in: "composer")
+        app.buttons["send"].tap()
+        let before = try await nia.messages(in: kilnId)
+        XCTAssertFalse(before.contains("it is warm"), "the conversation was open already, too soon for this test")
+        // Left before it is open.
+        back()
+        touch(app.buttons["room \(shed)"], until: message("in the shed"), "the shed")
+        try await eventually("both at Nia", seconds: 60) {
+            let said = try await nia.messages(in: kilnId)
+            return said.contains("it is warm") && said.contains("and still warm")
+        }
+        // (Newest first.)
+        let said = try await nia.messages(in: kilnId).filter { $0.hasSuffix("warm") }
+        XCTAssertEqual(said, ["and still warm", "it is warm"], "each once, in the order in which it was sent")
+    }
+
+    /// A conversation that could not be opened gives back what was sent in it meanwhile: it is
+    /// in the box again, with what was written since, and goes once the conversation is opened.
+    func testWhatWasSentInAConversationThatCannotBeOpenedIsInTheBoxAgain() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "mia\(run)"
+        try await lab.register(me, "mia-secret-1")
+        let nia = try await lab.register("nia\(run)", "nia-secret-1", signedIn: true)
+        let kiln = "Kiln \(run)"
+        let kilnId = try await nia.createRoom(named: kiln, invite: ["@\(me):\(nia.server)"])
+        try await nia.send("in the kiln room", to: kilnId)
+
+        app.launchEnvironment["SMALTINO_TIMELINE_LATE"] = "15"
+        app.launchEnvironment["SMALTINO_TIMELINE_FAILS"] = "1"
+        signIn(lab, me, "mia-secret-1")
+        accept(kiln, saying: "in the kiln room")
+        write("it is warm", in: "composer")
+        app.buttons["send"].tap()
+        write("and still warm", in: "composer")
+        app.buttons["send"].tap()
+        write("half a thought", in: "composer")
+        let composer = element("composer")
+        XCTAssertEqual(composer.value as? String, "half a thought", "the box, before the conversation could not be opened")
+        XCTAssertTrue(showing("Could not open the conversation").waitForExistence(timeout: 60), "said")
+        // (One after another, as each was sent.)
+        try await eventually("all of it in the box") { composer.value as? String == "it is warm\nand still warm\nhalf a thought" }
+        // (Once it has faded in.)
+        let again = app.buttons["Try again"]
+        XCTAssertTrue(again.waitForExistence(timeout: 10), "the way to try again")
+        try await Task.sleep(for: .seconds(2))
+        shot("not-opened")
+        // (Where it is seen: with the keyboard up, XCTest says that it cannot be touched, and
+        // `tap()` misses it; a finger does not.)
+        again.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(again.waitForNonExistence(timeout: 15), "tried again")
+        XCTAssertEqual(composer.value as? String, "it is warm\nand still warm\nhalf a thought", "the box, still with all of it")
+        shot("not-opened-given-back")
+        let send = app.buttons["send"]
+        try await eventually("the way to send") { send.isHittable }
+        send.tap()
+        try await eventually("all of it at Nia", seconds: 60) {
+            try await nia.messages(in: kilnId).contains("it is warm\nand still warm\nhalf a thought")
+        }
+        let count = try await nia.messages(in: kilnId).filter { $0.contains("it is warm") }.count
+        XCTAssertEqual(count, 1, "once")
+    }
+
     /// Someone else's status: under the name of the conversation of two with them, and on
     /// their page; as it changes, and gone when they take it away.
     func testOthersStatusesAreShown() async throws {

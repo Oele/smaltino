@@ -30,6 +30,7 @@ import Foundation
 /// - A ring the extension showed itself while it held the push back, that was answered or
 ///   declined on another device, or that the app took over meanwhile: Android takes its ring
 ///   away then and leaves nothing (Ringing.kt), and so does the app on screen.
+/// - A ring that iOS took for its own call screen (CallHandOver.swift): it is there.
 ///
 /// And where the push goes on as it came: no room and event named, no shared folder, the
 /// keychain closed (before the device was unlocked once after it started), no account that

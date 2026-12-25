@@ -94,9 +94,10 @@ struct MessageActions: View {
         let blocks = codeBlocks(message.body)
         return blocks.count == 1 ? blocks[0] : nil
     }
-    /// The links in it that can be taken by themselves: each one, when there are a few.
+    /// The links in it that can be taken by themselves: each one, when there are a few. Of
+    /// what its writer hid, only what is in sight: `message.links` has no others here.
     private var links: [String] {
-        words.standIn ? [] : Array(addresses(in: words.text).map(\.url.absoluteString).uniqued().prefix(4))
+        words.standIn ? [] : Array((message.links?.map(\.url) ?? addresses(in: words.text).map(\.url.absoluteString)).uniqued().prefix(4))
     }
     /// What the conversation does with a message that is with the server.
     private var more: MessageWork? { message.actionable ? work : nil }

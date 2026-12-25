@@ -167,6 +167,21 @@ final class Search {
         busy = false
     }
 
+    /// Whether what was found was looked for before this device had caught up with the server
+    /// (the app just started).
+    var behind: Bool { found?.behind == true }
+
+    /// Looks once more when it has caught up, in place, for what came meanwhile.
+    func lookAgain(_ client: Client) async {
+        guard behind else { return }
+        let key = key
+        guard await client.caughtUp(), !Task.isCancelled,
+              var again = try? await ask(client, wanted, filter(), more: nil),
+              !Task.isCancelled, resultsFor == key else { return }
+        again.behind = false
+        results = again
+    }
+
     /// The rest of what the server found.
     func more(_ client: Client) async {
         guard let had = found, let more = had.more else { return }
@@ -277,6 +292,8 @@ struct SearchView: View {
         .onChange(of: search.key) { lastOpened = nil }
         // A moment after the last key, and when a filter changes.
         .task(id: [search.key, "\(search.tab)", "\(search.enough)"]) { await search.look(session.client) }
+        // And once this device has caught up with the server, if it had not.
+        .task(id: [search.key, "\(search.behind)"]) { await search.lookAgain(session.client) }
         .onChange(of: [search.wanted, "\(search.tab)"], initial: true) {
             if search.tab == .chats { search.findChats() }
         }

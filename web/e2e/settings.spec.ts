@@ -36,12 +36,16 @@ async function openSignInForm(page: Page) {
   await page.getByLabel("Server").waitFor({ timeout: 15_000 }).catch(() => page.reload());
 }
 
-async function signIn(page: Page, user: User) {
+async function submitSignIn(page: Page, user: User) {
   await openSignInForm(page);
   await page.getByLabel("Server").fill(LAB);
   await page.getByLabel("Username").fill(user.name);
   await page.getByLabel("Password").fill(user.password);
   await page.getByRole("button", { name: "Sign in" }).click();
+}
+
+async function signIn(page: Page, user: User) {
+  await submitSignIn(page, user);
   await expect(page.getByRole("navigation", { name: "Rooms" })).toBeVisible();
 }
 
@@ -54,6 +58,15 @@ async function account(page: Page, tab: "Profile" | "Settings" | "Security") {
 
 function composer(page: Page) {
   return page.getByRole("textbox", { name: "Message" });
+}
+
+/**
+ * Waits until the conversation on the screen is open. Its box is there before that, and what is
+ * sent from it waits: a test that goes on to anything else needs this.
+ */
+async function conversationOpen(page: Page, box = "Message") {
+  const composing = page.locator(".composer", { has: page.getByRole("textbox", { name: box }) });
+  await expect(composing.locator('button[aria-haspopup="dialog"]').first()).toBeEnabled();
 }
 
 test("a secret is hidden until its eye shows it: the password, and the recovery key over three lines", async ({ browser }) => {
@@ -87,8 +100,9 @@ test("a secret is hidden until its eye shows it: the password, and the recovery 
 
   // A second device asks for it: hidden as a password is, shown over three lines.
   const a2 = await openPage(browser);
-  await signIn(a2, alice);
-  await a2.getByRole("button", { name: "Verify", exact: true }).click();
+  await submitSignIn(a2, alice);
+  await expect(a2.getByRole("heading", { name: "Verify this device" })).toBeVisible();
+  await expect(a2.getByRole("navigation", { name: "Rooms" })).toHaveCount(0);
   const field = a2.getByLabel("Recovery key");
   await expect(field).toHaveAttribute("type", "password");
   await field.fill(key);
@@ -99,7 +113,10 @@ test("a secret is hidden until its eye shows it: the password, and the recovery 
   await expect(field).toHaveAttribute("type", "password");
   await expect(field).toHaveValue(key);
   await a2.getByRole("button", { name: "Verify this device" }).click();
-  await expect(a2.getByRole("dialog", { name: "Account" }).getByRole("status")).toContainText("This device is verified");
+  await expect(a2.getByRole("main").getByRole("status")).toContainText("This device is verified");
+  await a2.getByRole("button", { name: "Continue" }).click();
+  await expect(a2.getByRole("navigation", { name: "Rooms" })).toBeVisible();
+  await expect((await account(a2, "Security")).getByRole("status")).toContainText("This device is verified");
 });
 
 test("typing kept to oneself: the other sees nothing, and the choice outlasts a reload", async ({ browser }) => {
@@ -114,8 +131,8 @@ test("typing kept to oneself: the other sees nothing, and the choice outlasts a 
   await signIn(a, ann);
   await signIn(b, ben);
   for (const page of [a, b]) await page.getByRole("navigation", { name: "Rooms" }).locator("button.room-row").filter({ hasText: "Quiet keys" }).click();
-  await expect(composer(a)).toBeEnabled();
-  await expect(composer(b)).toBeEnabled();
+  await conversationOpen(a);
+  await conversationOpen(b);
 
   // On at first, as everywhere: Ben sees Ann typing.
   await composer(a).pressSequentially("hel");

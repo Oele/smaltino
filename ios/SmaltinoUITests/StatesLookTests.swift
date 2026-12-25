@@ -927,7 +927,7 @@ final class StatesLookTests: RoomTest {
         // be woken, a place that wakes nobody.)
         app.launchArguments += ["--push-gateway", "https://push.invalid/_matrix/push/v1/notify",
                                 "--push-token", String(repeating: "e5", count: 32)]
-        signIn(Lab(through: proxy), name, "una-secret-1")
+        signIn(Lab(through: proxy), name, "una-secret-1", device: .later)
         try await learnToken(proxy, name)
         let verify = app.buttons["notice Verify"]
         let turnOn = app.buttons["notice Turn on"]

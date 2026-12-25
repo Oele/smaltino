@@ -485,7 +485,7 @@ class ChatTest : AppTest() {
             now.change()
             send("PUT", levelsAt, now, token)
         }
-        signIn("ida$run", "ida-secret-1")
+        signInAnotherDevice("ida$run", "ida-secret-1")
         waitFor("the room in the list", hasText("Hall"))
         app.onNodeWithText("Hall").performClick()
         waitFor("the conversation", hasTestTag("composer"))
@@ -554,6 +554,7 @@ class ChatTest : AppTest() {
         val hall = runBlocking { jon.createRoom("Hall", listOf(ida), false, null) }
         runBlocking { peer("ida$run", "ida-secret-1").joinRoom(hall) }
         signIn("ida$run", "ida-secret-1", server = proxy!!)
+        confirmLater()
         waitFor("the room in the list", hasText("Hall"))
         app.onNodeWithText("Hall").performClick()
         waitFor("the conversation", hasTestTag("composer"))
@@ -625,7 +626,7 @@ class ChatTest : AppTest() {
             herself.joinRoom(hall)
             jon.setLevels(hall, jon.roomSettings(hall).levels.copy(say = Role.MODERATOR))
         }
-        signIn("ida$run", "ida-secret-1")
+        signInAnotherDevice("ida$run", "ida-secret-1")
         waitFor("the rooms", hasText("Kiln"))
         waitFor("the rooms", hasText("Shed"))
         waitFor("the rooms", hasText("Hall"))
@@ -712,7 +713,7 @@ class ChatTest : AppTest() {
             herself.joinRoom(kiln)
             herself.joinRoom(shed)
         }
-        signIn("una$run", "una-secret-1")
+        signInAnotherDevice("una$run", "una-secret-1")
         waitFor("the rooms", hasText("Kiln"))
         waitFor("the rooms", hasText("Shed"))
         // (Kept to the end: Vic's view of the kiln, which hears what comes there.)
@@ -2614,7 +2615,7 @@ class ChatTest : AppTest() {
         shot("hidden-covered")
         val before = told()
         assertEquals("hidden words told to a screen reader", emptyList<String>(), (pot.findAll(before) + thief.findAll(before)).map { it.value }.toList())
-        assertEquals("what is read out", "The ending: $hidden. And the thief is $hidden, or so they say.", saidOfIt())
+        assertEquals("what is read out", "The ending: $hidden. And the thief is (who) $hidden, or so they say.", saidOfIt())
         assertEquals(
             "the message's actions",
             listOf(t("Show hidden text, {n} of {total}", "n" to 1, "total" to 2), t("Show hidden text, {n} of {total}", "n" to 2, "total" to 2)),
@@ -2629,7 +2630,7 @@ class ChatTest : AppTest() {
         waitUntil("the first opened") { "the red pot survives" in told() }
         shot("hidden-one-opened")
         assertEquals("the other still covered", emptyList<String>(), thief.findAll(told()).map { it.value }.toList())
-        assertEquals("what is read out then", "The ending: the red pot survives. And the thief is $hidden, or so they say.", saidOfIt())
+        assertEquals("what is read out then", "The ending: the red pot survives. And the thief is (who) $hidden, or so they say.", saidOfIt())
         assertEquals("the words as high as they were covered", high, wordsOf("The ending").fetchSemanticsNode().size.height)
 
         // The message's action opens the other: all of it is there, and its link.

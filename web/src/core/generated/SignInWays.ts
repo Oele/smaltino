@@ -16,4 +16,9 @@ browser: boolean,
  * The older way to the same end ("single sign-on"): the server sends the browser on
  * to where its accounts are kept, and it comes back with a token to sign in with.
  */
-sso: boolean, };
+sso: boolean, 
+/**
+ * An account can be made at that page: the server says it takes `prompt=create`, which a
+ * server that lets nobody make one leaves out.
+ */
+create: boolean, };

@@ -287,8 +287,13 @@ object Push {
         }
     }
 
-    /** Where there is no Google registration to wait for, fall back straight away. */
-    fun needsConnection(): Boolean = !works && (!built || !firebase.allowed())
+    /**
+     * Where there is no registration to wait for, fall back straight away. With a distributor
+     * chosen there is one, though it has let go of the app while notifications were off: it is
+     * asked again as they come on, and then wakes the device.
+     */
+    fun needsConnection(context: Context): Boolean =
+        !works && UnifiedPushing.chosen(context) == null && (!built || !firebase.allowed())
 
     /** The token that stands for this phone, or null where Firebase gives none, or may not be asked. */
     private suspend fun token(): String? {

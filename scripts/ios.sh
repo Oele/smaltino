@@ -20,7 +20,9 @@
 #                                     SMALTINO_IOS_TEST=A/a,B,C/c those (one after another).
 #                                     The tests of signing in with a QR code (QrTests) run
 #                                     where the lab with OAuth 2.0 (scripts/lab-oauth.sh) is
-#                                     running, through a tunnel to its port as the others'.
+#                                     running, through a tunnel to its port as the others';
+#                                     that of making an account at a server's own page, where
+#                                     the one with an authentication service (lab-mas.sh) is.
 #                                     The server `restarts` is the lab asaroton of its own that
 #                                     the test of a call losing its homeserver and SFU restarts
 #                                     (CallTests); one such run at a time on this machine, as
@@ -221,6 +223,17 @@ run_tests() {
         oauth=$(scripts/lab-oauth.sh url)
         tunnel "${oauth##*:}"
     fi
+    # The lab server that leaves its accounts to an authentication service (scripts/lab-mas.sh
+    # start), if it is running: for the test of making an account at a server's own page
+    # (SignInAgainTests), as scripts/test-android.sh has it.
+    local mas=
+    if [ "$(scripts/lab-mas.sh status)" != stopped ]; then
+        mas=$(scripts/lab-mas.sh url)
+        tunnel "${mas##*:}"
+        local auth
+        auth=$(scripts/lab-mas.sh auth-url)
+        tunnel "${auth##*:}"
+    fi
     # Calls: the lab asaroton has an SFU inside it (scripts/lab.sh says on which ports). Its
     # signalling goes through the homeserver's own port; its media finds its way by ICE:
     # straight over the network where the Mac reaches this desktop (UDP, as seen on
@@ -275,6 +288,7 @@ run_tests() {
         TEST_RUNNER_SMALTINO_APPLE="$([ "$server" = asaroton ] && echo "${SMALTINO_IOS_APPLE:-}")" \
         TEST_RUNNER_SMALTINO_PROXY="http://localhost:${proxy##*:}" \
         TEST_RUNNER_SMALTINO_OAUTH_LAB="$oauth" \
+        TEST_RUNNER_SMALTINO_MAS="$mas" \
         TEST_RUNNER_SMALTINO_A11Y="${SMALTINO_IOS_A11Y:-}" \
         TEST_RUNNER_SMALTINO_STORE_SHOTS="${SMALTINO_STORE_SHOTS:-}" \
         xcodebuild test-without-building -xctestrun "$xctestrun" \

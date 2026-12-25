@@ -210,7 +210,7 @@ fun RoomsScreen(
     catchingUp: Boolean,
     trust: Trust,
     onOpen: (String) -> Unit,
-    onAccount: () -> Unit,
+    onAccount: (String?) -> Unit,
     /** Called with what is to be started, as chosen from the "+". */
     onNew: (Starting) -> Unit,
     onSearch: () -> Unit,
@@ -250,7 +250,7 @@ fun RoomsScreen(
                     Modifier.fillMaxWidth().windowInsetsPadding(TopAppBarDefaults.windowInsets).padding(vertical = Space.xs),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Me(client, onAccount, compact = true)
+                    Me(client, { onAccount(null) }, compact = true)
                     ListViewButton()
                     DrawnButton(Drawing.Search, t("Search"), onClick = onSearch, modifier = Modifier.testTag("search-open"))
                     if (canStart) {
@@ -266,7 +266,7 @@ fun RoomsScreen(
                 }
             } else {
                 TopAppBar(
-                    title = { Me(client, onAccount) },
+                    title = { Me(client, { onAccount(null) }) },
                     actions = {
                         // How the list shows beside the conversation, on a wide window (Panes.kt).
                         ListViewButton()
@@ -767,10 +767,11 @@ private fun Me(client: Client, onClick: () -> Unit, compact: Boolean = false) {
  * account's safety (to verify this device, or to set up recovery), and from Android 13 on the
  * offer to be told of new messages. Over the conversation instead where the list is compact or
  * hidden beside it on a wide window ([listFoldedAway]), as the web has them there; never over
- * both. [onAccount] leads to the account's screen, where each is answered.
+ * both. [onAccount] leads to the account's screen, where each is answered: at a page of it
+ * ([DEVICES_PAGE]) where one is given.
  */
 @Composable
-fun ListNotices(trust: Trust, onAccount: () -> Unit) {
+fun ListNotices(trust: Trust, onAccount: (String?) -> Unit) {
     val security by trust.security.collectAsStateWithLifecycle()
     val verification by trust.verification.collectAsStateWithLifecycle()
     // Someone wants to compare emoji: a new sign-in asking a verified device, a
@@ -784,16 +785,20 @@ fun ListNotices(trust: Trust, onAccount: () -> Unit) {
                 else -> t("Another device offers to verify this one.")
             },
             icon = Drawing.Verified,
-            actions = listOf(BannerAction(t("Respond"), onAccount, main = true)),
+            actions = listOf(BannerAction(t("Respond"), { onAccount(null) }, main = true)),
         )
     }
+    // The account's identity was replaced on another device: was that the user?
+    BandOf(security?.replaced) { replaced ->
+        ReplacedBanner(replaced, onYes = { onAccount(null) }, onNo = { onAccount(DEVICES_PAGE) })
+    }
     // What the user should do about the account's safety: something to act on.
-    BandOf(security?.let(::advice)) { advised ->
+    BandOf(security?.takeIf { it.replaced == null }?.let(::advice)) { advised ->
         Banner(
             Tone.Warning,
             advised.text,
             icon = advised.drawing,
-            actions = listOf(BannerAction(advised.action, onAccount, main = true)),
+            actions = listOf(BannerAction(advised.action, { onAccount(null) }, main = true)),
         )
     }
     // From Android 13 on, notifications have to be asked for. Asked once, here.
@@ -804,7 +809,7 @@ fun ListNotices(trust: Trust, onAccount: () -> Unit) {
         // Hearing of messages later takes being woken for them, or else staying
         // connected (where the build can): that only where the device is not woken through push.
         notifier.want(granted)
-        if (granted && Push.needsConnection()) Built.staying?.want(asking, true)
+        if (granted && Push.needsConnection(asking)) Built.staying?.want(asking, true)
     }
     val undecided = remember(decisions) { !notifier.decided() && !notifier.allowed() }
     Band(undecided && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -832,7 +837,7 @@ fun FoldedListNotices(
     catchingUp: Boolean,
     trust: Trust,
     onOpen: (String) -> Unit,
-    onAccount: () -> Unit,
+    onAccount: (String?) -> Unit,
 ) {
     if (!listFoldedAway()) return
     ConnectionNotice(sync, catchingUp)

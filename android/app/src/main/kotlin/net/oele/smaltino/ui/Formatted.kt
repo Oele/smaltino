@@ -71,6 +71,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -105,6 +106,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import net.oele.smaltino.Client
 import net.oele.smaltino.core.EventBody
+import net.oele.smaltino.core.MessageLink
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.em
 
@@ -184,20 +186,40 @@ private const val EMOJI_LINK = "smaltino-emoji:"
 private val EMOJI_PICTURE = Regex("""<img\b[^>]*\bdata-mxc="([^"]*)"[^>]*\balt="([^"]*)"[^>]*>""")
 
 /**
- * The words of a message as they are to be shown: with the sender's formatting, if there
- * is any, and with addresses that can be followed. The core has cleaned the formatting of
- * anything that does more than format.
+ * The parts of a message its writer hid that its reader has opened, by number
+ * (`MessageLink.hidden`): none as it comes, nor once it was corrected.
  */
 @Composable
-fun formatted(body: EventBody, onPerson: (String) -> Unit): AnnotatedString {
-    val (text, html) = when (body) {
-        is EventBody.Text -> body.text to body.html
-        is EventBody.Notice -> body.text to body.html
-        is EventBody.Emote -> body.text to body.html
-        // The words under a file are drawn as a message's are: a name in them is a pill.
-        is EventBody.Media -> body.text to body.html
-        else -> messageText(body).first to null
-    }
+fun rememberOpened(body: EventBody): MutableState<Set<Int>> = remember(wordsOf(body).second) { mutableStateOf(emptySet()) }
+
+/**
+ * The links of a message that its reader can see, each once: of one that hides a part of
+ * itself, not those in a part that is not among [opened]. Null where it hides nothing (the
+ * core then names none). A link that is not in sight is not named anywhere: not in the
+ * message's menu, not by a preview of its page, and nobody is asked for one. As on the web and
+ * iOS.
+ */
+fun linksInSight(links: List<MessageLink>?, opened: Set<Int>): List<String>? =
+    links?.filter { link -> link.hidden.let { it == null || it.toInt() in opened } }?.map { it.url }?.distinct()
+
+/** What a message says, and its formatting where it has any. */
+private fun wordsOf(body: EventBody): Pair<String, String?> = when (body) {
+    is EventBody.Text -> body.text to body.html
+    is EventBody.Notice -> body.text to body.html
+    is EventBody.Emote -> body.text to body.html
+    // The words under a file are drawn as a message's are: a name in them is a pill.
+    is EventBody.Media -> body.text to body.html
+    else -> messageText(body).first to null
+}
+
+/**
+ * The words of a message as they are to be shown: with the sender's formatting, if there
+ * is any, and with addresses that can be followed. The core has cleaned the formatting of
+ * anything that does more than format. [opened] is what of it was hidden and is not any more.
+ */
+@Composable
+fun formatted(body: EventBody, opened: MutableState<Set<Int>>, onPerson: (String) -> Unit): AnnotatedString {
+    val (text, html) = wordsOf(body)
     val links = TextLinkStyles(
         SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline),
     )
@@ -212,7 +234,7 @@ fun formatted(body: EventBody, onPerson: (String) -> Unit): AnnotatedString {
     if (html?.contains(MENTION) == true) LaunchedEffect(people) { people?.want() }
     // What its writer hid stays hidden until it is touched: which of them have been. It is
     // covered by a block of the words' own colour, as on the web.
-    var shown by remember(html) { mutableStateOf(emptySet<Int>()) }
+    var shown by opened
     val cover = MaterialTheme.colorScheme.onBackground
     val dress = Dress(lettersOf(LocalTextStyle.current), quoteStep(LocalDensity.current), MaterialTheme.colorScheme.onSurfaceVariant)
     return remember(text, html, links, shown, follow, people, cover, dress) {

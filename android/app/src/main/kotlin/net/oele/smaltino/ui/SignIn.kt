@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,15 +49,23 @@ import net.oele.smaltino.ClientException
 import net.oele.smaltino.Unread
 
 /**
- * The sign-in form: a server, a name and a password. `notice` is said above the button. With
- * `again`, it signs in again as the device of an account whose server ended its sign-in but
+ * The sign-in form: a server, a name and a password. `notice` is said above the button (with
+ * `noticeServer`, only while the form is for that server). With `again`, it signs in again as
+ * the device of an account whose server ended its sign-in but
  * kept the device: its server and name are given, and cannot be changed; or the account is
  * signed out of here instead. With `unread`, it is for an account whose kept session could
  * not be read ([Unread]): read again when the user says, where it may be read later; signed
  * in to again, as a new device in its place; or signed out of here instead.
  */
 @Composable
-fun SignInScreen(account: Account, notice: String?, back: String? = null, again: Again? = null, unread: Unread? = null) {
+fun SignInScreen(
+    account: Account,
+    notice: String?,
+    back: String? = null,
+    again: Again? = null,
+    unread: Unread? = null,
+    noticeServer: String? = null,
+) {
     // Only an ordinary sign-in may suggest the last server. Recovery uses the session's own
     // server when it could be read, even if the device's store could not be opened.
     var server by rememberSaveable {
@@ -65,39 +74,52 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null, again:
     var username by rememberSaveable { mutableStateOf(again?.userId ?: unread?.userId ?: "") }
     var password by rememberSaveable { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var problem by remember(notice) { mutableStateOf(notice) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     // How the server that is typed signs people in, once it has said: asked when the
     // typing has stopped for a moment. Until then, and for a server that cannot be asked,
     // the form is the one for a password.
-    var ways by remember { mutableStateOf<Pair<String, SignInWays>?>(null) }
-    LaunchedEffect(server) {
-        val asked = server.trim()
-        if (asked.isEmpty() || ways?.first == asked) return@LaunchedEffect
+    val asked = server.trim()
+    // What went wrong with a try from here is said until the form is for another server. `notice`
+    // is said until a try is made, and one of a server's page only at that server: the browser
+    // may come back once another is typed.
+    var problem by remember(asked) { mutableStateOf<String?>(null) }
+    var showNotice by remember(notice, noticeServer) { mutableStateOf(true) }
+    val message = notice?.takeIf { showNotice && (noticeServer == null || noticeServer == asked) } ?: problem
+    LaunchedEffect(asked, noticeServer) {
+        if (noticeServer != null && noticeServer != asked) account.dismissBrowserNotice(noticeServer)
+    }
+    // (Asked anew when the field comes back to a server it had before.)
+    var ways by remember(asked) { mutableStateOf<SignInWays?>(null) }
+    LaunchedEffect(asked) {
+        if (asked.isEmpty()) return@LaunchedEffect
         delay(700)
         try {
             val found = signInWays(asked)
-            backOnMain { ways = asked to found }
+            backOnMain { ways = found }
         } catch (_: ClientException) {
             // Asked again when the name changes; the sign-in itself will say what is wrong.
         }
     }
-    val known = ways?.takeIf { it.first == server.trim() }?.second
+    val known = ways
+    // Whether the server lets people make an account at its own page. (Not in place of an
+    // account that is here already.)
+    val canCreate = again == null && unread == null && known?.browser == true && known.create
     // At the server's own page, where the server offers nothing else.
     val throughBrowser = known != null && (known.browser || known.sso)
     // (An account that signed in at the server's page signs in again there.)
     val inBrowser = (throughBrowser && known?.password == false) || again?.oauth == true
     val complete = server.isNotBlank() && (inBrowser || (username.isNotBlank() && password.isNotEmpty()))
 
-    /** Opens the server's own sign-in page in the browser, which comes back to this app. */
-    fun signInInBrowser() {
+    /** Opens the server's own page in the browser, to sign in or (with `signup`) to make an account; it comes back to this app. */
+    fun signInInBrowser(signup: Boolean = false) {
         if (busy) return
         busy = true
         problem = null
+        showNotice = false
         scope.launch {
             try {
-                val page = account.signInInBrowser(server.trim(), sso = known?.browser != true, again = again)
+                val page = account.signInInBrowser(asked, sso = known?.browser != true, again = again, signup = signup)
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } catch (e: ClientException) {
                 problem = e.message
@@ -114,6 +136,7 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null, again:
         if (busy || !complete) return
         busy = true
         problem = null
+        showNotice = false
         scope.launch {
             try {
                 if (again != null) account.signInAgain(again, password) else account.signIn(server.trim(), username.trim(), password)
@@ -149,7 +172,7 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null, again:
                     null
                 },
                 keyboard = plain.copy(keyboardType = KeyboardType.Uri),
-                readOnly = again != null,
+                readOnly = again != null || busy,
             )
             if (!inBrowser || again != null) {
                 TextInput(
@@ -172,7 +195,7 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null, again:
                     keyboardActions = KeyboardActions(onGo = { submit() }),
                 )
             }
-            problem?.let { ErrorText(it, urgent = true) }
+            message?.let { ErrorText(it, urgent = true) }
             Button(onClick = ::submit, enabled = complete && !busy, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     when {
@@ -188,10 +211,11 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null, again:
                     onClick = {
                         busy = true
                         problem = null
+                        showNotice = false
                         scope.launch {
                             account.readAgain(unread.userId)
                             // (Still here: it could not be read this time either, and stays kept.)
-                            problem = notice
+                            showNotice = true
                             busy = false
                         }
                     },
@@ -202,8 +226,17 @@ fun SignInScreen(account: Account, notice: String?, back: String? = null, again:
                 }
             }
             if (throughBrowser && known?.password == true && again?.oauth != true) {
-                TextButton(onClick = ::signInInBrowser, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                TextButton(onClick = { signInInBrowser() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                     Text(t("Sign in at the server's own page instead"))
+                }
+            }
+            if (canCreate) {
+                OutlinedButton(
+                    onClick = { signInInBrowser(signup = true) },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().testTag("create-account"),
+                ) {
+                    Text(t("Create account"))
                 }
             }
             // With a QR code shown by a device signed in already (or, where the server signs in

@@ -13,12 +13,16 @@ test.skip(!process.env.SHOTS && !process.env.A11Y, "set SHOTS=1 to render screen
 
 const SHOTS = "../.lab/shots";
 
-async function signIn(page: Page, name: string, password: string) {
+async function submitSignIn(page: Page, name: string, password: string) {
   await page.goto("/");
   await page.getByLabel("Server").fill(LAB);
   await page.getByLabel("Username").fill(name);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
+}
+
+async function signIn(page: Page, name: string, password: string) {
+  await submitSignIn(page, name, password);
   await page.getByRole("navigation", { name: "Rooms" }).waitFor();
 }
 
@@ -837,7 +841,12 @@ async function screens(browser: Browser, large: boolean) {
   await a.screenshot({ path: `${SHOTS}/security-ok.png` });
   await a.getByRole("button", { name: "Close" }).click();
   const a2 = await opened(await (await browser.newContext({ reducedMotion: "reduce", viewport: device, colorScheme: "dark" })).newPage(), true);
-  await signIn(a2, ada.name, ada.password);
+  await submitSignIn(a2, ada.name, ada.password);
+  await a2.getByLabel("Recovery key").waitFor();
+  await a2.screenshot({ path: `${SHOTS}/security-confirm-phone-dark.png` });
+  await a2.getByRole("button", { name: "Can't confirm?" }).click();
+  await a2.getByRole("button", { name: "Continue without confirming" }).click();
+  await a2.getByRole("navigation", { name: "Rooms" }).waitFor();
   await a2.getByRole("button", { name: "Verify", exact: true }).waitFor();
   await a2.screenshot({ path: `${SHOTS}/security-banner-phone-dark.png` });
   await a2.getByRole("button", { name: "Verify", exact: true }).click();

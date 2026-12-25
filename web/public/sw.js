@@ -172,6 +172,7 @@ function oneLine(text, say) {
   const media = /^\[(image|video|audio|file)\] /.exec(text);
   if (media) return `[${say.kinds[media[1]] ?? media[1]}] ${text.slice(media[0].length)}`;
   if (text.startsWith("Poll: ")) return filled(say.poll, { question: text.slice(6) });
+  if (text.startsWith("New message (")) return `${say.message}${text.slice(11)}`;
   if (text === "[Location]") return `[${say.location}]`;
   if (text.startsWith("[Location] ")) return `[${say.location}] ${text.slice(11)}`;
   return text;

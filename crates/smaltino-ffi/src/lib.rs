@@ -11,6 +11,7 @@ use std::{
     pin::Pin,
     sync::{Arc, LazyLock, Mutex, PoisonError},
     task::{Context, Poll},
+    time::Duration,
 };
 
 use smaltino_core::{
@@ -18,10 +19,10 @@ use smaltino_core::{
     Device, EmojiPermissions, EmojiZipPreview, EventSource, Gif, Hearing, History, IdentityChange,
     IdentityReset, ImagePack, JoinRequest, Joining, Levels, LinkPreview, LinkTarget, Mention,
     MessageVersion, Notifying, OutgoingPreview, PackImage, PackUse, Parental, Person, Pins,
-    Posting, Presence, Privacy, PublicRoom, QrStep, Ring, Role, RoomDetails, RoomFiles, RoomList,
-    RoomListFilter, RoomPolls, RoomPreview, RoomSettings, RoomSources, RoomThread, SearchAbilities,
-    SearchFilter, SearchResults, Security, Session, SessionKeeper, SignInWays, SignOutRisk,
-    Standing, Status, StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle,
+    Posting, Presence, Privacy, PublicRoom, QrStep, Ring, RingEnd, Role, RoomDetails, RoomFiles,
+    RoomList, RoomListFilter, RoomPolls, RoomPreview, RoomSettings, RoomSources, RoomThread,
+    SearchAbilities, SearchFilter, SearchResults, Security, Session, SessionKeeper, SignInWays,
+    SignOutRisk, Standing, Status, StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle,
     TimelineItem, Verification,
 };
 use tokio::{runtime::Runtime, task::JoinHandle};
@@ -498,6 +499,32 @@ pub fn name_the_app(build: String, system: String) -> String {
     smaltino_core::user_agent()
 }
 
+/// What became of the ring `event_id` in `room_id`, for the user of `session` (what brings the
+/// account back, as the app keeps it): the homeserver is asked every second until the one who
+/// called gave up, the user answered it or declined it on a device of theirs, or `within` is
+/// up (`Unknown`, as for anything that fails). For a ring on iOS's own call screen (the iOS
+/// app's `SystemCalls.swift`), which is to end though the core has not heard the ring: an app
+/// that iOS started for it hears only what its sync brings, and of one answered elsewhere
+/// before that, nothing. Only the access token is used: no store is opened (`ring_end.rs`).
+#[uniffi::export]
+pub async fn ring_end_for(
+    session: String,
+    room_id: String,
+    event_id: String,
+    within: Duration,
+) -> RingEnd {
+    in_runtime(async move {
+        match Session::from_json(&session) {
+            Ok(session) => smaltino_core::ring_end(&session, &room_id, &event_id, within).await,
+            Err(e) => {
+                tracing::warn!("what was kept is not a session: {e}");
+                RingEnd::Unknown
+            }
+        }
+    })
+    .await
+}
+
 #[uniffi::export]
 pub async fn sign_in_ways(homeserver: String) -> Result<SignInWays, ClientError> {
     in_runtime(async move { Ok(smaltino_core::sign_in_ways(&homeserver).await?) }).await
@@ -519,6 +546,27 @@ pub async fn begin_oauth(
             key: store_key,
         };
         let begun = App::begin_oauth(&store, &homeserver, &comes_back_to, &home, true).await?;
+        Ok(Arc::new(OAuthSignIn(Mutex::new(Some(begun)))))
+    })
+    .await
+}
+
+/// Begins making an account at the server's own page: see `App::begin_signup`. What it is
+/// given, and what comes after, are as with `begin_oauth`.
+#[uniffi::export]
+pub async fn begin_signup(
+    store_dir: String,
+    store_key: Option<Vec<u8>>,
+    homeserver: String,
+    comes_back_to: String,
+    home: String,
+) -> Result<Arc<OAuthSignIn>, ClientError> {
+    in_runtime(async move {
+        let store = StoreConfig {
+            base: store_dir,
+            key: store_key,
+        };
+        let begun = App::begin_signup(&store, &homeserver, &comes_back_to, &home, true).await?;
         Ok(Arc::new(OAuthSignIn(Mutex::new(Some(begun)))))
     })
     .await
@@ -1352,6 +1400,12 @@ impl Client {
         Subscription::new(self.app.subscribe_catching_up(Box::new(move |catching_up| {
             listener.on_change(catching_up);
         })))
+    }
+
+    /// Returns once the app has caught up with the server, and whether it has: see
+    /// `App::caught_up`.
+    pub async fn caught_up(self: Arc<Self>) -> bool {
+        in_runtime(async move { self.app.caught_up().await }).await
     }
 
     pub fn subscribe_rooms(

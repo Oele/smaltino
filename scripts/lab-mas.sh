@@ -169,6 +169,12 @@ config["clients"] = [{
 config["account"] = {"password_registration_enabled": True, "password_registration_email_required": False}
 # Tokens that last a minute, the shortest there is: a test can see one renewed.
 config["experimental"] = {"access_token_ttl": 60}
+# As at the homeservers, no limits: every test's browser comes from the door's one address, and
+# of itself the service lets three new accounts an hour and a few sign-ins a minute through.
+config["rate_limiting"] = {
+    "login": {"per_ip": {"burst": 10000, "per_second": 10000}, "per_account": {"burst": 10000, "per_second": 10000}},
+    "registration": {"burst": 10000, "per_second": 10000},
+}
 yaml.safe_dump(config, open(path, "w"), sort_keys=False)
 PY
     docker run -d --name "$MAS" --network "$INSIDE" \

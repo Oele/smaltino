@@ -66,10 +66,15 @@ class AppTest: XCTestCase {
                               associatedError: issue.associatedError, attachments: []))
     }
 
+    /// What the step after signing in (DeviceCheckView.swift) is to do: nothing, as for the
+    /// account's first device, which goes straight to its rooms; show, for the test to go on
+    /// with; or be passed without confirming the device, which the rooms go on saying.
+    enum DeviceStep { case first, confirm, later }
+
     /// Starts the app and signs in on its form; the room list is then on screen (iOS's offer
-    /// to keep the password, kept away, answered should it come). A picture of the filled-in
-    /// form is kept unless `picture` is false (a run on the phone that keeps none).
-    func signIn(_ lab: Lab, _ name: String, _ password: String, picture: Bool = true) {
+    /// to keep the password, kept away, answered should it come), but for `.confirm`. A picture
+    /// of the filled-in form is kept unless `picture` is false (a run on the phone that keeps none).
+    func signIn(_ lab: Lab, _ name: String, _ password: String, picture: Bool = true, device: DeviceStep = .first) {
         app.launch()
         let server = app.textFields["server"]
         XCTAssertTrue(server.waitForExistence(timeout: 30), "the sign-in form")
@@ -81,12 +86,37 @@ class AppTest: XCTestCase {
         app.secureTextFields["password"].typeText(password)
         if picture { shot("sign-in") }
         app.buttons["sign-in"].tap()
+        switch device {
+        case .first: break
+        case .confirm:
+            waitForConfirmation()
+            return
+        case .later: postponeConfirmation()
+        }
         if Phone.here {
             XCTAssertTrue(Phone.signedIn(app), "the room list")
         } else {
             XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 60), "the room list")
         }
         notNowToSavingThePassword()
+    }
+
+    /// Waits for the step after signing in, on a device that is not the account's first.
+    func waitForConfirmation() {
+        XCTAssertTrue(element("recovery-key-entry").waitForExistence(timeout: 60), "the new device is to be confirmed")
+        notNowToSavingThePassword()
+        XCTAssertTrue(element("device-check-title").exists)
+        XCTAssertFalse(app.buttons["account"].exists || app.buttons["start"].exists, "no room list before that")
+        XCTAssertFalse(element("reset-identity").exists || element("continue-unconfirmed").exists, "what the step does not offer at once")
+    }
+
+    /// Past the step after signing in, without confirming this device: it stays unverified.
+    func postponeConfirmation() {
+        waitForConfirmation()
+        let help = element("cannot-confirm")
+        if !help.isHittable { reach(help, "the way past the step") }
+        tap(help, until: element("continue-unconfirmed"), "what going on without means")
+        tap(element("continue-unconfirmed"), until: app.buttons["account"], "the room list, without confirming")
     }
 
     /// Opens a folded room-list section once its rooms arrive. Touched again while it stays
@@ -212,8 +242,19 @@ class AppTest: XCTestCase {
     /// is waited for first (`comes`).
     func tap(_ element: XCUIElement, until then: XCUIElement, _ what: String, timeout: TimeInterval = 60) {
         comes(element, or: then, timeout: timeout)
-        for _ in 0..<3 where element.exists {
+        for again in 0..<3 where element.exists {
             notNowToSavingThePassword(seconds: 0)
+            // Touched before, and nothing yet: on a busy Mac that touch may still be on its way
+            // to what it opens, and what was touched goes, or takes no other touch meanwhile (an
+            // invitation being accepted: the nightly of 2026-12-25). Looked at in one go right
+            // before the touch, as XCTest fails the test over a touch of what is not there.
+            if again > 0 {
+                if then.exists { return }
+                guard let now = try? element.snapshot(), now.isEnabled else {
+                    if then.waitForExistence(timeout: 8) { return }
+                    continue
+                }
+            }
             element.tap()
             if then.waitForExistence(timeout: 8) { return }
         }

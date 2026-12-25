@@ -714,6 +714,7 @@ pub fn emoji_shown(stage: &Verification) -> Option<Vec<VerificationEmoji>> {
 #[allow(clippy::ref_option, clippy::trivially_copy_pass_by_ref)]
 pub fn is_trusted(security: &Option<Security>) -> Option<()> {
     security
+        .as_ref()
         .filter(|s| s.device == DeviceTrust::Verified && s.backing_up)
         .map(|_| ())
 }

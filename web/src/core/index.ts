@@ -45,6 +45,7 @@ import type { ImagePack } from "./generated/ImagePack";
 import type { EmojiPermissions } from "./generated/EmojiPermissions";
 import type { EmojiZipPreview } from "./generated/EmojiZipPreview";
 import type { Joining } from "./generated/Joining";
+import type { SignInWays } from "./generated/SignInWays";
 import type { Levels } from "./generated/Levels";
 import type { Role } from "./generated/Role";
 import type { RoomSettings } from "./generated/RoomSettings";
@@ -61,6 +62,7 @@ import type { RoomFiles } from "./generated/RoomFiles";
 import type { RoomPolls } from "./generated/RoomPolls";
 import type { RoomSummary } from "./generated/RoomSummary";
 import type { LinkPreview } from "./generated/LinkPreview";
+import type { MessageLink } from "./generated/MessageLink";
 import type { OutgoingPreview } from "./generated/OutgoingPreview";
 import type { SearchResults } from "./generated/SearchResults";
 import type { SearchFilter } from "./generated/SearchFilter";
@@ -101,6 +103,7 @@ import type { Reply, Request, SignedIn } from "./worker";
 
 export type { RoomListFilter } from "./generated/RoomListFilter";
 export type { Effect } from "./generated/Effect";
+export type { IdentityReplaced } from "./generated/IdentityReplaced";
 export type { IdentityReset } from "./generated/IdentityReset";
 export type { IdentityChange } from "./generated/IdentityChange";
 export type { Shield } from "./generated/Shield";
@@ -161,6 +164,7 @@ export type {
   RoomPolls,
   RoomSummary,
   LinkPreview,
+  MessageLink,
   SearchAbilities,
   SearchFilter,
   SearchKind,
@@ -605,13 +609,7 @@ export class Timeline {
   }
 }
 
-/** How one can sign in at a server: with a password typed here, at the server's own page in the browser, or both. */
-export interface SignInWays {
-  password: boolean;
-  browser: boolean;
-  /** The older way through a browser ("single sign-on"). */
-  sso: boolean;
-}
+export type { SignInWays };
 
 /** Asks a server how one can sign in there. */
 export async function signInWays(homeserver: string): Promise<SignInWays> {
@@ -631,27 +629,61 @@ export class Client {
    * there, not here. `show` is given the page's address as soon as it is known; the
    * promise resolves when the user has signed in there and the window has come back.
    * `sso` is for a server that has only the older way of doing this. With `again`, as the
-   * device of that account, which signs in again (see `loginAgain`).
+   * device of that account, which signs in again (see `loginAgain`). With `create`, at the
+   * page where an account is made, which signs in with it.
+   *
+   * `signal` ends the waiting, and the promise fails with its reason; it has no hold any more
+   * once the window has come back, which `onFinishing` tells.
    */
-  static async loginInBrowser(homeserver: string, sso: boolean, show: (url: string) => void, again?: SignInAgain): Promise<Client> {
+  static async loginInBrowser(
+    homeserver: string,
+    { sso, again, create }: { sso: boolean; again?: SignInAgain; create: boolean },
+    show: (url: string) => void,
+    signal: AbortSignal,
+    onFinishing: () => void,
+  ): Promise<Client> {
     await loadCore();
     await deleteStaleStores();
+    signal.throwIfAborted();
     const home = `${location.origin}/`;
-    // Any page can send a browser to the page that comes back (a link to it, say), with
-    // made-up words: only the answer to this sign-in is taken, and anything else is passed
-    // over while the sign-in goes on waiting for its answer.
-    const cameBack = new Promise<string>((resolve) => {
-      const channel = new BroadcastChannel("smaltino.oauth");
-      channel.onmessage = async (event: MessageEvent<{ url?: string }>) => {
-        const url = event.data?.url;
-        if (typeof url !== "string") return;
-        if (!(await ask<boolean>({ op: "answersOauth", cameBackWith: url }))) return;
-        channel.close();
-        resolve(url);
-      };
+    const attempt = ++lastNumber;
+    const channel = new BroadcastChannel("smaltino.oauth");
+    let cancel: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      cancel = () => reject(signal.reason);
+      signal.addEventListener("abort", cancel, { once: true });
     });
-    show(await ask<string>({ op: "beginOauth", homeserver, comesBackTo: `${home}oauth.html`, home, sso, again: again?.session }));
-    const device = await ask<SignedIn>({ op: "finishOauth", cameBackWith: await cameBack });
+    let answer: string;
+    try {
+      const url = await Promise.race([
+        ask<string>({ op: "beginOauth", attempt, homeserver, comesBackTo: `${home}oauth.html`, home, sso, again: again?.session, create }),
+        cancelled,
+      ]);
+      // Any page can send a browser to the page that comes back (a link to it, say), with
+      // made-up words: only the answer to this sign-in is taken, and anything else is passed
+      // over while the sign-in goes on waiting for its answer. So is the late answer of one
+      // that was cancelled.
+      const cameBack = new Promise<string>((resolve, reject) => {
+        channel.onmessage = (event: MessageEvent<{ url?: string }>) => {
+          const url = event.data?.url;
+          if (typeof url !== "string") return;
+          ask<boolean>({ op: "answersOauth", attempt, cameBackWith: url }).then((matches) => {
+            if (matches) resolve(url);
+          }, reject);
+        };
+      });
+      show(url);
+      answer = await Promise.race([cameBack, cancelled]);
+      signal.throwIfAborted();
+    } catch (error) {
+      await ask({ op: "cancelOauth", attempt });
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", cancel!);
+      channel.close();
+    }
+    onFinishing();
+    const device = await ask<SignedIn>({ op: "finishOauth", attempt, cameBackWith: answer });
     keepSignedIn(device);
     return new Client(device);
   }
@@ -895,6 +927,14 @@ export class Client {
    */
   onCatchingUp(listener: (catchingUp: boolean) => void): () => void {
     return listen("subscribeCatchingUp", listener);
+  }
+
+  /**
+   * Resolves once the app has caught up with the server and has put away what came, to
+   * whether it has: when to repeat a search whose results say `behind`.
+   */
+  caughtUp(): Promise<boolean> {
+    return this.call("caughtUp");
   }
 
   /** The bytes of an attachment; `source` is the `source` or `thumbnail` of a media item. */

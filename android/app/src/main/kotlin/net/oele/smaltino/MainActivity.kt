@@ -78,6 +78,7 @@ import net.oele.smaltino.core.AccountState
 import net.oele.smaltino.core.RoomListFilter
 import net.oele.smaltino.core.RoomSummary
 import net.oele.smaltino.ui.AccountScreen
+import net.oele.smaltino.ui.DeviceCheck
 import net.oele.smaltino.ui.NewChatScreen
 import net.oele.smaltino.ui.Starting
 import net.oele.smaltino.core.Membership
@@ -180,16 +181,18 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                                 }
                                 // (A form of its own for each account to sign in again, or that could not be
                                 // read: nothing typed carries over.)
-                                is Stage.SignedOut -> key(now.again, now.unread) { SignInScreen(account, now.notice, now.back, now.again, now.unread) }
+                                is Stage.SignedOut -> key(now.again, now.unread) {
+                                    SignInScreen(account, now.notice, now.back, now.again, now.unread, now.noticeServer)
+                                }
                                 // Another account is another app as far as the screens go: nothing
                                 // that was remembered for the one holds for the other.
                                 // In a store's build, the community rules first, where the account has not
                                 // agreed to them (ui/CommunityRules.kt, Distribution.kt).
                                 is Stage.SignedIn -> key(now.client) {
                                     if (Built.asksRules) {
-                                        AgreedToRules(now.client, onSignOut = account::signOut) { Chat(account, now.client) }
+                                        AgreedToRules(now.client, onSignOut = account::signOut) { Chat(account, now) }
                                     } else {
-                                        Chat(account, now.client)
+                                        Chat(account, now)
                                     }
                                 }
                             }
@@ -366,20 +369,32 @@ private val LocalSmallWindow = compositionLocalOf { false }
 
 /** Signed in: the room list, or the one room that is open on top of it. */
 @Composable
-private fun Chat(signedIn: Account, client: Client) {
+private fun Chat(signedIn: Account, session: Stage.SignedIn) {
+    val client = session.client
+    // Locked or suspended by the server's admin (ui/Restricted.kt).
+    val restricted by signedIn.accountState.collectAsStateWithLifecycle()
+    val trust = rememberTrust(client)
+    // Just signed in: this device first. A notification that was touched, or something shared,
+    // waits for the conversations meanwhile.
+    if (session.confirming) {
+        val scope = rememberCoroutineScope()
+        when (val state = restricted) {
+            is AccountState.Locked -> AccountLockedScreen(state.reason) { scope.launch { signedIn.signOut() } }
+            else -> DeviceCheck(client, trust, onDone = { signedIn.confirmed(client) }, onSignOut = signedIn::signOut)
+        }
+        return
+    }
     val rooms = rememberRooms(client)
     val list by rooms.list.collectAsStateWithLifecycle()
     val sync by signedIn.sync.collectAsStateWithLifecycle()
     val catchingUp by signedIn.catchingUp.collectAsStateWithLifecycle()
-    // Locked or suspended by the server's admin (ui/Restricted.kt).
-    val restricted by signedIn.accountState.collectAsStateWithLifecycle()
-    val trust = rememberTrust(client)
     // The conversation that is open. A new start of the app begins where the last one was.
     var open by rememberSaveable(client) { mutableStateOf(signedIn.openRoom) }
     // The account's own screen, over whatever else is open.
     var account by rememberSaveable(client) { mutableStateOf(false) }
     // Where it opens: at the setting of when pictures show, from the offer of that choice by a
-    // picture that waits (MediaOffer.kt); else where it would.
+    // picture that waits (MediaOffer.kt), or at the devices, where the account's new identity is
+    // not the user's (Replaced.kt); else where it would.
     var accountAt by rememberSaveable(client) { mutableStateOf<String?>(null) }
     // Parental control, as it stands: while it holds, the account's screen asks for its code,
     // and the ways to what it refuses are left out. Left, that screen locks it again.
@@ -649,7 +664,7 @@ private fun Chat(signedIn: Account, client: Client) {
                 open = it
                 details = false
             },
-            onAccount = { openAccount() },
+            onAccount = { openAccount(it) },
             onNew = { starting = it.id },
             onSearch = {
                 found = null
@@ -668,7 +683,7 @@ private fun Chat(signedIn: Account, client: Client) {
     // Over what stands in a conversation's place beside a list that is compact or hidden
     // (nothing open, the search): what the list would say over itself, as over a conversation.
     val foldedNotices: @Composable () -> Unit = {
-        FoldedListNotices(client, sync, catchingUp, trust, onOpen = ::go, onAccount = { openAccount() })
+        FoldedListNotices(client, sync, catchingUp, trust, onOpen = ::go, onAccount = { openAccount(it) })
     }
     // Each screen, drawn by whichever of the layers below shows it.
     val screen: @Composable (Showing) -> Unit = { showing ->
@@ -806,7 +821,7 @@ private fun Chat(signedIn: Account, client: Client) {
                     onOpenRoom = ::go,
                     onVerifying = { openAccount() },
                     backToRooms = !wide || searching,
-                    listNotices = { ListNotices(trust) { openAccount() } },
+                    listNotices = { ListNotices(trust) { openAccount(it) } },
                 )
             }
             Kind.OPENING -> {

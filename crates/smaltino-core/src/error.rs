@@ -92,6 +92,9 @@ pub enum Error {
     NotASetting,
     NotAnAddress,
     SignIn(String),
+    /// Asked for the page where an account is made, of a server that has none, or lets nobody
+    /// make one (`oauth.rs`).
+    NoSignUp,
     Gifs(String),
     NoSuchPack,
     StickerNeedsAName,
@@ -271,6 +274,7 @@ impl std::fmt::Display for Error {
                 "signing in at the server's page did not work: {problem}",
                 &[("problem", e)],
             ),
+            Self::NoSignUp => t("this server doesn't let people create an account"),
             Self::Gifs(e) => t_with("GIFs: {problem}", &[("problem", e)]),
             Self::NoSuchPack => t("that pack of stickers is not there (any more)"),
             Self::StickerNeedsAName => t("a sticker needs a name of letters or digits"),

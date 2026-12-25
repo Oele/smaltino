@@ -1,7 +1,7 @@
 diff -ruN a/src/account.rs b/src/account.rs
 --- a/src/account.rs
 +++ b/src/account.rs
-@@ -13,6 +13,12 @@
+@@ -13,6 +13,15 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -11,10 +11,13 @@ diff -ruN a/src/account.rs b/src/account.rs
 +// `fetch_account_data_unless_synced_absent` asks the server for an event only where
 +// neither sync nor the server already showed that there is none. See vendor/README.md and
 +// vendor/matrix-sdk.patch in the smaltino repository.
++//
++// Changed for smaltino on 2026-12-25: a room marked as direct is one at once, before a sync
++// says so (`mark_as_dm`). Same places.
  
  use futures_core::Stream;
  use futures_util::{StreamExt, stream};
-@@ -1049,6 +1055,89 @@
+@@ -1049,6 +1058,89 @@
          Ok(self.fetch_account_data(C::TYPE.into()).await?.map(Raw::cast_unchecked))
      }
  
@@ -104,7 +107,7 @@ diff -ruN a/src/account.rs b/src/account.rs
      /// Set the given account data event.
      ///
      /// # Examples
-@@ -1086,6 +1175,7 @@
+@@ -1086,6 +1178,7 @@
  
          let request = set_global_account_data::v3::Request::new(own_user.to_owned(), &content)?;
  
@@ -112,7 +115,7 @@ diff -ruN a/src/account.rs b/src/account.rs
          Ok(self.client.send(request).await?)
      }
  
-@@ -1097,6 +1187,7 @@
+@@ -1097,6 +1190,7 @@
      ) -> Result<set_global_account_data::v3::Response> {
          let own_user = self.client.user_id().ok_or(Error::AuthenticationRequired)?;
  
@@ -120,7 +123,17 @@ diff -ruN a/src/account.rs b/src/account.rs
          let request =
              set_global_account_data::v3::Request::new_raw(own_user.to_owned(), event_type, content);
  
-@@ -1660,6 +1751,13 @@
+@@ -1151,7 +1245,8 @@
+         // TODO: We should probably save the fact that we need to send this out
+         // because otherwise we might end up in a state where we have a DM that
+         // isn't marked as one.
+-        self.set_account_data(content).await?;
++        self.set_account_data(content.clone()).await?;
++        self.client.took_direct_rooms(&content).await;
+ 
+         Ok(())
+     }
+@@ -1660,6 +1755,13 @@
          .map(|get_raw| get_raw.content))
  }
  
@@ -400,7 +413,7 @@ diff -ruN a/src/client/builder/mod.rs b/src/client/builder/mod.rs
 diff -ruN a/src/client/mod.rs b/src/client/mod.rs
 --- a/src/client/mod.rs
 +++ b/src/client/mod.rs
-@@ -14,6 +14,31 @@
+@@ -14,6 +14,34 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -429,10 +442,13 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
 +//
 +// Changed for smaltino on 2026-12-24: joining a room with a request configuration of its
 +// own (`join_room_by_id_with_config`, `join_room_by_id_or_alias_with_config`). Same places.
++//
++// Changed for smaltino on 2026-12-25: a room marked as direct here is one at once, before a
++// sync says so (`took_direct_rooms`). Same places.
  
  #[cfg(feature = "unstable-msc4536")]
  use std::sync::OnceLock as StdOnceLock;
-@@ -87,7 +112,8 @@
+@@ -87,13 +115,15 @@
              uiaa,
              user_directory::search_users,
          },
@@ -442,7 +458,15 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          path_builder::PathBuilder,
      },
      assign,
-@@ -150,6 +176,7 @@
+     events::{
+         AnyToDeviceEvent, ToDeviceEventType, beacon_info::OriginalSyncBeaconInfoEvent,
+-        direct::DirectUserIdentifier, room::encryption::PossiblyRedactedRoomEncryptionEventContent,
++        direct::{DirectEventContent, DirectUserIdentifier},
++        room::encryption::PossiblyRedactedRoomEncryptionEventContent,
+     },
+     presence::PresenceState,
+     push::Ruleset,
+@@ -150,6 +180,7 @@
      },
  };
  
@@ -450,7 +474,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  mod builder;
  pub(crate) mod caches;
  pub(crate) mod futures;
-@@ -200,6 +227,17 @@
+@@ -200,6 +231,17 @@
      TokensRefreshed,
  }
  
@@ -468,7 +492,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  /// Information about the server vendor obtained from the federation API.
  #[derive(Debug, Clone, PartialEq, Eq)]
  #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-@@ -269,6 +307,21 @@
+@@ -269,6 +311,21 @@
      #[cfg(feature = "e2e-encryption")]
      pub(crate) backup_modify_lock: Mutex<()>,
  
@@ -490,7 +514,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Lock ensuring that we're going to attempt to upload backups for a single
      /// requester.
      #[cfg(feature = "e2e-encryption")]
-@@ -344,6 +397,13 @@
+@@ -344,6 +401,13 @@
      /// The sliding sync version.
      sliding_sync_version: StdRwLock<SlidingSyncVersion>,
  
@@ -504,7 +528,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Default presence state to send with generated sync requests.
      ///
      /// This is process-local. Consumers that create clients in multiple
-@@ -462,6 +522,8 @@
+@@ -462,6 +526,8 @@
          broadcast::Sender<Option<DuplicateOneTimeKeyErrorMessage>>,
  
      pub(crate) media_fetcher: RwLock<Arc<dyn MediaFetcher>>,
@@ -513,7 +537,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
  
      /// When `Some`, `m.call` auto-sync is enabled and the held
      /// [`AutomaticCallStatus`] owns the event handler registration. Dropping
-@@ -519,6 +581,8 @@
+@@ -519,6 +585,8 @@
              homeserver: StdRwLock::new(homeserver),
              auth_ctx,
              sliding_sync_version: StdRwLock::new(sliding_sync_version),
@@ -522,7 +546,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
              sync_presence,
              http_client,
              base_client,
-@@ -554,6 +618,8 @@
+@@ -554,6 +622,8 @@
              #[cfg(feature = "e2e-encryption")]
              duplicate_key_upload_error_sender: broadcast::channel(1).0,
              media_fetcher: RwLock::new(media_fetcher),
@@ -531,7 +555,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
              #[cfg(feature = "unstable-msc4426")]
              automatic_call_status: StdMutex::new(None),
          };
-@@ -833,6 +899,21 @@
+@@ -833,6 +903,21 @@
          *lock = version;
      }
  
@@ -553,7 +577,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Get the default presence state used by generated sync requests.
      pub(crate) fn sync_presence(&self) -> PresenceState {
          self.inner.sync_presence.read().unwrap().clone()
-@@ -941,6 +1022,18 @@
+@@ -941,6 +1026,18 @@
          self.auth_ctx().access_token()
      }
  
@@ -572,7 +596,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
      /// Set the presence state for the current user.
      ///
      /// The presence state is stored as the default used by future generated
-@@ -2114,13 +2207,23 @@
+@@ -2114,13 +2211,23 @@
      /// * `room_id` - The `RoomId` of the room to be joined.
      #[instrument(skip(self))]
      pub async fn join_room_by_id(&self, room_id: &RoomId) -> Result<Room> {
@@ -597,7 +621,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          self.finish_join_room(&response.room_id, pre_join_info).await
      }
  
-@@ -2140,6 +2243,17 @@
+@@ -2140,6 +2247,17 @@
          alias: &RoomOrAliasId,
          server_names: &[OwnedServerName],
      ) -> Result<Room> {
@@ -615,7 +639,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          let room_id = match <&RoomId>::try_from(alias) {
              Ok(room_id) => room_id,
              Err(room_alias) => &self.resolve_room_alias(room_alias).await?.room_id,
-@@ -2148,7 +2262,7 @@
+@@ -2148,7 +2266,7 @@
          let request = assign!(join_room_by_id_or_alias::v3::Request::new(alias.to_owned()), {
              via: server_names.to_owned(),
          });
@@ -624,7 +648,23 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          self.finish_join_room(&response.room_id, pre_join_info).await
      }
  
-@@ -2448,7 +2562,18 @@
+@@ -2283,6 +2401,15 @@
+         Ok(joined_room)
+     }
+ 
++    /// Take over which rooms are direct, as the homeserver just took it from us
++    /// (`m.direct`): they are so at once, and not only when a sync says it. Where
++    /// that fails, sync says it a moment later.
++    pub(crate) async fn took_direct_rooms(&self, content: &DirectEventContent) {
++        if let Err(error) = self.base_client().receive_direct_rooms(content).await {
++            warn!("Failed to take over which rooms are direct: {error}");
++        }
++    }
++
+     /// Create a DM room.
+     ///
+     /// Convenience shorthand for [`create_room`][Self::create_room] with the
+@@ -2448,7 +2575,18 @@
          HttpError: From<FromHttpResponseError<Request::EndpointError>>,
      {
          let homeserver = self.homeserver().to_string();
@@ -644,7 +684,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          let skip_auth = config.map(|c| c.skip_auth).unwrap_or(self.request_config().skip_auth);
  
          let path_builder_input =
-@@ -2475,6 +2600,19 @@
+@@ -2475,6 +2613,19 @@
              self.auth_ctx().set_access_token_expired(access_token);
          }
  
@@ -664,7 +704,7 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          result
      }
  
-@@ -4549,6 +4687,24 @@
+@@ -4549,6 +4700,24 @@
          // Disable send queues so no new sends hit the stores.
          self.send_queue().set_enabled(false).await;
  
@@ -689,21 +729,64 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          // Close all stores (waits for in-flight ops, closes connections).
          self.base_client().close_stores().await?;
  
+diff -ruN a/src/encryption/backups/mod.rs b/src/encryption/backups/mod.rs
+--- a/src/encryption/backups/mod.rs
++++ b/src/encryption/backups/mod.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-25: the version of the backup on the server can be asked
++// for (`fetch_version_on_server`). See vendor/README.md and vendor/matrix-sdk.patch in the
++// smaltino repository.
+ 
+ //! Room key backup support
+ //!
+@@ -402,6 +406,14 @@
+         Ok(exists_on_server)
+     }
+ 
++    /// (smaltino) The version of the backup on the server, if there is one:
++    /// always asked for, as by [`Self::fetch_exists_on_server`].
++    pub(super) async fn fetch_version_on_server(&self) -> Result<Option<String>, Error> {
++        let version = self.get_current_version().await?.map(|backup| backup.version);
++        self.client.inner.e2ee.backup_state.set_backup_exists_on_server(version.is_some());
++        Ok(version)
++    }
++
+     /// Does a backup exist on the server?
+     ///
+     /// This method is identical to [`Self::fetch_exists_on_server`] except that
 diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 --- a/src/encryption/mod.rs
 +++ b/src/encryption/mod.rs
-@@ -12,6 +12,10 @@
+@@ -12,6 +12,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-21: our secret requests go out only behind our
-+// `m.key.verification.done` (`secrets_behind_done`), and two switches for tests. See
-+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
++// `m.key.verification.done` (`secrets_behind_done`), and two switches for tests. And on
++// 2026-12-25: no new cross-signing identity where the account shows signs of having had one
++// (`shows_signs_of_an_identity`). See vendor/README.md and vendor/matrix-sdk.patch in the
++// smaltino repository.
  
  #![doc = include_str!("../docs/encryption.md")]
  #![cfg_attr(target_family = "wasm", allow(unused_imports))]
-@@ -118,6 +122,7 @@
+@@ -24,7 +30,10 @@
+     iter, mem,
+     path::{Path, PathBuf},
+     str::FromStr,
+-    sync::Arc,
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++    },
+     time::Duration,
+ };
+ 
+@@ -118,6 +127,7 @@
  pub mod identities;
  pub mod recovery;
  pub mod secret_storage;
@@ -711,25 +794,31 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
  pub(crate) mod tasks;
  pub mod verification;
  
-@@ -216,6 +221,9 @@
+@@ -216,6 +226,14 @@
      /// All state related to secret storage recovery.
      pub recovery_state: SharedObservable<RecoveryState>,
  
 +    /// (smaltino) What keeps our secret requests behind our done.
 +    pub secrets_behind_done: secrets_behind_done::SecretsBehindDone,
 +
++    /// (smaltino) Whether the server gives no cross-signing identity for this
++    /// account although the account shows signs of having had one, so that
++    /// none was made here (see `Encryption::shows_signs_of_an_identity`).
++    pub identity_missing: AtomicBool,
++
      /// State for the dehydrated-devices manager (event channel, scheduled
      /// rotation task).
      #[cfg(feature = "unstable-msc3814")]
-@@ -230,6 +238,7 @@
+@@ -230,6 +248,8 @@
              tasks: StdMutex::new(Default::default()),
              backup_state: Default::default(),
              recovery_state: Default::default(),
 +            secrets_behind_done: Default::default(),
++            identity_missing: Default::default(),
              #[cfg(feature = "unstable-msc3814")]
              dehydrated_devices_state: Default::default(),
          }
-@@ -991,36 +1000,52 @@
+@@ -991,36 +1011,52 @@
  
      #[instrument(skip_all)]
      pub(crate) async fn send_outgoing_requests(&self) -> Result<()> {
@@ -770,13 +859,13 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 -        let requests = outgoing_requests.buffer_unordered(MAX_CONCURRENT_REQUESTS);
 +        Ok(())
 +    }
-+
-+    /// Sends `requests` side by side; returns whether every done among them is through.
-+    async fn send_outgoing_request_batch(&self, requests: Vec<OutgoingRequest>) -> bool {
-+        const MAX_CONCURRENT_REQUESTS: usize = 20;
  
 -        requests
 -            .for_each(|r| async move {
++    /// Sends `requests` side by side; returns whether every done among them is through.
++    async fn send_outgoing_request_batch(&self, requests: Vec<OutgoingRequest>) -> bool {
++        const MAX_CONCURRENT_REQUESTS: usize = 20;
++
 +        stream::iter(requests)
 +            .map(|r| async move {
 +                let done = secrets_behind_done::carries_done(&r);
@@ -801,7 +890,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      }
  }
  
-@@ -1186,6 +1211,26 @@
+@@ -1186,6 +1222,26 @@
          self.client.inner.e2ee.encryption_settings
      }
  
@@ -828,6 +917,78 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      /// Get the public ed25519 key of our own device. This is usually what is
      /// called the fingerprint of the device.
      pub async fn ed25519_key(&self) -> Option<String> {
+@@ -1791,6 +1847,9 @@
+     /// This will only create a new cross-signing identity if the user had never
+     /// done it before. If the user did it before, then this is a no-op.
+     ///
++    /// (smaltino) Nor does it create one where the server gives no identity
++    /// but the account has secret storage or a key backup made elsewhere.
++    ///
+     /// See also the documentation of [`Self::bootstrap_cross_signing`] for the
+     /// behavior of this function.
+     ///
+@@ -1844,12 +1903,48 @@
+         self.ensure_initial_key_query().await?;
+ 
+         if self.client.encryption().get_user_identity(user_id).await?.is_none() {
++            // (smaltino) An account that had an identity gets no other one unasked.
++            if self.shows_signs_of_an_identity().await? {
++                warn!(
++                    "The server gives no cross-signing identity for this account, which has a key \
++                     backup or secret storage: not making a new one"
++                );
++                self.client.inner.e2ee.identity_missing.store(true, Ordering::SeqCst);
++                self.update_verification_state().await;
++                return Ok(());
++            }
++
+             self.bootstrap_cross_signing(auth_data).await?;
+         }
+ 
+         Ok(())
+     }
+ 
++    /// (smaltino) Whether an account for which the server gives no
++    /// cross-signing identity looks as if it had one all the same: it has
++    /// secret storage, or a key backup that this device did not make itself.
++    ///
++    /// A new identity made then would replace the old one for everybody who
++    /// knows it, and with the password at hand (as right after a login) the
++    /// server allows it.
++    async fn shows_signs_of_an_identity(&self) -> Result<bool> {
++        if self.secret_storage().is_enabled().await? {
++            return Ok(true);
++        }
++
++        // (Not our own backup: where uploading the identity failed on the first
++        // start, the backup was made all the same, and the identity is to be tried
++        // again on the next.)
++        let Some(version) = self.backups().fetch_version_on_server().await? else {
++            return Ok(false);
++        };
++        let olm_machine = self.client.olm_machine().await;
++        let olm_machine = olm_machine.as_ref().ok_or(Error::NoOlmMachine)?;
++        let ours = olm_machine.backup_machine().get_backup_keys().await?;
++
++        Ok(ours.decryption_key.is_none() || ours.backup_version.as_ref() != Some(&version))
++    }
++
+     /// Export E2EE keys that match the given predicate encrypting them with the
+     /// given passphrase.
+     ///
+@@ -2368,7 +2463,11 @@
+ 
+                     if is_verified {
+                         self.client.inner.verification_state.set(VerificationState::Verified);
+-                    } else if matches!(self.get_user_identity(device.user_id()).await, Ok(None)) {
++                    } else if matches!(self.get_user_identity(device.user_id()).await, Ok(None))
++                        // (smaltino) Unless there should be one, and the server gives none:
++                        // then nothing vouches for this device.
++                        && !self.client.inner.e2ee.identity_missing.load(Ordering::SeqCst)
++                    {
+                         // We don't know our own identity yet, so we can't tell
+                         // whether we're verified; it'll be updated after the
+                         // next keys query.
 diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
 --- a/src/encryption/recovery/mod.rs
 +++ b/src/encryption/recovery/mod.rs
@@ -3867,6 +4028,27 @@ diff -ruN a/src/media.rs b/src/media.rs
                      .add_media_content(request, content.clone(), IgnoreMediaRetentionPolicy::No)
                      .await?;
              }
+diff -ruN a/src/room/mod.rs b/src/room/mod.rs
+--- a/src/room/mod.rs
++++ b/src/room/mod.rs
+@@ -11,6 +11,9 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino: a room marked as direct, or not any more, is so at once, before a sync
++// says so. See vendor/README.md and vendor/matrix-sdk.patch.
+ 
+ //! High-level room API
+ 
+@@ -1940,6 +1943,7 @@
+         let request = set_global_account_data::v3::Request::new(user_id.to_owned(), &content)?;
+ 
+         self.client.send(request).await?;
++        self.client.took_direct_rooms(&content).await;
+         Ok(())
+     }
+ 
 diff -ruN a/src/send_queue/mod.rs b/src/send_queue/mod.rs
 --- a/src/send_queue/mod.rs
 +++ b/src/send_queue/mod.rs

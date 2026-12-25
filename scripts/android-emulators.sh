@@ -116,6 +116,35 @@ wake() {
     "$adb" -s "$serial" shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null
 }
 
+# How high the status bar is and how high the camera's cutout asks it to be, in pixels
+# ("128 128"); nothing while the window manager does not say.
+bars() {
+    "$adb" -s "emulator-$(port "$1")" shell dumpsys window displays 2> /dev/null | tr -d '\r' | awk '
+        !cut && match($0, /DisplayCutout\{insets=Rect\([0-9]+, [0-9]+/) { split(substr($0, RSTART, RLENGTH), c, ", "); cut = c[2] }
+        !bar && match($0, /type=statusBars frame=\[0,0\]\[[0-9]+,[0-9]+/) { n = split(substr($0, RSTART, RLENGTH), b, ","); bar = b[n] }
+        END { if (bar && cut) print bar, cut }' || true
+}
+
+# On a busy machine SystemUI can come up without the device's own resources: a status bar half
+# as high as the camera's cutout (63 instead of 128 pixels, 24 December 2026). Then every test
+# that opens a picture fails with "Compose did not get idle". SystemUI started anew has them.
+# (Not `adb reboot`: the emulator crashed minutes after one. Not on auto, which has no root.)
+mend_status_bar() {
+    local name=$1 serial bar cut tries=0
+    serial="emulator-$(port "$name")"
+    [ "$name" != auto ] || return 0
+    while read -r bar cut < <(bars "$name") && [ "$bar" -lt "$cut" ]; do
+        [ "$tries" -lt 3 ] || { echo "$name: its status bar stays $bar high, under a camera of $cut" >&2; return 1; }
+        tries=$((tries + 1))
+        echo "$name: its status bar is $bar high, under a camera of $cut: SystemUI anew"
+        "$adb" -s "$serial" root > /dev/null && timeout 30 "$adb" -s "$serial" wait-for-device || true
+        "$adb" -s "$serial" shell 'kill $(pidof com.android.systemui)' || true
+        sleep 12
+        "$adb" -s "$serial" unroot > /dev/null && timeout 30 "$adb" -s "$serial" wait-for-device || true
+        wake "$name"
+    done
+}
+
 # What draws for it: the card's name, or SwiftShader when it fell back to software.
 draws() { "$adb" -s "emulator-$(port "$1")" shell dumpsys SurfaceFlinger 2> /dev/null | tr -d '\r' | sed -n 's/^ *GLES: *//p' | head -1; }
 
@@ -126,10 +155,28 @@ start() {
         for _ in $(seq 60); do ! booted "$name" || break; sleep 1; done
         booted "$name" || { echo "$name: adb shows it ($(state "$name")), but it has not booted: restart it" >&2; return 1; }
         wake "$name"
+        mend_status_bar "$name" || return 1
         echo "$name: was running; woken"
         return
     fi
     define "$name"
+    if ! launch "$name"; then
+        # One whose saved state does not load goes on to start without it, and crashed at that
+        # (25 December 2026, twice in a row): once more, from the first without that state.
+        # What is on it stays, and it saves its state anew when it is stopped.
+        grep -q 'Failed to load snapshot' "$log" || return 1
+        echo "$name: its saved state did not load: started without it"
+        launch "$name" -no-snapshot-load || return 1
+    fi
+    wake "$name"
+    mend_status_bar "$name" || return 1
+    echo "$name: started in $((SECONDS - began)) s; woken; draws on $(draws "$name")"
+}
+
+# The emulator's own start, until it has booted; more options for it after the name.
+launch() {
+    local name=$1 log=.lab/emulator-$1.log began=$SECONDS
+    shift
     mkdir -p .lab
     # What the last one said is kept beside it: an emulator that died tells why there, and a
     # start after it would otherwise write over it. One that did not end with "EXIT status=0"
@@ -142,7 +189,7 @@ start() {
         fi
         mv -f "$log" "$log.before"
     fi
-    local command=("$emulator_sdk/emulator/emulator" -avd "$name" -no-window -no-audio -no-boot-anim -port "$(port "$name")")
+    local command=("$emulator_sdk/emulator/emulator" -avd "$name" -no-window -no-audio -no-boot-anim -port "$(port "$name")" "$@")
     if [ -x "$display" ]; then
         command=("$display" "${command[@]}" -gpu host)
     else
@@ -183,8 +230,6 @@ start() {
         sleep 1
     done
     booted "$name" || { echo "$name: not booted after $((SECONDS - began)) s, see $log" >&2; return 1; }
-    wake "$name"
-    echo "$name: started in $((SECONDS - began)) s; woken; draws on $(draws "$name")"
 }
 
 # Down, told through its own console: never by a signal to a process found by name.

@@ -11,6 +11,9 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino: a room marked as direct, or not any more, is so at once, before a sync
+// says so. See vendor/README.md and vendor/matrix-sdk.patch.
 
 //! High-level room API
 
@@ -1940,6 +1943,7 @@ impl Room {
         let request = set_global_account_data::v3::Request::new(user_id.to_owned(), &content)?;
 
         self.client.send(request).await?;
+        self.client.took_direct_rooms(&content).await;
         Ok(())
     }
 

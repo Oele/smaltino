@@ -12,6 +12,7 @@ import { AccountLocked, AccountStateContext, SuspendedBanner, suspendedWords, us
 import { Avatar } from "./Avatar";
 import { MatrixLinks } from "./MessageText";
 import { Button } from "./Button";
+import { ConfirmDevice } from "./ConfirmDevice";
 import { Dialog } from "./Dialog";
 import { foldKeys, ShortcutsDialog, withMod } from "./Shortcuts";
 import { MediaAskedList, NOT_KNOWN_YET, PictureRulesContext, PictureSettingOpener } from "./pictures";
@@ -95,16 +96,136 @@ const LEFT_ASKED_AGAIN_MS = [1500, 5000];
 
 export function Chat({
   client,
+  fresh,
   onSignOut,
   onSignedOut,
   onSignInAgain,
 }: {
   client: Client;
+  /** A device that has just signed in, not one that was signed in here before. */
+  fresh: boolean;
   onSignOut: () => void;
   /** The server has ended this device's session, from another device for instance. */
   onSignedOut: () => void;
   /** The server ended the session but kept the device: the user is to sign in again as it. */
   onSignInAgain: () => void;
+}) {
+  const [sync, setSync] = useState<SyncState>({ state: "idle" });
+  const [account, setAccount] = useState<AccountState>({ state: "usable" });
+  const [security, setSecurity] = useState<Security>();
+  const [verification, setVerification] = useState<Verification>({ stage: "idle" });
+  // The person a verification is with, if it is not between two devices of the account.
+  const [person, setPerson] = useState<PersonParty>();
+  // Whether the device is still to be confirmed: a step of signing in, before any conversation.
+  const [confirming, setConfirming] = useState(fresh);
+  // The room of a call answered during that step: it goes past the step, and into the call.
+  const [answered, setAnswered] = useState<string>();
+  useEffect(() => {
+    const stop = [
+      client.onSyncState(setSync),
+      client.onAccountState(setAccount),
+      client.onSecurity(setSecurity),
+      client.onVerification((next) => {
+        setVerification(next);
+        const party = partyOf(next);
+        if (party) setPerson(party.person);
+        else if (next.stage === "idle") setPerson(undefined);
+      }),
+    ];
+    void client.startSync();
+    return () => stop.forEach((s) => s());
+  }, [client]);
+
+  const openKey = openRoomKey(client);
+  const forgetOpenRoom = () => {
+    try {
+      localStorage.removeItem(openKey);
+    } catch {
+      // Nothing was kept, then.
+    }
+  };
+  const signOut = () => {
+    forgetOpenRoom();
+    onSignOut();
+  };
+
+  const signedOut = sync.state === "signed_out";
+  const signInAgain = sync.state === "sign_in_again";
+  useEffect(() => {
+    if (signedOut) {
+      forgetOpenRoom();
+      onSignedOut();
+    } else if (signInAgain) {
+      onSignInAgain();
+    }
+    // Once: the page is loaded again from there.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedOut, signInAgain]);
+
+  if (confirming) {
+    return (
+      <AccountStateContext.Provider value={account}>
+        {account.state === "locked" ? (
+          <AccountLocked reason={account.reason} onSignOut={signOut} />
+        ) : (
+          <ConfirmDevice
+            client={client}
+            security={security}
+            // (Someone else who asks to verify is answered from the conversations, after this.)
+            verification={person ? { stage: "idle" } : verification}
+            onDone={() => setConfirming(false)}
+            onSignOut={signOut}
+          />
+        )}
+        {account.state !== "locked" && (
+          <Ringing
+            client={client}
+            onAnswer={(roomId) => {
+              setAnswered(roomId);
+              setConfirming(false);
+            }}
+          />
+        )}
+      </AccountStateContext.Provider>
+    );
+  }
+  return (
+    <Conversations
+      client={client}
+      sync={sync}
+      account={account}
+      security={security}
+      verification={verification}
+      person={person}
+      answered={answered}
+      onSignOut={signOut}
+    />
+  );
+}
+
+/** Where the conversation that was open last is kept in this browser, for each account. */
+const openRoomKey = (client: Client) => `smaltino.open-room.${client.userId}`;
+
+/** The conversations and their list, once this device has been through its sign-in. */
+function Conversations({
+  client,
+  sync,
+  account,
+  security,
+  verification,
+  person,
+  answered,
+  onSignOut,
+}: {
+  client: Client;
+  sync: SyncState;
+  account: AccountState;
+  security?: Security;
+  verification: Verification;
+  person?: PersonParty;
+  /** The room of a call that was answered before the conversations showed. */
+  answered?: string;
+  onSignOut: () => void;
 }) {
   const [list, setList] = useState<RoomList>();
   const rooms = list?.rooms;
@@ -305,13 +426,20 @@ export function Chat({
       // Without storage the choice lasts as long as the page.
     }
   }
-  const [sync, setSync] = useState<SyncState>({ state: "idle" });
-  const [account, setAccount] = useState<AccountState>({ state: "usable" });
   const catchingUp = useCatchingUp(client);
   // The open conversation is remembered, per account, so that a reload comes back to it.
-  const openKey = `smaltino.open-room.${client.userId}`;
+  const openKey = openRoomKey(client);
   // A click on a notification that opened the page leads to its room.
   const [selected, setSelected] = useState<string | undefined>(() => roomAsked ?? remembered(openKey));
+  // A call answered before the conversations showed: joined, once, as soon as its room is known.
+  const toJoin = useRef(answered);
+  useEffect(() => {
+    const room = toJoin.current === undefined ? undefined : rooms?.find((r) => r.id === toJoin.current);
+    if (!room) return;
+    toJoin.current = undefined;
+    calls.join(room);
+    setSelected(room.id);
+  }, [rooms, calls]);
   /** Opens the search from the room list, across all conversations: as it was left, or anew on its Chats. */
   const searchAll = () => setSearch((now) => (now?.everywhere ? now : { everywhere: true, roomId: selected ?? "", text: "", tab: "chats" }));
   // The keys that work everywhere (Shortcuts.tsx): finding a conversation, the one above or
@@ -404,11 +532,10 @@ export function Chat({
   // What the "+" under the list offers, while its menu is open; and what was chosen from it.
   const [newMenu, setNewMenu] = useState<MenuPoint>();
   const [starting, setStarting] = useState<Starting>();
-  const [security, setSecurity] = useState<Security>();
   const [showingSecurity, setShowingSecurity] = useState(false);
   // Where the account's dialog opens: at the setting of when pictures show, from the offer of
   // that choice by a picture that waits (MediaOffer.tsx); else where it would.
-  const [securityAt, setSecurityAt] = useState<"pictures">();
+  const [securityAt, setSecurityAt] = useState<"pictures" | "devices">();
   const openPictureSetting = useCallback(() => {
     setSecurityAt("pictures");
     setShowingSecurity(true);
@@ -433,9 +560,6 @@ export function Chat({
     // (The states set are React's own, the same from one drawing to the next.)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [follow]);
-  const [verification, setVerification] = useState<Verification>({ stage: "idle" });
-  // The person a verification is with, if it is not between two devices of the account.
-  const [person, setPerson] = useState<PersonParty>();
   const [verifyingPerson, setVerifyingPerson] = useState(false);
   // The account's own picture, for the top left corner. Looked up again when the account
   // dialog closes, where it may just have been changed.
@@ -464,20 +588,7 @@ export function Chat({
   useEffect(() => {
     const watching = client.watchRooms(setList);
     baseWatch.current = watching;
-    const stop = [
-      client.onSyncState(setSync),
-      client.onAccountState(setAccount),
-      watching.stop,
-      client.onSecurity(setSecurity),
-      client.onVerification((next) => {
-        setVerification(next);
-        const party = partyOf(next);
-        if (party) setPerson(party.person);
-        else if (next.stage === "idle") setPerson(undefined);
-      }),
-    ];
-    void client.startSync();
-    return () => stop.forEach((s) => s());
+    return watching.stop;
   }, [client]);
 
   // Asking someone opens the dialog for it; a request from someone is announced in the
@@ -495,26 +606,6 @@ export function Chat({
       // Without storage a reload starts at the list, as it always did.
     }
   }, [openKey, selected]);
-  const forgetOpenRoom = () => {
-    try {
-      localStorage.removeItem(openKey);
-    } catch {
-      // Nothing was kept, then.
-    }
-  };
-
-  const signedOut = sync.state === "signed_out";
-  const signInAgain = sync.state === "sign_in_again";
-  useEffect(() => {
-    if (signedOut) {
-      forgetOpenRoom();
-      onSignedOut();
-    } else if (signInAgain) {
-      onSignInAgain();
-    }
-    // Once: the page is loaded again from there.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedOut, signInAgain]);
 
   // What arrives is announced by the desktop, if the user asked for that: while they are
   // elsewhere, and while they look at the page, for every room but the one on screen, as in
@@ -693,7 +784,15 @@ export function Chat({
         verified={security?.device === "verified"}
         onOpen={() => (person ? setVerifyingPerson(true) : setShowingSecurity(true))}
       />
-      {security && <SecurityBanner security={security} onOpen={() => setShowingSecurity(true)} />}
+      {security && (
+        <SecurityBanner
+          security={security}
+          onOpen={(at) => {
+            setSecurityAt(at);
+            setShowingSecurity(true);
+          }}
+        />
+      )}
       <NotifyBanner />
     </>
   );
@@ -713,15 +812,7 @@ export function Chat({
   );
   // Locked by the server's admin: nothing else works, and nothing else is shown.
   if (account.state === "locked") {
-    return (
-      <AccountLocked
-        reason={account.reason}
-        onSignOut={() => {
-          forgetOpenRoom();
-          onSignOut();
-        }}
-      />
-    );
+    return <AccountLocked reason={account.reason} onSignOut={onSignOut} />;
   }
   return (
     <AccountStateContext.Provider value={account}>
@@ -1110,10 +1201,7 @@ export function Chat({
             setShowingSecurity(false);
             setSecurityAt(undefined);
           }}
-          onSignOut={() => {
-            forgetOpenRoom();
-            onSignOut();
-          }}
+          onSignOut={onSignOut}
         />
       )}
       {verifyingPerson && person && (

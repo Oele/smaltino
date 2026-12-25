@@ -1,0 +1,38 @@
+import Foundation
+
+/// What was sent from the box of a conversation and could not go: the conversation could not
+/// be opened after all, or the core did not take it. Its box takes it back (`RoomView`,
+/// `takeBack`), so that nothing written or chosen is lost: at once where the conversation is
+/// on screen, else when it is next opened in this run of the app.
+@Observable @MainActor
+final class GivenBack {
+    static let shared = GivenBack()
+
+    struct Unsent {
+        /// What it was: a new message, an answer, or the new words of one.
+        var draft = Draft.new
+        var text = ""
+        var mentions: [Mention] = []
+        var files: [Picked] = []
+        var stickers: [PackImage] = []
+    }
+
+    /// By conversation, in the order in which it was sent.
+    private var waiting: [String: [Unsent]] = [:]
+
+    private func key(_ place: String, _ userId: String) -> String { "\(userId) \(place)" }
+
+    func give(_ one: Unsent, to place: String, for userId: String) {
+        waiting[key(place, userId), default: []].append(one)
+    }
+
+    func count(in place: String, for userId: String) -> Int { waiting[key(place, userId)]?.count ?? 0 }
+
+    func take(from place: String, for userId: String) -> [Unsent] {
+        guard count(in: place, for: userId) > 0 else { return [] }
+        return waiting.removeValue(forKey: key(place, userId)) ?? []
+    }
+
+    /// Forgets all of it: nobody is signed in any more.
+    func forget() { waiting = [:] }
+}

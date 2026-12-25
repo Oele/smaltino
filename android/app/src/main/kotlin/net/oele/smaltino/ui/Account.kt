@@ -128,6 +128,7 @@ import net.oele.smaltino.Built
 import net.oele.smaltino.core.Device
 import net.oele.smaltino.core.EmailAddresses
 import net.oele.smaltino.core.DeviceTrust
+import net.oele.smaltino.core.IdentityReplaced
 import net.oele.smaltino.core.IdentityReset
 import net.oele.smaltino.core.Hearing
 import net.oele.smaltino.core.Notifying
@@ -154,7 +155,10 @@ fun AccountScreen(
     parental: Parental? = null,
     rooms: List<RoomSummary> = emptyList(),
     onParental: (Parental) -> Unit = {},
-    /** Opened at a setting: [PICTURES_SETTING], when pictures show (from the offer of that choice, MediaOffer.kt). */
+    /**
+     * Opened at a setting: [PICTURES_SETTING], when pictures show (from the offer of that choice,
+     * MediaOffer.kt); or at the devices, [DEVICES_PAGE] (the account's new identity is not the user's, Replaced.kt).
+     */
     at: String? = null,
 ) {
     val security by trust.security.collectAsStateWithLifecycle()
@@ -224,11 +228,14 @@ fun AccountScreen(
         // One thing at a time, each under its own tab. The first look is at what asks for
         // attention: at Security while this device is not vouched for or nothing would
         // bring the messages back, else at who is signed in.
-        var chosen by rememberSaveable { mutableStateOf(if (at != null) SETTINGS else null) }
+        var chosen by rememberSaveable { mutableStateOf(if (at == DEVICES_PAGE) DEVICES else if (at != null) SETTINGS else null) }
         LaunchedEffect(state != null) {
             if (chosen == null && state != null) chosen = if (advice(state) != null) SECURITY else PROFILE
         }
         val tab = chosen ?: PROFILE
+        // On the way to starting over, from what to do where somebody else replaced the account's
+        // identity (Replaced.kt): the Security tab asks about it at once.
+        var startingOver by rememberSaveable { mutableStateOf(false) }
         Column(Modifier.fillMaxSize().padding(inner).consumeWindowInsets(inner)) {
             if (quiet) {
                 AccountTabs(tab) { index ->
@@ -353,8 +360,10 @@ fun AccountScreen(
                             }
                             state == null || state.device == DeviceTrust.UNKNOWN || state.recovery == RecoveryStatus.UNKNOWN ->
                                 LoadingInline(Modifier.outset(), words = t("Checking this device…"))
-                            state.device == DeviceTrust.UNVERIFIED || state.recovery == RecoveryStatus.INCOMPLETE ->
-                                Recover(client, attempt)
+                            state.device == DeviceTrust.UNVERIFIED || state.recovery == RecoveryStatus.INCOMPLETE -> {
+                                state.replaced?.let { ReplacedNote(it, onNotMe = { chosen = DEVICES }) }
+                                Recover(client, attempt, startOver = startingOver, onAsked = { startingOver = false })
+                            }
                             state.recovery == RecoveryStatus.DISABLED -> {
                                 Text(
                                     t("Your messages are end-to-end encrypted, and the keys to them are only on this device. A recovery key lets you get your message history back on a new device, and proves there that it is you."),
@@ -389,8 +398,12 @@ fun AccountScreen(
                     Section(null, list = true) { AppLockSetting() }
                 }
                 if (quiet && tab == DEVICES) {
-                    Section(null, list = true) { LinkDevice(client) }
-                    Section(null, list = true) { Devices(client, mayVerify = state?.device == DeviceTrust.VERIFIED) }
+                    // (While the account's identity is in question this device lets no other in: its devices alone.)
+                    if (state?.replaced == null) Section(null, list = true) { LinkDevice(client) }
+                    Devices(client, mayVerify = state?.device == DeviceTrust.VERIFIED, state?.replaced) {
+                        startingOver = true
+                        chosen = SECURITY
+                    }
                 }
             }
         }
@@ -636,7 +649,7 @@ private fun AddEmail(client: Client, onDone: (String?) -> Unit) {
 
 /** The account's password, changed after the one it has now; the new one given twice. */
 @Composable
-private fun ChangePassword(client: Client, onDone: (Boolean) -> Unit) {
+internal fun ChangePassword(client: Client, onDone: (Boolean) -> Unit) {
     var old by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var again by rememberSaveable { mutableStateOf("") }
@@ -762,6 +775,9 @@ internal val TAB_KEYS = listOf("profile", "settings", "security", "devices")
 
 /** The setting of when pictures and videos show, as a place the account's screen opens at. */
 const val PICTURES_SETTING = "pictures"
+
+/** The account's devices, as a place its screen opens at. */
+const val DEVICES_PAGE = "devices"
 private val TABS = listOf(t("Profile"), t("Settings"), t("Security"), t("Devices"))
 private const val PROFILE = 0
 private const val SETTINGS = 1
@@ -827,7 +843,7 @@ internal fun Setting(title: String, means: String, on: Boolean, tag: String, onC
  * Runs what a button asks of the core, one thing at a time, and keeps what went wrong to
  * show it.
  */
-private class Attempt(private val scope: CoroutineScope) {
+internal class Attempt(private val scope: CoroutineScope) {
     var busy by mutableStateOf(false)
         private set
     var problem by mutableStateOf<String?>(null)
@@ -857,7 +873,7 @@ private class Attempt(private val scope: CoroutineScope) {
 private const val DEVICES_WAITING = 3
 
 @Composable
-private fun Quiet(text: String, modifier: Modifier = Modifier) {
+internal fun Quiet(text: String, modifier: Modifier = Modifier) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = modifier)
 }
 
@@ -1228,7 +1244,7 @@ private fun Notifications() {
     val tokenless by Push.tokenless.collectAsStateWithLifecycle()
     fun turnOn() {
         notifier.want(true)
-        if (Push.needsConnection()) Built.staying?.want(context, true)
+        if (Push.needsConnection(context)) Built.staying?.want(context, true)
     }
     fun openAndroidSettings() {
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -2043,13 +2059,23 @@ private fun AdultRoomsSetting(client: Client) {
     problem?.let { ErrorText(it) }
 }
 
-/** Verifying this device with the account's recovery key, or asking another device. */
+/**
+ * Verifying this device with the account's recovery key, or asking another device. In the step
+ * after signing in (`onTry`, told as the key is tried: DeviceCheck.kt), without the way of
+ * starting over: that is not a way to sign in, and the account's own screen has it. With
+ * [startOver] that is asked about at once, for who comes from an identity that is not theirs
+ * (Replaced.kt), and [onAsked] told when that is over.
+ */
 @Composable
-private fun Recover(client: Client, attempt: Attempt) {
+internal fun Recover(client: Client, attempt: Attempt, startOver: Boolean = false, onAsked: () -> Unit = {}, onTry: (() -> Unit)? = null) {
     var key by rememberSaveable { mutableStateOf("") }
-    var resetting by rememberSaveable { mutableStateOf(false) }
+    var resetting by rememberSaveable { mutableStateOf(startOver) }
     Text(
-        t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it."),
+        if (onTry != null) {
+            t("Confirm it is you to read your message history on this device.")
+        } else {
+            t("This device is not verified yet. Until it is, it cannot read your earlier messages, and other people see a warning next to what you send from it.")
+        },
     )
     TextInput(
         key,
@@ -2069,7 +2095,13 @@ private fun Recover(client: Client, attempt: Attempt) {
         ),
     )
     // On success the security state changes and this screen shows the verified view.
-    Button(enabled = !attempt.busy && key.isNotBlank(), onClick = { attempt { client.recover(key) } }) {
+    Button(
+        enabled = !attempt.busy && key.isNotBlank(),
+        onClick = {
+            onTry?.invoke()
+            attempt { client.recover(key) }
+        },
+    ) {
         Text(if (attempt.busy) t("Checking…") else t("Verify this device"))
     }
     Quiet(t("No recovery key at hand, but signed in somewhere else?"))
@@ -2079,6 +2111,7 @@ private fun Recover(client: Client, attempt: Attempt) {
         leading = Leading.Icon(Drawing.Device),
         onClick = { attempt { client.requestVerification() } },
     )
+    if (onTry != null) return
     Quiet(t("Neither of those?"))
     ListRow(
         t("Start over with a new identity"),
@@ -2087,17 +2120,23 @@ private fun Recover(client: Client, attempt: Attempt) {
         danger = true,
         onClick = { resetting = true },
     )
-    if (resetting) ResetIdentity(client) { resetting = false }
+    if (resetting) {
+        ResetIdentity(client, notTheirs = startOver) {
+            resetting = false
+            onAsked()
+        }
+    }
 }
 
 /**
  * Starting over with a new identity, for when no recovery key and no other device is left:
  * what it means, asked once more, and then what the server wants to allow it (the password,
  * or an approval at its own page), as on the web. Once done, this device is verified, and
- * the account has no recovery key until a new one is made.
+ * the account has no recovery key until a new one is made. Or, [notTheirs], for when somebody
+ * else replaced the account's identity: what it means is then something else.
  */
 @Composable
-private fun ResetIdentity(client: Client, onDone: () -> Unit) {
+private fun ResetIdentity(client: Client, notTheirs: Boolean, onDone: () -> Unit) {
     // What the reset waits for once begun; nothing while it is still being asked about.
     var step by remember { mutableStateOf<IdentityReset?>(null) }
     var password by rememberSaveable { mutableStateOf("") }
@@ -2130,7 +2169,13 @@ private fun ResetIdentity(client: Client, onDone: () -> Unit) {
             title = { Text(t("Start over with a new identity?")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(Space.l)) {
-                    Text(t("Only when your recovery key is lost and no other device of yours is signed in. Encrypted messages from before stay unreadable here, and people who verified you are told that your identity changed and asked to verify you again."))
+                    Text(
+                        if (notTheirs) {
+                            t("Do this once nobody else is signed in to your account. Your other devices then have to be confirmed again, and people who verified you are told that your identity changed and asked to verify you again.")
+                        } else {
+                            t("Only when your recovery key is lost and no other device of yours is signed in. Encrypted messages from before stay unreadable here, and people who verified you are told that your identity changed and asked to verify you again.")
+                        },
+                    )
                     problem?.let { ErrorText(it) }
                 }
             },
@@ -2219,11 +2264,11 @@ private fun NewKey(key: String, onSaved: () -> Unit) {
  * without leaving.
  */
 @Composable
-private fun SignOutQuestion(
+internal fun SignOutQuestion(
     client: Client,
     risk: SignOutRisk,
     onSignOut: () -> Unit,
-    onSetUpRecovery: () -> Unit,
+    onSetUpRecovery: (() -> Unit)?,
     onCancel: () -> Unit,
 ) {
     // The key: typed in once asked for, and what the last check of it said.
@@ -2315,7 +2360,7 @@ private fun SignOutQuestion(
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                if (risk == SignOutRisk.LAST_DEVICE) {
+                if (risk == SignOutRisk.LAST_DEVICE && onSetUpRecovery != null) {
                     TextButton(onClick = onSetUpRecovery, modifier = Modifier.testTag("sign-out-set-up")) {
                         Text(t("Set up recovery"))
                     }
@@ -2356,7 +2401,7 @@ private fun Secret(text: String, tag: String) {
 /** The steps of comparing emoji with another device of the same account, or with `party`. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Comparison(client: Client, verification: Verification, verified: Boolean, party: Party?, attempt: Attempt) {
+internal fun Comparison(client: Client, verification: Verification, verified: Boolean, party: Party?, attempt: Attempt) {
     @Composable
     fun Cancel() {
         TextButton(onClick = { attempt { client.endVerification() } }) { Text(t("Cancel")) }
@@ -2479,9 +2524,12 @@ private fun LinkDevice(client: Client) {
 /**
  * The account's sign-ins, in three groups: this one, those the account vouches for (green),
  * and the others (red); verifying a new one, and signing out the ones chosen, all at once.
+ * Where the account's identity was [replaced] on another device, what to do if that was not the
+ * user stands over them, and that device before the others; [onStartOver] leads to starting over
+ * with a new identity, the last of it.
  */
 @Composable
-private fun Devices(client: Client, mayVerify: Boolean) {
+private fun Devices(client: Client, mayVerify: Boolean, replaced: IdentityReplaced?, onStartOver: () -> Unit) {
     // The core reads the list again every half minute while someone listens: only while
     // this is on screen, then.
     val listed = remember(client) { MutableStateFlow<List<Device>?>(null) }
@@ -2494,22 +2542,34 @@ private fun Devices(client: Client, mayVerify: Boolean) {
         onDispose { subscription.cancel() }
     }
     val devices by listed.collectAsStateWithLifecycle()
+    val suspect = devices?.find { !it.isCurrent && it.id == replaced?.deviceId }
+    if (replaced != null && devices != null) Section(null) { NotMe(client, replaced, suspect, onStartOver) }
+    Section(null, list = true) { DeviceGroups(client, mayVerify, devices, suspect) }
+}
+
+/** The devices in their groups ([Devices]), [suspect] in one of its own before them; [devices] is null while they come. */
+@Composable
+private fun DeviceGroups(client: Client, mayVerify: Boolean, devices: List<Device>?, suspect: Device?) {
     // The other devices chosen to be signed out together.
     var chosen by remember { mutableStateOf(setOf<String>()) }
     val shown = devices ?: return LoadingRows(RowShape.TwoLine, DEVICES_WAITING, t("Loading devices…"), Modifier.outset())
     val others = shown.filter { !it.isCurrent }
+    val rest = others.filter { it != suspect }
     // (One that went meanwhile, signed out elsewhere, is no longer among the chosen.)
     val picked = others.filter { it.id in chosen }.map { it.id }
     fun choose(ids: List<String>, on: Boolean) {
         chosen = if (on) chosen + ids else chosen - ids.toSet()
     }
+    DeviceGroup("suspect", t("Where it was probably done"), listOfNotNull(suspect), counted = false) {
+        DeviceRow(client, it, mayVerify, chosen = it.id in chosen) { on -> choose(listOf(it.id), on) }
+    }
     DeviceGroup("current", t("This device"), shown.filter { it.isCurrent }, counted = false) {
         DeviceRow(client, it, mayVerify, chosen = null) {}
     }
-    DeviceGroup("verified", t("Verified"), others.filter { it.trust == DeviceTrust.VERIFIED }) {
+    DeviceGroup("verified", t("Verified"), rest.filter { it.trust == DeviceTrust.VERIFIED }) {
         DeviceRow(client, it, mayVerify, chosen = it.id in chosen) { on -> choose(listOf(it.id), on) }
     }
-    val unverified = others.filter { it.trust != DeviceTrust.VERIFIED }
+    val unverified = rest.filter { it.trust != DeviceTrust.VERIFIED }
     // All of them at once: the way to be rid of every sign-in nothing vouches for.
     DeviceGroup(
         "unverified",
