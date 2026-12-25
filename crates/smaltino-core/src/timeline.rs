@@ -1427,27 +1427,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 folds: body.folds(),
                 body,
                 edited,
-                send_state: event.send_state().map(|state| match state {
-                    EventSendState::NotSentYet { .. } => SendState::Sending,
-                    // (Cut off by a pause, it is sent after the resume: `pause.rs`.)
-                    EventSendState::SendingFailed { error, .. } if cut_off_by_a_pause(error) => {
-                        SendState::Sending
-                    }
-                    EventSendState::SendingFailed {
-                        error,
-                        is_recoverable,
-                    } => {
-                        let said = crate::NotSentSaid::of_sending(error, known.replaced);
-                        SendState::Failed {
-                            message: crate::error::refused_words(error)
-                                .unwrap_or_else(|| error.to_string()),
-                            recoverable: *is_recoverable,
-                            why: said.why,
-                            server_said: said.server_said,
-                        }
-                    }
-                    EventSendState::Sent { .. } => SendState::Sent,
-                }),
+                send_state: event.send_state().map(|state| sending(state, known)),
                 reactions,
                 reply_to,
                 forwarded_from: known.origins.of(event),
@@ -1468,6 +1448,30 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                     .collect(),
             }
         }
+    }
+}
+
+/// How far a message of one's own has come.
+fn sending(state: &EventSendState, known: &Known) -> SendState {
+    match state {
+        EventSendState::NotSentYet { .. } => SendState::Sending,
+        // (Cut off by a pause, it is sent after the resume: `pause.rs`.)
+        EventSendState::SendingFailed { error, .. } if cut_off_by_a_pause(error) => {
+            SendState::Sending
+        }
+        EventSendState::SendingFailed {
+            error,
+            is_recoverable,
+        } => {
+            let said = crate::NotSentSaid::of_sending(error, known.replaced);
+            SendState::Failed {
+                message: crate::error::refused_words(error).unwrap_or_else(|| error.to_string()),
+                recoverable: *is_recoverable,
+                why: said.why,
+                server_said: said.server_said,
+            }
+        }
+        EventSendState::Sent { .. } => SendState::Sent,
     }
 }
 
