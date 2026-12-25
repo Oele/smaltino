@@ -10596,6 +10596,29 @@ test("the formatting bar marks what is selected", async ({ browser }) => {
   await bar.getByRole("button", { name: "Bold" }).click();
   await composer(w).press("Enter");
   await expect(messages(w).locator("strong", { hasText: "kiln" })).toBeVisible();
+
+  // Underlined: not in the plain text, for apps that show no formatting; to correct the
+  // message the word is there with its marks, and stays underlined.
+  await composer(w).fill("fire it slowly");
+  await composer(w).evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(8, 14));
+  await bar.getByRole("button", { name: "Underline" }).click();
+  await expect(composer(w)).toHaveValue("fire it <u>slowly</u>");
+  await bar.getByRole("button", { name: "Underline" }).click();
+  await expect(composer(w)).toHaveValue("fire it slowly");
+  await bar.getByRole("button", { name: "Underline" }).click();
+  if (process.env.SHOTS) await w.screenshot({ path: "../.lab/shots/underline-bar.png" });
+  await composer(w).press("Enter");
+  const underlined = messages(w).locator("u", { hasText: "slowly" });
+  await expect(underlined).toBeVisible();
+  await expect(underlined).toHaveCSS("text-decoration-line", "underline");
+  await expect(messages(w).getByRole("listitem").filter({ has: w.locator("u") }).getByRole("img", { name: "Sent" })).toBeVisible();
+  await composer(w).focus();
+  await w.keyboard.press("ArrowUp");
+  await expect(composer(w)).toHaveValue("fire it <u>slowly</u>");
+  await composer(w).press("End");
+  await composer(w).pressSequentially(" tonight");
+  await composer(w).press("Enter");
+  await expect(messages(w).locator(".formatted", { hasText: "fire it slowly tonight" }).locator("u")).toHaveText("slowly");
   await bar.getByRole("button", { name: "Close text formatting" }).click();
   await expect(bar).toHaveCount(0);
 });
@@ -11114,6 +11137,9 @@ test("keyboard shortcuts", async ({ browser }) => {
   await composer(k).evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(0, 4));
   await k.keyboard.press("ControlOrMeta+B");
   await expect(composer(k)).toHaveValue("**kiln**");
+  await k.keyboard.press("ControlOrMeta+B");
+  await k.keyboard.press("ControlOrMeta+U");
+  await expect(composer(k)).toHaveValue("<u>kiln</u>");
   await composer(k).fill("");
 
   // Finding a conversation: the search, ready to type in, among the conversations.

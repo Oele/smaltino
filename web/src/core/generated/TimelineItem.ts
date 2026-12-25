@@ -112,4 +112,9 @@ words: string | null,
  * then, not from its `text`, which says what is hidden too. `None` for a message that
  * hides nothing.
  */
-links: Array<MessageLink> | null, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };
+links: Array<MessageLink> | null, 
+/**
+ * What goes into the box to correct it, where that is not its `text`: with the marks
+ * for what is underlined, which the plain text goes without (`underline.rs`).
+ */
+typed: string | null, } | { "kind": "date_divider", id: string, timestamp: number, } | { "kind": "read_marker", id: string, } | { "kind": "timeline_start", id: string, };

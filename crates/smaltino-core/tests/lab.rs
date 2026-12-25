@@ -13973,6 +13973,69 @@ async fn a_room_is_run_by_its_settings() {
     assert!(last.encrypted && !last.may_encrypt);
 }
 
+/// An underlined word goes as Matrix's element for it and not in the plain text; to correct
+/// the message it is there with its marks, and stays underlined.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_underlined_word_is_corrected_with_its_marks() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let name = format!("under{}", common::run());
+    register(&lab, &name, "under-secret-1").await;
+    let (app, _sub, _rooms) = syncing(&store, &lab, &name, "under-secret-1").await;
+    let room = app
+        .create_room(Some("Notes"), &[], false, None)
+        .await
+        .unwrap();
+    let (on_items, mut items) = channel::<Vec<TimelineItem>>();
+    let timeline = app.open_timeline(&room, on_items).await.unwrap();
+    let there = |items: &[TimelineItem], wanted: &str| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(_),
+                body: EventBody::Text { text, html },
+                typed,
+                ..
+            } if text == wanted => Some((id.clone(), html.clone(), typed.clone())),
+            _ => None,
+        })
+    };
+    timeline
+        .send_text("fire it <u>slowly</u>, **not** fast")
+        .await
+        .unwrap();
+    let (id, html, typed) = wait_for(&mut items, "the message sent", |items| {
+        there(items, "fire it slowly, **not** fast")
+    })
+    .await;
+    assert_eq!(
+        html.as_deref(),
+        Some("fire it <u>slowly</u>, <strong>not</strong> fast")
+    );
+    let typed = typed.expect("what was typed");
+    assert_eq!(typed, "fire it <u>slowly</u>, **not** fast");
+    timeline
+        .edit(&id, &typed.replace("fast", "at once"))
+        .await
+        .unwrap();
+    let (_, html, typed) = wait_for(&mut items, "the message corrected", |items| {
+        there(items, "fire it slowly, **not** at once")
+    })
+    .await;
+    assert_eq!(
+        html.as_deref(),
+        Some("fire it <u>slowly</u>, <strong>not</strong> at once")
+    );
+    assert_eq!(
+        typed.as_deref(),
+        Some("fire it <u>slowly</u>, **not** at once")
+    );
+}
+
 /// Changes a room's power levels over the plain API, as another client would: `change`
 /// is given them as the room has them now.
 async fn put_power_levels(

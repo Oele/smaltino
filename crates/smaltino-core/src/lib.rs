@@ -96,6 +96,7 @@ mod timeline_change;
 mod transport;
 mod turns;
 mod typing;
+mod underline;
 mod unread_gaps;
 mod upgrades;
 mod verification;

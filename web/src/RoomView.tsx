@@ -5229,7 +5229,7 @@ function Composer({
   // user wants to type next.
   const subject = draft.kind === "reply" ? draft.to : draft.kind === "edit" ? draft.item : undefined;
   useEffect(() => {
-    if (draft.kind === "edit") setText(draft.words ?? messageText(draft.item.body).text);
+    if (draft.kind === "edit") setText(draft.words ?? draft.item.typed ?? messageText(draft.item.body).text);
     if (draft.kind !== "new") box.current?.focus();
     // Only when the message being answered or changed is another one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5395,7 +5395,7 @@ function Composer({
     const field = event.currentTarget;
     const mod = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
     // Marks for what is selected, as the formatting bar puts them (and Element's keys).
-    const keyed = mod ? ({ b: "bold", i: "italic", e: "code" } as const)[event.key.toLowerCase() as "b" | "i" | "e"] : undefined;
+    const keyed = mod ? ({ b: "bold", i: "italic", u: "underline", e: "code" } as const)[event.key.toLowerCase() as "b" | "i" | "u" | "e"] : undefined;
     if (keyed) {
       event.preventDefault();
       const done = marked(text, field.selectionStart, field.selectionEnd, keyed);
@@ -5709,6 +5709,7 @@ function Composer({
                 [
                   ["bold", t("Bold")],
                   ["italic", t("Italic")],
+                  ["underline", t("Underline")],
                   ["strike", t("Strikethrough")],
                   ["code", t("Code")],
                   ["link", t("Link")],

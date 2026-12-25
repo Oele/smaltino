@@ -3952,7 +3952,7 @@ private fun Composer(
                 else -> previewQuiet = own
             }
         }
-        if (draft is Draft.Edit) box.setTextAndPlaceCursorAtEnd(draft.words ?: messageText(draft.item.body).first)
+        if (draft is Draft.Edit) box.setTextAndPlaceCursorAtEnd(draft.words ?: draft.item.typed ?: messageText(draft.item.body).first)
         if (draft !is Draft.New) {
             try {
                 boxFocus.requestFocus()
@@ -4548,36 +4548,39 @@ private fun Composer(
         }
         if (formatting) {
             // The formatting bar: the marks, then the way to close it. A mark keeps what is
-            // selected, so that another can follow.
+            // selected, so that another can follow. (The cross stays in sight beside them, as on
+            // the web: there are more of them than a narrow screen is wide.)
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Space.s).testTag("format-bar")
-                    .semantics { paneTitle = t("Text formatting") },
+                Modifier.fillMaxWidth().padding(horizontal = Space.s).testTag("format-bar").semantics { paneTitle = t("Text formatting") },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                for ((mark, drawing, label) in listOf(
-                    Triple(Mark.BOLD, Drawing.Bold, t("Bold")),
-                    Triple(Mark.ITALIC, Drawing.Italic, t("Italic")),
-                    Triple(Mark.STRIKE, Drawing.Strike, t("Strikethrough")),
-                    Triple(Mark.CODE, Drawing.Code, t("Code")),
-                    Triple(Mark.LINK, Drawing.Link, t("Link")),
-                    Triple(Mark.QUOTE, Drawing.Quote, t("Quote")),
-                    Triple(Mark.BULLETS, Drawing.Bullets, t("Bulleted list")),
-                    Triple(Mark.NUMBERS, Drawing.Numbers, t("Numbered list")),
-                )) {
-                    DrawnButton(
-                        drawing,
-                        label,
-                        enabled = timeline != null,
-                        onClick = {
-                            val selected = box.selection
-                            val done = marked(box.text.toString(), selected.min, selected.max, mark)
-                            box.edit {
-                                replace(0, length, done.text)
-                                selection = TextRange(done.start, done.end)
-                            }
-                        },
-                        modifier = Modifier.testTag("format-${mark.name.lowercase()}"),
-                    )
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                    for ((mark, drawing, label) in listOf(
+                        Triple(Mark.BOLD, Drawing.Bold, t("Bold")),
+                        Triple(Mark.ITALIC, Drawing.Italic, t("Italic")),
+                        Triple(Mark.UNDERLINE, Drawing.Underline, t("Underline")),
+                        Triple(Mark.STRIKE, Drawing.Strike, t("Strikethrough")),
+                        Triple(Mark.CODE, Drawing.Code, t("Code")),
+                        Triple(Mark.LINK, Drawing.Link, t("Link")),
+                        Triple(Mark.QUOTE, Drawing.Quote, t("Quote")),
+                        Triple(Mark.BULLETS, Drawing.Bullets, t("Bulleted list")),
+                        Triple(Mark.NUMBERS, Drawing.Numbers, t("Numbered list")),
+                    )) {
+                        DrawnButton(
+                            drawing,
+                            label,
+                            enabled = timeline != null,
+                            onClick = {
+                                val selected = box.selection
+                                val done = marked(box.text.toString(), selected.min, selected.max, mark)
+                                box.edit {
+                                    replace(0, length, done.text)
+                                    selection = TextRange(done.start, done.end)
+                                }
+                            },
+                            modifier = Modifier.testTag("format-${mark.name.lowercase()}"),
+                        )
+                    }
                 }
                 DrawnButton(Drawing.Close, t("Close text formatting"), onClick = { formatting = false }, modifier = Modifier.testTag("format-close"))
             }

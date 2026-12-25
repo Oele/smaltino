@@ -265,6 +265,17 @@ impl EventBody {
         one_line::hides_something(html).then(|| crate::previews::links_of(html))
     }
 
+    /// What was typed, where its plain text does not say all of it: a message in words that
+    /// underlines some. (The words under a file go as they are typed.)
+    fn typed(&self) -> Option<String> {
+        match self {
+            Self::Text { text, html } | Self::Emote { text, html } => {
+                crate::underline::typed(text, html.as_deref()?)
+            }
+            _ => None,
+        }
+    }
+
     /// The same as [`Self::preview`] where there is room for all of it, with each paragraph on a
     /// line of its own.
     pub(crate) fn in_lines(&self) -> String {
@@ -530,6 +541,9 @@ pub enum TimelineItem {
         /// then, not from its `text`, which says what is hidden too. `None` for a message that
         /// hides nothing.
         links: Option<Vec<crate::MessageLink>>,
+        /// What goes into the box to correct it, where that is not its `text`: with the marks
+        /// for what is underlined, which the plain text goes without (`underline.rs`).
+        typed: Option<String>,
     },
     DateDivider {
         id: String,
@@ -1376,6 +1390,7 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 emoji_only: crate::emoji_only::emoji_only(&body),
                 words: body.words_unlike_text(),
                 links: body.links_beside_hidden(),
+                typed: event.is_editable().then(|| body.typed()).flatten(),
                 link_preview: crate::bundled::of(event, &body, &known.sending),
                 body,
                 edited,
@@ -2145,9 +2160,9 @@ pub(crate) fn compose(
     let everyone = body
         .split(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | ':' | ';' | '!' | '?'))
         .any(|word| word == "@room");
-    let formatted = match kind {
-        Kind::Plain => None,
-        Kind::Text | Kind::Emote => FormattedBody::markdown(crate::quotes::ended(&markdown)),
+    let (body, formatted) = match kind {
+        Kind::Plain => (body, None),
+        Kind::Text | Kind::Emote => with_formatting(body, &markdown),
     };
     let as_written = matches!(kind, Kind::Plain);
     let msgtype = match (kind, formatted) {
@@ -2180,6 +2195,19 @@ pub(crate) fn compose(
         content = content.add_mentions(mentions);
     }
     Ok(content)
+}
+
+/// What was typed as `body` as it goes, plain and formatted: `markdown` made into formatting,
+/// if it has any. The plain text stays as typed but for the marks of an underlining, which
+/// Markdown has none for (`underline.rs`).
+fn with_formatting(body: String, markdown: &str) -> (String, Option<FormattedBody>) {
+    let Some(formatted) = FormattedBody::markdown(crate::quotes::ended(markdown)) else {
+        return (body, None);
+    };
+    match crate::underline::sent(&body, &formatted.body) {
+        Some((plain, html)) => (plain, Some(FormattedBody::html(html))),
+        None => (body, Some(formatted)),
+    }
 }
 
 /// The emoji of one's own (custom emoji) that can be written in `room`, if `text` names
@@ -4016,7 +4044,7 @@ impl TimelineHandle {
         } else {
             let emoticons = emoticons_for(text, self.timeline().room()).await;
             // (As `compose` has it: the words as typed, and what Markdown makes of them.)
-            let formatted = FormattedBody::markdown(crate::quotes::ended(text));
+            let (text, formatted) = with_formatting(text.to_owned(), text);
             // Something one does stays that when its words are corrected.
             let msgtype = if matches!(
                 item.content().as_message().map(Message::msgtype),
@@ -4558,6 +4586,7 @@ mod tests {
             emoji_only: false,
             words: None,
             links: None,
+            typed: None,
             shield: None,
             shared_by: None,
             link_preview: crate::BundledPreview::Absent,
@@ -5048,6 +5077,33 @@ mod tests {
         // Sent as written: as written.
         let (_, html, who) = sent("/plain @smaltino");
         assert_eq!((html, who.len()), (None, 0));
+    }
+
+    /// An underlining goes as formatting alone: the plain text is without its marks, also
+    /// beside a mention and after `/me`; a message sent as written keeps them.
+    #[test]
+    fn an_underlining_is_not_in_the_plain_text() {
+        assert_eq!(
+            sent("do <u>not</u> **touch** it"),
+            (
+                "do not **touch** it".to_owned(),
+                Some("do <u>not</u> <strong>touch</strong> it".to_owned()),
+                Vec::new()
+            )
+        );
+        let (body, html, who) = sent("<u>@ann, look</u>");
+        assert_eq!(body, "@ann, look");
+        assert_eq!(who, ["@ann:example.org"]);
+        let html = html.unwrap();
+        assert!(
+            html.starts_with("<u><a href=") && html.ends_with("look</u>"),
+            "{html}"
+        );
+        assert_eq!(sent("/me <u>waves</u>").0, "waves");
+        assert_eq!(
+            sent("/plain <u>as is</u>"),
+            ("<u>as is</u>".to_owned(), None, Vec::new())
+        );
     }
 
     /// A mention that was chosen stays as it was, and a name typed beside it is one too.

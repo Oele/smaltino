@@ -626,7 +626,7 @@ private final class DrawingsHeard: TimelineListener, @unchecked Sendable {
     func smallOfTheUsersDrawing() -> String? {
         lock.withLock {
             for item in items {
-                guard case let .event(_, _, _, _, _, _, _, own, body, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = item, !own,
+                guard case let .event(_, _, _, _, _, _, _, own, body, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = item, !own,
                       case let .media(_, _, _, _, _, thumbnail, mime, _, _, _, _, _, _) = body, mime == "image/svg+xml",
                       let thumbnail else { continue }
                 return thumbnail

@@ -17,19 +17,19 @@
 
 /// Elements that stand among the words. Any other begins something of its own (a paragraph,
 /// a thing in a list, a cell of a table), as a line break does.
-const AMONG_WORDS: [&str; 16] = [
+pub(crate) const AMONG_WORDS: [&str; 16] = [
     "a", "b", "code", "del", "em", "font", "i", "img", "ins", "s", "span", "strike", "strong",
     "sub", "sup", "u",
 ];
 
 /// A part of the HTML: a tag without its angle brackets, or the words up to the next one.
-enum Part<'a> {
+pub(crate) enum Part<'a> {
     Tag(&'a str),
     Words(&'a str),
 }
 
 /// The parts of safe HTML, in order.
-fn parts(html: &str) -> impl Iterator<Item = Part<'_>> {
+pub(crate) fn parts(html: &str) -> impl Iterator<Item = Part<'_>> {
     let mut rest = html;
     std::iter::from_fn(move || {
         if rest.is_empty() {
@@ -47,7 +47,7 @@ fn parts(html: &str) -> impl Iterator<Item = Part<'_>> {
 }
 
 /// The name of a tag's element.
-fn name_of(tag: &str) -> &str {
+pub(crate) fn name_of(tag: &str) -> &str {
     tag.trim_start_matches('/')
         .split(|c: char| c.is_whitespace() || c == '/')
         .next()
@@ -55,7 +55,7 @@ fn name_of(tag: &str) -> &str {
 }
 
 /// What a tag says in its attribute `name`, its entities not yet read.
-fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     let start = tag.find(&format!(" {name}=\""))? + name.len() + 3;
     tag[start..].split_once('"').map(|(value, _)| value)
 }
@@ -224,7 +224,7 @@ impl Line {
 /// The character that `words`, which begins with `first`, begins with, and how many bytes it
 /// takes there: read once, so that a word which itself reads `&lt;` stays that. The entities
 /// are those that HTML is written out with after cleaning; there are no others.
-fn read(words: &str, first: char) -> (char, usize) {
+pub(crate) fn read(words: &str, first: char) -> (char, usize) {
     if first == '&' {
         for (entity, c) in [
             ("&amp;", '&'),

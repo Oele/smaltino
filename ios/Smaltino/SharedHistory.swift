@@ -14,7 +14,7 @@ func sharedText(_ by: Person) -> String {
 extension TimelineItem {
     /// Who shared it with the user as they were invited, where it is such a message.
     var sharedBy: Person? {
-        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, sharedBy, _, _, _) = self else { return nil }
+        guard case let .event(_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, sharedBy, _, _, _, _) = self else { return nil }
         return sharedBy
     }
 }

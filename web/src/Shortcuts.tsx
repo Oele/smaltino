@@ -20,6 +20,7 @@ export function shortcuts(): [string, string][] {
     ["↑", t("Change your latest message (in an empty box)")],
     [`${MOD}+B`, t("Bold")],
     [`${MOD}+I`, t("Italic")],
+    [`${MOD}+U`, t("Underline")],
     [`${MOD}+E`, t("Code")],
     ["Page Up / Page Down", t("Scroll the conversation from the box")],
     ["Esc", t("Close what is open; stop answering or changing")],

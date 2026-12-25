@@ -3,21 +3,23 @@ import SwiftUI
 // The formatting bar by the box: Markdown marks put around what is selected (or at the
 // cursor), which the core makes into formatting when the message goes. A mark already
 // around the selection is taken away again. As on the web (formatting.ts) and Android
-// (ui/Formatting.kt), mark for mark. There it stands over the box; here under it, between
+// (ui/Formatting.kt), mark for mark. Markdown has none for underlining: that is the element
+// Matrix has for it, which the core leaves out of the message's plain text (underline.rs). There it stands over the box; here under it, between
 // the box and the keyboard, where iOS's own apps have such a bar: iOS shows its menu for
 // what is selected (Cut, Copy, …) above the selection, which would cover a bar over the box.
 
 /// What the bar offers.
 enum FormatMark: String, CaseIterable {
-    case bold, italic, strike, code, link, quote, bullets, numbers
+    case bold, italic, underline, strike, code, link, quote, bullets, numbers
 
-    /// The marks put around words.
-    fileprivate var around: String? {
+    /// The marks put around words, before them and after.
+    fileprivate var around: (String, String)? {
         switch self {
-        case .bold: "**"
-        case .italic: "_"
-        case .strike: "~~"
-        case .code: "`"
+        case .bold: ("**", "**")
+        case .italic: ("_", "_")
+        case .underline: ("<u>", "</u>")
+        case .strike: ("~~", "~~")
+        case .code: ("`", "`")
         default: nil
         }
     }
@@ -26,6 +28,7 @@ enum FormatMark: String, CaseIterable {
         switch self {
         case .bold: t("Bold")
         case .italic: t("Italic")
+        case .underline: t("Underline")
         case .strike: t("Strikethrough")
         case .code: t("Code")
         case .link: t("Link")
@@ -39,6 +42,7 @@ enum FormatMark: String, CaseIterable {
         switch self {
         case .bold: "bold"
         case .italic: "italic"
+        case .underline: "underline"
         case .strike: "strikethrough"
         case .code: "chevron.left.forwardslash.chevron.right"
         case .link: "link"
@@ -65,8 +69,8 @@ func formatMarked(_ text: String, _ selected: NSRange, _ mark: FormatMark) -> Fo
     if let around = mark.around {
         // Code over several lines is a block of its own.
         let fenced = mark == .code && chosen.contains("\n")
-        let open = fenced ? "```\n" : around
-        let close = fenced ? "\n```" : around
+        let open = fenced ? "```\n" : around.0
+        let close = fenced ? "\n```" : around.1
         let (opening, closing) = ((open as NSString).length, (close as NSString).length)
         let opened = start >= opening && all.substring(with: NSRange(location: start - opening, length: opening)) == open
         let closed = end + closing <= all.length && all.substring(with: NSRange(location: end, length: closing)) == close
@@ -119,28 +123,33 @@ struct FormattingBar: View {
 
     var body: some View {
         // Each mark 44 points wide, side by side, and touched over 44 points high, drawn 36
-        // high (`SidewaysRow`).
-        SidewaysRow {
-            HStack(spacing: 0) {
-                ForEach(FormatMark.allCases, id: \.self) { mark in
-                    Button {
-                        let done = formatMarked(hand.written, hand.selected, mark)
-                        hand.set(done.text, selected: done.selection)
-                    } label: {
-                        Image(systemName: mark.drawing).frame(width: Touch.least, height: 36).touchArea()
+        // high (`SidewaysRow`). The cross stays in sight beside them, as on the web: there are
+        // more of them than a narrow screen is wide.
+        HStack(spacing: 0) {
+            SidewaysRow {
+                HStack(spacing: 0) {
+                    ForEach(FormatMark.allCases, id: \.self) { mark in
+                        Button {
+                            let done = formatMarked(hand.written, hand.selected, mark)
+                            hand.set(done.text, selected: done.selection)
+                        } label: {
+                            Image(systemName: mark.drawing).frame(width: Touch.least, height: 36).touchArea()
+                        }
+                        .accessibilityLabel(mark.label)
+                        .accessibilityIdentifier("format-\(mark.rawValue)")
                     }
-                    .accessibilityLabel(mark.label)
-                    .accessibilityIdentifier("format-\(mark.rawValue)")
                 }
-                Button(action: close) {
-                    Image(systemName: "xmark").frame(width: Touch.least, height: 36).touchArea()
-                }
-                .accessibilityLabel(t("Close text formatting"))
-                .accessibilityIdentifier("format-close")
+                .padding(.leading, Space.s)
             }
-            .foregroundStyle(InChat.onSurface)
-            .padding(.horizontal, Space.s)
+            Button(action: close) {
+                Image(systemName: "xmark").frame(width: Touch.least, height: 36).touchArea()
+            }
+            .accessibilityLabel(t("Close text formatting"))
+            .accessibilityIdentifier("format-close")
+            .padding(.trailing, Space.s)
         }
+        .foregroundStyle(InChat.onSurface)
+        .zIndex(1)
         .padding(.bottom, Space.xs)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(t("Text formatting"))
