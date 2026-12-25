@@ -372,7 +372,8 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
     // The account's own screen, over whatever else is open.
     var account by rememberSaveable(client) { mutableStateOf(false) }
     // Where it opens: at the setting of when pictures show, from the offer of that choice by a
-    // picture that waits (MediaOffer.kt); else where it would.
+    // picture that waits (MediaOffer.kt), or at the devices, where the account's new identity is
+    // not the user's (Replaced.kt); else where it would.
     var accountAt by rememberSaveable(client) { mutableStateOf<String?>(null) }
     // Parental control, as it stands: while it holds, the account's screen asks for its code,
     // and the ways to what it refuses are left out. Left, that screen locks it again.
@@ -642,7 +643,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                 open = it
                 details = false
             },
-            onAccount = { openAccount() },
+            onAccount = { openAccount(it) },
             onNew = { starting = it.id },
             onSearch = {
                 found = null
@@ -661,7 +662,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
     // Over what stands in a conversation's place beside a list that is compact or hidden
     // (nothing open, the search): what the list would say over itself, as over a conversation.
     val foldedNotices: @Composable () -> Unit = {
-        FoldedListNotices(client, sync, catchingUp, trust, onOpen = ::go, onAccount = { openAccount() })
+        FoldedListNotices(client, sync, catchingUp, trust, onOpen = ::go, onAccount = { openAccount(it) })
     }
     // Each screen, drawn by whichever of the layers below shows it.
     val screen: @Composable (Showing) -> Unit = { showing ->
@@ -799,7 +800,7 @@ private fun Chat(signedIn: Account, session: Stage.SignedIn) {
                     onOpenRoom = ::go,
                     onVerifying = { openAccount() },
                     backToRooms = !wide || searching,
-                    listNotices = { ListNotices(trust) { openAccount() } },
+                    listNotices = { ListNotices(trust) { openAccount(it) } },
                 )
             }
             Kind.OPENING -> {

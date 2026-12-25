@@ -391,6 +391,72 @@ class TrustTest : AppTest() {
         waitUntil("the first device no longer vouched for") { first.security.get()?.device == DeviceTrust.UNVERIFIED }
     }
 
+    /**
+     * The account's identity is replaced on another device: this one, confirmed before, says so
+     * and on which device, over the list and after a new start. "No" leads to what to do: that
+     * device signed out, which stands first, then the password; nothing is chosen or done by
+     * itself. "Yes" leads to confirming this device again, after which nothing is said any more.
+     */
+    @Test
+    fun aConfirmedDeviceSaysThatTheIdentityWasReplaced() {
+        register("oda$run", "oda-secret-1")
+        signIn("oda$run", "oda-secret-1")
+        waitFor("this device confirmed", hasText(t("If you lose this device now, your message history is lost with it.")))
+        app.onAllNodesWithTag("identity-replaced").assertCountEquals(0)
+        val other = First(peer("oda$run", "oda-secret-1"))
+        waitUntil("the other device not confirmed") { other.security.get()?.device == DeviceTrust.UNVERIFIED }
+        val key = runBlocking {
+            if (other.client.resetIdentity() != IdentityReset.Done) other.client.confirmIdentityReset("oda-secret-1")
+            other.client.newRecoveryKey()
+        }
+        val question = hasText(t("Was that you, on “{name}”?", "name" to "test peer"))
+        waitFor("word that the identity was replaced", question)
+        app.onNodeWithText(t("Your account's identity was replaced")).assertExists()
+        app.onAllNodesWithText(t("Confirm it is you to read your message history on this device.")).assertCountEquals(0)
+        shotInEach("identity-replaced")
+        // Still so after a new start, in Android's largest text and in its usual one.
+        fontScale(2f)
+        try {
+            startAgain()
+            waitFor("the question in large text", question)
+            shot("identity-replaced-large")
+        } finally {
+            fontScale(1f)
+        }
+        startAgain()
+        waitFor("the question after a new start", question)
+
+        app.onNodeWithText(t("No")).performClick()
+        waitFor("what to do", hasText(t("Select “{name}” below and sign it out, with every other device that is not yours.", "name" to "test peer")))
+        app.onAllNodesWithTag("reset-identity").assertCountEquals(0)
+        waitFor("that device by itself") { inGroup("suspect", hasTestTag("device ${other.client.deviceId()}")) }
+        assertTrue("it is among the others no more", !inGroup("unverified", hasText("test peer")) && !inGroup("verified", hasText("test peer")))
+        app.onAllNodesWithTag("signing out").assertCountEquals(0)
+        shotInEach("identity-replaced-no")
+        app.onNodeWithTag("not-me-password").performScrollTo().performClick()
+        waitFor("the password to be changed", hasText(t("Current password")))
+        app.onNodeWithText(t("Cancel")).performClick()
+        app.onNodeWithTag("device ${other.client.deviceId()}").performScrollTo().performClick()
+        waitFor("it chosen", hasText(t("1 device selected")))
+        app.onNodeWithTag("sign out chosen").performScrollTo().performClick()
+        waitFor("the password asked for", hasTestTag("sign-out password"))
+        app.onNodeWithTag("sign-out password").performTextReplacement("oda-secret-1")
+        app.onNodeWithTag("sign out confirm").performClick()
+        waitFor("word that it is signed out", hasText(t("“{name}” is signed out. Sign out every other device that is not yours as well.", "name" to "test peer")))
+
+        // (Still asked: signing it out settles nothing by itself.)
+        back()
+        waitFor("the question once more", question)
+        app.onNodeWithText(t("Yes")).performClick()
+        waitFor("what happened, in full", hasTestTag("replaced-note"))
+        shotInEach("identity-replaced-yes")
+        app.onNodeWithTag("recovery-key-entry").performScrollTo().performTextReplacement(key)
+        app.onNodeWithText(t("Verify this device")).performScrollTo().performClick()
+        waitFor("this device confirmed again", hasText(t("This device is verified.").removeSuffix("."), substring = true))
+        back()
+        waitUntil("nothing said any more") { app.onAllNodesWithTag("identity-replaced").fetchSemanticsNodes().isEmpty() }
+    }
+
     /** A device that is verified offers to verify the new one, which takes that in the step after signing in. */
     @Test
     fun aNewDeviceCanAcceptAnOfferToVerify() {
