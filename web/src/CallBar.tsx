@@ -211,16 +211,18 @@ function Gestures({ state, nameOf }: { state: CallState; nameOf: (memberId: stri
   ];
   return (
     // (There from the start, empty: a reader of the screen tells what comes into it.)
-    <ul className="call-gestures" role="status" aria-label={t("Reactions")}>
-      {said.map(({ of, emoji, words }) => (
-        <li key={`${of} ${words}`}>
-          <span role="img" aria-label={words}>
-            {emoji}
-          </span>
-          <bdi aria-hidden="true">{nameOf(of)}</bdi>
-        </li>
-      ))}
-    </ul>
+    <div className="call-gestures" role="status" aria-label={t("Reactions")}>
+      <ul>
+        {said.map(({ of, emoji, words }) => (
+          <li key={`${of} ${words}`}>
+            <span role="img" aria-label={words}>
+              {emoji}
+            </span>
+            <bdi aria-hidden="true">{nameOf(of)}</bdi>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

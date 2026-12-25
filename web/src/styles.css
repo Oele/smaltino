@@ -2716,7 +2716,8 @@ body { letter-spacing: var(--interface-spacing, normal); }
   background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); font: var(--md-sys-typescale-body-medium); text-align: center;
 }
 /* Hands that are up and emoji shown for a moment, under those: each with whose it is. */
-.call-gestures { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-s); margin: 0; padding: 0; list-style: none; }
+.call-gestures { max-width: 100%; }
+.call-gestures ul { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-s); margin: 0; padding: 0; list-style: none; }
 .call-gestures li {
   display: inline-flex; align-items: center; gap: var(--space-s); max-width: 100%; box-sizing: border-box; padding: var(--space-xs) var(--space-m); border-radius: var(--radius-full);
   background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); font: var(--md-sys-typescale-title-small);
