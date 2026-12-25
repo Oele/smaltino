@@ -7,9 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
-import android.util.DisplayMetrics
 import android.util.Log
-import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import io.livekit.android.LiveKit
 import io.livekit.android.LiveKitOverrides
@@ -34,7 +32,6 @@ import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoTrack
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -43,11 +40,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import livekit.org.webrtc.FrameCryptor
 import livekit.org.webrtc.FrameCryptorKeyDerivationAlgorithm
 import livekit.org.webrtc.FrameCryptorKeyProvider
 import livekit.org.webrtc.ScreenCapturerAndroid
+import livekit.org.webrtc.SurfaceTextureHelper
 import net.oele.smaltino.core.CallKey
 import net.oele.smaltino.core.CallLeaver
 import net.oele.smaltino.core.CallEmoji
@@ -950,32 +947,33 @@ internal class CallSession(
      * Android gives one only where something does: who came into the call while the screen
      * stood still saw nothing of it until something moved, and nobody saw anything where it had
      * come to rest before the SFU was ready for it. So where no frame came for a while, the
-     * capture is given the size it has once more, for which Android draws the screen anew.
+     * last one is given once more, as WebRTC does by itself on the iPhone. (To give the capture
+     * the size it has once more did nothing: Android draws nothing anew for that.)
      */
     private suspend fun drawStill(own: Connection, shown: LocalVideoTrack) {
         val capturer = shown.capturer as? ScreenCapturerAndroid ?: return
-        var before = -1L
-        while (own.room.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track === shown) {
-            val now = capturer.numCapturedFrames
-            if (now == before) {
-                // (As LiveKit's library measures it, which gives the capture the screen's own
-                // size and a new one as the device is turned.)
-                val size = DisplayMetrics()
-                @Suppress("DEPRECATION")
-                context.getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(size)
-                try {
-                    // (It waits for the thread that captures.)
-                    withContext(Dispatchers.Default) { capturer.changeCaptureFormat(size.widthPixels, size.heightPixels, SCREEN_FPS) }
-                } catch (e: RuntimeException) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    // Stopped just then.
-                    Log.i(TAG, "the screen was not drawn anew: $e")
-                    return
-                }
-            }
-            before = now
+        var given = capturer.numCapturedFrames
+        while (true) {
             delay(STILL_MS)
+            if (own.room.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track !== shown) return
+            val now = capturer.numCapturedFrames
+            given = if (now > given) now else now + 1
+            // (Nothing for a capturer that has stopped: it has no pictures then.)
+            if (given > now) capturer.pictures()?.forceFrame()
         }
+    }
+
+    /**
+     * Where the pictures of the screen come in, which can give the last of them again. WebRTC
+     * keeps that to itself, and LiveKit's library makes the capturer, so it is asked for by
+     * name; where a later release calls it otherwise, a still screen is as it was
+     * (CallsTest.aScreenThatStandsStillGoesOnBeingSent says so).
+     */
+    private fun ScreenCapturerAndroid.pictures(): SurfaceTextureHelper? = try {
+        ScreenCapturerAndroid::class.java.getDeclaredField("surfaceTextureHelper").apply { isAccessible = true }.get(this) as? SurfaceTextureHelper
+    } catch (e: ReflectiveOperationException) {
+        Log.w(TAG, "the last picture of the screen is out of reach: $e")
+        null
     }
 
     /** An emoji or a hand of ours. (What is seen of it, the core tells.) */
