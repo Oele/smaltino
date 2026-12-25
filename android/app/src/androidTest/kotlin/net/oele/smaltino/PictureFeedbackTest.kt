@@ -307,6 +307,7 @@ class PictureFeedbackTest : AppTest() {
         rule(JSONObject().put("action", "answer").put("path", download).put("json", "damaged PNG").put("times", 1))
 
         signIn("kai$run", "kai-secret-1", server = proxy!!)
+        confirmLater()
         opened("Two pictures")
         waitFor("the first picture", hasContentDescription(t("Picture: {name}", "name" to "first.png")))
         val sent = hasTestTag("receipt") and hasText(t("Sent"))
@@ -385,6 +386,7 @@ class PictureFeedbackTest : AppTest() {
                 .put("json", JSONObject().put("errcode", "M_NOT_FOUND").put("error", "Thumbnail unavailable")),
         )
         signIn("kai$run", "kai-secret-1", server = proxy!!)
+        confirmLater()
         opened("Missing thumbnail")
         waitFor("said not to be had", hasText(t("This picture could not be loaded.")))
         waitFor("its original offered", hasTestTag("picture-open-original") and hasText(t("Open original")))
@@ -425,6 +427,7 @@ class PictureFeedbackTest : AppTest() {
             canvas.drawText("EINDE", 1558f, 48f, words)
         }
         signIn("kai$run", "kai-secret-1")
+        confirmLater()
         opened("Wide screenshots")
         picked("edges.png" to edges, "normal.png" to png(64, 48))
         send()
