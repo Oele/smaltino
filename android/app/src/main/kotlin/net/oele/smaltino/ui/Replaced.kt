@@ -23,8 +23,8 @@ import net.oele.smaltino.t
 // What is said where the account's identity was replaced on another device after this one was
 // confirmed (the core's `Security.replaced`): that it was, on which device it was probably done,
 // and the question whether that was the user. "Yes" leads on to confirming this device, "No" to
-// what to do then: sign that device out, and change the password. As the web's Replaced.tsx and
-// iOS's ReplacedView.swift.
+// what to do then: sign that device out, change the password, and start over with a new identity.
+// As the web's Replaced.tsx and iOS's ReplacedView.swift.
 
 /** The device it was probably done on, as it is named: what it calls itself, else its ID. */
 private fun deviceOf(replaced: IdentityReplaced): String? = replaced.deviceName ?: replaced.deviceId
@@ -67,12 +67,13 @@ internal fun ReplacedNote(replaced: IdentityReplaced, onNotMe: () -> Unit) {
 
 /**
  * What to do where it was not the user, over the list of devices: sign that device out
- * ([suspect], the first of the list; none where it is not known, or signed out already), then
- * change the password. Nothing of it is done by itself. Not said: to start over with an identity
- * of their own, which while somebody else is signed in would only be replaced again.
+ * ([suspect], the first of the list; none where it is not known, or signed out already), change
+ * the password, and only then start over with an identity of their own: whoever made this one
+ * holds its keys, but while they are signed in another would only be replaced again. Nothing of
+ * it is done by itself. [onStartOver] leads to the account's Security tab, which asks first.
  */
 @Composable
-internal fun NotMe(client: Client, replaced: IdentityReplaced, suspect: Device?) {
+internal fun NotMe(client: Client, replaced: IdentityReplaced, suspect: Device?, onStartOver: () -> Unit) {
     val name = deviceOf(replaced)
     val page by produceState<String?>(null, client) { value = client.accountPage() }
     var changing by remember { mutableStateOf(false) }
@@ -88,6 +89,7 @@ internal fun NotMe(client: Client, replaced: IdentityReplaced, suspect: Device?)
         },
     )
     Step(2, t("Then change your password."))
+    Step(3, t("Then start over with a new identity."))
     val address = page
     if (address != null) {
         Button(onClick = { runCatching { opener.openUri(address) } }) { Text(t("Manage account")) }
@@ -100,6 +102,13 @@ internal fun NotMe(client: Client, replaced: IdentityReplaced, suspect: Device?)
         )
     }
     said?.let { Quiet(it) }
+    ListRow(
+        t("Start over with a new identity"),
+        Modifier.outset().testTag("not-me-start-over"),
+        leading = Leading.Icon(Drawing.Again),
+        danger = true,
+        onClick = onStartOver,
+    )
     if (changing) {
         ChangePassword(client) { changed ->
             changing = false

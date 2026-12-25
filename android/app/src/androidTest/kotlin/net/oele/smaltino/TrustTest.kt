@@ -394,8 +394,9 @@ class TrustTest : AppTest() {
     /**
      * The account's identity is replaced on another device: this one, confirmed before, says so
      * and on which device, over the list and after a new start. "No" leads to what to do: that
-     * device signed out, which stands first, then the password; nothing is chosen or done by
-     * itself. "Yes" leads to confirming this device again, after which nothing is said any more.
+     * device signed out, which stands first, then the password, and last starting over with a new
+     * identity, which is asked about first; nothing is chosen or done by itself. "Yes" leads to
+     * confirming this device again, after which nothing is said any more.
      */
     @Test
     fun aConfirmedDeviceSaysThatTheIdentityWasReplaced() {
@@ -443,6 +444,13 @@ class TrustTest : AppTest() {
         app.onNodeWithTag("sign-out password").performTextReplacement("oda-secret-1")
         app.onNodeWithTag("sign out confirm").performClick()
         waitFor("word that it is signed out", hasText(t("“{name}” is signed out. Sign out every other device that is not yours as well.", "name" to "test peer")))
+        waitFor("the last step", hasText(t("Then start over with a new identity.")))
+        app.onNodeWithTag("not-me-start-over").performScrollTo().performClick()
+        waitFor("what starting over means here", hasText(t("Do this once nobody else is signed in to your account. Your other devices then have to be confirmed again, and people who verified you are told that your identity changed and asked to verify you again.")))
+        app.onNodeWithTag("reset-start").assertExists()
+        shotInEach("identity-replaced-start-over")
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitFor("the Security tab under it", hasTestTag("replaced-note"))
 
         // (Still asked: signing it out settles nothing by itself.)
         back()
