@@ -1195,7 +1195,7 @@ private fun RailRoom(
         )
         Avatar(client, room.id, picture, name, 40.dp)
         Box(Modifier.align(Alignment.TopEnd)) {
-            if (unread > 0) UnreadBadge(unread, mention = named) else if (dotted) MarkedUnreadDot()
+            if (unread > 0) UnreadBadge(unread, mention = named) else if (dotted) UnreadDot(t("Marked as unread"), "marked-unread")
         }
         if (calling) {
             Icon(

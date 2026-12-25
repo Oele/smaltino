@@ -228,8 +228,9 @@ struct RoomRail: View {
 }
 
 /// A room in the rail: its picture (40), and on it what its row says beside its time: how much
-/// waits to be read at its top corner (a count, red and with "@" where the user was named, or
-/// the dot of a room marked as unread or an invitation), a call going on and a bell struck
+/// waits to be read at its top corner (as in the row: a count, or a dot where the user chose
+/// those, red and with "@" where the user was named; the dot of a room marked as unread or an
+/// invitation), a call going on and a bell struck
 /// through at its foot. Lit as chosen where it is open. To VoiceOver its name and what those
 /// say; its name in a tooltip for a pointer, and large where it is held at the largest sizes
 /// of text. A touch opens it, as its row does.
@@ -268,8 +269,7 @@ struct RailRoom: View {
     /// How much waits: a count, or a dot.
     @ViewBuilder private var waiting: some View {
         if unread > 0 && !invited {
-            let count = unread > 99 ? "99+" : "\(unread)"
-            Badge(text: named ? "@\(count)" : count, named: named)
+            UnreadBadge(count: unread, named: named)
         } else if room.markedUnread || invited {
             Circle().fill(Theme.primary).frame(width: 10, height: 10)
         }
