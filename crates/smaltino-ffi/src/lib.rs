@@ -1255,14 +1255,10 @@ impl Client {
         .await
     }
 
-    /// Makes a list of the user's own with these conversations in it; its name comes back as
-    /// it is kept.
-    pub async fn make_own_list(
-        self: Arc<Self>,
-        name: String,
-        room_ids: Vec<String>,
-    ) -> Result<String, ClientError> {
-        in_runtime(async move { Ok(self.app.make_own_list(&name, room_ids).await?) }).await
+    /// Makes a list of the user's own with nothing in it yet; its name comes back as it is
+    /// kept.
+    pub async fn make_own_list(self: Arc<Self>, name: String) -> Result<String, ClientError> {
+        in_runtime(async move { Ok(self.app.make_own_list(&name).await?) }).await
     }
 
     /// Gives a list another name; it comes back as it is kept.

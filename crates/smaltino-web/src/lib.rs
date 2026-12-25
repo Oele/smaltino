@@ -703,18 +703,11 @@ impl Client {
         Subscription::new(self.app.subscribe_own_lists(callback(on_change)).await)
     }
 
-    /// Makes a list of the user's own with these conversations in it. Resolves to its name as
-    /// it is kept.
+    /// Makes a list of the user's own with nothing in it yet. Resolves to its name as it is
+    /// kept.
     #[wasm_bindgen(js_name = makeOwnList)]
-    pub async fn make_own_list(
-        &self,
-        name: String,
-        room_ids: Vec<String>,
-    ) -> Result<String, JsError> {
-        self.app
-            .make_own_list(&name, room_ids)
-            .await
-            .map_err(js_error)
+    pub async fn make_own_list(&self, name: String) -> Result<String, JsError> {
+        self.app.make_own_list(&name).await.map_err(js_error)
     }
 
     /// Gives a list another name. Resolves to it as it is kept.

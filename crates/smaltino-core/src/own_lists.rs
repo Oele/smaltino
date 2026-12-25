@@ -10,8 +10,18 @@
 //! shows the list as it is to be, whatever the tags still say, and any device can go on with
 //! them.
 //!
+//! A name is let go of again (so that a list may have it anew, here or in another app) once no
+//! room has it as a tag any more. That is for the server to say, not for this device, which
+//! may not know all the account's rooms yet, or not what changed while it was away
+//! ([`OwnLists::finish`]).
+//!
 //! What this device writes is taken up here at once, and not undone by what the sync still
-//! brings from before it ([`Held`]).
+//! brings from before it ([`Held`]). What it writes of the account's data it makes of what the
+//! server has at that moment, so that a device that was away does not undo what another did.
+//!
+//! A room that was upgraded stands in its lists as the room that came in its place, once the
+//! user is in that one ([`now_at`]): the tag may stay with the old room, whether or not the
+//! server gives it to the new one too.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -20,14 +30,19 @@ use std::{
     time::Duration,
 };
 
+use futures_util::{StreamExt, TryStreamExt, stream};
 use matrix_sdk::{
     Client, Room, RoomState,
     ruma::{
-        OwnedRoomId, RoomId,
+        OwnedRoomId, OwnedUserId, RoomId,
+        api::client::{
+            membership::joined_rooms,
+            tag::{create_tag, delete_tag, get_tags},
+        },
         events::{
             GlobalAccountDataEvent, GlobalAccountDataEventType, RoomAccountDataEvent,
             macros::EventContent,
-            tag::{TagEventContent, TagInfo, TagName, Tags, UserTagName},
+            tag::{TagEventContent, TagInfo, TagName, Tags},
         },
         serde::Raw,
         time::Instant,
@@ -49,11 +64,17 @@ const OWN: &str = "u.";
 const LONGEST_NAME: usize = 60;
 /// How long what was written here holds against what the sync brings.
 const SETTLES: Duration = Duration::from_secs(10);
-/// How long after the lists are first shown a change that was broken off is gone on with: by then
-/// this device knows the account's rooms.
+/// How long a name that was given up is left to the device that gave it up, before this one
+/// goes on with it; and at most, after it could not be finished again and again.
 const GOES_ON_AFTER: Duration = Duration::from_secs(60);
+const GOES_ON_AT_LAST: Duration = Duration::from_secs(3600);
 /// How long changes are gathered before the lists are told anew.
 const GATHERED: Duration = Duration::from_millis(100);
+/// How many rooms' tags are asked for at a time.
+const ASKED_AT_A_TIME: usize = 8;
+/// How many upgrades of a room are followed: more than a room can well have had, for two that
+/// each say to be the other's successor.
+const UPGRADES: usize = 50;
 
 /// A list the user made of their own conversations.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -113,21 +134,49 @@ impl ListsEventContent {
 struct Held<T> {
     now: T,
     written: Option<Instant>,
+    /// What the sync brought last since it was written here, where that was something else:
+    /// from before it, or (where the sync passed over what was written) from after it.
+    other: Option<T>,
 }
 
 impl<T: PartialEq> Held<T> {
+    fn new(now: T) -> Self {
+        Self {
+            now,
+            written: None,
+            other: None,
+        }
+    }
+
     fn write(&mut self, now: T) {
         self.now = now;
         self.written = Some(Instant::now());
+        self.other = None;
     }
 
-    /// Takes up what the sync brought, except where that is from before what was written here.
+    /// Whether it was written here so lately that neither the sync nor the server need have it
+    /// everywhere yet (one server can be many, each a moment behind the other).
+    fn just_written(&self) -> bool {
+        self.written.is_some_and(|at| at.elapsed() < SETTLES)
+    }
+
+    /// Takes up what the sync brought, except where that may be from before what was written
+    /// here.
     fn synced(&mut self, brought: T) {
-        if brought == self.now {
+        if self.just_written() && brought != self.now {
+            self.other = Some(brought);
+        } else {
+            *self = Self::new(brought);
+        }
+    }
+
+    /// Once what was written here has had its time, what the sync brought after all holds.
+    fn settle(&mut self) {
+        if !self.just_written() {
             self.written = None;
-        } else if self.written.is_none_or(|at| at.elapsed() >= SETTLES) {
-            self.now = brought;
-            self.written = None;
+            if let Some(other) = self.other.take() {
+                self.now = other;
+            }
         }
     }
 }
@@ -141,25 +190,32 @@ struct Known {
 
 impl Known {
     /// The lists in their order, each with its rooms: those the account data names, and after
-    /// them those there are only tags of (from another app), by name.
-    fn arranged(&self) -> Vec<(String, Vec<OwnedRoomId>)> {
+    /// them those there are only tags of (from another app), by name. `now_at` says which room
+    /// one with a tag is now, if any.
+    fn arranged(
+        &self,
+        now_at: impl Fn(&RoomId) -> Option<OwnedRoomId>,
+    ) -> Vec<(String, BTreeSet<OwnedRoomId>)> {
         let kept = &self.lists.now;
-        let mut rooms: BTreeMap<&str, BTreeSet<&OwnedRoomId>> = BTreeMap::new();
-        for (room, tags) in &self.tags {
+        let mut rooms: BTreeMap<&str, BTreeSet<OwnedRoomId>> = BTreeMap::new();
+        for (room, tags) in self.tags.iter().filter(|(_, tags)| !tags.now.is_empty()) {
+            let Some(room) = now_at(room) else { continue };
             for name in tags.now.iter().filter_map(|tag| kept.now(tag)) {
-                rooms.entry(name).or_default().insert(room);
+                rooms.entry(name).or_default().insert(room.clone());
             }
         }
-        let mut arranged: Vec<(String, Vec<OwnedRoomId>)> = Vec::new();
+        let mut arranged: Vec<(String, BTreeSet<OwnedRoomId>)> = Vec::new();
         for name in &kept.lists {
             if !arranged.iter().any(|(there, _)| there == name) {
                 let held = rooms.remove(name.as_str()).unwrap_or_default();
-                arranged.push((name.clone(), held.into_iter().cloned().collect()));
+                arranged.push((name.clone(), held));
             }
         }
-        for (name, held) in rooms {
-            arranged.push((name.to_owned(), held.into_iter().cloned().collect()));
-        }
+        arranged.extend(
+            rooms
+                .into_iter()
+                .map(|(name, held)| (name.to_owned(), held)),
+        );
         arranged
     }
 
@@ -168,9 +224,39 @@ impl Known {
         self.tags.get(room).is_some_and(|tags| !tags.now.is_empty())
     }
 
-    fn names(&self) -> Vec<String> {
-        self.arranged().into_iter().map(|(name, _)| name).collect()
+    /// The rooms with a tag that is one of these names.
+    fn tagged(&self, names: &[String]) -> Vec<OwnedRoomId> {
+        self.tags
+            .iter()
+            .filter(|(_, tags)| names.iter().any(|name| tags.now.contains(name)))
+            .map(|(room, _)| room.clone())
+            .collect()
     }
+}
+
+/// The conversation that a room is now: itself, or the one it was upgraded to where the user
+/// is in that; none where they are in neither, or it is a space.
+fn now_at(client: &Client, room_id: &RoomId) -> Option<Room> {
+    let joined = |id: &RoomId| {
+        client
+            .get_room(id)
+            .filter(|room| room.state() == RoomState::Joined)
+    };
+    let mut room = client.get_room(room_id)?;
+    for _ in 0..UPGRADES {
+        match room.successor_room().and_then(|next| joined(&next.room_id)) {
+            Some(next) => room = next,
+            None => break,
+        }
+    }
+    (room.state() == RoomState::Joined && !room.is_space()).then_some(room)
+}
+
+/// Whether the user is in a room, as this device knows it.
+fn is_in(client: &Client, room_id: &RoomId) -> bool {
+    client
+        .get_room(room_id)
+        .is_some_and(|room| room.state() == RoomState::Joined)
 }
 
 /// The names of a user's own tags, without what they begin with.
@@ -183,13 +269,6 @@ fn own_tags(tags: &Tags) -> BTreeSet<String> {
         .filter(|name| !name.trim().is_empty())
         .map(str::to_owned)
         .collect()
-}
-
-fn tag_of(name: &str) -> Result<TagName> {
-    format!("{OWN}{name}")
-        .parse::<UserTagName>()
-        .map(TagName::User)
-        .map_err(|_| Error::ListName)
 }
 
 /// The name as it is kept: on one line, without space around it; refused where nothing is left
@@ -208,6 +287,13 @@ fn alike(one: &str, other: &str) -> bool {
     one.to_lowercase() == other.to_lowercase()
 }
 
+fn own_id(client: &Client) -> Result<OwnedUserId> {
+    client
+        .user_id()
+        .map(ToOwned::to_owned)
+        .ok_or(Error::NotSignedIn)
+}
+
 /// The user's own lists, as this device knows them.
 #[derive(Debug, Default)]
 pub(crate) struct OwnLists {
@@ -217,6 +303,9 @@ pub(crate) struct OwnLists {
     changed: watch::Sender<()>,
     /// Held while they are changed: each change goes by what the one before it left.
     changing: tokio::sync::Mutex<()>,
+    /// Held while names that were given up are finished with, for longer and never within
+    /// `changing`, which that takes for each room.
+    finishing: tokio::sync::Mutex<()>,
 }
 
 impl OwnLists {
@@ -267,32 +356,94 @@ impl OwnLists {
         }
     }
 
+    /// The lists, each with the rooms in it that the user is in.
+    fn arranged(&self, client: &Client) -> Vec<(String, BTreeSet<OwnedRoomId>)> {
+        self.ask(|known| {
+            known.arranged(|room| now_at(client, room).map(|room| room.room_id().to_owned()))
+        })
+    }
+
+    fn names(&self, client: &Client) -> Vec<String> {
+        self.arranged(client)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// Whether what changed in a room can change the lists: it is in one, or came in the place
+    /// of one that is.
+    fn concerns(&self, client: &Client, room_id: &RoomId) -> bool {
+        let mut at = room_id.to_owned();
+        for _ in 0..UPGRADES {
+            if self.ask(|known| known.holds(&at)) {
+                return true;
+            }
+            match client
+                .get_room(&at)
+                .and_then(|room| room.predecessor_room())
+            {
+                Some(before) => at = before.room_id,
+                None => return false,
+            }
+        }
+        false
+    }
+
     /// Reads from this device's store what is there of them, the first time.
     async fn read(&self, client: &Client) {
         self.reading
             .get_or_init(|| async {
                 // (What the sync brings from here on is taken up, and not read over.)
                 *self.known() = Some(Known::default());
-                let kept = kept(client).await;
-                self.change(|known| {
-                    if known.lists.now == ListsEventContent::default() {
-                        known.lists.synced(kept);
-                    }
-                });
+                let kept = client
+                    .account()
+                    .account_data_raw(GlobalAccountDataEventType::from(LISTS_EVENT_TYPE))
+                    .await;
+                if let Ok(Some(kept)) = kept {
+                    let kept = kept.deserialize_as_unchecked().unwrap_or_default();
+                    self.change(|known| {
+                        if known.lists.now == ListsEventContent::default() {
+                            known.lists.synced(kept);
+                        }
+                    });
+                }
                 for room in client.rooms() {
-                    let tags = match room.tags().await {
-                        Ok(Some(tags)) => own_tags(&tags),
-                        _ => continue,
+                    let Ok(Some(tags)) = room.tags().await else {
+                        continue;
                     };
                     self.change(|known| {
-                        known.tags.entry(room.room_id().to_owned()).or_insert(Held {
-                            now: tags,
-                            written: None,
-                        });
+                        known
+                            .tags
+                            .entry(room.room_id().to_owned())
+                            .or_insert_with(|| Held::new(own_tags(&tags)));
                     });
                 }
             })
             .await;
+    }
+
+    /// The account data as the server has it now, or as it was written here a moment ago: what
+    /// a change of it is made from.
+    async fn fresh(&self, client: &Client) -> Result<ListsEventContent> {
+        let here = self.ask(|known| {
+            let lists = &known.lists;
+            lists.just_written().then(|| lists.now.clone())
+        });
+        if let Some(here) = here {
+            return Ok(here);
+        }
+        let lists: ListsEventContent = client
+            .account()
+            .fetch_account_data(GlobalAccountDataEventType::from(LISTS_EVENT_TYPE))
+            .await?
+            .and_then(|raw| raw.deserialize_as_unchecked().ok())
+            .unwrap_or_default();
+        self.change(|known| {
+            if known.lists.now != lists {
+                known.lists.write(lists.clone());
+            }
+        });
+        Ok(lists)
     }
 
     /// Writes the account data.
@@ -308,24 +459,41 @@ impl OwnLists {
         Ok(())
     }
 
-    /// Puts a room in the list of this name or takes it out, by its tag.
-    async fn tag(&self, room: &Room, name: &str, on: bool) -> Result<()> {
+    /// Asks the server which tags a room has.
+    async fn ask_tags(&self, client: &Client, room_id: OwnedRoomId) -> Result<()> {
+        let request = get_tags::v3::Request::new(own_id(client)?, room_id.clone());
+        let tags = own_tags(&client.send(request).await?.tags);
+        self.change(|known| {
+            let held = known.tags.entry(room_id).or_default();
+            if !held.just_written() && held.now != tags {
+                held.write(tags);
+            }
+        });
+        Ok(())
+    }
+
+    /// Gives a room the tag of this name or takes it away.
+    async fn tag(&self, client: &Client, room_id: &RoomId, name: &str, on: bool) -> Result<()> {
         let there = self.ask(|known| {
             known
                 .tags
-                .get(room.room_id())
+                .get(room_id)
                 .is_some_and(|tags| tags.now.contains(name))
         });
         if there == on {
             return Ok(());
         }
+        let (user, room, tag) = (own_id(client)?, room_id.to_owned(), format!("{OWN}{name}"));
         if on {
-            room.set_tag(tag_of(name)?, TagInfo::new()).await?;
+            let request = create_tag::v3::Request::new(user, room, tag, TagInfo::new());
+            client.send(request).await?;
         } else {
-            room.remove_tag(tag_of(name)?).await?;
+            client
+                .send(delete_tag::v3::Request::new(user, room, tag))
+                .await?;
         }
         self.change(|known| {
-            let held = known.tags.entry(room.room_id().to_owned()).or_default();
+            let held = known.tags.entry(room_id.to_owned()).or_default();
             let mut tags = held.now.clone();
             if on {
                 tags.insert(name.to_owned());
@@ -337,52 +505,102 @@ impl OwnLists {
         Ok(())
     }
 
-    /// Gives the rooms whose tags still have a name that was given up the one it has now.
-    async fn finish(&self, client: &Client) -> Result<()> {
-        let left: Vec<(OwnedRoomId, String, Option<String>)> = self.ask(|known| {
+    /// Gives a room whose tags still have a name that was given up the one it has now.
+    async fn renew(&self, client: &Client, room_id: &RoomId) -> Result<()> {
+        let old: Vec<(String, Option<String>)> = self.ask(|known| {
             let given_up = &known.lists.now.given_up;
-            known
-                .tags
-                .iter()
-                .flat_map(|(room, tags)| tags.now.iter().map(move |tag| (room, tag)))
-                .filter_map(|(room, tag)| {
-                    Some((room.clone(), tag.clone(), given_up.get(tag)?.clone()))
-                })
+            let tags = known.tags.get(room_id).into_iter();
+            tags.flat_map(|tags| &tags.now)
+                .filter_map(|tag| Some((tag.clone(), given_up.get(tag)?.clone())))
                 .collect()
         });
-        for (room, from, to) in left {
-            let Some(room) = client
-                .get_room(&room)
-                .filter(|room| room.state() == RoomState::Joined)
-            else {
-                continue;
-            };
+        for (from, to) in old {
             if let Some(to) = to {
-                self.tag(&room, &to, true).await?;
+                self.tag(client, room_id, &to, true).await?;
             }
-            self.tag(&room, &from, false).await?;
+            self.tag(client, room_id, &from, false).await?;
         }
         Ok(())
     }
-}
 
-/// What the account's data says now, as this device has it.
-async fn kept(client: &Client) -> ListsEventContent {
-    match client
-        .account()
-        .account_data_raw(GlobalAccountDataEventType::from(LISTS_EVENT_TYPE))
-        .await
-    {
-        Ok(Some(raw)) => raw.deserialize_as_unchecked().unwrap_or_default(),
-        _ => ListsEventContent::default(),
+    /// Finishes with names that were given up: every room that still has one as its tag gets
+    /// the one it has now, and then the name is let go of. With a `name`, that one, which was
+    /// given up here just now: this device knows of its own rooms which have it, and asks the
+    /// server of those it does not know. Without, all there are: this device may have been away
+    /// since, so that the server is asked of every room.
+    async fn finish(&self, client: &Client, name: Option<&str>) -> Result<()> {
+        let _finishing = self.finishing.lock().await;
+        let mut names: Vec<String> = {
+            let _changing = self.changing.lock().await;
+            self.fresh(client).await?.given_up.into_keys().collect()
+        };
+        names.retain(|there| name.is_none_or(|name| name == there));
+        if names.is_empty() {
+            return Ok(());
+        }
+        let joined = client.send(joined_rooms::v3::Request::new()).await?;
+        let joined: BTreeSet<OwnedRoomId> = joined.joined_rooms.into_iter().collect();
+        let unsure: Vec<OwnedRoomId> = joined
+            .iter()
+            .filter(|id| name.is_none() || !is_in(client, id))
+            .cloned()
+            .collect();
+        stream::iter(unsure)
+            .map(|id| self.ask_tags(client, id))
+            .buffer_unordered(ASKED_AT_A_TIME)
+            .try_collect::<()>()
+            .await?;
+        for room_id in self.ask(|known| known.tagged(&names)) {
+            let _changing = self.changing.lock().await;
+            match self.renew(client, &room_id).await {
+                // (A room that was left keeps its tags for when the user is in it again; a
+                // server need not let them be changed until then.)
+                Err(e) if !joined.contains(&room_id) => {
+                    tracing::info!("the tags of a room that was left stay as they are: {e}");
+                }
+                renewed => renewed?,
+            }
+        }
+        let _changing = self.changing.lock().await;
+        let mut lists = self.fresh(client).await?;
+        // (Not those another device gave up meanwhile.)
+        lists.given_up.retain(|there, _| !names.contains(there));
+        self.write(client, lists).await
     }
-}
 
-impl OwnLists {
+    /// Whether a name was given up and is not finished with yet.
+    fn unfinished(&self) -> bool {
+        self.ask(|known| !known.lists.now.given_up.is_empty())
+    }
+
+    /// After a change: goes on, without anybody waiting for it, with the name that it gave up,
+    /// if it did; and lets what was written settle.
+    fn go_on(self: &Arc<Self>, client: &Client, given_up: Option<String>) {
+        let (lists, client) = (self.clone(), client.clone());
+        matrix_sdk::executor::spawn(async move {
+            if let Some(name) = given_up
+                && let Err(e) = lists.finish(&client, Some(&name)).await
+            {
+                // (Every device shows it as it is to be, and goes on with it by and by.)
+                tracing::warn!("a list that changed is not finished yet: {e}");
+            }
+            // (Neither is kept for this by an account that is signed out meanwhile.)
+            let after = Arc::downgrade(&lists);
+            drop((lists, client));
+            sleep(SETTLES).await;
+            if let Some(lists) = after.upgrade() {
+                lists.change(|known| {
+                    known.lists.settle();
+                    known.tags.values_mut().for_each(Held::settle);
+                });
+            }
+        });
+    }
+
     /// The lists as they are told: only with what parental control lets through.
     async fn told(&self, client: &Client, rules: &Rules, gaps: &Filling) -> Vec<OwnList> {
         let mut told = Vec::new();
-        for (name, held) in self.ask(Known::arranged) {
+        for (name, held) in self.arranged(client) {
             let mut list = OwnList {
                 name,
                 room_ids: Vec::new(),
@@ -390,11 +608,7 @@ impl OwnLists {
                 mentions: 0,
             };
             for room in held.iter().filter_map(|id| client.get_room(id)) {
-                if room.state() != RoomState::Joined
-                    || room.is_space()
-                    || rooms::has_joined_successor(&room)
-                    || !rules.allows(&room)
-                {
+                if !rules.allows(&room) {
                     continue;
                 }
                 let count = rooms::unread(&room, gaps).await;
@@ -411,69 +625,59 @@ impl OwnLists {
         told
     }
 
-    /// The name, as it is kept, for a list that is made or renamed (`besides` is its own name
-    /// so far): one that no other has.
-    fn name_free(&self, name: &str, besides: Option<&str>) -> Result<String> {
-        let name = name_kept(name)?;
-        let taken = self
-            .ask(Known::names)
+    /// Begins a change after which there is a list of this name (as [`name_kept`] has it),
+    /// which was `besides` so far where it is there already. No other may have the name. And
+    /// if it was given up, that is finished with first, for rooms that still have it as their
+    /// tag would be in the list; but not where it was given up for `besides`, whose rooms those
+    /// are.
+    async fn begin(
+        &self,
+        client: &Client,
+        name: &str,
+        besides: Option<&str>,
+    ) -> Result<(tokio::sync::MutexGuard<'_, ()>, ListsEventContent)> {
+        let mut changing = self.changing.lock().await;
+        let mut lists = self.fresh(client).await?;
+        let there = self.names(client);
+        if there
             .iter()
-            .any(|there| Some(there.as_str()) != besides && alike(there, &name));
-        if taken {
+            .any(|there| Some(there.as_str()) != besides && alike(there, name))
+        {
             return Err(Error::ListNameTaken);
         }
-        Ok(name)
-    }
-
-    /// Finishes with the names that were given up; from then on they can be used anew.
-    async fn finish_all(&self, client: &Client) -> Result<()> {
-        if self.ask(|known| known.lists.now.given_up.is_empty()) {
-            return Ok(());
+        let given_up = lists.given_up.get(name);
+        if given_up.is_some_and(|now| besides.is_none() || now.as_deref() != besides) {
+            drop(changing);
+            self.finish(client, None).await?;
+            changing = self.changing.lock().await;
+            lists = self.fresh(client).await?;
+            lists.given_up.remove(name);
         }
-        self.finish(client).await?;
-        let mut lists = self.ask(|known| known.lists.now.clone());
-        lists.given_up.clear();
-        self.write(client, lists).await
+        // (With those only another app's tags told of.)
+        lists.lists = self.names(client);
+        Ok((changing, lists))
     }
 
-    async fn make(&self, client: &Client, name: &str, room_ids: &[String]) -> Result<String> {
+    async fn make(&self, client: &Client, name: &str) -> Result<String> {
         self.read(client).await;
-        let _changing = self.changing.lock().await;
-        let name = self.name_free(name, None)?;
-        // (Rooms still tagged with this name, from a list that had it before, would be in it.)
-        self.finish_all(client).await?;
-        let mut lists = self.ask(|known| known.lists.now.clone());
-        lists.lists = self.ask(Known::names);
+        let name = name_kept(name)?;
+        let (_changing, mut lists) = self.begin(client, &name, None).await?;
         lists.lists.push(name.clone());
         self.write(client, lists).await?;
-        for room in room_ids {
-            self.tag(&room_of(client, room)?, &name, true).await?;
-        }
         Ok(name)
     }
 
     async fn rename(&self, client: &Client, from: &str, to: &str) -> Result<String> {
         self.read(client).await;
-        let _changing = self.changing.lock().await;
-        let to = self.name_free(to, Some(from))?;
-        if to == from {
-            return Ok(to);
-        }
-        if self.ask(|known| known.lists.now.given_up.contains_key(&to)) {
-            self.finish_all(client).await?;
-        }
-        let mut lists = self.ask(|known| known.lists.now.clone());
-        lists.lists = self.ask(Known::names);
+        let to = name_kept(to)?;
+        let (_changing, mut lists) = self.begin(client, &to, Some(from)).await?;
         let Some(at) = lists.lists.iter().position(|there| there == from) else {
             return Err(Error::NoSuchList);
         };
-        lists.lists[at].clone_from(&to);
-        lists.give_up(from, Some(&to));
-        self.write(client, lists).await?;
-        // Every device shows it as renamed from here on. What is left of it goes on by itself
-        // where it fails now.
-        if let Err(e) = self.finish_all(client).await {
-            tracing::warn!("a renamed list is not finished yet: {e}");
+        if to != from {
+            lists.lists[at].clone_from(&to);
+            lists.give_up(from, Some(&to));
+            self.write(client, lists).await?;
         }
         Ok(to)
     }
@@ -481,26 +685,22 @@ impl OwnLists {
     async fn delete(&self, client: &Client, name: &str) -> Result<()> {
         self.read(client).await;
         let _changing = self.changing.lock().await;
-        let mut lists = self.ask(|known| known.lists.now.clone());
-        lists.lists = self.ask(Known::names);
+        let mut lists = self.fresh(client).await?;
+        lists.lists = self.names(client);
         let there = lists.lists.len();
         lists.lists.retain(|other| other != name);
         if lists.lists.len() == there {
             return Ok(());
         }
         lists.give_up(name, None);
-        self.write(client, lists).await?;
-        if let Err(e) = self.finish_all(client).await {
-            tracing::warn!("a deleted list is not finished yet: {e}");
-        }
-        Ok(())
+        self.write(client, lists).await
     }
 
     async fn order(&self, client: &Client, names: &[String]) -> Result<()> {
         self.read(client).await;
         let _changing = self.changing.lock().await;
-        let mut lists = self.ask(|known| known.lists.now.clone());
-        let mut left = self.ask(Known::names);
+        let mut lists = self.fresh(client).await?;
+        let mut left = self.names(client);
         let mut ordered = Vec::with_capacity(left.len());
         for name in names {
             if let Some(at) = left.iter().position(|there| there == name) {
@@ -516,8 +716,8 @@ impl OwnLists {
         self.write(client, lists).await
     }
 
-    /// Has the list hold these rooms of those that `shown` gives, and leaves the others as they
-    /// are.
+    /// Has the list hold `chosen` of the rooms that were `shown`, and leaves the others as they
+    /// are. A room that was left meanwhile is passed over.
     async fn hold(
         &self,
         client: &Client,
@@ -527,24 +727,35 @@ impl OwnLists {
     ) -> Result<()> {
         self.read(client).await;
         let _changing = self.changing.lock().await;
-        if !self.ask(Known::names).iter().any(|there| there == name) {
+        if !self.names(client).iter().any(|there| there == name) {
             return Err(Error::NoSuchList);
         }
-        // (A tag with a name given up still puts its room in: it gets its own first.)
-        self.finish_all(client).await?;
-        for room_id in shown {
-            let room = room_of(client, room_id)?;
-            self.tag(&room, name, chosen.contains(room_id)).await?;
+        // The rooms with tags, by the conversation they are now: an old room can be what puts
+        // the one that came in its place in the list.
+        let mut before: HashMap<OwnedRoomId, Vec<OwnedRoomId>> = HashMap::new();
+        for tagged in self.ask(|known| known.tags.keys().cloned().collect::<Vec<_>>()) {
+            if let Some(now) = now_at(client, &tagged) {
+                let now = now.room_id().to_owned();
+                before.entry(now).or_default().push(tagged);
+            }
+        }
+        for shown in shown {
+            let on = chosen.contains(shown);
+            let room_id = RoomId::parse(shown.as_str())?;
+            if !is_in(client, &room_id) {
+                continue;
+            }
+            for tagged in before.remove(&room_id).unwrap_or_default() {
+                // (A tag with a name that was given up puts its room in too.)
+                self.renew(client, &tagged).await?;
+                if !on {
+                    self.tag(client, &tagged, name, false).await?;
+                }
+            }
+            self.tag(client, &room_id, name, on).await?;
         }
         Ok(())
     }
-}
-
-fn room_of(client: &Client, room_id: &str) -> Result<Room> {
-    client
-        .get_room(<&RoomId>::try_from(room_id)?)
-        .filter(|room| room.state() == RoomState::Joined)
-        .ok_or_else(|| Error::UnknownRoom(room_id.to_owned()))
 }
 
 /// Has a change go on when the one who asked for it no longer waits: a screen that is closed
@@ -580,14 +791,10 @@ impl App {
         lists.read(&client).await;
         Subscription::spawn(async move {
             let mut last: Option<Vec<OwnList>> = None;
-            let mut going_on = std::pin::pin!(async {
-                sleep(GOES_ON_AFTER).await;
-                let _changing = lists.changing.lock().await;
-                if let Err(e) = lists.finish_all(&client).await {
-                    tracing::warn!("a changed list is not finished yet: {e}");
-                }
-            });
-            let mut gone_on = false;
+            // When this device goes on with a name that was given up and not finished with, by
+            // whichever device; and how long it waits for that.
+            let mut goes_on: Option<Instant> = None;
+            let mut after = GOES_ON_AFTER;
             loop {
                 changed.mark_unchanged();
                 let allowed = rules.borrow_and_update().clone();
@@ -596,9 +803,15 @@ impl App {
                     last = Some(now.clone());
                     on_change(now);
                 }
+                if lists.unfinished() {
+                    goes_on.get_or_insert_with(|| Instant::now() + after);
+                } else {
+                    goes_on = None;
+                    after = GOES_ON_AFTER;
+                }
                 loop {
+                    let wait = goes_on.map(|at| at.saturating_duration_since(Instant::now()));
                     tokio::select! {
-                        () = &mut going_on, if !gone_on => gone_on = true,
                         // (Both senders last as long as the app.)
                         _ = changed.changed() => break,
                         done = rules.changed() => {
@@ -608,11 +821,21 @@ impl App {
                             break;
                         }
                         note = noted.recv() => match note {
-                            Ok(note) if lists.ask(|known| known.holds(&note.room_id)) => break,
+                            Ok(note) if lists.concerns(&client, &note.room_id) => break,
                             Ok(_) => {}
                             Err(RecvError::Lagged(_)) => break,
                             Err(RecvError::Closed) => return,
                         },
+                        () = sleep(wait.unwrap_or_default()), if wait.is_some() => {
+                            after = (after * 2).min(GOES_ON_AT_LAST);
+                            goes_on = Some(Instant::now() + after);
+                            let (lists, client) = (lists.clone(), client.clone());
+                            matrix_sdk::executor::spawn(async move {
+                                if let Err(e) = lists.finish(&client, None).await {
+                                    tracing::warn!("a list that changed is not finished yet: {e}");
+                                }
+                            });
+                        }
                     }
                 }
                 sleep(GATHERED).await;
@@ -620,34 +843,56 @@ impl App {
         })
     }
 
-    /// Makes a list with these conversations in it, after the others; its name comes back as
-    /// it is kept.
-    pub async fn make_own_list(&self, name: &str, room_ids: Vec<String>) -> Result<String> {
+    /// Makes a list with nothing in it yet, after the others; its name comes back as it is
+    /// kept.
+    pub async fn make_own_list(&self, name: &str) -> Result<String> {
         self.parental.check()?;
         let (lists, client, name) = (self.own_lists.clone(), self.client.clone(), name.to_owned());
-        seen_through(async move { lists.make(&client, &name, &room_ids).await }).await
+        seen_through(async move {
+            let made = lists.make(&client, &name).await;
+            lists.go_on(&client, None);
+            made
+        })
+        .await
     }
 
-    /// Gives a list another name; it comes back as it is kept.
+    /// Gives a list another name; it comes back as it is kept. Every device shows it so from
+    /// then on; the tags of its rooms are changed after that.
     pub async fn rename_own_list(&self, name: &str, to: &str) -> Result<String> {
         self.parental.check()?;
         let (lists, client) = (self.own_lists.clone(), self.client.clone());
         let (name, to) = (name.to_owned(), to.to_owned());
-        seen_through(async move { lists.rename(&client, &name, &to).await }).await
+        seen_through(async move {
+            let renamed = lists.rename(&client, &name, &to).await;
+            let given_up = renamed.as_ref().is_ok_and(|now| *now != name);
+            lists.go_on(&client, given_up.then_some(name));
+            renamed
+        })
+        .await
     }
 
     /// Deletes a list; its conversations stay as they are.
     pub async fn delete_own_list(&self, name: &str) -> Result<()> {
         self.parental.check()?;
         let (lists, client, name) = (self.own_lists.clone(), self.client.clone(), name.to_owned());
-        seen_through(async move { lists.delete(&client, &name).await }).await
+        seen_through(async move {
+            let deleted = lists.delete(&client, &name).await;
+            lists.go_on(&client, deleted.is_ok().then_some(name));
+            deleted
+        })
+        .await
     }
 
     /// Puts the lists in this order.
     pub async fn order_own_lists(&self, names: Vec<String>) -> Result<()> {
         self.parental.check()?;
         let (lists, client) = (self.own_lists.clone(), self.client.clone());
-        seen_through(async move { lists.order(&client, &names).await }).await
+        seen_through(async move {
+            let ordered = lists.order(&client, &names).await;
+            lists.go_on(&client, None);
+            ordered
+        })
+        .await
     }
 
     /// Has a list hold `chosen` of the conversations that were `shown` to choose from; the
@@ -660,7 +905,12 @@ impl App {
     ) -> Result<()> {
         self.parental.check()?;
         let (lists, client, name) = (self.own_lists.clone(), self.client.clone(), name.to_owned());
-        seen_through(async move { lists.hold(&client, &name, &shown, &chosen).await }).await
+        seen_through(async move {
+            let held = lists.hold(&client, &name, &shown, &chosen).await;
+            lists.go_on(&client, None);
+            held
+        })
+        .await
     }
 }
 
@@ -670,29 +920,29 @@ mod tests {
 
     fn known(lists: &[&str], tags: &[(&str, &[&str])]) -> Known {
         Known {
-            lists: Held {
-                now: ListsEventContent {
-                    lists: lists.iter().map(ToString::to_string).collect(),
-                    given_up: BTreeMap::new(),
-                },
-                written: None,
-            },
+            lists: Held::new(ListsEventContent {
+                lists: lists.iter().map(ToString::to_string).collect(),
+                given_up: BTreeMap::new(),
+            }),
             tags: tags
                 .iter()
                 .map(|(room, names)| {
-                    let held = Held {
-                        now: names.iter().map(ToString::to_string).collect(),
-                        written: None,
-                    };
-                    (RoomId::parse(room).unwrap(), held)
+                    let names = names.iter().map(ToString::to_string).collect();
+                    (RoomId::parse(room).unwrap(), Held::new(names))
                 })
                 .collect(),
         }
     }
 
+    /// The lists as "name: its rooms", where `!old:x` was upgraded to `!a:x` and `!left:x`
+    /// was left.
     fn shown(known: &Known) -> Vec<String> {
         known
-            .arranged()
+            .arranged(|room| match room.as_str() {
+                "!left:x" => None,
+                "!old:x" => Some(RoomId::parse("!a:x").unwrap()),
+                _ => Some(room.to_owned()),
+            })
             .into_iter()
             .map(|(name, rooms)| {
                 let rooms: Vec<_> = rooms.iter().map(ToString::to_string).collect();
@@ -715,6 +965,19 @@ mod tests {
             shown(&known),
             ["Work: !a:x !b:x", "Later: ", "Choir: !c:x", "Family: !a:x"]
         );
+    }
+
+    #[test]
+    fn a_room_that_was_upgraded_or_left_counts_as_what_it_is_now() {
+        let known = known(
+            &["Work"],
+            &[
+                ("!a:x", &["Work"]),
+                ("!old:x", &["Family", "Work"]),
+                ("!left:x", &["Choir", "Work"]),
+            ],
+        );
+        assert_eq!(shown(&known), ["Work: !a:x", "Family: !a:x"]);
     }
 
     #[test]
@@ -752,6 +1015,14 @@ mod tests {
         held.synced(3);
         held.synced(4);
         assert_eq!(held.now, 4, "from after it");
+        // The sync passed over what was written: what came instead holds in the end.
+        held.write(5);
+        held.synced(6);
+        held.settle();
+        assert_eq!(held.now, 5, "it has its time first");
+        held.written = Some(Instant::now().checked_sub(SETTLES).unwrap());
+        held.settle();
+        assert_eq!(held.now, 6);
     }
 
     #[test]
@@ -763,6 +1034,6 @@ mod tests {
         assert!(name_kept(&"é".repeat(61)).is_err());
         assert!(alike("KLEI", "klei") && !alike("Klei", "Kleien"));
         // Sixty of the longest characters still make a tag that a server takes.
-        assert!(tag_of(&"🏺".repeat(60)).unwrap().to_string().len() <= 255);
+        assert!(OWN.len() + "🏺".repeat(LONGEST_NAME).len() <= 255);
     }
 }
