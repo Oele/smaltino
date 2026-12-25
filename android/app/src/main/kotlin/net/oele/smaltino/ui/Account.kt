@@ -3008,9 +3008,9 @@ private fun ParentalSettings(client: Client, parental: Parental, rooms: List<Roo
         // What it does: said as what would happen while it is off, as what
         // happens while it is on.
         if (parental.enabled) {
-            Note(t("Parental control is on: on this device, only the rooms and the people allowed here are shown, and only they can call or send notifications. Invitations from anyone else are not shown. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code."))
+            Note(t("Parental control is on: on this device, only the rooms and the people allowed here are shown, and only they can call or send notifications. Invitations from anyone else are not shown. New conversations, joining rooms, inviting and searching messages are switched off, and these settings ask for the code."))
         } else {
-            Note(t("When parental control is on, only the rooms and the people allowed are shown on this device, and only they can call or send notifications. Invitations from anyone else are not shown then. New conversations, joining rooms, inviting and searching are switched off, and these settings ask for the code."))
+            Note(t("When parental control is on, only the rooms and the people allowed are shown on this device, and only they can call or send notifications. Invitations from anyone else are not shown then. New conversations, joining rooms, inviting and searching messages are switched off, and these settings ask for the code."))
         }
         if (!parental.hasCode) {
             Button(onClick = { settingCode = true }, modifier = Modifier.padding(vertical = Space.s).testTag("parental-setup")) {

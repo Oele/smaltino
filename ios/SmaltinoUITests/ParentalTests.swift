@@ -58,13 +58,17 @@ final class ParentalTests: RoomTest {
         // The settings: the code in steps (two that differ lead back to the first), then on.
         openSettings()
         // Off, it says what it would do once it is on.
-        XCTAssertTrue(reached("parental-means").label.hasPrefix("When parental control is on"), "what it does, said for when it is on")
+        let means = reached("parental-means").label
+        XCTAssertTrue(means.hasPrefix("When parental control is on"), "what it does, said for when it is on")
+        // (Rooms are found by their name still: only what is said in them is not searched.)
+        XCTAssertTrue(means.contains("searching messages are switched off"), means)
         reached("parental-setup").tap()
         enter("24680", in: "parental-new-code")
         XCTAssertTrue(showing("Step 1 of 2").exists, "the first step")
         app.buttons["parental-next"].tap()
         enter("13579", in: "parental-new-code-again")
         XCTAssertTrue(showing("Step 2 of 2").exists, "the second step")
+        XCTAssertTrue(app.navigationBars["Confirm code"].exists, "the title, short enough to stand whole beside \"Back\"")
         shot("parental-code-again")
         app.buttons["parental-set-code"].tap()
         XCTAssertTrue(showing("The two codes are not the same. Choose one again.").waitForExistence(timeout: 10), "back at the first step, told why")
