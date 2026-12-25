@@ -15,7 +15,7 @@ use matrix_sdk::{
         AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo,
         Thumbnail as SdkThumbnail,
     },
-    room::edit::EditedContent,
+    room::edit::{EditError, EditedContent},
     ruma::serde::Raw,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UInt, UserId,
@@ -4352,8 +4352,11 @@ impl TimelineHandle {
         Ok(())
     }
 
-    /// Change the original poll in place. The SDK counts any response, even if the
-    /// votes are hidden or a voter has taken their choice back.
+    /// Change the original poll in place, as long as nobody has voted. The SDK counts any
+    /// response, even if the votes are hidden or a voter has taken their choice back; and the
+    /// server is asked for those that this conversation does not hold (`polls::may_have_votes`).
+    /// Without a connection that is an error, and nothing is changed. A vote that still crosses
+    /// the change counts for what was chosen, or for nothing (`polls::keep_ids`).
     pub async fn edit_poll(
         &self,
         id: &str,
@@ -4379,16 +4382,18 @@ impl TimelineHandle {
         let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
         let mut start = crate::commands::poll_start(question, &answers, several, hidden)?;
         let previous = body_of(&original);
+        let EventBody::Poll {
+            question: asked,
+            answers: offered,
+            max_selections,
+            ..
+        } = &previous
+        else {
+            return Err(Error::PollNotEditable);
+        };
+        crate::polls::keep_ids(&mut start.poll_start, asked, offered)?;
         // Preserve a narrower limit set by another client when multiple choices stay on.
-        if several
-            && let EventBody::Poll {
-                max_selections,
-                answers,
-                ..
-            } = &previous
-            && *max_selections > 1
-            && (*max_selections as usize) < answers.len()
-        {
+        if several && *max_selections > 1 && (*max_selections as usize) < offered.len() {
             start.poll_start.max_selections = start
                 .poll_start
                 .max_selections
@@ -4398,16 +4403,22 @@ impl TimelineHandle {
             fallback_text: start.text.ok_or(Error::PollShape)?,
             new_content: start.poll_start,
         };
-        // Looking up the original may take a round trip. Check again in case a vote,
-        // another edit or the end of the poll arrived in the meantime.
+        // Looking up the original may take a round trip, and so does asking for its votes.
+        // Check again in case a vote, another edit or the end of the poll arrived in the
+        // meantime.
         let edit = room
             .make_edit_event(event_id, replacement)
             .await
-            .map_err(|e| {
-                matrix_sdk_ui::timeline::Error::from(matrix_sdk_ui::timeline::EditError::RoomError(
-                    e,
-                ))
+            .map_err(|e| match e {
+                EditError::Fetch(e) => Error::from(*e),
+                e => matrix_sdk_ui::timeline::Error::from(
+                    matrix_sdk_ui::timeline::EditError::RoomError(e),
+                )
+                .into(),
             })?;
+        if crate::polls::may_have_votes(room, event_id).await? {
+            return Err(Error::PollNotEditable);
+        }
         let now = self.item(id).await?;
         if !Arc::ptr_eq(&timeline, &self.timeline())
             || !allowed(&now)

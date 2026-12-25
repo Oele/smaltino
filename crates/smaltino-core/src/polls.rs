@@ -10,24 +10,36 @@
 //! Going back in time, a poll's end, and a change to its question, come before the poll
 //! itself, possibly in an earlier call than the poll: what was seen of them goes with `more`
 //! to the next call, so that a poll found there is told as ended, and as it reads now.
+//!
+//! And what `TimelineHandle::edit_poll` needs, which changes one: what the answers are voted for
+//! with once it was changed (`keep_ids`), and whether anybody may have voted already, by what
+//! the homeserver has (`may_have_votes`).
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use matrix_sdk::{
+    Room,
     deserialized_responses::TimelineEvent,
-    room::MessagesOptions,
+    room::{IncludeRelations, MessagesOptions, RelationsOptions},
     ruma::{
-        OwnedUserId, UserId,
+        EventId, OwnedUserId, TransactionId, UserId,
         api::client::filter::RoomEventFilter,
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
-            poll::unstable_start::UnstablePollStartEventContent,
+            poll::unstable_start::{
+                UnstablePollAnswer, UnstablePollStartContentBlock, UnstablePollStartEventContent,
+            },
+            relation::RelationType,
         },
     },
+    timeout::timeout,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{App, Person, Result, search::server_can_read};
+use crate::{App, Error, Person, PollAnswer, Result, search::server_can_read};
 
 /// How many polls one call looks for: it stops at the end of the page that brought it this many.
 const WANTED: usize = 24;
@@ -39,6 +51,18 @@ const PAGE: u32 = 100;
 /// The events of a poll's start and of its end, as polls are sent today (MSC3381).
 const POLL_START: &str = "org.matrix.msc3381.poll.start";
 const POLL_END: &str = "org.matrix.msc3381.poll.end";
+/// The same of its end, and of a vote in it, by the names they are to have one day.
+const POLL_END_TO_BE: &str = "m.poll.end";
+const POLL_VOTES: [&str; 2] = ["org.matrix.msc3381.poll.response", "m.poll.response"];
+/// What is encrypted, and could not be read here.
+const ENCRYPTED: &str = "m.room.encrypted";
+
+/// How many of the events that refer to a poll are looked at for a vote in it. (One vote is
+/// enough, and hardly anything else refers to a poll.)
+const REFERRING: u32 = 20;
+/// How long the homeserver may take to say which those are: the user waits for it, and so does
+/// whatever is sent in the room after the change.
+const ASKED_WITHIN: Duration = Duration::from_secs(10);
 
 /// A poll that was asked in a room.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -108,7 +132,7 @@ impl App {
         let mut types = vec![POLL_START.to_owned(), POLL_END.to_owned()];
         if !server_can_read(&room).await {
             // What was asked before the room was encrypted is among it as it was sent.
-            types.push("m.room.encrypted".to_owned());
+            types.push(ENCRYPTED.to_owned());
         }
         let mut filter = RoomEventFilter::default();
         filter.types = Some(types);
@@ -232,5 +256,260 @@ fn seen(event: &TimelineEvent) -> Option<Seen> {
             })
         }
         _ => None,
+    }
+}
+
+/// Gives the answers of a changed poll the IDs that they are voted for with. `question` and
+/// `answers` are the poll's until now.
+///
+/// A vote names answers by their IDs only, and can cross the change: sent before the voter had
+/// it, or to be sent while the change waits for a connection. So it must never come to count
+/// for something else than the voter chose:
+/// - An answer whose words are unchanged keeps its ID, wherever it stands now, whatever that
+///   ID looks like (a poll of another client has any text there).
+/// - Any other has one that this poll never had. (Not the next free number: that may be of an
+///   answer that an earlier change took away.)
+/// - Where the question is another one, so has every answer: "Yes" said to the one is no "Yes"
+///   to the other.
+///
+/// A vote with an ID that is gone counts for nothing, here and in other clients: MSC3381 has a
+/// vote with any unknown answer be a spoiled one.
+pub(crate) fn keep_ids(
+    changed: &mut UnstablePollStartContentBlock,
+    question: &str,
+    answers: &[PollAnswer],
+) -> Result<()> {
+    // (Without the spaces around them, which the form takes off too.)
+    let mut kept: Vec<&PollAnswer> = if changed.question.text.trim() == question.trim() {
+        answers.iter().collect()
+    } else {
+        Vec::new()
+    };
+    let named: Vec<UnstablePollAnswer> = changed
+        .answers
+        .iter()
+        .map(|answer| {
+            // (Each once: of two answers with the same words, each keeps its own.)
+            let id = kept
+                .iter()
+                .position(|was| was.text.trim() == answer.text.trim())
+                .map_or_else(
+                    || TransactionId::new().to_string(),
+                    |at| kept.remove(at).id.clone(),
+                );
+            UnstablePollAnswer::new(id, answer.text.clone())
+        })
+        .collect();
+    changed.answers = named.try_into().map_err(|_| Error::PollShape)?;
+    Ok(())
+}
+
+/// Whether somebody may have voted in the poll `id`, or ended it, by what the homeserver has:
+/// asked just before a change to it goes out, as a conversation does not hold every vote (one
+/// opened at the poll, from a search or the list of polls, has only the few events after it).
+/// One request; an error where the server gave no answer to it.
+pub(crate) async fn may_have_votes(room: &Room, id: &EventId) -> Result<bool> {
+    let options = RelationsOptions {
+        limit: Some(REFERRING.into()),
+        include_relations: IncludeRelations::RelationsOfType(RelationType::Reference),
+        ..RelationsOptions::default()
+    };
+    let referring = timeout(room.relations(id.to_owned(), options), ASKED_WITHIN)
+        .await
+        .map_err(|_| Error::NoAnswer)??
+        .chunk;
+    // (As many as were asked for: there can be a vote behind them.)
+    if referring.len() >= REFERRING as usize {
+        return Ok(true);
+    }
+    let rights = room.power_levels_or_default().await;
+    let own = room.own_user_id();
+    Ok(referring.iter().any(|event| {
+        closes(event, |by| {
+            by == own || rights.user_can_redact_event_of_other(by)
+        })
+    }))
+}
+
+/// Whether an event that refers to a poll of the user's own closes it for a change: anything
+/// by which somebody can have voted, and the poll's end, by one who may end it (`may_end`; from
+/// anybody else it ends nothing).
+///
+/// What was encrypted has been decrypted by now. What could not be may be a vote, and counts as
+/// one. A vote that was deleted does not.
+fn closes(event: &TimelineEvent, may_end: impl Fn(&UserId) -> bool) -> bool {
+    let Ok(event) = event.raw().deserialize() else {
+        // (Not to be read as what it says it is: it may still be a vote to another client.)
+        return true;
+    };
+    let AnySyncTimelineEvent::MessageLike(event) = event else {
+        return false;
+    };
+    if event.is_redacted() {
+        return false;
+    }
+    let kind = event.event_type().to_string();
+    POLL_VOTES.contains(&kind.as_str())
+        || kind == ENCRYPTED
+        || ([POLL_END, POLL_END_TO_BE].contains(&kind.as_str()) && may_end(event.sender()))
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::{serde::Raw, user_id};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// A poll as a conversation has it: its answers, each with its ID.
+    fn asked(answers: &[(&str, &str)]) -> Vec<PollAnswer> {
+        answers
+            .iter()
+            .map(|(id, text)| PollAnswer {
+                id: (*id).to_owned(),
+                text: (*text).to_owned(),
+                voters: Vec::new(),
+            })
+            .collect()
+    }
+
+    /// The poll once it was changed to this, as it stands then.
+    fn change(was: (&str, &[PollAnswer]), question: &str, answers: &[&str]) -> Vec<PollAnswer> {
+        let mut start = crate::commands::poll_start(question, answers, false, false).unwrap();
+        keep_ids(&mut start.poll_start, was.0, was.1).unwrap();
+        start
+            .poll_start
+            .answers
+            .iter()
+            .map(|answer| PollAnswer {
+                id: answer.id.clone(),
+                text: answer.text.clone(),
+                voters: Vec::new(),
+            })
+            .collect()
+    }
+
+    fn id_of<'a>(answers: &'a [PollAnswer], text: &str) -> &'a str {
+        &answers.iter().find(|a| a.text == text).unwrap().id
+    }
+
+    #[test]
+    fn an_answer_keeps_its_id_only_with_its_words_wherever_it_stands() {
+        let was = asked(&[("1", "Blue"), ("2", "Green"), ("3", "Red")]);
+        // One in front, one gone, two that changed places.
+        let now = change(("Which?", &was), "Which?", &["Black", "Red", "Blue"]);
+        assert_eq!(id_of(&now, "Red"), "3");
+        assert_eq!(id_of(&now, "Blue"), "1");
+        let black = id_of(&now, "Black");
+        assert!(was.iter().all(|answer| answer.id != black), "{black}");
+        // Its words changed in its place: another answer.
+        let now = change(
+            ("Which?", &was),
+            " Which? ",
+            &["Blue", "Dark green", " Red "],
+        );
+        assert_eq!((id_of(&now, "Blue"), id_of(&now, "Red")), ("1", "3"));
+        assert_ne!(id_of(&now, "Dark green"), "2");
+    }
+
+    #[test]
+    fn an_id_that_is_gone_never_comes_back_for_another_answer() {
+        let mut now = asked(&[("1", "Blue"), ("2", "Green")]);
+        let mut had: HashSet<String> = now.iter().map(|answer| answer.id.clone()).collect();
+        for n in 0..50 {
+            // The same answer goes and comes too: whoever voted for it did so before it went.
+            let third = format!("Red {}", n % 3);
+            for answers in [vec!["Blue", third.as_str(), "Green"], vec!["Green", "Blue"]] {
+                let before: HashSet<String> = now.iter().map(|a| a.id.clone()).collect();
+                now = change(("Which?", &now), "Which?", &answers);
+                assert_eq!((id_of(&now, "Blue"), id_of(&now, "Green")), ("1", "2"));
+                for answer in &now {
+                    assert!(before.contains(&answer.id) || had.insert(answer.id.clone()));
+                }
+            }
+        }
+        assert_eq!(had.len(), 52);
+    }
+
+    #[test]
+    fn ids_of_any_shape_and_answers_with_the_same_words_keep_apart() {
+        // As another client named them: text of any kind, even the other's number.
+        let was = asked(&[("2", "Yes"), ("a b/ü", "No"), ("", "Maybe"), ("x", "Yes")]);
+        let now = change(("So?", &was), "So?", &["Maybe", "Yes", "Yes", "No", "Yes"]);
+        let ids: Vec<&str> = now.iter().map(|answer| answer.id.as_str()).collect();
+        assert_eq!(ids[..4], ["", "2", "x", "a b/ü"]);
+        assert!(was.iter().all(|answer| answer.id != ids[4]));
+    }
+
+    #[test]
+    fn another_question_takes_no_answers_along() {
+        let was = asked(&[("1", "Yes"), ("2", "No")]);
+        let now = change(("Do we go?", &was), "Do we stay?", &["Yes", "No"]);
+        assert!(
+            now.iter()
+                .all(|answer| answer.id != "1" && answer.id != "2")
+        );
+        assert_ne!(now[0].id, now[1].id);
+    }
+
+    #[test]
+    fn whatever_may_be_a_vote_closes_a_poll_for_a_change() {
+        let event = |kind: &str, content: Value| {
+            json!({
+                "event_id": "$one", "type": kind, "sender": "@bert:lab", "origin_server_ts": 1,
+                "content": content,
+            })
+        };
+        let refers = json!({ "rel_type": "m.reference", "event_id": "$poll" });
+        let closing = |event: Value, may_end: bool| {
+            let event = TimelineEvent::from_plaintext(Raw::from_json(
+                serde_json::value::to_raw_value(&event).unwrap(),
+            ));
+            closes(&event, |by| {
+                assert_eq!(by, user_id!("@bert:lab"));
+                may_end
+            })
+        };
+        // A vote, one taken back too (no answers), by both names.
+        for answers in [json!(["1"]), json!([])] {
+            let vote = event(
+                POLL_VOTES[0],
+                json!({ "m.relates_to": refers, POLL_VOTES[0]: { "answers": answers } }),
+            );
+            assert!(closing(vote, false));
+            let vote = event(
+                POLL_VOTES[1],
+                json!({ "m.relates_to": refers, "m.selections": answers }),
+            );
+            assert!(closing(vote, false));
+        }
+        // One that is not written as it should be, and what cannot be read here.
+        assert!(closing(
+            event(POLL_VOTES[0], json!({ "m.relates_to": refers })),
+            false
+        ));
+        let locked = json!({
+            "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "AwgA", "session_id": "one",
+            "m.relates_to": refers,
+        });
+        assert!(closing(event(ENCRYPTED, locked), false));
+        // Its end, by who may end it only.
+        let end = event(
+            POLL_END,
+            json!({
+                "m.relates_to": refers, POLL_END: {}, "org.matrix.msc1767.text": "Over.",
+            }),
+        );
+        assert!(closing(end.clone(), true));
+        assert!(!closing(end, false));
+        // A vote that was deleted, and something else that refers to the poll.
+        let mut gone = event(POLL_VOTES[0], json!({}));
+        gone["unsigned"] = json!({ "redacted_because": {
+            "event_id": "$two", "type": "m.room.redaction", "sender": "@bert:lab",
+            "origin_server_ts": 2, "content": { "redacts": "$one" }, "redacts": "$one",
+        }});
+        assert!(!closing(gone, true));
+        let said = json!({ "msgtype": "m.text", "body": "See the poll", "m.relates_to": refers });
+        assert!(!closing(event("m.room.message", said), true));
     }
 }
