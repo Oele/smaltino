@@ -208,9 +208,12 @@ final class SoundTests: AppTest {
         // Over a new start of the app too, which comes back to this conversation; its sound
         // is kept with it.
         app.terminate()
+        // (In dark, for its picture.)
         app.launchArguments.removeAll { $0 == "--forget-everything" }
+        app.launchArguments += ["-brightness", "dark"]
         app.launch()
         XCTAssertTrue(play.waitForExistence(timeout: 60), "the recording, after a new start")
+        shot("voice-preview-dark")
         play.tap()
         wait(play, says: "Pause voice message", "playing after a new start")
         delete()
@@ -285,7 +288,7 @@ final class SoundTests: AppTest {
         XCTAssertFalse(recording.exists || stop.exists || element("composer").exists, "in the box's place")
         XCTAssertEqual(send.label, "Send recording")
         try await eventually("the way to send it") { send.isEnabled }
-        shotLightAndDark("voice-preview")
+        shot("voice-preview")
         preview.tap()
         wait(preview, says: "Pause voice message", "playing before it is sent")
         preview.tap()

@@ -414,6 +414,12 @@ final class ActionsLookTests: RoomTest {
             shot("deleting-message-\(look)")
             app.alerts.buttons["Cancel"].tap()
             XCTAssertTrue(app.alerts.firstMatch.waitForNonExistence(timeout: 10))
+            let ignore = app.switches["report-ignore"]
+            tap(element("action-report"), until: ignore, "\(look): reporting it, and ignoring her")
+            settle()
+            shot("report-and-ignore-\(look)")
+            element("cancel").tap()
+            XCTAssertTrue(ignore.waitForNonExistence(timeout: 10))
             putAway(element("action-reply"))
 
             // The corrected one's earlier versions.

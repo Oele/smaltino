@@ -420,19 +420,6 @@ class AppTest: XCTestCase {
         shot(name, when: { _ in true })
     }
 
-    /// The same screen in light and in dark (`NAME`, `NAME-dark`), and then as it was: on a
-    /// simulator, where the device's own look is the test's to change.
-    func shotLightAndDark(_ name: String) {
-        shot(name)
-        guard !Phone.here else { return }
-        let was = XCUIDevice.shared.appearance
-        XCUIDevice.shared.appearance = .dark
-        Thread.sleep(forTimeInterval: 1.5)
-        shot("\(name)-dark")
-        XCUIDevice.shared.appearance = was
-        Thread.sleep(forTimeInterval: 0.5)
-    }
-
     /// Keep the very picture that passed the check, even when the screen is changing.
     func shot(_ name: String, when ready: (XCUIScreenshot) -> Bool) -> Bool {
         if Phone.here, !Phone.onlySmaltino(app) { return false }

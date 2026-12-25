@@ -288,7 +288,7 @@ final class MessageActionTests: RoomTest {
         XCTAssertEqual(after, [])
 
         prepare("the third glaze", sender: ben.userId)
-        shotLightAndDark("report-and-ignore")
+        shot("report-and-ignore")
         write(" wrong colour ", in: "report-reason")
         element("report-confirm").tap()
         XCTAssertTrue(showing("Reported.").waitForExistence(timeout: 30))
