@@ -598,7 +598,7 @@ function useHearing(client: Client, roomId: string) {
  * a tonal circle, its name under it, the two one button (the attach panel's, AttachPanel.tsx).
  * `title` says more of what it does where its name is short ("Call": "Join the call").
  */
-function HeadAction({ icon, label, title, disabled, onClick }: { icon: IconName; label: string; title?: string; disabled?: boolean; onClick: () => void }) {
+export function HeadAction({ icon, label, title, disabled, onClick }: { icon: IconName; label: string; title?: string; disabled?: boolean; onClick: () => void }) {
   return (
     <button type="button" className="attach-button head-action" title={title} disabled={disabled} onClick={onClick}>
       <span className="attach-round">
@@ -671,7 +671,7 @@ function ThreadsPage({ client, roomId, onThread }: { client: Client; roomId: str
  * The people of a room, found by name, in groups by what they may do here and with those
  * banned, as on Android: a click on someone shows them, with what can be done about them.
  */
-function PeoplePage({ client, details, onPerson }: { client: Client; details: RoomDetails; onPerson: (userId: string) => void }) {
+export function PeoplePage({ client, details, space = false, onPerson }: { client: Client; details: RoomDetails; space?: boolean; onPerson: (userId: string) => void }) {
   const [sought, setSought] = useState("");
   const groups = groupsOf(details.members, details.banned, sought);
   // Someone who comes, goes or is found by name: the rest go to their new places (motion.ts).
@@ -679,7 +679,7 @@ function PeoplePage({ client, details, onPerson }: { client: Client; details: Ro
   useListMotion(listed);
   return (
     <section className="members">
-      <SearchField value={sought} onChange={setSought} placeholder={t("Find someone in this room")} />
+      <SearchField value={sought} onChange={setSought} placeholder={space ? t("Find someone") : t("Find someone in this room")} />
       {/* Reaching over the panel's padding, so that the pictures and the headers' words
           stand in line with the search field's edge. */}
       <ul className="outset" aria-label={t("People")} ref={listed}>
@@ -718,7 +718,7 @@ function PeoplePage({ client, details, onPerson }: { client: Client; details: Ro
  * with the way to the rest and back under it, as Element X has it. One that fits shows whole,
  * with no way.
  */
-function FoldedTopic({ topic }: { topic: string }) {
+export function FoldedTopic({ topic }: { topic: string }) {
   const [unfolded, setUnfolded] = useState(false);
   // Whether it is longer than the lines it is folded to: measured as it is laid out folded,
   // and again as the panel's width changes.
@@ -1027,7 +1027,7 @@ function FileEntry({ client, file, hidden, onView, onJump }: {
 
 /** The room's picture, and a way to change it for those who may. */
 /** The way to give the room another picture, under its picture, for those who may. */
-function ChangePicture({ client, roomId }: { client: Client; roomId: string }) {
+export function ChangePicture({ client, roomId }: { client: Client; roomId: string }) {
   const picker = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
@@ -1067,7 +1067,10 @@ function ChangePicture({ client, roomId }: { client: Client; roomId: string }) {
 }
 
 /** The room's name and topic, to change, in a dialog of their own as on Android. What has not changed is not sent. */
-function EditRoom({ client, roomId, details, onDone }: { client: Client; roomId: string; details: RoomDetails; onDone: () => void }) {
+export function EditRoom({ client, roomId, details, space = false, onDone }: { client: Client; roomId: string; details: RoomDetails; space?: boolean; onDone: () => void }) {
+  // What it was when this opened: a field the user leaves alone is not sent, also where
+  // someone else changes it meanwhile.
+  const was = useRef({ name: details.name ?? "", topic: details.topic ?? "" });
   const [name, setName] = useState(details.name ?? "");
   const [topic, setTopic] = useState(details.topic ?? "");
   const [busy, setBusy] = useState(false);
@@ -1078,8 +1081,12 @@ function EditRoom({ client, roomId, details, onDone }: { client: Client; roomId:
     setBusy(true);
     setProblem(undefined);
     try {
-      if (details.can_rename && name.trim() !== (details.name ?? "")) await client.setRoomName(roomId, name.trim());
-      if (details.can_change_topic && topic.trim() !== (details.topic ?? "")) await client.setRoomTopic(roomId, topic.trim());
+      if (details.can_rename && name.trim() !== was.current.name.trim()) {
+        await client.setRoomName(roomId, name.trim());
+        // (Not sent again where the topic then fails and is tried again.)
+        was.current.name = name;
+      }
+      if (details.can_change_topic && topic.trim() !== was.current.topic.trim()) await client.setRoomTopic(roomId, topic.trim());
       onDone();
     } catch (e) {
       setProblem(e instanceof Error ? e.message : String(e));
@@ -1090,7 +1097,7 @@ function EditRoom({ client, roomId, details, onDone }: { client: Client; roomId:
   return (
     <Dialog title={t("Name and topic")} onClose={onDone}>
       <form className="stack" onSubmit={(e) => void save(e)}>
-        <TextInput label={t("Room name")} value={name} onChange={setName} disabled={!details.can_rename} autoFocus />
+        <TextInput label={space ? t("Space name") : t("Room name")} value={name} onChange={setName} disabled={!details.can_rename} autoFocus />
         <TextInput kind="multiline" lines={4} label={t("Topic")} value={topic} onChange={setTopic} disabled={!details.can_change_topic} />
         {problem && <ErrorText text={problem} assertive />}
         <span className="dialog-actions">

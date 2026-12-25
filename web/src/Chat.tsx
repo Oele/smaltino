@@ -1,5 +1,5 @@
 import { t } from "./i18n";
-import { KnownRooms } from "./known-rooms";
+import { KnownRooms, useScopedRooms } from "./known-rooms";
 import { RoomMenu } from "./RoomMenu";
 import { Ringing } from "./Ringing";
 import { ContextMenu, type MenuPoint, menuPoint } from "./ContextMenu";
@@ -31,6 +31,8 @@ import { LinkedPerson } from "./LinkedPerson";
 import { LinkJoining } from "./LinkJoining";
 import { RoomView } from "./RoomView";
 import { SearchPanel, type SearchState } from "./SearchPanel";
+import { LeaveSpace } from "./LeaveSpace";
+import { SpaceInfo } from "./SpaceInfo";
 import { SpaceRoom } from "./SpaceRoom";
 import { Toast, useToasts } from "./Toast";
 import { showBadge } from "./badge";
@@ -353,6 +355,11 @@ function Conversations({
     };
     // Asked again when a room was joined or left: what is offered to join follows.
   }, [client, space, joinedCount, made, spaceAsked]);
+  // The space looked at closely (SpaceInfo.tsx), and the one that is asked about whether to
+  // leave it (LeaveSpace.tsx); both over the list.
+  const [spaceInfo, setSpaceInfo] = useState<string>();
+  const [leavingSpace, setLeavingSpace] = useState<{ id: string; name: string }>();
+  const infoOf = spaces.find((s) => s.id === spaceInfo);
   // A space that was left is no longer chosen.
   useEffect(() => {
     if (space && rooms && !rooms.some((r) => r.id === space)) setSpace(undefined);
@@ -871,16 +878,20 @@ function Conversations({
         {/* The spaces the user is in: one of them narrows the list down to its rooms. Choice
             chips in one line that scrolls sideways. */}
         {spaces.length > 0 && (
+          <div className="space-picker">
           <ChipSet className="spaces" label={t("Spaces")} scroll>
             <Chip kind="choice" chosen={space === undefined} onClick={() => setSpace(undefined)}>
               {t("All spaces")}
             </Chip>
             {spaces.map((s) => (
-              <Chip key={s.id} kind="choice" chosen={space === s.id} title={s.topic ?? undefined} onClick={() => setSpace(s.id)}>
+              // (The one that is chosen: a second click shows it closely.)
+              <Chip key={s.id} kind="choice" chosen={space === s.id} title={s.topic ?? undefined} onClick={() => (space === s.id ? setSpaceInfo(s.id) : setSpace(s.id))}>
                 {s.name || t("Unnamed space")}
               </Chip>
             ))}
           </ChipSet>
+          {space && <IconButton icon="info" label={t("Space info")} onClick={() => setSpaceInfo(space)} />}
+          </div>
         )}
         {rooms !== undefined && (
           <ConversationFilters value={filter} onChange={setFilter} />
@@ -1015,6 +1026,36 @@ function Conversations({
             </button>
           )}
         </nav>
+        {infoOf && (
+          <SpaceInfo
+            key={infoOf.id}
+            client={client}
+            space={infoOf}
+            spaces={spaces}
+            onOpenRoom={(roomId) => {
+              setSpaceInfo(undefined);
+              setSelected(roomId);
+            }}
+            onLeave={(leaving) => setLeavingSpace({ id: leaving.id, name: leaving.name })}
+            onChanged={() => setMade((n) => n + 1)}
+            onClose={() => setSpaceInfo(undefined)}
+          />
+        )}
+        {leavingSpace && (
+          <LeaveSpace
+            key={leavingSpace.id}
+            client={client}
+            space={leavingSpace}
+            onLeft={(departure) => {
+              setSelected((now) => (now && departure.left.includes(now) ? undefined : now));
+              if (!departure.space_left) return;
+              setSpace((now) => (now === leavingSpace.id ? undefined : now));
+              setSpaceInfo((now) => (now === leavingSpace.id ? undefined : now));
+              overAll.say(t("You left {name}.", { name: leavingSpace.name || t("Unnamed space") }));
+            }}
+            onClose={() => setLeavingSpace(undefined)}
+          />
+        )}
         {showingLeft && (
           <LeftRooms
             client={client}
@@ -1398,23 +1439,6 @@ const INVITES = "Invites";
 const CONVERSATIONS = "Conversations";
 type ConversationSection = { title: string; holds: (room: RoomSummary) => boolean };
 const MATCHES: ConversationSection[] = [{ title: CONVERSATIONS, holds: () => true }];
-
-/** The visible subscription and its page control always belong to the same query. */
-function useScopedRooms(client: Client, enabled: boolean, filter: RoomListFilter, ids?: string[], query = "") {
-  const request = useMemo(() => enabled ? { filter, ids, query } : undefined, [enabled, filter, ids, query]);
-  const watch = useRef<WatchedRooms>(undefined);
-  const [result, setResult] = useState<{ request: typeof request; list: RoomList }>();
-  useEffect(() => {
-    if (!request) return;
-    const subscription = client.watchRooms((list) => setResult({ request, list }), request.filter, request.ids, request.query);
-    watch.current = subscription;
-    return () => {
-      watch.current = undefined;
-      subscription.stop();
-    };
-  }, [client, request]);
-  return { watch, list: result && result.request === request ? result.list : undefined };
-}
 
 /** Invitations await an answer, and rooms put aside stay at the bottom. */
 const ONE_LIST: ConversationSection[] = [

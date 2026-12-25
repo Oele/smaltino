@@ -1022,9 +1022,10 @@ audio.player { width: min(100%, 320px); }
 .thread-under strong { flex: none; color: var(--accent); font-weight: 600; }
 .thread-under .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The panel about one person. `.person` alone is a row of the list of people found. */
-.side.person { align-items: center; text-align: center; }
-.side.person > .avatar, .side.person > .own-picture .avatar { flex: none; width: 6rem; height: 6rem; font-size: 2.5rem; }
-.side.person h3 { margin: var(--space-s) 0 0; font-size: 1.125rem; line-height: 1.5rem; overflow-wrap: anywhere; }
+:is(.side.person, .person-page) { align-items: center; text-align: center; }
+.person-page { display: flex; flex-direction: column; gap: var(--space-s); }
+:is(.side.person, .person-page) > .avatar, :is(.side.person, .person-page) > .own-picture .avatar { flex: none; width: 6rem; height: 6rem; font-size: 2.5rem; }
+:is(.side.person, .person-page) h3 { margin: var(--space-s) 0 0; font-size: 1.125rem; line-height: 1.5rem; overflow-wrap: anywhere; }
 .person-id { overflow-wrap: anywhere; user-select: all; }
 .person-marks { font: var(--md-sys-typescale-label-medium); }
 .person-actions { display: grid; gap: var(--space-s); justify-items: center; margin-top: var(--space-m); }
@@ -1052,7 +1053,7 @@ audio.player { width: min(100%, 320px); }
 .invited-by h3 { margin: 0; font: var(--md-sys-typescale-title-small); color: var(--md-sys-color-on-surface-variant); }
 .invited-by .list-row { width: 100%; margin: 0; }
 .room-info-head .avatar { width: 6rem; height: 6rem; font-size: 2.5rem; }
-.room-info-head h4 { margin: var(--space-xs) 0 0; font-size: 1.125rem; line-height: 1.5rem; overflow-wrap: anywhere; }
+.room-info-head :is(h3, h4) { margin: var(--space-xs) 0 0; font-size: 1.125rem; line-height: 1.5rem; overflow-wrap: anywhere; }
 .room-info-topic { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 /* A long topic: its first three lines, until "Show more" under it unfolds the rest. */
 .room-info-topic.folded { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
@@ -1109,6 +1110,14 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
    left (as on Android; with the rest of the motion, at the end of this file). */
 .room-info { overflow-x: hidden; }
 .room-info-page { display: flex; flex-direction: column; gap: var(--space-s); }
+/* A space looked at closely, in a dialog (SpaceInfo.tsx): its pages as those of a room's info.
+   The way into one the user is not in, under its name. */
+.space-page { min-width: 0; }
+.space-rooms { list-style: none; margin: 0; padding: 0; display: grid; }
+.space-join { display: grid; justify-items: center; }
+/* What is left along with a space, by name; and what could not be left, each with why. */
+.leaving-names { list-style: none; margin: 0; padding: 0 var(--space-l); display: grid; gap: var(--space-xs); overflow-wrap: anywhere; }
+.dialog-body > .leaving-names { padding: 0; gap: var(--space-m); }
 /* The files sent into the room: rows of two lines with a small picture, or a drawing of what
    it is on a ground of its own (ListRow.tsx); under the words, the way to its message. */
 .room-files { list-style: none; padding: 0; display: grid; }
@@ -1152,7 +1161,9 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
 /* (8 above them inside the row, which scrolls and so cuts off what lies outside it: a touch of
    48 then reaches 8 above a chip as below it; the row 4 higher, so that the chips stand where
    they stood.) */
-.spaces { margin-top: calc(-1 * var(--space-xs)); padding: var(--space-s) var(--space-m); }
+.space-picker { display: flex; align-items: center; margin-top: calc(-1 * var(--space-xs)); }
+.space-picker > .icon-button { flex: none; margin-inline-end: var(--space-s); }
+.spaces { flex: 1; min-width: 0; padding: var(--space-s) var(--space-m); }
 /* The rooms a server lists, as list rows (ListRow.tsx): a part of the dialog that scrolls. */
 .public-rooms { max-height: 45vh; overflow-y: auto; }
 /* The dots on a row of the list, and the menu behind them: an IconButton of 28 on the row's
@@ -1741,7 +1752,12 @@ dialog.qr-screen[open] { display: flex; flex-direction: column; }
    scrolled sideways). Its title in headline-small, beside the way to close it. */
 .dialog-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-l); padding: var(--space-xl); }
 .dialog-body > header { display: flex; align-items: start; justify-content: space-between; gap: var(--space-l); }
-.dialog-body h2 { min-width: 0; font: var(--md-sys-typescale-headline-small); overflow-wrap: anywhere; }
+/* On a page behind another (Dialog.tsx, `back`) the way back stands before the title, its drawing
+   in line with the dialog's words. The title has the focus as the page comes, without a line. */
+.dialog-body > header > .dialog-back { margin-inline-start: calc(-1 * var(--space-s)); }
+.dialog-body > header:has(> .dialog-back) { gap: var(--space-s); }
+.dialog-body h2:focus { outline: none; }
+.dialog-body h2 { flex: auto; min-width: 0; font: var(--md-sys-typescale-headline-small); overflow-wrap: anywhere; }
 .dialog-body p { margin: 0; line-height: 1.45; }
 /* (Not what went wrong, which keeps its own look and the error colour: ErrorText.tsx.) */
 .dialog-body p:where(:not(.error-text)) { font: var(--md-sys-typescale-body-medium); color: var(--md-sys-color-on-surface-variant); }
@@ -2771,6 +2787,10 @@ body { letter-spacing: var(--interface-spacing, normal); }
    gap before it, a long word of the title broke: "Leave Mosaic workshop?" as "workshop", "?".) */
 :root[data-large-text] .dialog-body > header { flex-wrap: wrap-reverse; }
 :root[data-large-text] .dialog-body > header > button.icon-button { margin-inline-start: auto; }
+/* (With a way back: that and the way out on one line, the title under them.) */
+:root[data-large-text] .dialog-body > header:has(> .dialog-back) { flex-wrap: wrap; }
+:root[data-large-text] .dialog-body > header > button.icon-button.dialog-back { margin-inline: calc(-1 * var(--space-s)) auto; }
+:root[data-large-text] .dialog-body > header:has(> .dialog-back) > h2 { order: 1; flex: 1 0 100%; }
 /* (Segmented choices as choice chips (Choices.tsx, `Segmented`): the same buttons, each a chip of
    its own, as Android's and iOS's are there, the chosen one ticked; a chip that does not fit goes
    whole to the next line, and its words wrap only where one alone is wider than the line. Side

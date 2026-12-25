@@ -896,7 +896,7 @@ function IdentityNotice({ client, roomId }: { client: Client; roomId: string }) 
   );
 }
 
-function InviteForm({ client, roomId, onInvited }: { client: Client; roomId: string; onInvited: (who: string) => void }) {
+export function InviteForm({ client, roomId, onInvited }: { client: Client; roomId: string; onInvited: (who: string) => void }) {
   const [problem, setProblem] = useState<string>();
   // Those in the room or invited already are not offered, as on Android.
   const [present, setPresent] = useState<string[]>([]);
