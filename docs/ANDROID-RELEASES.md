@@ -80,6 +80,17 @@ In a stack trace from a released build some names and lines are R8's. The mappin
 wrote with that very build turns them back. It is made once, with the build, and cannot be made
 again later:
 
+- of the site's build, `scripts/publish-android.sh` keeps it beside the APK, as
+  `.lab/android/smaltino-NAME-mapping.txt.gz`. It is not published and not in the repository;
+- of Google Play's, it is inside the bundle (`BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map`),
+  and `scripts/publish-play.sh` refuses a bundle without it. Play Console reads it from there
+  and shows stack traces as they were written. The bundle itself is kept in `.lab/android` too.
+
+```sh
+zcat .lab/android/smaltino-NAME-mapping.txt.gz > mapping.txt
+$ANDROID_HOME/cmdline-tools/latest/bin/retrace mapping.txt trace.txt
+```
+
 ## The core, built for size
 
 The core is four fifths of the app. `scripts/build-android.sh` (and `scripts/build-ios.sh --release`)
@@ -95,17 +106,6 @@ stripped as it is in the app:
 | **`mobile`**: size (`s`), linked as a whole | **46.0 MB** |
 
 The push gateway and the tools keep `release`.
-
-- of the site's build, `scripts/publish-android.sh` keeps it beside the APK, as
-  `.lab/android/smaltino-NAME-mapping.txt.gz`. It is not published and not in the repository;
-- of Google Play's, it is inside the bundle (`BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map`),
-  and `scripts/publish-play.sh` refuses a bundle without it. Play Console reads it from there
-  and shows stack traces as they were written. The bundle itself is kept in `.lab/android` too.
-
-```sh
-zcat .lab/android/smaltino-NAME-mapping.txt.gz > mapping.txt
-$ANDROID_HOME/cmdline-tools/latest/bin/retrace mapping.txt trace.txt
-```
 
 ## What an installed copy asks
 
