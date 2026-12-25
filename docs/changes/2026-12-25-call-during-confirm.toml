@@ -1,0 +1,4 @@
+platforms = ["web", "android", "ios"]
+en = "A call that comes while you are confirming a new device can be answered or declined there and then."
+nl = "Een oproep die binnenkomt terwijl je een nieuw apparaat bevestigt, kun je meteen aannemen of weigeren."
+es = "Una llamada que llega mientras confirmas un dispositivo nuevo se puede contestar o rechazar al momento."

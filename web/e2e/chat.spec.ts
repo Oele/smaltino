@@ -21899,6 +21899,49 @@ for (const [n, named] of SFU_NAMED.entries()) {
 
 // As the homeserver goes away for a moment just as a call starts: Ann's membership got there, and
 // the request for Ben's keys, which the ring is encrypted with, did not. The ring is sent again.
+// Rung on a device that has just signed in and is still to be confirmed: the ring shows over that
+// step, and answering it goes past the step, into the call. The rooms then say that the device is
+// not verified, as for anyone who goes on without confirming.
+test("a call is answered from the step after signing in", async ({ browser, browserName }) => {
+  test.setTimeout(120_000);
+  const run = runId();
+  const ann = await register(`stepann${run}`);
+  const una = await register(`stepuna${run}`);
+  const a = await openPage(browser);
+  const first = await openPage(browser);
+  await signIn(a, ann);
+  test.skip(browserName === "webkit" && (await keysStayInPage(a)), KEYS_STAY_IN_PAGE);
+  await signIn(first, una);
+  await startNew(a, "Chat with someone");
+  await a.getByLabel("Who do you want to talk to?").fill(una.userId);
+  await a.getByRole("button", { name: una.userId }).click();
+  await expandSection(first, "Invites");
+  await row(first, /Invitation from/).click();
+  await first.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(messages(a).getByText(`${una.name} joined`)).toBeVisible();
+  // (Only the new device is rung.)
+  await first.context().close();
+
+  const page = await openPage(browser);
+  await signInToConfirm(page, una);
+  await a.getByRole("button", { name: "Start a call" }).click();
+  const hers = a.locator(".in-call-bar");
+  await expect(hers).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
+  test.skip(await hers.getByText(/The call ended/).isVisible(), "this homeserver offers no calls");
+  const ringing = page.getByRole("alert").filter({ hasText: `${ann.name} is calling` });
+  await expect(ringing).toBeVisible({ timeout: 30_000 });
+  await expect(ringing).toHaveAttribute("data-rings", "true");
+  await expect(page.getByRole("heading", { name: "Verify this device" })).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/ring-over-confirm.png" });
+  await ringing.getByRole("button", { name: "Answer" }).click();
+  await expect(ringing).toHaveCount(0);
+  await expect(page.locator(".in-call-bar")).toContainText(`In the call with ${ann.name}.`, { timeout: 30_000 });
+  await expect(hers).toContainText(`In the call with ${una.name}.`, { timeout: 30_000 });
+  await expect(page.getByRole("heading", { name: "Verify this device" })).toHaveCount(0);
+  await expect(page.getByText("Confirm it is you to read your message history on this device.")).toHaveCount(1);
+  await a.locator(".in-call-bar").getByRole("button", { name: "Leave the call" }).click();
+});
+
 test("a call rings although the homeserver was away as the ring was sent", async ({ browser, browserName }) => {
   const known = await (await fetch(`${LAB}/.well-known/matrix/client`)).json();
   test.skip(!(known["org.matrix.msc4143.rtc_foci"] ?? []).length, "this homeserver offers no calls");
