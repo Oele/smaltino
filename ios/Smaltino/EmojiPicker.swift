@@ -472,7 +472,11 @@ struct EmojiBody: View {
 
     /// What the search found, the room's own first.
     @ViewBuilder private func found(_ words: [String]) -> some View {
-        let own = packs.flatMap(\.images).filter { image in words.allSatisfy { Emojis.folded(image.name).contains($0) } }
+        // (Each once: a space's pack can hold the picture that the room's holds.)
+        var seen = Set<String>()
+        let own = packs.flatMap(\.images).filter { image in
+            words.allSatisfy { Emojis.folded(image.name).contains($0) } && seen.insert(image.found).inserted
+        }
         let emoji = (groups ?? []).flatMap(\.emoji).filter { emoji in words.allSatisfy { emoji.sought.contains($0) } }.uniqued()
         if own.isEmpty && emoji.isEmpty {
             EmptyState(text: t("No emoji by that name."), inset: false)
@@ -480,7 +484,7 @@ struct EmojiBody: View {
         } else {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 0) {
-                    ForEach(own, id: \.url) { ownTile($0) }
+                    ForEach(own, id: \.found) { ownTile($0) }
                     ForEach(emoji, id: \.symbol) { tile($0) }
                 }
             }
@@ -515,6 +519,11 @@ struct EmojiBody: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("own-emoji")
     }
+}
+
+private extension PackImage {
+    /// What it is told apart by among those that a search finds in several packs.
+    var found: String { "\(name) \(url)" }
 }
 
 /// Every emoji there is, to pick one from, coming up from below: for a reaction.

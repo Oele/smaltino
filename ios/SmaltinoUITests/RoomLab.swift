@@ -142,6 +142,19 @@ extension Someone {
             content, token: token)
         return answer["event_id"] as! String
     }
+
+    /// Corrects the words under a file of this account's own; the file stays what it was.
+    func recaption(_ eventId: String, _ words: String, in roomId: String) async throws {
+        let sent = try await events(in: roomId).first { $0["event_id"] as? String == eventId }
+        var now = sent?["content"] as! [String: Any]
+        now["body"] = words
+        now["formatted_body"] = words
+        let old = now
+        now["body"] = "* \(words)"
+        now["m.new_content"] = old
+        now["m.relates_to"] = ["rel_type": "m.replace", "event_id": eventId]
+        _ = try await lab.call("PUT", "/_matrix/client/v3/rooms/\(part(roomId))/send/m.room.message/\(UUID().uuidString)", now, token: token)
+    }
 }
 
 /// A small picture of one colour, as a PNG.

@@ -2006,7 +2006,16 @@ private struct ConversationRows: View {
     private func turn(_ line: RoomChanges.Line) {
         if line.open, let marked, line.changes.contains(marked) { self.marked = nil }
         conversation.changes.turn(line)
-        guard !line.open, let furniture, #available(iOS 18.0, *) else { return }
+        guard !line.open else { return }
+        guard let furniture, #available(iOS 18.0, *) else {
+            // (iOS 17 does not say what is in sight: it is asked to bring the line there by the
+            // shortest way, which is none where it is.)
+            Task {
+                try? await Task.sleep(for: .milliseconds(150))
+                scroller.scrollTo(line.id)
+            }
+            return
+        }
         Task {
             try? await Task.sleep(for: .milliseconds(150))
             let inSight = furniture.inSight

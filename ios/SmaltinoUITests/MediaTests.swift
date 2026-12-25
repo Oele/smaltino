@@ -112,8 +112,8 @@ final class MediaTests: AppTest {
                                           info: ["w": 64, "h": 48], to: roomId)
         // (Enough said since for it to be out of sight.)
         for n in 1 ... 12 { try await ben.send("a word on the glaze, \(n)", to: roomId) }
-        try await ben.sendFile(glazeFilm, named: "kiln.mp4", mime: "video/mp4", as: "m.video",
-                               info: ["w": 64, "h": 48, "duration": 1000], caption: ("the kiln film", "the kiln film", []), to: roomId)
+        let film = try await ben.sendFile(glazeFilm, named: "kiln.mp4", mime: "video/mp4", as: "m.video",
+                                          info: ["w": 64, "h": 48, "duration": 1000], caption: ("the kiln film", "the kiln film", []), to: roomId)
         func forwarded() async throws -> [String] {
             // (In the order they were sent: the server gives the newest first.)
             try await ben.events(in: notesId).reversed().filter { $0["type"] as? String == "m.room.message" }
@@ -183,12 +183,16 @@ final class MediaTests: AppTest {
         XCTAssertTrue(picture.waitForExistence(timeout: 30))
         element("media-next").tap()
         XCTAssertTrue(clip.waitForExistence(timeout: 30))
+        // (Its words corrected since the files were listed: it is the same film, and goes as it is now.)
+        try await ben.recaption(film, "the kiln film, corrected", in: roomId)
         more.tap()
         tap(forward, until: there, "where to, from the files")
         there.tap()
         send.tap()
         XCTAssertTrue(element("sent-done").waitForExistence(timeout: 15))
         try await eventually("and the video after it") { try await forwarded() == ["tile.png", "kiln.mp4"] }
+        let latest = try await ben.events(in: notesId).first { $0["type"] as? String == "m.room.message" }
+        XCTAssertEqual(latest.map { content($0)["body"] as? String }, "the kiln film, corrected")
         element("sent-done").tap()
         XCTAssertTrue(element("sent-done").waitForNonExistence(timeout: 10))
 

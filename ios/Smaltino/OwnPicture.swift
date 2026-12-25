@@ -87,13 +87,20 @@ struct RoomMedia: Identifiable {
         name = words.map(oneLine) ?? (caption.isEmpty ? filename : caption)
     }
 
-    /// Its message in `conversation`, for as long as that holds the very file that is looked at,
-    /// with its words: a room's files are a list from before a message was changed or deleted.
+    /// Its message in `conversation`, for as long as that holds the very file that is looked at:
+    /// a room's files are a list from before a message was deleted, or its words corrected.
     @MainActor
     func message(in conversation: Conversation) -> Message? {
         guard let eventId, case let .media(body, _, _) = shown else { return nil }
-        return conversation.items.lazy.compactMap(\.message).first { $0.eventId == eventId && $0.body == body && forwardable($0) }
+        return conversation.items.lazy.compactMap(\.message).first { $0.eventId == eventId && holds($0.body, theFileOf: body) && forwardable($0) }
     }
+}
+
+/// Whether `body` holds the very file that `seen` does, whatever its words are by now.
+private func holds(_ body: EventBody, theFileOf seen: EventBody) -> Bool {
+    guard case let .media(kind, _, _, filename, source, _, mime, _, _, _, _, _, _) = body,
+          case let .media(seenKind, _, _, seenFilename, seenSource, _, seenMime, _, _, _, _, _, _) = seen else { return false }
+    return kind == seenKind && source == seenSource && filename == seenFilename && mime == seenMime
 }
 
 /// In chronological order, including when opened from Files. Only the current page is
