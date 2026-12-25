@@ -198,6 +198,9 @@ pub struct App {
             std::collections::HashMap<matrix_sdk::ruma::OwnedRoomId, crate::pins::Said>,
         >,
     >,
+    /// What the server said pinned messages are that this device holds from before a gap in
+    /// what sync brought (`pins.rs`).
+    pub(crate) pinned_as_said: Arc<crate::pins::AsSaid>,
     /// Whose turn it is to change a room's pinned messages: one change at a time in each
     /// room (`pins.rs`), apart from the turns to send in it.
     pub(crate) pin_turns: crate::turns::Turns,
@@ -734,6 +737,7 @@ impl App {
             mailings: crate::emails::Mailings::default(),
             searched_to_start: std::sync::Mutex::default(),
             pinned_at_server: Arc::default(),
+            pinned_as_said: Arc::default(),
             pin_turns: crate::turns::Turns::default(),
             emoji_picked_here: crate::recent_emoji::PickedHere::default(),
             versions_asked_again: std::sync::atomic::AtomicBool::default(),
