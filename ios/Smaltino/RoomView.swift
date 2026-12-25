@@ -999,11 +999,17 @@ struct RoomView: View {
             Push.shared.notShowing(onScreen)
             conversation.leave()
             // What plays, and what is being recorded, are this conversation's: left with it.
+            // What was said until then lies ready here for when one comes back.
             Sounds.shared.stop()
-            recording?.cancel()
-            recording = nil
             recordingBegins = nil
+            // (Kept at once: this view goes before its `onChange` would keep it. Not where the
+            // account was signed out.)
+            let lying = picked
+            if let said = endRecording(told: false), AccountsHere.userIdsIfOpen()?.contains(session.userId) != false {
+                LaidReady.keep(lying + [said], pickedStickers, in: draftPlace(roomId, thread: thread), for: session.userId)
+            }
         }
+        .modifier(EndsRecording(going: recording != nil) { endRecording() })
         // While a voice message is recorded: how long it is, and how loud it was just now.
         .task(id: recording != nil) {
             while let going = recording, !Task.isCancelled {
@@ -1076,7 +1082,10 @@ struct RoomView: View {
         if !next.isNew { hand.focus() }
     }
 
-    private var sendableFiles: [Picked] { draft.isEdit ? [] : picked }
+    /// (A voice message recorded here goes by itself, from its own row: `recorded`.)
+    private var sendableFiles: [Picked] { draft.isEdit ? [] : picked.filter { $0.attachment.voice == nil } }
+    /// The voice message that was recorded here and waits to be listened to, sent or deleted.
+    private var recorded: Picked? { draft.isEdit ? nil : picked.first { $0.attachment.voice != nil } }
     private var sendableStickers: [PackImage] { draft.isNew ? pickedStickers : [] }
 
     /// What was sent and could not go, given back to the box of this conversation.
@@ -1420,7 +1429,7 @@ struct RoomView: View {
                               removeSticker: { gone in
                                   if let at = pickedStickers.firstIndex(of: gone) { pickedStickers.remove(at: at) }
                               })
-                } else if recording == nil {
+                } else if recording == nil && recorded == nil {
                     // The preview of the link written, to go along with the words (BoxPreview.swift).
                     BoxPreviewCard(session: session, box: boxPreview, automatic: previewsByThemselves) {
                         boxPreview.ask(session: session, roomId: roomId)
@@ -1428,6 +1437,21 @@ struct RoomView: View {
                 }
                 if let recording {
                     recorder(recording)
+                } else if let recorded {
+                    // (What it will be an answer to, if one is being given.)
+                    if let card = draft.card {
+                        DraftCard(heading: card.heading, words: card.words, line: draft.line ?? "") { write(.new) }
+                            .padding([.horizontal, .top], Space.s)
+                    }
+                    RecordedPreview(voice: recorded) {
+                        picked.removeAll { $0.id == recorded.id }
+                        Haptics.done()
+                    } send: {
+                        sendRecorded(recorded)
+                    } tell: {
+                        conversation.tell($0)
+                    }
+                    .id(recorded.id)
                 } else {
                     // The photo just taken, just above the box: touched, it lies ready as one
                     // chosen in the panel behind the plus does; it is not sent by itself.
@@ -1659,7 +1683,8 @@ struct RoomView: View {
 
     /// In place of the box while a voice message is recorded: for how long, and the ways
     /// out of it. As on Android: the time where the box was, then a plain cross and the
-    /// filled button that sends, where the microphone was.
+    /// filled button that stops, where the microphone was. Stopped, it is there to be
+    /// listened to, and goes from there (`RecordedPreview`).
     private func recorder(_ going: Recording) -> some View {
         HStack(spacing: Space.s) {
             Text(t("Recording {time}", ["time": played(recordedFor)]))
@@ -1669,8 +1694,9 @@ struct RoomView: View {
                 .accessibilityAddTraits(.updatesFrequently)
                 .accessibilityIdentifier("recording")
             Button {
-                going.cancel()
+                guard recording === going else { return }
                 recording = nil
+                going.cancel()
                 Haptics.done()
             } label: {
                 ComposerGlyph(symbol: "xmark", size: 15)
@@ -1679,35 +1705,57 @@ struct RoomView: View {
             .buttonStyle(.pressed)
             .accessibilityIdentifier("record-cancel")
             Button {
-                recording = nil
-                do {
-                    let message = try going.finish()
-                    Haptics.done()
-                    let conversation = self.conversation
-                    SendOrder.run(in: roomId) {
-                        // (What was said is not lost: it lies ready above the box, as a file.)
-                        if await !conversation.send(message) { giveBack(.init(files: [Picked(attachment: message, preview: nil)])) }
-                    }
-                    toLatest()
-                } catch {
-                    NSLog("smaltino: the recording could not be sent: \(said(error))")
-                    conversation.tell(t("Nothing was recorded."))
-                }
+                guard recording === going else { return }
+                endRecording()
+                Haptics.done()
             } label: {
-                ComposerSend()
-                    .accessibilityLabel(t("Send"))
+                ComposerRound(symbol: "stop.fill", size: 16)
+                    .accessibilityLabel(t("Stop recording"))
             }
             .buttonStyle(.pressed)
-            .accessibilityIdentifier("record-send")
+            .accessibilityIdentifier("record-stop")
         }
         .padding(.horizontal, Space.l)
         .padding(.vertical, Space.s)
     }
 
+    /// Ends the recording, if one goes on: what was said lies ready, to be listened to.
+    @discardableResult private func endRecording(told: Bool = true) -> Picked? {
+        guard let going = recording else { return nil }
+        recording = nil
+        do {
+            let voice = try going.finish()
+            picked.append(voice)
+            return voice
+        } catch {
+            NSLog("smaltino: the recording could not be finished: \(said(error))")
+            if told { conversation.tell(t("Nothing was recorded.")) }
+            return nil
+        }
+    }
+
+    /// Sends the voice message that was listened to, by itself: as an answer, where one is
+    /// being given. In its place among what is sent in the room (SendOrder.swift).
+    private func sendRecorded(_ voice: Picked) {
+        guard picked.contains(where: { $0.id == voice.id }) else { return }
+        let what = draft
+        let conversation = self.conversation
+        picked.removeAll { $0.id == voice.id }
+        if !what.isNew { draft = .new }
+        Haptics.done()
+        SendOrder.run(in: roomId) {
+            // (Not lost where it could not go: it lies ready again, to be listened to.)
+            if await !conversation.send(voice.attachment, replyingTo: what.replyId) {
+                giveBack(.init(draft: what, files: [voice]))
+            }
+        }
+        toLatest()
+    }
+
     /// Begins a voice message, once the user lets the app hear the microphone.
     private func record() {
         // (Once: another touch while it begins does nothing more.)
-        guard recordingBegins == nil else { return }
+        guard recordingBegins == nil, recording == nil, recorded == nil else { return }
         let asked = UUID()
         recordingBegins = asked
         Task {

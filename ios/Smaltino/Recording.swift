@@ -1,4 +1,5 @@
 import AVFoundation
+import SwiftUI
 
 /// How many values of loudness go out with a voice message at most.
 private let loudnessValues = 100
@@ -75,8 +76,9 @@ final class Recording {
         loudness.append(max(0, min(1, loudest)))
     }
 
-    /// Ends the recording and returns it, ready to send.
-    func finish() throws -> Attachment {
+    /// Ends the recording and returns it, to be listened to and sent. With the sound as iOS
+    /// recorded it: iOS before 18.4 cannot play the Ogg file that goes to the room.
+    func finish() throws -> Picked {
         if let recorder {
             recorder.stop()
         } else {
@@ -88,9 +90,10 @@ final class Recording {
         let recorded = try Data(contentsOf: file)
         let message = try voiceMessage(recording: recorded)
         // (The core writes nothing but the sound and its own name; stripped as every sound sent.)
-        return Attachment(filename: "Voice message.ogg", mime: "audio/ogg", bytes: MediaMetadata.withoutMetadata(message.ogg),
-                          width: nil, height: nil,
-                          duration: message.millis, caption: nil, thumbnail: nil, voice: evenedOut(loudness))
+        let voice = Attachment(filename: "Voice message.ogg", mime: "audio/ogg", bytes: MediaMetadata.withoutMetadata(message.ogg),
+                               width: nil, height: nil,
+                               duration: message.millis, caption: nil, thumbnail: nil, voice: evenedOut(loudness))
+        return Picked(attachment: voice, preview: nil, recorded: recorded)
     }
 
     /// Ends the recording and throws it away.
@@ -115,6 +118,38 @@ final class Recording {
         try writer.write(from: tone)
     }
     #endif
+}
+
+/// What ends a recording by itself, for it to be listened to: a call, of this app or
+/// another, and the app going out of sight. While it goes on the screen stays on.
+struct EndsRecording: ViewModifier {
+    let going: Bool
+    let end: () -> Void
+    @State private var stayedOn: Bool?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: Calls.shared.going) { _, inCall in if inCall && going { end() } }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                if going { end() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification).receive(on: DispatchQueue.main)) { told in
+                let kind = (told.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+                if going && kind == .began { end() }
+            }
+            .onChange(of: going) { _, on in stayOn(on) }
+            .onDisappear { stayOn(false) }
+    }
+
+    private func stayOn(_ on: Bool) {
+        if on, stayedOn == nil {
+            stayedOn = UIApplication.shared.isIdleTimerDisabled
+            UIApplication.shared.isIdleTimerDisabled = true
+        } else if !on, let before = stayedOn {
+            UIApplication.shared.isIdleTimerDisabled = before
+            stayedOn = nil
+        }
+    }
 }
 
 enum RecordingError: Error {

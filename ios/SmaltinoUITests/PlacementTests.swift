@@ -28,7 +28,7 @@ final class PlacementTests: RoomTest {
 
     private func noteComposer(_ screen: String) {
         for id in ["attach", "composer-box", "composer", "emoji-button", "record", "send", "drafting", "draft-cancel", "recording", "record-cancel",
-                   "record-send"] {
+                   "record-stop"] {
             note(screen, id, element(id))
         }
     }
@@ -161,7 +161,7 @@ final class PlacementTests: RoomTest {
         rowAsOnAndroid("send", "four lines")
 
         // Empty again, the keyboard away: the microphone, and recording, where the time takes
-        // the box's place and the cross and send the emoji's and the microphone's.
+        // the box's place and the cross and stop the emoji's and the microphone's.
         for _ in 0..<("Hello\ntwo\nthree\nfour".count) { composer.typeText(XCUIKeyboardKey.delete.rawValue) }
         XCTAssertTrue(app.buttons["record"].waitForExistence(timeout: 10), "the microphone again")
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
@@ -172,14 +172,14 @@ final class PlacementTests: RoomTest {
         XCTAssertTrue(element("recording").waitForExistence(timeout: 20), "recording")
         shot("place-recording")
         noteComposer("recording")
-        let (said, cancel, send) = (element("recording").frame, element("record-cancel").frame, element("record-send").frame)
-        let recording = "time \(said), cross \(cancel), send \(send)"
+        let (said, cancel, stop) = (element("recording").frame, element("record-cancel").frame, element("record-stop").frame)
+        let recording = "time \(said), cross \(cancel), stop \(stop)"
         XCTAssertEqual(said.minX, 16, accuracy: 1, "\(recording): the time 16 from the edge")
-        XCTAssertEqual(window.maxX - send.maxX, 16, accuracy: 1, "\(recording): send 16 from the other")
-        XCTAssertEqual(send.minX - cancel.maxX, 8, accuracy: 1, "\(recording): the cross 8 beside it")
+        XCTAssertEqual(window.maxX - stop.maxX, 16, accuracy: 1, "\(recording): stop 16 from the other")
+        XCTAssertEqual(stop.minX - cancel.maxX, 8, accuracy: 1, "\(recording): the cross 8 beside it")
         XCTAssertEqual(cancel.width, 48, accuracy: 0.5, "\(recording): 48 points each")
-        XCTAssertEqual(send.width, 48, accuracy: 0.5, "\(recording): 48 points each")
-        XCTAssertEqual(said.midY, send.midY, accuracy: 1.5, "\(recording): in one line")
+        XCTAssertEqual(stop.width, 48, accuracy: 0.5, "\(recording): 48 points each")
+        XCTAssertEqual(said.midY, stop.midY, accuracy: 1.5, "\(recording): in one line")
         app.buttons["record-cancel"].tap()
         XCTAssertTrue(app.buttons["record"].waitForExistence(timeout: 10), "the box again")
 

@@ -79,6 +79,42 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
         return await play(player, ready: sessionReady)
     }
 
+    /// The same for a voice message recorded here and not sent yet, whose sound is at hand:
+    /// played as it was said, whatever speed voice messages play at.
+    func toggle(_ voice: Picked) async -> String? {
+        let source = Self.source(of: voice)
+        asked += 1
+        if current == source, let player {
+            if player.isPlaying { pause() } else { return await play(player) }
+            return nil
+        }
+        stop()
+        let sessionReady = readySession()
+        let sound = voice.recorded ?? voice.attachment.bytes
+        loading = (source, voice.id)
+        defer { if loading?.id == voice.id { loading = nil } }
+        let prepared = await Task.detached { () -> Prepared? in
+            guard let player = try? AVAudioPlayer(data: sound), player.prepareToPlay() else { return nil }
+            return Prepared(player: player)
+        }.value
+        guard loading?.id == voice.id else { return nil }
+        guard let player = prepared?.player else { return t("That sound could not be played.") }
+        player.delegate = self
+        self.player = player
+        current = source
+        length = player.duration.isFinite ? max(0, player.duration) : 0
+        position = 0
+        return await play(player, ready: sessionReady)
+    }
+
+    /// What a voice message recorded here and not sent yet is called in the player.
+    static func source(of voice: Picked) -> String { "recorded here \(voice.id)" }
+
+    /// Lets go of a voice message recorded here, if it is what plays or gets ready to.
+    func stop(_ voice: Picked) {
+        if current == Self.source(of: voice) || readying == Self.source(of: voice) { stop() }
+    }
+
     /// Sets up the audio session for playing, away from the screen's thread
     /// (SoundSession.swift): heard with the ring switch off too, as a voice message is meant
     /// to be. During a call nothing: its sound is as the call set it (Calls.swift), which
@@ -162,7 +198,7 @@ final class Sounds: NSObject, AVAudioPlayerDelegate {
         let at = Self.speeds.firstIndex(of: speed) ?? 0
         speed = Self.speeds[(at + 1) % Self.speeds.count]
         UserDefaults.standard.set(speed, forKey: Self.speedKey)
-        player?.rate = speed
+        if current?.hasPrefix("recorded here ") != true { player?.rate = speed }
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -327,6 +363,84 @@ struct SoundView: View {
                 Text(problem).font(.bodySmall).foregroundStyle(Theme.error).accessibilityIdentifier("sound-problem")
             }
         }
+    }
+}
+
+/// A voice message recorded here and not sent yet, in place of the box: played and paused, its
+/// loudness filling as it plays, its length, and the two ways on, deleting and sending it. It
+/// lies ready in the conversation as a chosen file does (LaidReady.swift), so that it is there
+/// again after another conversation, a call, the app lock or a new start of the app.
+struct RecordedPreview: View {
+    let voice: Picked
+    let delete: () -> Void
+    let send: () -> Void
+    let tell: (String) -> Void
+    /// Sending stands where stopping stood: the second of two quick touches must not send.
+    @State private var settled = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var sounds: Sounds { Sounds.shared }
+
+    var body: some View {
+        let source = Sounds.source(of: voice)
+        let mine = sounds.current == source
+        let playing = mine && sounds.isPlaying
+        let length = TimeInterval(voice.attachment.duration ?? 0) / 1000
+        // (At the largest text the bars and the time have a row of their own.)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: Space.s))
+        layout {
+            HStack(spacing: Space.s) {
+                Button {
+                    Task { if let problem = await sounds.toggle(voice) { tell(problem) } }
+                } label: {
+                    ComposerRound(symbol: playing ? "pause.fill" : "play.fill", size: 16)
+                        .accessibilityLabel(playing ? t("Pause voice message") : t("Play voice message"))
+                }
+                .buttonStyle(.pressed)
+                .disabled(sounds.readying == source)
+                .accessibilityIdentifier("record-play")
+                Bars(levels: (voice.attachment.voice ?? []).map { UInt16(max(0, min(1, $0)) * 1024) },
+                     played: mine && sounds.length > 0 ? min(1, sounds.position / sounds.length) : 0)
+                    .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32)
+                    .accessibilityElement()
+                    .accessibilityLabel([t("Voice message"), played(length)].joined(separator: ", "))
+                    .accessibilityIdentifier("record-bars")
+                Text(played(mine && sounds.position > 0 ? sounds.position : length))
+                    .font(.labelMedium.monospacedDigit())
+                    .foregroundStyle(InChat.onSurfaceVariant)
+                    .accessibilityIdentifier("record-time")
+            }
+            HStack(spacing: Space.s) {
+                Button {
+                    sounds.stop(voice)
+                    delete()
+                } label: {
+                    ComposerGlyph(symbol: "trash")
+                        .accessibilityLabel(t("Delete recording"))
+                }
+                .buttonStyle(.pressed)
+                .accessibilityIdentifier("record-delete")
+                Button {
+                    sounds.stop(voice)
+                    send()
+                } label: {
+                    ComposerSend()
+                        .accessibilityLabel(t("Send recording"))
+                }
+                .buttonStyle(.pressed)
+                .disabled(!settled)
+                .accessibilityIdentifier("record-send")
+            }
+        }
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, Space.s)
+        .task(id: voice.id) {
+            settled = false
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { settled = true }
+        }
+        .onDisappear { sounds.stop(voice) }
     }
 }
 

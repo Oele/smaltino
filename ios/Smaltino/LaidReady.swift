@@ -59,6 +59,8 @@ enum LaidReady {
         var caption: String?
         var voice: [Float]?
         var thumbnail: KeptThumbnail?
+        /// Whether the sound as iOS recorded it is kept too (`Picked.recorded`).
+        var recorded: Bool?
     }
 
     fileprivate struct KeptSticker: Codable {
@@ -87,7 +89,7 @@ enum LaidReady {
     static func keep(_ files: [Picked], _ stickers: [PackImage], in roomId: String, for userId: String) {
         all[key(roomId, userId)] = files.isEmpty && stickers.isEmpty ? nil : (files, stickers)
         for file in files where laid[file.id] == nil {
-            laid[file.id] = (.now, size(of: file.attachment))
+            laid[file.id] = (.now, size(of: file))
         }
         bringInLine()
     }
@@ -142,8 +144,8 @@ enum LaidReady {
         disk.async { try? FileManager.default.removeItem(at: folder) }
     }
 
-    private static func size(of attachment: Attachment) -> Int64 {
-        Int64(attachment.bytes.count + (attachment.thumbnail?.bytes.count ?? 0))
+    private static func size(of file: Picked) -> Int64 {
+        Int64(file.attachment.bytes.count + (file.attachment.thumbnail?.bytes.count ?? 0) + (file.recorded?.count ?? 0))
     }
 
     /// The folder of a conversation's files.
@@ -170,7 +172,7 @@ enum LaidReady {
                     continue
                 }
                 for file in (try? manager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-                where !ids.contains(file.lastPathComponent.replacingOccurrences(of: ".thumb", with: "")) {
+                where !ids.contains(file.deletingPathExtension().lastPathComponent) {
                     try? manager.removeItem(at: file)
                 }
             }
@@ -206,7 +208,7 @@ enum LaidReady {
             fits.insert(one.id)
         }
 
-        var toWrite: [(dir: URL, id: String, bytes: Data, thumbnail: Data?)] = []
+        var toWrite: [(dir: URL, id: String, bytes: Data, thumbnail: Data?, recorded: Data?)] = []
         var toTakeOut: [(dir: URL, id: String)] = []
         var toEmpty: [URL] = []
         var changed = false
@@ -222,7 +224,7 @@ enum LaidReady {
                     },
                     stickers: both.stickers.map(entry))
                 for file in files where !(were?.files.contains { $0.id == file.id.uuidString } ?? false) {
-                    toWrite.append((dir, file.id.uuidString, file.attachment.bytes, file.attachment.thumbnail?.bytes))
+                    toWrite.append((dir, file.id.uuidString, file.attachment.bytes, file.attachment.thumbnail?.bytes, file.recorded))
                 }
             } else if let were {
                 now = KeptList(files: were.files.filter { fits.contains($0.id) }, stickers: were.stickers)
@@ -262,11 +264,13 @@ enum LaidReady {
                     try manager.createDirectory(at: one.dir, withIntermediateDirectories: true)
                     try one.bytes.write(to: one.dir.appending(path: one.id), options: .atomic)
                     try one.thumbnail?.write(to: one.dir.appending(path: "\(one.id).thumb"), options: .atomic)
+                    try one.recorded?.write(to: one.dir.appending(path: "\(one.id).caf"), options: .atomic)
                 }
                 try snapshot?.write(to: index, options: .atomic)
                 for one in gone {
                     try? manager.removeItem(at: one.dir.appending(path: one.id))
                     try? manager.removeItem(at: one.dir.appending(path: "\(one.id).thumb"))
+                    try? manager.removeItem(at: one.dir.appending(path: "\(one.id).caf"))
                 }
                 for dir in emptied { try? manager.removeItem(at: dir) }
             } catch {
@@ -278,9 +282,10 @@ enum LaidReady {
 
     private static func entry(_ file: Picked, at: Date) -> KeptFile {
         let a = file.attachment
-        return KeptFile(id: file.id.uuidString, laid: at, size: size(of: a), filename: a.filename, mime: a.mime,
+        return KeptFile(id: file.id.uuidString, laid: at, size: size(of: file), filename: a.filename, mime: a.mime,
                         width: a.width, height: a.height, duration: a.duration, caption: a.caption, voice: a.voice,
-                        thumbnail: a.thumbnail.map { KeptThumbnail(mime: $0.mime, width: $0.width, height: $0.height) })
+                        thumbnail: a.thumbnail.map { KeptThumbnail(mime: $0.mime, width: $0.width, height: $0.height) },
+                        recorded: file.recorded == nil ? nil : true)
     }
 
     private static func entry(_ sticker: PackImage) -> KeptSticker {
@@ -301,7 +306,8 @@ enum LaidReady {
             let attachment = Attachment(filename: one.filename, mime: one.mime, bytes: bytes, width: one.width, height: one.height,
                                         duration: one.duration, caption: one.caption, thumbnail: thumbnail, voice: one.voice)
             let preview = one.mime.hasPrefix("image/") || thumbnail != nil ? UIImage(data: thumbnail?.bytes ?? bytes) : nil
-            return Picked(id: id, attachment: attachment, preview: preview)
+            let recorded = one.recorded == true ? try? Data(contentsOf: dir.appending(path: "\(one.id).caf")) : nil
+            return Picked(id: id, attachment: attachment, preview: preview, recorded: recorded)
         }
     }
 }
