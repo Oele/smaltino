@@ -81,6 +81,64 @@ final class PacksTests: RoomTest {
         return (mine, roomId)
     }
 
+    /// One's own pack, which older versions kept with the account, moves with the first change
+    /// to a room of one's own, for other apps to find; it stays one's own pack here, and the
+    /// room is in no list: not among the conversations, not found, not offered to forward to.
+    func testOnesOwnEmojiMoveToARoomThatIsShownNowhere() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let mine = try await lab.register("mae\(run)", "packs-secret-1", signedIn: true)
+        let (room, other) = ("Kiln \(run)", "Shed \(run)")
+        let roomId = try await mine.createRoom(named: room, invite: [])
+        _ = try await mine.createRoom(named: other, invite: [])
+        try await mine.send("the kiln is cooling", to: roomId)
+        let url = try await mine.uploadMedia(pngOf(.systemOrange, width: 32, height: 32), mime: "image/png")
+        try await mine.setAccountData("im.ponies.user_emotes", ["images": ["cup": ["url": url, "body": "cup"], "wheel": ["url": url, "body": "wheel"]]])
+        signIn(lab, "mae\(run)", "packs-secret-1")
+        touch(app.buttons["room \(room)"], until: message("the kiln is cooling"), "the room")
+        touch(element("emoji-button"), until: element("tab-Stickers"), "the picker")
+        element("tab-Stickers").tap()
+        let sticker = { (name: String) in self.app.buttons.matching(NSPredicate(format: "identifier == 'sticker' AND label == %@", name)).firstMatch }
+        XCTAssertTrue(sticker("cup").waitForExistence(timeout: 30), "one's own, where it was")
+        XCTAssertTrue(app.staticTexts["My stickers"].exists, "under the name of one's own pack")
+        let before = try await mine.joinedRooms()
+        XCTAssertEqual(before.count, 2, "nothing moved by looking")
+
+        press(sticker("cup"), until: element("sticker-take-out"), "what a long press on it offers")
+        element("sticker-take-out").tap()
+        let asked = app.alerts.firstMatch
+        XCTAssertTrue(asked.waitForExistence(timeout: 10), "asked first")
+        asked.buttons["Take out"].tap()
+        XCTAssertTrue(sticker("cup").waitForNonExistence(timeout: 30), "gone")
+        XCTAssertTrue(sticker("wheel").exists, "the other still there")
+        try await eventually("the rest in a room of one's own, and the old place empty") {
+            let names = await mine.ownPacks().flatMap { (($0["images"] as? [String: Any]) ?? [:]).keys }
+            let left = await mine.accountData("im.ponies.user_emotes")?["images"] as? [String: Any] ?? [:]
+            return names == ["wheel"] && left.isEmpty
+        }
+        let after = try await mine.joinedRooms()
+        XCTAssertEqual(after.count, 3)
+        element("tab-Emoji").tap()
+        XCTAssertTrue(app.buttons[":wheel:"].waitForExistence(timeout: 30), "among the emoji too")
+        shot("own-emoji-moved")
+        element("emoji-button").tap()
+
+        // To forward to there is the other room alone.
+        press(message("the kiln is cooling"), until: element("action-forward"), "sending on offered")
+        element("action-forward").tap()
+        XCTAssertTrue(element("forward-to \(other)").waitForExistence(timeout: 15), "the other room")
+        XCTAssertFalse(element("forward-to My emoji").exists, "not the room of one's own emoji")
+        element("forward-cancel").tap()
+        back()
+        XCTAssertTrue(app.buttons["room \(other)"].waitForExistence(timeout: 30), "the list of rooms")
+        XCTAssertFalse(app.buttons["room My emoji"].exists, "not among the conversations")
+        tap(app.buttons["search-open"], until: element("search"), "the search")
+        write("My emoji", in: "search")
+        XCTAssertTrue(showing("No conversation by that name.").waitForExistence(timeout: 30), "not found by its name")
+        element("search").typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8) + "Shed")
+        XCTAssertTrue(element("chat \(other)").waitForExistence(timeout: 30), "where a room is by its own")
+    }
+
     /// The packs of a space are offered in the room that belongs to it, saying where they come
     /// from; and seen, by who may not change them, from the space's page.
     func testThePacksOfASpaceAreOfferedInItsRooms() async throws {

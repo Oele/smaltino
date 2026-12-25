@@ -11,11 +11,15 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
@@ -25,6 +29,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 import kotlinx.coroutines.runBlocking
 import net.oele.smaltino.core.ImagePack
+import net.oele.smaltino.core.PackImage
+import net.oele.smaltino.core.PackUse
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -109,6 +115,68 @@ class PacksTest : AppTest() {
             socket.close()
             serving.join(5_000)
         }
+    }
+
+    /**
+     * One's own pack, which older versions kept with the account, moves with the first change to
+     * a room of one's own, for other apps to find; it stays one's own pack here, and the room is
+     * in no list: not among the conversations, not found, not offered to forward to.
+     */
+    @Test
+    fun onesOwnEmojiMoveToARoomThatIsShownNowhere() {
+        fun asked(path: String) = JSONObject(send("GET", "/_matrix/client/v3/$path", JSONObject(), tokenOf(mine)))
+        fun kept(kind: String) = "user/${URLEncoder.encode(mine.userId(), "UTF-8")}/account_data/$kind"
+        val said = "the kiln is cooling"
+        var url = ""
+        openPicker("ownroom$run", "Kiln", "tab-Emoji") {
+            url = runBlocking { mine.uploadForPack("image/png", picture(Color.rgb(184, 92, 56))) }
+            val old = JSONObject().put("images", JSONObject().put("cup", JSONObject().put("url", url)))
+            send("PUT", "/_matrix/client/v3/${kept("im.ponies.user_emotes")}", old, tokenOf(mine))
+            val kiln = runBlocking {
+                mine.createRoom("Shed", emptyList(), false, null)
+                mine.createRoom("Kiln", emptyList(), false, null)
+            }
+            val words = JSONObject().put("msgtype", "m.text").put("body", said)
+            send("PUT", "/_matrix/client/v3/rooms/${URLEncoder.encode(kiln, "UTF-8")}/send/m.room.message/one", words, tokenOf(mine))
+        }
+        waitFor("one's own, where it was", hasTestTag("own-emoji") and hasContentDescription(":cup:"))
+        waitFor("under the name of one's own pack", hasText(t("My emoji")))
+        assertEquals("nothing moved by looking", 2, asked("joined_rooms").getJSONArray("joined_rooms").length())
+
+        runBlocking { mine.putInOwnPack(listOf(PackImage("wheel", url, "wheel", "image/png", 32u, 32u, null)), null, PackUse.BOTH) }
+        val rooms = asked("joined_rooms").getJSONArray("joined_rooms")
+        assertEquals("a room for them", 3, rooms.length())
+        val own = asked(kept("m.image_pack.rooms")).getJSONObject("rooms").keys().asSequence().single()
+        val pack = asked("rooms/${URLEncoder.encode(own, "UTF-8")}/state/m.room.image_pack/emoji-and-stickers")
+        assertEquals("both in it", setOf("cup", "wheel"), pack.getJSONObject("images").keys().asSequence().toSet())
+        back()
+        waitUntil("the picker gone") { gone(hasTestTag("tab-Emoji")) }
+        touchUntil("the picker's tabs", hasContentDescription(t("Emoji")), hasTestTag("tab-Emoji"))
+        app.onNodeWithTag("tab-Emoji").performClick()
+        for (name in listOf(":cup:", ":wheel:")) waitFor("$name, once", hasTestTag("own-emoji") and hasContentDescription(name))
+        shot("own-emoji-moved")
+        back()
+        waitUntil("the picker gone") { gone(hasTestTag("tab-Emoji")) }
+
+        // To forward to there is the other room alone.
+        app.onNode(hasText(said)).performTouchInput { longClick() }
+        waitFor("the way to send it on", hasText(t("Forward")))
+        expandSheet()
+        app.onNodeWithText(t("Forward")).performClick()
+        waitFor("the other room", hasTestTag("choose-room") and hasText("Shed"))
+        assertTrue("not the room of one's own emoji", gone(hasText(t("My emoji"))))
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitUntil("the choice gone") { gone(hasTestTag("choose-room")) }
+
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        waitFor("the list of rooms", hasText("Shed"))
+        assertTrue("not among the conversations", gone(hasText(t("My emoji"))))
+        app.onNodeWithTag("search-open").performClick()
+        waitFor("the search", hasTestTag("search"))
+        app.onNodeWithTag("search").performTextReplacement("Shed")
+        waitFor("a room by its name", hasText("Shed") and hasAnyAncestor(hasTestTag("chats")))
+        app.onNodeWithTag("search").performTextReplacement(t("My emoji"))
+        waitFor("not found by its name", hasText(t("No conversation by that name.")))
     }
 
     /**
