@@ -301,7 +301,7 @@ async fn what_leaving_a_space_costs_is_said_beforehand() {
     };
     assert_eq!(said(&members), (WayBack::Invited, true));
     assert_eq!(said(&team), (WayBack::Open, true));
-    assert_eq!(named(&leaving.rooms, &team).through, [inner.clone()]);
+    assert_eq!(named(&leaving.rooms, &team).through, vec![inner.clone()]);
     assert_eq!(said(&open), (WayBack::Open, true));
     assert_eq!(said(&shared), (WayBack::Invited, false));
     assert_eq!(said(&own), (WayBack::Invited, true));
@@ -468,7 +468,7 @@ async fn a_space_home_lists_only_immediate_children() {
     assert!(!home.subspaces[0].joined);
     let next = app.space_home(&sub, None).await.unwrap();
     assert_eq!(next.space.id, sub);
-    assert!(next.subspaces.is_empty());
+    assert_eq!(next.subspaces, vec![]);
     assert_eq!(ids(&next.rooms), std::slice::from_ref(&nested));
     assert!(!next.rooms[0].joined);
     assert_eq!(app.join(&next.rooms[0].id).await.unwrap(), nested);
@@ -679,7 +679,7 @@ async fn adding_an_existing_room_changes_only_the_space() {
     })
     .await;
     while_locked(&abe.app, async || {
-        assert!(abe.app.spaces_to_add_to().await.is_empty());
+        assert_eq!(abe.app.spaces_to_add_to().await, Vec::<String>::new());
         assert!(matches!(
             abe.app.add_room_to_space(&space, &room).await,
             Err(Error::ParentalControl)
@@ -706,7 +706,7 @@ async fn adding_an_existing_room_changes_only_the_space() {
         bea.app.add_room_to_space(&space, &other).await,
         Err(Error::SpaceChanged)
     ));
-    assert!(abe.app.space_rooms(&space).await.unwrap().is_empty());
+    assert_eq!(abe.app.space_rooms(&space).await.unwrap(), vec![]);
 
     let at = token(&abe.app);
     abe.app.add_room_to_space(&space, &room).await.unwrap();
@@ -733,7 +733,7 @@ async fn adding_an_existing_room_changes_only_the_space() {
 
     // Out of the space, he is in it still, and it can be put back.
     abe.app.remove_room_from_space(&space, &room).await.unwrap();
-    assert!(abe.app.space_rooms(&space).await.unwrap().is_empty());
+    assert_eq!(abe.app.space_rooms(&space).await.unwrap(), vec![]);
     abe.is_in(&[&room]).await;
     abe.app.add_room_to_space(&space, &room).await.unwrap();
     assert_eq!(abe.app.space_rooms(&space).await.unwrap().len(), 1);

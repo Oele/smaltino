@@ -766,7 +766,7 @@ mod tests {
         for what in DESCRIBING {
             assert_eq!(room.for_state(what), int!(0));
         }
-        assert!(before.edits_from(before, false).is_empty());
+        assert_eq!(before.edits_from(before, false), Vec::new());
 
         // A space has no messages: what goes for them is not touched there.
         let talk = Levels {

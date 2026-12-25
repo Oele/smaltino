@@ -725,10 +725,7 @@ impl App {
             not_left: not_left
                 .into_iter()
                 .map(|(id, error)| NotLeft {
-                    name: self
-                        .room(&id)
-                        .map(|room| name_of(&room))
-                        .unwrap_or_default(),
+                    name: self.room(&id).map_or_default(|room| name_of(&room)),
                     id,
                     problem: error.message(),
                 })
@@ -955,7 +952,7 @@ mod tests {
         )
         .await;
         assert!(matches!(first, Err(Error::SpaceChanged)));
-        assert!(tried.is_empty());
+        assert_eq!(tried, Vec::<String>::new());
         let offline = leave_chosen(
             "space",
             &rooms,
