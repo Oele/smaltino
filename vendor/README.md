@@ -1862,3 +1862,35 @@ which chats are direct).
 seconds: it failed on both lab servers without the change.
 
 When it can go: when a release of matrix-sdk takes a request configuration for joining a room.
+
+## matrix-sdk 0.21.0 + no new identity where the account shows signs of having had one
+
+Ours, added on 2026-12-25, in `src/encryption/mod.rs` and `src/encryption/backups/mod.rs`
+(each says so at its top); about eighty lines in `matrix-sdk.patch`. Not upstream: 0.21.0
+makes a new identity whenever the server gives none (looked at on 2026-12-25); not reported.
+
+Why it is needed: right after a login the SDK asks the server for the account's own keys, and
+where the answer holds no cross-signing identity it makes a new one
+(`Encryption::bootstrap_cross_signing_if_needed`). For a new account that is right. For an
+account that had an identity which the server does not give at that moment (a fault, a server
+moved or restored without it) it replaces the identity unasked: the password is at hand right
+after a login, so the server allows it, every other device of the account is no longer
+confirmed, and everybody who verified the user is told that their identity changed.
+
+What it does: before a new identity is made this way, the account is looked at for signs of an
+older one: secret storage (`m.secret_storage.default_key`), or a key backup on the server that
+this device did not make itself (it lacks the backup's key, or has another version). Where
+there is one, no identity is made; `EncryptionData::identity_missing` remembers it, and the
+device's verification state is then `Unverified` instead of `Unknown`, so that the app shows
+its ways to confirm the device rather than waiting without end. Only this unasked making of an
+identity is held back: starting over by the user's own choice
+(`Recovery::reset_identity`) goes on as before. This device's own backup is no sign: where
+uploading the identity failed on an account's very first start, the backup was made all the
+same, and the next start tries the identity again.
+
+`crates/smaltino-core/tests/identity.rs` has it: `a_sign_in_makes_no_new_identity_for_an_account_with_a_recovery_key`
+and `…_with_a_backup` (the lab proxy takes the identity out of the server's answers to the new
+device), and `a_first_device_whose_identity_did_not_get_there_tries_again`.
+
+When it can go: when a release of the SDK leaves the making of an identity to the app in this
+case, or makes none itself (the tests pass without the change).

@@ -11,6 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Changed for smaltino on 2026-12-25: the version of the backup on the server can be asked
+// for (`fetch_version_on_server`). See vendor/README.md and vendor/matrix-sdk.patch in the
+// smaltino repository.
 
 //! Room key backup support
 //!
@@ -400,6 +404,14 @@ impl Backups {
         let exists_on_server = self.get_current_version().await?.is_some();
         self.client.inner.e2ee.backup_state.set_backup_exists_on_server(exists_on_server);
         Ok(exists_on_server)
+    }
+
+    /// (smaltino) The version of the backup on the server, if there is one:
+    /// always asked for, as by [`Self::fetch_exists_on_server`].
+    pub(super) async fn fetch_version_on_server(&self) -> Result<Option<String>, Error> {
+        let version = self.get_current_version().await?.map(|backup| backup.version);
+        self.client.inner.e2ee.backup_state.set_backup_exists_on_server(version.is_some());
+        Ok(version)
     }
 
     /// Does a backup exist on the server?

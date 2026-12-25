@@ -689,21 +689,64 @@ diff -ruN a/src/client/mod.rs b/src/client/mod.rs
          // Close all stores (waits for in-flight ops, closes connections).
          self.base_client().close_stores().await?;
  
+diff -ruN a/src/encryption/backups/mod.rs b/src/encryption/backups/mod.rs
+--- a/src/encryption/backups/mod.rs
++++ b/src/encryption/backups/mod.rs
+@@ -11,6 +11,10 @@
+ // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
++//
++// Changed for smaltino on 2026-12-25: the version of the backup on the server can be asked
++// for (`fetch_version_on_server`). See vendor/README.md and vendor/matrix-sdk.patch in the
++// smaltino repository.
+ 
+ //! Room key backup support
+ //!
+@@ -402,6 +406,14 @@
+         Ok(exists_on_server)
+     }
+ 
++    /// (smaltino) The version of the backup on the server, if there is one:
++    /// always asked for, as by [`Self::fetch_exists_on_server`].
++    pub(super) async fn fetch_version_on_server(&self) -> Result<Option<String>, Error> {
++        let version = self.get_current_version().await?.map(|backup| backup.version);
++        self.client.inner.e2ee.backup_state.set_backup_exists_on_server(version.is_some());
++        Ok(version)
++    }
++
+     /// Does a backup exist on the server?
+     ///
+     /// This method is identical to [`Self::fetch_exists_on_server`] except that
 diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 --- a/src/encryption/mod.rs
 +++ b/src/encryption/mod.rs
-@@ -12,6 +12,10 @@
+@@ -12,6 +12,12 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino on 2026-12-21: our secret requests go out only behind our
-+// `m.key.verification.done` (`secrets_behind_done`), and two switches for tests. See
-+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
++// `m.key.verification.done` (`secrets_behind_done`), and two switches for tests. And on
++// 2026-12-25: no new cross-signing identity where the account shows signs of having had one
++// (`shows_signs_of_an_identity`). See vendor/README.md and vendor/matrix-sdk.patch in the
++// smaltino repository.
  
  #![doc = include_str!("../docs/encryption.md")]
  #![cfg_attr(target_family = "wasm", allow(unused_imports))]
-@@ -118,6 +122,7 @@
+@@ -24,7 +30,10 @@
+     iter, mem,
+     path::{Path, PathBuf},
+     str::FromStr,
+-    sync::Arc,
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++    },
+     time::Duration,
+ };
+ 
+@@ -118,6 +127,7 @@
  pub mod identities;
  pub mod recovery;
  pub mod secret_storage;
@@ -711,25 +754,31 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
  pub(crate) mod tasks;
  pub mod verification;
  
-@@ -216,6 +221,9 @@
+@@ -216,6 +226,14 @@
      /// All state related to secret storage recovery.
      pub recovery_state: SharedObservable<RecoveryState>,
  
 +    /// (smaltino) What keeps our secret requests behind our done.
 +    pub secrets_behind_done: secrets_behind_done::SecretsBehindDone,
 +
++    /// (smaltino) Whether the server gives no cross-signing identity for this
++    /// account although the account shows signs of having had one, so that
++    /// none was made here (see `Encryption::shows_signs_of_an_identity`).
++    pub identity_missing: AtomicBool,
++
      /// State for the dehydrated-devices manager (event channel, scheduled
      /// rotation task).
      #[cfg(feature = "unstable-msc3814")]
-@@ -230,6 +238,7 @@
+@@ -230,6 +248,8 @@
              tasks: StdMutex::new(Default::default()),
              backup_state: Default::default(),
              recovery_state: Default::default(),
 +            secrets_behind_done: Default::default(),
++            identity_missing: Default::default(),
              #[cfg(feature = "unstable-msc3814")]
              dehydrated_devices_state: Default::default(),
          }
-@@ -991,36 +1000,52 @@
+@@ -991,36 +1011,52 @@
  
      #[instrument(skip_all)]
      pub(crate) async fn send_outgoing_requests(&self) -> Result<()> {
@@ -770,13 +819,13 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 -        let requests = outgoing_requests.buffer_unordered(MAX_CONCURRENT_REQUESTS);
 +        Ok(())
 +    }
-+
-+    /// Sends `requests` side by side; returns whether every done among them is through.
-+    async fn send_outgoing_request_batch(&self, requests: Vec<OutgoingRequest>) -> bool {
-+        const MAX_CONCURRENT_REQUESTS: usize = 20;
  
 -        requests
 -            .for_each(|r| async move {
++    /// Sends `requests` side by side; returns whether every done among them is through.
++    async fn send_outgoing_request_batch(&self, requests: Vec<OutgoingRequest>) -> bool {
++        const MAX_CONCURRENT_REQUESTS: usize = 20;
++
 +        stream::iter(requests)
 +            .map(|r| async move {
 +                let done = secrets_behind_done::carries_done(&r);
@@ -801,7 +850,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      }
  }
  
-@@ -1186,6 +1211,26 @@
+@@ -1186,6 +1222,26 @@
          self.client.inner.e2ee.encryption_settings
      }
  
@@ -828,6 +877,78 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      /// Get the public ed25519 key of our own device. This is usually what is
      /// called the fingerprint of the device.
      pub async fn ed25519_key(&self) -> Option<String> {
+@@ -1791,6 +1847,9 @@
+     /// This will only create a new cross-signing identity if the user had never
+     /// done it before. If the user did it before, then this is a no-op.
+     ///
++    /// (smaltino) Nor does it create one where the server gives no identity
++    /// but the account has secret storage or a key backup made elsewhere.
++    ///
+     /// See also the documentation of [`Self::bootstrap_cross_signing`] for the
+     /// behavior of this function.
+     ///
+@@ -1844,12 +1903,48 @@
+         self.ensure_initial_key_query().await?;
+ 
+         if self.client.encryption().get_user_identity(user_id).await?.is_none() {
++            // (smaltino) An account that had an identity gets no other one unasked.
++            if self.shows_signs_of_an_identity().await? {
++                warn!(
++                    "The server gives no cross-signing identity for this account, which has a key \
++                     backup or secret storage: not making a new one"
++                );
++                self.client.inner.e2ee.identity_missing.store(true, Ordering::SeqCst);
++                self.update_verification_state().await;
++                return Ok(());
++            }
++
+             self.bootstrap_cross_signing(auth_data).await?;
+         }
+ 
+         Ok(())
+     }
+ 
++    /// (smaltino) Whether an account for which the server gives no
++    /// cross-signing identity looks as if it had one all the same: it has
++    /// secret storage, or a key backup that this device did not make itself.
++    ///
++    /// A new identity made then would replace the old one for everybody who
++    /// knows it, and with the password at hand (as right after a login) the
++    /// server allows it.
++    async fn shows_signs_of_an_identity(&self) -> Result<bool> {
++        if self.secret_storage().is_enabled().await? {
++            return Ok(true);
++        }
++
++        // (Not our own backup: where uploading the identity failed on the first
++        // start, the backup was made all the same, and the identity is to be tried
++        // again on the next.)
++        let Some(version) = self.backups().fetch_version_on_server().await? else {
++            return Ok(false);
++        };
++        let olm_machine = self.client.olm_machine().await;
++        let olm_machine = olm_machine.as_ref().ok_or(Error::NoOlmMachine)?;
++        let ours = olm_machine.backup_machine().get_backup_keys().await?;
++
++        Ok(ours.decryption_key.is_none() || ours.backup_version.as_ref() != Some(&version))
++    }
++
+     /// Export E2EE keys that match the given predicate encrypting them with the
+     /// given passphrase.
+     ///
+@@ -2368,7 +2463,11 @@
+ 
+                     if is_verified {
+                         self.client.inner.verification_state.set(VerificationState::Verified);
+-                    } else if matches!(self.get_user_identity(device.user_id()).await, Ok(None)) {
++                    } else if matches!(self.get_user_identity(device.user_id()).await, Ok(None))
++                        // (smaltino) Unless there should be one, and the server gives none:
++                        // then nothing vouches for this device.
++                        && !self.client.inner.e2ee.identity_missing.load(Ordering::SeqCst)
++                    {
+                         // We don't know our own identity yet, so we can't tell
+                         // whether we're verified; it'll be updated after the
+                         // next keys query.
 diff -ruN a/src/encryption/recovery/mod.rs b/src/encryption/recovery/mod.rs
 --- a/src/encryption/recovery/mod.rs
 +++ b/src/encryption/recovery/mod.rs
