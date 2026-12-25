@@ -156,12 +156,14 @@ final class MessageTests: RoomTest {
         signIn(lab, "ava\(run)", "ava-secret-1")
         touch(app.buttons["room \(room)"], until: message("a duplicate"), "the conversation")
         press(message("a duplicate"), until: element("action-delete"), "Ava can delete what Ben wrote")
-        let asked = app.alerts.firstMatch
-        tap(element("action-report"), until: asked, "a private report")
-        answer("For the server only")
-        asked.buttons["Cancel"].tap()
-        XCTAssertTrue(asked.waitForNonExistence(timeout: 10))
+        let ignore = app.switches["report-ignore"]
+        tap(element("action-report"), until: ignore, "a private report")
+        write("For the server only", in: "report-reason")
+        element("cancel").tap()
+        XCTAssertTrue(ignore.waitForNonExistence(timeout: 10))
 
+        // (What can be done with the message is there again.)
+        let asked = app.alerts.firstMatch
         tap(element("action-delete"), until: asked, "deleting for everyone")
         XCTAssertTrue(asked.textFields.firstMatch.waitForExistence(timeout: 10))
         asked.buttons["Delete"].tap()
