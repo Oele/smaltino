@@ -3050,6 +3050,49 @@ async fn a_verification_request_that_arrives_before_its_key_is_asked_again() {
     pair.compare_to_the_end().await;
 }
 
+/// While the caller waits to hear which call service to use, a third person is
+/// invited. Even before they accept, the profile must no longer call this room.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_call_rechecks_invites_after_transport_discovery() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let run = common::run();
+    let name = format!("callivy{run}");
+    register(&lab, &name, "ivy-secret-1").await;
+    let peer = register(&lab, &format!("calljack{run}"), "jack-secret-1").await;
+    let extra = register(&lab, &format!("callkim{run}"), "kim-secret-1").await;
+    let (ivy, _sub, mut rooms) = syncing(&store_in(&dir), proxy.url(), &name, "ivy-secret-1").await;
+    let room = ivy.direct_call_room(peer.as_str()).await.unwrap();
+    wait_for(&mut rooms, "the encrypted direct room", |list| {
+        find(list, &room)
+            .filter(|r| r.is_encrypted && r.direct_with.as_deref() == Some(peer.as_str()))
+            .map(|_| ())
+    })
+    .await;
+
+    let transports = json!({ "method": "GET", "path": "/rtc/transports", "token": token(&ivy) });
+    let held = proxy
+        .add(&with(&transports, json!({ "action": "hold", "times": 1 })))
+        .await;
+    let (listener, updates) = collecting::<CallUpdate>();
+    let (joined, ()) = tokio::join!(
+        ivy.join_person_call(&room, peer.as_str(), listener),
+        async {
+            proxy
+                .wait_for("the call service lookup held back", &transports, one_held)
+                .await;
+            ivy.invite(&room, extra.as_str()).await.unwrap();
+            proxy.remove(held).await;
+        }
+    );
+    assert!(matches!(joined, Err(smaltino_core::Error::NotAPersonCall)));
+    assert!(updates.borrow().is_empty());
+    // Neither a call membership nor a ring went out, even in encrypted form.
+    let outgoing = json!({ "method": "PUT", "path": "/rooms/[^/]+/(send/|state/.*call)" });
+    assert!(proxy.log(&outgoing).await.is_empty());
+}
+
 /// The word that a call has started reaches the one called before the key that reads it,
 /// which travels on the other connection: it is often the first thing the caller says in
 /// the room. The room shows the caller in the call, and nothing rings; the ring comes on

@@ -372,9 +372,16 @@ impl App {
         // Every event of the room reaches the call from here on, also while the room is not
         // open: who joins, a decline of the ring (see `FullRooms`).
         let in_full = self.full_rooms.call(room.room_id()).await;
-        // The user may have spent time granting permissions or waiting for the
-        // call service. Check again immediately before publishing membership.
         if let Some(person) = person {
+            // Do the call service lookup here, before the last check of who is in
+            // the room. Otherwise join waits for it after we have checked.
+            if config.transports.is_empty() {
+                config.transports = vermiculatum_matrix_sdk::SdkClient::new(self.client.clone())
+                    .ok_or(Error::NotSignedIn)?
+                    .rtc_transports()
+                    .await
+                    .map_err(|e| Error::Call(e.to_string()))?;
+            }
             if !self.only_with(&room, person).await? {
                 return Err(Error::NotAPersonCall);
             }
