@@ -1164,6 +1164,7 @@
   "Checking emoji permissions…": "Rechten voor emoji controleren…",
   "Could not check emoji permissions in this room.": "Kan je rechten voor emoji in deze kamer niet controleren.",
   "You need permission to manage this room’s emoji packs to import a ZIP.": "Je kunt alleen een ZIP-bestand importeren als je de emojipakketten van deze kamer mag beheren.",
+  "Pack pictures are not encrypted. The server can see them.": "Afbeeldingen in pakketten zijn niet versleuteld. De server kan ze zien.",
   "Written as {name}": "Geschreven als {name}",
   "For whom": "Voor wie",
   "Me, in every room": "Mijzelf, in elke kamer",

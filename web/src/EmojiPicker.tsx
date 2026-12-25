@@ -392,6 +392,7 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
   const [usage, setUsage] = useState<PackUse>("emoji");
   const forWhomHeader = useId();
   const asHeader = useId();
+  const pictureNotice = useId();
   // Undefined while checking, null if the check failed. Only a reply can deny access.
   const [permissions, setPermissions] = useState<EmojiPermissions | null>();
   const [attempt, setAttempt] = useState(0);
@@ -451,10 +452,14 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
           void add();
         }}
       >
-        <label>
-          {t("Picture")}
-          <input type="file" accept="image/*" onChange={(e) => void pick(e.target.files?.[0])} />
-        </label>
+        {/* Said before a picture is chosen, and to a screen reader at the button that sends it too. */}
+        <div>
+          <label>
+            {t("Picture")}
+            <input type="file" accept="image/*" aria-describedby={pictureNotice} onChange={(e) => void pick(e.target.files?.[0])} />
+          </label>
+          <p className="muted small pack-notice" id={pictureNotice}>{t("Pack pictures are not encrypted. The server can see them.")}</p>
+        </div>
         <TextInput label={t("Name")} value={name} onChange={setName} supporting={written ? t("Written as {name}", { name: `:${written}:` }) : undefined} />
         {/* Each choice a list row in line with the title, under its header, as on Android. */}
         <fieldset className="choices" aria-labelledby={forWhomHeader}>
@@ -505,7 +510,7 @@ function AddEmoji({ client, roomId, onAdded, onClose }: EmojiRoom) {
           <Button kind="text" onClick={onClose}>
             {t("Cancel")}
           </Button>
-          <Button kind="text" type="submit" disabled={!picture || !written || busy}>
+          <Button kind="text" type="submit" aria-describedby={pictureNotice} disabled={!picture || !written || busy}>
             {t("Add")}
           </Button>
         </span>

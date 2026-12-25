@@ -50,6 +50,8 @@ import {
 
 /** A small picture, 64 by 48 pixels; the tests run from web/. */
 const PICTURE = resolve("../tests/fixtures/picture.png");
+/** What stands before a picture is chosen for a pack. */
+const PACK_NOTICE = "Pack pictures are not encrypted. The server can see them.";
 /** A sticker, 96 by 96 pixels: clear, with an orange disc (230, 120, 20) 56 across in its middle. */
 const STICKER = resolve("../tests/fixtures/sticker.png");
 /** A big one, 1600 by 1200 pixels. */
@@ -9874,6 +9876,9 @@ test("a room's stickers are added, sent, taken along and taken out", async ({ br
   const ofRoom = picker.getByRole("group", { name: roomName });
   await expect(picker.getByRole("group").first()).toHaveAccessibleName("My stickers");
   await expect(ofRoom.getByRole("button", { name: "Add", exact: true })).toBeVisible();
+  // Said once for both packs, before a picture is chosen; to a screen reader at each button too.
+  await expect(picker.getByText(PACK_NOTICE, { exact: true })).toBeInViewport({ ratio: 0.95 });
+  await expect(ofRoom.getByRole("button", { name: "Add", exact: true })).toHaveAccessibleDescription(PACK_NOTICE);
   // (A plus drawn over the word: a character before it before.)
   await expect(ofRoom.getByRole("button", { name: "Add", exact: true }).locator("svg.icon")).toHaveCount(1);
   await expect(picker.getByRole("button", { name: /Send sticker/ })).toHaveCount(0);
@@ -9884,6 +9889,7 @@ test("a room's stickers are added, sent, taken along and taken out", async ({ br
   await (await chooser).setFiles(PICTURE);
   const sticker = ofRoom.getByRole("button", { name: "Send sticker: picture" });
   await expect(sticker).toBeVisible();
+  await expect(sticker).not.toHaveAccessibleDescription(PACK_NOTICE);
   await expect(sticker.locator("img")).toBeVisible();
 
   // With the user in every room, and kept to this one again.
@@ -11515,6 +11521,8 @@ test("an emoji of one's own is added from the emoji", async ({ browser }) => {
   await picker.getByRole("tab", { name: "Emoji" }).click();
   await picker.getByRole("button", { name: "Add emoji", exact: true }).click();
   const adding = a.getByRole("dialog", { name: "Add emoji" });
+  await expect(adding.getByText(PACK_NOTICE, { exact: true })).toBeInViewport({ ratio: 0.95 });
+  await expect(adding.getByLabel("Picture")).toHaveAccessibleDescription(PACK_NOTICE);
   await adding.getByLabel("Picture").setInputFiles(PICTURE);
   // Named after the file at first; what is typed is made into a name that can be written.
   await expect(adding.getByLabel("Name")).toHaveValue("picture");
@@ -11524,6 +11532,7 @@ test("an emoji of one's own is added from the emoji", async ({ browser }) => {
   await expect(adding.getByRole("radio", { name: "Everyone in this room" })).toBeEnabled();
   await adding.getByRole("radio", { name: "Me, in every room" }).check();
   await adding.getByRole("radio", { name: "An emoji", exact: true }).check();
+  await expect(adding.getByRole("button", { name: "Add" })).toHaveAccessibleDescription(PACK_NOTICE);
   await adding.getByRole("button", { name: "Add" }).click();
   await expect(adding).toHaveCount(0);
   await expect(picker.getByRole("button", { name: ":glaze_kiln:" }).locator("img")).toBeVisible();
@@ -12507,6 +12516,8 @@ test("one's own stickers: a picture added anywhere, and the pack that comes with
   const picker = z.getByRole("dialog", { name: "Stickers" });
   const mine = picker.getByRole("group", { name: "My stickers" });
   await expect(picker.getByRole("group")).toHaveCount(1);
+  await expect(picker.getByText(PACK_NOTICE, { exact: true })).toBeInViewport({ ratio: 0.95 });
+  await expect(mine.getByRole("button", { name: "Add the OpenMoji stickers" })).toHaveAccessibleDescription(PACK_NOTICE);
   const chooser = z.waitForEvent("filechooser");
   await mine.getByRole("button", { name: "Add", exact: true }).click();
   await (await chooser).setFiles(PICTURE);

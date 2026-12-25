@@ -1,6 +1,7 @@
 package net.oele.smaltino
 
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.core.content.FileProvider
@@ -49,6 +50,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.isHeading
@@ -114,6 +116,7 @@ class FilesTest : AppTest() {
     fun standInGone() = Intents.release()
 
     private val cache get() = instrumentation.targetContext.cacheDir
+    private val packNotice get() = t("Pack pictures are not encrypted. The server can see them.")
 
     /** A file among the app's own, which it can read and write by its address. */
     private fun atHand(name: String, bytes: ByteArray? = null): Uri {
@@ -244,6 +247,13 @@ class FilesTest : AppTest() {
         app.onNodeWithText("Emoji").performClick()
         waitFor("the conversation", hasTestTag("composer"))
         touchUntil("the picker's tabs", hasContentDescription(t("Emoji")), hasTestTag("tab-Emoji"))
+        // One notice for both packs that a picture can be added to: one's own, and the room's.
+        app.onNodeWithTag("tab-Stickers").performClick()
+        waitUntil("both ways to add say what becomes of a picture") {
+            app.onAllNodes(hasTestTag("sticker-add") and hasStateDescription(packNotice)).fetchSemanticsNodes().size == 2
+        }
+        app.onNodeWithText(packNotice).assertIsDisplayed()
+        shot("stickers-notice")
         app.onNodeWithTag("tab-Emoji").performClick()
         // The picker's own search takes the keyboard, and the picker stays for what it finds;
         // a touch on the box then puts it away.
@@ -266,6 +276,8 @@ class FilesTest : AppTest() {
         waitFor("the way to add one", hasTestTag("add-emoji"))
         app.onNodeWithTag("add-emoji").performClick()
         waitFor("the question", hasText(t("Add emoji")))
+        // Said before a picture is chosen, and at the button that sends it.
+        app.onNodeWithText(packNotice).assertIsDisplayed()
         answer(Intent.ACTION_GET_CONTENT, atHand("picture.png", picture(32, 32)))
         app.onNodeWithTag("emoji-picture-pick").performClick()
         // Named after the file at first; what is typed is made into a name that can be written.
@@ -275,8 +287,9 @@ class FilesTest : AppTest() {
         waitFor("how it is written", hasText(t("Written as {name}", "name" to ":glaze_kiln:")))
         app.onNodeWithTag("emoji-mine").performClick()
         app.onNodeWithTag("emoji-only").performClick()
+        app.onNodeWithText(packNotice).performScrollTo().assertIsDisplayed()
         shot("add-emoji")
-        app.onNodeWithTag("emoji-add").performClick()
+        app.onNode(hasTestTag("emoji-add") and hasStateDescription(packNotice)).performClick()
         waitUntil("the question gone") { app.onAllNodes(hasText(t("Add emoji"))).fetchSemanticsNodes().isEmpty() }
         waitFor("the emoji among the room's own", hasContentDescription(":glaze_kiln:"))
         app.onNode(hasContentDescription(":glaze_kiln:")).performClick()
@@ -641,6 +654,7 @@ class FilesTest : AppTest() {
         touchUntil("the picker's tabs", hasContentDescription(t("Emoji")), hasTestTag("tab-Emoji"))
         app.onNodeWithTag("tab-Emoji").performClick()
         waitFor("the room's own emoji, first", hasContentDescription(":blobcat:"))
+        app.onNodeWithTag("pack-notice").assertDoesNotExist()
         shot("picker-own-emoji")
         // A member can use these emoji but cannot import a pack for everyone.
         app.onNodeWithTag("add-emoji").performClick()

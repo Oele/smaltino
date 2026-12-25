@@ -73,6 +73,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import android.graphics.BitmapFactory
@@ -98,6 +99,23 @@ import net.oele.smaltino.core.ImagePack
 import net.oele.smaltino.core.PackImage
 import net.oele.smaltino.core.PackUse
 import org.json.JSONObject
+
+/** Said wherever a picture is chosen for a pack: nothing in a pack is encrypted, not even in an encrypted room. */
+internal val packPictureNotice: String
+    get() = t("Pack pictures are not encrypted. The server can see them.")
+
+@Composable
+internal fun PackPictureNotice() {
+    Text(
+        packPictureNotice,
+        Modifier.testTag("pack-notice"),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** Whether pictures can be added to this pack, and taken out of it, in [room]'s picker. */
+private fun ImagePack.editableIn(room: String) = mayChange && (roomId == room || roomId == null)
 
 /**
  * The stickers that can be sent here: the packs of this room and those the user has with
@@ -279,6 +297,8 @@ fun Picker(
             ) {
                 problem?.let { ErrorText(it) }
                 val all = packs
+                // Once, before the packs that pictures can be added to: what is chosen goes up at once.
+                if (all?.any { it.editableIn(roomId) } == true) PackPictureNotice()
                 when {
                     all == null -> if (problem == null) Text(t("Fetching the stickers…"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                     all.isEmpty() -> Text(
@@ -287,7 +307,7 @@ fun Picker(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     else -> for (pack in all) {
-                        val here = pack.mayChange && (pack.roomId == roomId || pack.roomId == null)
+                        val here = pack.editableIn(roomId)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             // The pack's name: a heading, as the emoji's groups are (Emoji.kt),
                             // and the packs' names on the web and iOS.
@@ -300,7 +320,11 @@ fun Picker(
                             )
                             val room = pack.roomId
                             if (room == null && pack.images.none { it.name.startsWith("openmoji_") }) {
-                                TextButton(enabled = !busy, onClick = { addBundled() }, modifier = Modifier.testTag("add-openmoji")) {
+                                TextButton(
+                                    enabled = !busy,
+                                    onClick = { addBundled() },
+                                    modifier = Modifier.testTag("add-openmoji").semantics { stateDescription = packPictureNotice },
+                                ) {
                                     Text(bundling?.let { t("Adding {bundling}…", "bundling" to it) } ?: t("Add the OpenMoji stickers"))
                                 }
                             }
@@ -337,6 +361,8 @@ fun Picker(
                                                     addingTo = pack
                                                     adding.launch("image/*")
                                                 }
+                                                // (A screen reader can come straight to Add, at the end of a long pack.)
+                                                .semantics { stateDescription = packPictureNotice }
                                                 .testTag("sticker-add"),
                                             contentAlignment = Alignment.Center,
                                         ) {

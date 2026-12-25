@@ -528,6 +528,10 @@ func emojiName(_ said: String) -> String {
     return String(made.trimmingCharacters(in: CharacterSet(charactersIn: "_")).prefix(100))
 }
 
+/// Said wherever a picture is chosen for a pack: nothing in a pack is encrypted, not even in
+/// an encrypted room.
+var packPictureNotice: String { t("Pack pictures are not encrypted. The server can see them.") }
+
 /// A picture made an emoji of one's own: the user's own, with them in every room, or the
 /// room's, for everyone in it, where they may change the room's pack; an emoji only, or a
 /// sticker as well. Its name is what is written between colons. As on Android and the web.
@@ -556,12 +560,20 @@ struct AddEmoji: View {
             Form {
                 Section {
                     Button(picture?.filename ?? t("Picture")) { choosing = true }
+                        .accessibilityHint(packPictureNotice)
                         .accessibilityIdentifier("emoji-picture-pick")
                     TextField(t("Name"), text: $name, prompt: .quiet(t("Name")))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .accessibilityLabel(t("Name"))
                         .accessibilityIdentifier("emoji-name")
+                } header: {
+                    // (Before the picture is chosen: words over the group, not its name.)
+                    Text(packPictureNotice)
+                        .formNote()
+                        .textCase(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("emoji-pack-notice")
                 } footer: {
                     if !written.isEmpty {
                         Text(t("Written as {name}", ["name": ":\(written):"])).formNote().accessibilityIdentifier("emoji-written")
@@ -612,6 +624,7 @@ struct AddEmoji: View {
                     Button(t("Add"), action: add)
                         .disabled(picture == nil || written.isEmpty || busy)
                         .onGlass()
+                        .accessibilityHint(packPictureNotice)
                         .accessibilityIdentifier("emoji-add")
                 }
             }

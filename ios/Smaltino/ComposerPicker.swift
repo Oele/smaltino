@@ -175,6 +175,11 @@ struct StickerBody: View {
     /// How far the stickers that come with the app are, while they are put in.
     @State private var bundling: String?
 
+    /// Whether pictures can be added to this pack, and taken out of it, from here.
+    private func canAdd(to pack: ImagePack) -> Bool {
+        pack.mayChange && (pack.roomId == roomId || pack.roomId == nil)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s) {
@@ -182,6 +187,14 @@ struct StickerBody: View {
                     ErrorText(problem, id: "sticker-problem")
                 }
                 if let packs {
+                    // Once, before the packs that pictures can be added to: what is chosen goes up at once.
+                    if packs.contains(where: canAdd) {
+                        Text(packPictureNotice)
+                            .font(.bodySmall)
+                            .foregroundStyle(InChat.onSurfaceVariant)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("sticker-pack-notice")
+                    }
                     if packs.isEmpty {
                         EmptyState(text: t("There are no stickers here yet, and this room is not yours to add any to. Make a room of your own (the + under the list, then New room): there this button offers “+ Add”, and “Use in every room” takes what you add along to all your rooms."), inset: false)
                     }
@@ -221,7 +234,7 @@ struct StickerBody: View {
 
     /// One pack: its name, what can be done with all of it, and its pictures.
     @ViewBuilder private func shelf(_ pack: ImagePack) -> some View {
-        let here = pack.mayChange && (pack.roomId == roomId || pack.roomId == nil)
+        let here = canAdd(to: pack)
         HStack {
             Text(pack.name)
                 .font(.titleSmall)
@@ -235,6 +248,7 @@ struct StickerBody: View {
                 }
                 .font(.bodySmall)
                 .disabled(busy)
+                .accessibilityHint(packPictureNotice)
                 .accessibilityIdentifier("add-openmoji")
             }
             if let room = pack.roomId, !pack.images.isEmpty {
@@ -303,6 +317,7 @@ struct StickerBody: View {
                 }
                 .buttonStyle(.pressed)
                 .disabled(busy)
+                .accessibilityHint(packPictureNotice)
                 .accessibilityIdentifier("sticker-add")
             }
         }

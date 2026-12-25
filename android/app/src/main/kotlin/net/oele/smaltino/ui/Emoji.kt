@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -660,6 +661,7 @@ private fun AddEmoji(client: Client, roomId: String, onAdded: () -> Unit, onDism
         title = { Text(t("Add emoji")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                PackPictureNotice()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     OutlinedButton(onClick = { picking.launch("image/*") }, modifier = Modifier.testTag("emoji-picture-pick")) {
                         Text(picture?.filename ?: t("Picture"))
@@ -696,7 +698,11 @@ private fun AddEmoji(client: Client, roomId: String, onAdded: () -> Unit, onDism
             }
         },
         confirmButton = {
-            TextButton(onClick = ::add, enabled = picture != null && written.isNotEmpty() && !busy, modifier = Modifier.testTag("emoji-add")) {
+            TextButton(
+                onClick = ::add,
+                enabled = picture != null && written.isNotEmpty() && !busy,
+                modifier = Modifier.testTag("emoji-add").semantics { stateDescription = packPictureNotice },
+            ) {
                 Text(t("Add"))
             }
         },

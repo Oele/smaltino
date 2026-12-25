@@ -1164,6 +1164,7 @@
   "Checking emoji permissions…": "Comprobando permisos para emojis…",
   "Could not check emoji permissions in this room.": "No se pudieron comprobar tus permisos para emojis en esta sala.",
   "You need permission to manage this room’s emoji packs to import a ZIP.": "Para importar un ZIP necesitas permiso para gestionar los paquetes de emojis de esta sala.",
+  "Pack pictures are not encrypted. The server can see them.": "Las imágenes de los paquetes no están cifradas. El servidor puede verlas.",
   "Written as {name}": "Se escribe {name}",
   "For whom": "Para quién",
   "Me, in every room": "Para mí, en todas las salas",

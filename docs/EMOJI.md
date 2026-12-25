@@ -1,4 +1,10 @@
-# Import custom emoji from a ZIP
+# Custom emoji and stickers
+
+**Pack pictures are not encrypted**, even in an encrypted room. The server
+can see the pictures you put into a pack of emoji or stickers, your own or
+a room's. Smaltino says so before you choose a picture.
+
+## Import custom emoji from a ZIP
 
 In a room where you can edit emoji packs, open the emoji picker beside the
 message box. Choose **Add emoji → Import ZIP**. Pick a ZIP containing pictures
@@ -8,8 +14,7 @@ actual image files. A list of links or emoji names alone won't work.
 Check the pictures, their names and the number of skipped files. Edit the
 pack name if you like. You can cancel here without uploading any pictures.
 
-Choose **Import** to make a new pack for everyone in the room. **Pack pictures
-are unencrypted**, even in an encrypted room. The server can see them.
+Choose **Import** to make a new pack for everyone in the room.
 After import, open the emoji picker or type a name such as `:party-cat:`.
 On Android 9 and later, animated GIFs play in the picker, messages and
 reactions. Existing packs work after updating the app. Older Android

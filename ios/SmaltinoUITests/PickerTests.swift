@@ -17,6 +17,14 @@ private func drawnAsOne(_ symbol: String) -> Bool {
 /// for what is being written. The other side acts through the API, and what the app sent
 /// is looked for there.
 final class PickerTests: RoomTest {
+    /// What stands before a picture is chosen for a pack.
+    private func checkPackNotice(_ id: String) {
+        let notice = element(id)
+        XCTAssertTrue(notice.waitForExistence(timeout: 10), "the notice before a picture is chosen")
+        XCTAssertEqual(notice.label, "Pack pictures are not encrypted. The server can see them.")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(notice.frame), "the notice in sight")
+    }
+
     /// Every emoji to pick from, by group or by name, for a reaction and in the box; those
     /// picked most often first, kept with the account for all its devices.
     func testAllEmojiForAReactionAndInTheBoxAndThosePickedMostOften() async throws {
@@ -152,6 +160,7 @@ final class PickerTests: RoomTest {
         let blobcat = app.buttons[":blobcat:"]
         XCTAssertTrue(blobcat.waitForExistence(timeout: 30), "the room's own emoji")
         XCTAssertTrue(app.staticTexts["Kiln pack"].exists, "under the name of its pack")
+        XCTAssertFalse(element("emoji-pack-notice").exists, "an emoji that is picked is not uploaded")
         XCTAssertLessThan(blobcat.frame.minY, app.buttons["grinning face"].frame.minY, "before Unicode's")
         shot("own-emoji-offered")
         blobcat.tap()
@@ -196,6 +205,8 @@ final class PickerTests: RoomTest {
         XCTAssertFalse(app.buttons["emoji-add"].isEnabled, "nothing to add yet")
         XCTAssertFalse(app.buttons["emoji-room"].isEnabled, "the room's pack is Sol's to change")
         XCTAssertFalse(element("emoji-zip-pick").exists, "only those who may change the room's pack can import a ZIP")
+        checkPackNotice("emoji-pack-notice")
+        XCTAssertLessThanOrEqual(element("emoji-pack-notice").frame.maxY, element("emoji-picture-pick").frame.minY, "above the picture to choose")
         chooseLibraryPhoto(after: element("emoji-picture-pick"))
         try await eventually("the picture, named") { self.element("emoji-picture-pick").label.hasPrefix("IMG_") }
         write("Glaze Kiln", in: "emoji-name")
@@ -322,6 +333,7 @@ final class PickerTests: RoomTest {
         XCTAssertTrue(app.staticTexts["Studio pack"].exists, "under the name of its pack")
         // (One way to add a picture: to the pack of one's own. The room's is Ugo's to change.)
         XCTAssertEqual(app.buttons.matching(identifier: "sticker-add").count, 1, "the room's pack is Ugo's to change")
+        checkPackNotice("sticker-pack-notice")
         shot("stickers")
         // Chosen, it lies ready above the box and the picker has gone; nothing is sent yet.
         sticker.tap()
@@ -551,6 +563,7 @@ final class PickerTests: RoomTest {
             return false
         }
         XCTAssertTrue(app.staticTexts[room].exists, "the room's pack, by the room's name until it has one of its own")
+        checkPackNotice("sticker-pack-notice")
         shot("pack-to-fill")
         // (A plus drawn over the word: no glyph in it.)
         looks(add.label == "Add", "the way to add a picture, in a word: \(add.label)")

@@ -1322,6 +1322,8 @@ button.icon-button.back { display: none; }
 .sticker-cell img { max-width: 100%; max-height: 4rem; object-fit: contain; }
 .sticker-waiting { width: 3rem; height: 3rem; border-radius: var(--radius-s); background: var(--hover); }
 .sticker-owed { margin: var(--space-xs) 0 0; font-size: 0.6875rem; }
+/* (What becomes of a picture put into a pack, said before one is chosen.) */
+.pack-notice { margin: var(--space-xs) 0 0; }
 .sticker-add { border: 1px dashed var(--line); color: var(--muted); font-size: 0.8125rem; font-weight: 400; }
 /* (A plus over the word.) */
 .sticker-add { align-content: center; gap: var(--space-xs); }
