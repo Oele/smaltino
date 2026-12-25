@@ -1048,10 +1048,11 @@ final class CallTests: RoomTest {
 
         bobs.gesture { try await $0.setHand(raised: true) }
         let his = seen("bob\(run) raised a hand")
-        XCTAssertTrue(his.waitForExistence(timeout: 30), "bob's hand")
+        // (Awaited: his session runs on the main actor, which a wait for an element would hold.)
+        try await eventually("bob's hand", seconds: 30) { his.exists }
         bobs.gesture { try await $0.react(emoji: "🎉") }
         let party = seen("bob\(run) reacted with 🎉")
-        XCTAssertTrue(party.waitForExistence(timeout: 30), "bob's emoji")
+        try await eventually("bob's emoji", seconds: 30) { party.exists }
         shot("call-gestures")
         XCTAssertTrue(party.waitForNonExistence(timeout: 10), "for a moment")
         XCTAssertTrue(ours.exists && his.exists)
@@ -1063,7 +1064,7 @@ final class CallTests: RoomTest {
         try await atBob.eventually("ann's hand down at bob", in: self) { up() == [true] }
         // He leaves with his hand up: it goes with him.
         bobs.leave()
-        XCTAssertTrue(his.waitForNonExistence(timeout: 30), "bob's hand gone with him")
+        try await eventually("bob's hand gone with him", seconds: 30) { !his.exists }
     }
 
     /// Rung on a device that has just signed in and is still to be confirmed (DeviceCheckView.swift):
