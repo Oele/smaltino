@@ -314,6 +314,8 @@
   "Commands": "Opdrachten",
   "Written where a message is written, at its start.": "Te typen waar je een bericht schrijft, aan het begin.",
   "Pinned messages": "Vastgemaakte berichten",
+  "Pinned message {n} of {total}": "Vastgemaakt bericht {n} van {total}",
+  "View all": "Alles bekijken",
   "Nothing is pinned here any more.": "Hier is niets meer vastgemaakt.",
   "Pinned": "Vastgemaakt",
   "Someone": "Iemand",

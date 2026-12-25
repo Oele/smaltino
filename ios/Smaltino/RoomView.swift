@@ -111,6 +111,9 @@ final class Conversation {
     private(set) var newest: String?
     private(set) var newLine: String?
     private(set) var atStart = false
+    /// The messages deleted while the conversation was open, by event ID: they leave what the
+    /// room keeps pinned at once (`PinsAsked`), which the room itself goes on naming.
+    private(set) var deleted: Set<String> = []
     /// When items last came above those that were shown (older messages loaded), until the
     /// place read is kept for them (`HoldsThePlaceRead`, ConversationFurniture.swift).
     @ObservationIgnored var grewAbove: Date?
@@ -342,6 +345,8 @@ final class Conversation {
                         if at == nil { self.arrived(before, after) }
                         self.show(after)
                     }
+                    let gone = changes.compactMap(\.deletes)
+                    if !self.deleted.isSuperset(of: gone) { self.deleted.formUnion(gone) }
                     // (Its start cut off by a gap in what the sync brought: CatchingUp.swift.)
                     self.cuts.heard(before, after) { [weak self] in self?.resets += 1 }
                     #if DEBUG

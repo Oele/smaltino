@@ -404,6 +404,35 @@ final class MessageActionTests: RoomTest {
         try await eventually("the room keeps nothing pinned") { try await me.pinnedEvents(in: roomId).isEmpty }
     }
 
+    /// A pinned message that is deleted, with nothing said after it, leaves the count and the open
+    /// list at once, and the bar with the last of them.
+    func testADeletedPinLeavesTheBarAndTheListAtOnce() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("eve\(run)", "eve-secret-1", signedIn: true)
+        let name = "Shelf \(run)"
+        let roomId = try await me.createRoom(named: name, invite: [])
+        let old = try await me.send("the old firing schedule", to: roomId)
+        let rule = try await me.send("never open it hot", to: roomId)
+        try await me.setState("m.room.pinned_events", ["pinned": [old, rule]], in: roomId)
+        try await me.send("the kiln is cooling", to: roomId)
+        signIn(lab, "eve\(run)", "eve-secret-1")
+        touch(app.buttons["room \(name)"], until: message("the kiln is cooling"), "the conversation")
+        let bar = app.buttons["pinned-open"]
+        try await eventually("two of them") { bar.exists && bar.label == "2 pinned messages" }
+        let listed = app.buttons.matching(identifier: "pinned-message")
+        touch(bar, until: listed.firstMatch, "the list of pinned messages")
+        try await eventually("both listed") { listed.count == 2 }
+        try await me.delete(old, in: roomId)
+        try await eventually("only the other listed") { listed.count == 1 && listed.firstMatch.label.contains("never open it hot") }
+        app.buttons["pinned-close"].tap()
+        XCTAssertTrue(listed.firstMatch.waitForNonExistence(timeout: 15))
+        try await eventually("one of them") { bar.exists && bar.label == "1 pinned message" }
+        try await me.delete(rule, in: roomId)
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 20), "the bar gone with the last of them")
+        XCTAssertTrue(message("the kiln is cooling").isHittable, "the conversation as it was")
+    }
+
     /// What a room keeps pinned is listed for everyone, and gone to from the list, however
     /// far back; who may pins and unpins, from a message and from the list.
     func testPinnedMessagesAreListedGoneToPinnedAndUnpinned() async throws {

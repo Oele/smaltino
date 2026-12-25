@@ -314,6 +314,8 @@
   "Commands": "Comandos",
   "Written where a message is written, at its start.": "Se escriben donde se escribe un mensaje, al principio.",
   "Pinned messages": "Mensajes fijados",
+  "Pinned message {n} of {total}": "Mensaje fijado {n} de {total}",
+  "View all": "Ver todos",
   "Nothing is pinned here any more.": "Aquí ya no hay nada fijado.",
   "Pinned": "Fijado",
   "Someone": "Alguien",

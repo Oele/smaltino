@@ -17,8 +17,16 @@ final class MessageWork {
     private(set) var told: String?
     /// A refusal while the pinned list is open must appear over the sheet covering the room.
     private(set) var toldOnPins: String?
-    /// What the room keeps pinned, as last asked (PinnedPage.swift).
-    private(set) var pins: Pins?
+    /// What the room keeps pinned (PinnedPage.swift), as last asked, without what was deleted
+    /// since.
+    var pins: Pins? {
+        guard let asked = askedPins, asked.messages.contains(where: { deletedPins.contains($0.eventId) }) else { return askedPins }
+        return Pins(mayChange: asked.mayChange, messages: asked.messages.filter { !deletedPins.contains($0.eventId) })
+    }
+    private var askedPins: Pins?
+    /// The messages deleted while the conversation was open: an answer asked for before one of
+    /// them was may still name it.
+    private var deletedPins: Set<String> = []
     /// Whether the list of what is pinned is shown. A refusal said over it goes with it.
     var showingPinned = false {
         didSet { if !showingPinned { toldOnPins = nil } }
@@ -261,7 +269,7 @@ final class MessageWork {
         guard pinVisibility != revision else { return }
         if pinVisibility != nil {
             pinChanges += 1
-            pins = nil
+            askedPins = nil
         }
         pinVisibility = revision
     }
@@ -272,8 +280,13 @@ final class MessageWork {
     func askPins() async -> Pins? {
         guard let session else { return pins }
         let change = pinChanges
-        if let now = try? await session.client.pins(roomId: roomId), change == pinChanges { pins = now }
+        if let now = try? await session.client.pins(roomId: roomId), change == pinChanges { askedPins = now }
         return pins
+    }
+
+    /// Messages were deleted: they are pinned no more, though the room's list may name them still.
+    func pinsDeleted(_ events: Set<String>) {
+        if deletedPins != events { deletedPins = events }
     }
 
     /// Pins a message, or takes it off the pinned ones: one change at a time.
@@ -401,6 +414,7 @@ private struct PinsAsked: ViewModifier {
                     work.updatePinVisibility(revision)
                 }
             }
+            .onChange(of: conversation.deleted, initial: true) { _, events in work.pinsDeleted(events) }
             .task(id: pinsKey) {
                 work.open(session, roomId: roomId, conversation: conversation)
                 guard work.pinVisibility != nil, watch.room?.membership == .joined else { return }

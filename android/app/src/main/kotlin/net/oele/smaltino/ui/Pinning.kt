@@ -1,6 +1,7 @@
 package net.oele.smaltino.ui
 
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -24,9 +25,14 @@ import net.oele.smaltino.t
  */
 @Stable
 class Pinning(private val client: Client, private val roomId: String, private val scope: CoroutineScope) {
+    /** The pins as last asked, and those of them that a conversation has shown as deleted since ([gone]). */
+    private var listed by mutableStateOf<Pins?>(null)
+    private var deleted by mutableStateOf(emptySet<String>())
+
     /** What the room keeps pinned, as last asked; none before the first answer. */
-    var pins by mutableStateOf<Pins?>(null)
-        private set
+    val pins: Pins? by derivedStateOf {
+        listed?.let { all -> if (deleted.isEmpty()) all else all.copy(messages = all.messages.filterNot { it.eventId in deleted }) }
+    }
 
     /** Whether a pin or unpin is on its way, until the list it made is in. */
     var changing by mutableStateOf(false)
@@ -50,7 +56,7 @@ class Pinning(private val client: Client, private val roomId: String, private va
     fun see(revision: UInt) {
         if (visibility != null && visibility != revision) {
             changes += 1
-            pins = null
+            listed = null
         }
         visibility = revision
     }
@@ -63,7 +69,15 @@ class Pinning(private val client: Client, private val roomId: String, private va
         } catch (_: ClientException) {
             return
         }
-        if (change == changes) pins = now
+        if (change == changes) listed = now
+    }
+
+    /**
+     * These pinned messages are shown as deleted: they are listed no more from that very
+     * moment, also by a list that was asked for before it. (The core leaves them out of the next.)
+     */
+    fun gone(eventIds: Set<String>) {
+        deleted = deleted + eventIds
     }
 
     /** Pins a message, or takes it off the pinned ones: nothing while another change is on its way. */

@@ -359,6 +359,10 @@ fun RoomScreen(
     val pinning = remember(client, room.id) { Pinning(client, room.id, pinScope) }
     val pins = pinning.pins
     var showPinned by remember(room.id) { mutableStateOf(false) }
+    // Which of them the bar shows, counted in touches on it: kept over a look at a thread and
+    // as one of them is corrected; from the one pinned last again where others are pinned.
+    val pinIds = pins?.messages.orEmpty().map { it.eventId }
+    var pinStep by remember(client, room.id, pinIds) { mutableIntStateOf(0) }
     LaunchedEffect(pinnedAsked) {
         if (pinnedAsked) {
             showPinned = true
@@ -604,6 +608,20 @@ fun RoomScreen(
                     JoinRequestsBar(client, room.id)
                     SharingHereBar(client, room.id)
                     BandOf(room.replaces) { older -> ContinuesBar { onOpenRoom(older) } }
+                    // (Of this room: another's do not fold away over it.)
+                    key(client, room.id) {
+                        BandOf(pins?.takeIf { joined && pinsToShow(it).isNotEmpty() }) { kept ->
+                            PinnedBar(
+                                kept,
+                                pinStep,
+                                onOpen = { event ->
+                                    goToMessage(event)
+                                    pinStep++
+                                },
+                                onViewAll = { showPinned = true },
+                            )
+                        }
+                    }
                 }
                 val people = roomPeople(client, room.id)
                 CompositionLocalProvider(
@@ -1160,6 +1178,7 @@ private fun ConversationAt(
     // The room as it goes on, or the part of it around [at], which is open while this is.
     val here = live ?: openTimeline(client, roomId, thread, at)
     val items by here.changes.items
+    if (pinning != null) FollowPinned(pinning, here.changes.items)
     val timeline = here.timeline
     // Messages chosen to be forwarded together, while some are being chosen.
     var chosen by remember(client, roomId, thread) { mutableStateOf<Set<String>?>(null) }

@@ -289,6 +289,11 @@ export async function sendRaw(token: string, roomId: string, content: Record<str
 }
 
 /** Puts state of any type in a room, as another client could. */
+/** Deletes a message, as another of the user's devices would. */
+export async function redact(token: string, roomId: string, eventId: string): Promise<void> {
+  await call("PUT", `/rooms/${encodeURIComponent(roomId)}/redact/${encodeURIComponent(eventId)}/${runId()}`, {}, token);
+}
+
 export async function sendState(
   token: string,
   roomId: string,

@@ -133,4 +133,10 @@ extension TimelineChange {
     var setsReadMarker: Bool {
         if case let .set(_, item) = self, case .readMarker = item { true } else { false }
     }
+
+    /// The message this sets that is deleted, by its event ID.
+    var deletes: String? {
+        guard case let .set(_, item) = self, let message = item.message, case .redacted = message.body else { return nil }
+        return message.eventId
+    }
 }

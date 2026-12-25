@@ -13192,6 +13192,7 @@ async fn messages_are_pinned_and_unpinned() {
     let left = ilse.pins(&room).await.unwrap().messages;
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].event_id, hot);
+    pinned_and_deleted(&ilse, &joop, &ilse_timeline, &mut ilse_items, &room, &hot).await;
 
     pinned_on_a_fresh_device(&lab, &ilse, &ilse_name, &room, &hot, &rota).await;
 }
@@ -13287,6 +13288,80 @@ async fn pins_changed_at_the_same_moment_all_hold() {
         kept,
         "and so in the list: {listed:?}"
     );
+}
+
+/// A pinned message that is deleted is listed no more, at the one who deleted it and at
+/// someone else, as soon as their conversations show that it is; what else is pinned (`kept`)
+/// stays.
+async fn pinned_and_deleted(
+    ilse: &App,
+    joop: &App,
+    ilse_timeline: &smaltino_core::TimelineHandle,
+    ilse_items: &mut watch::Receiver<Vec<TimelineItem>>,
+    room: &str,
+    kept: &str,
+) {
+    let (on_joop, mut joop_items) = channel::<Vec<TimelineItem>>();
+    let _joop_timeline = joop.open_timeline(room, on_joop).await.unwrap();
+    ilse_timeline.send_text("the old rota").await.unwrap();
+    let (id, old) = wait_for(ilse_items, "the old rota sent", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(event),
+                ..
+            } if text_of(item) == Some("the old rota") => Some((id.clone(), event.clone())),
+            _ => None,
+        })
+    })
+    .await;
+    wait_for(&mut joop_items, "the old rota at joop", |items| {
+        has_text(items, "the old rota")
+    })
+    .await;
+    ilse.set_pinned(room, &old, true).await.unwrap();
+    let both = [old.clone(), kept.to_owned()];
+    for app in [ilse, joop] {
+        pinned_come_to(app, room, &both).await;
+    }
+    ilse_timeline.delete(&id).await.unwrap();
+    for (app, items) in [(ilse, ilse_items), (joop, &mut joop_items)] {
+        wait_for(items, "the old rota deleted", |items| {
+            items
+                .iter()
+                .any(|item| {
+                    matches!(item, TimelineItem::Event { event_id: Some(event), body: EventBody::Redacted, .. }
+                        if *event == old)
+                })
+                .then_some(())
+        })
+        .await;
+        let listed: Vec<_> = (app.pins(room).await.unwrap().messages)
+            .into_iter()
+            .map(|pinned| pinned.event_id)
+            .collect();
+        assert_eq!(
+            listed,
+            [kept],
+            "right after the conversation shows it deleted"
+        );
+    }
+}
+
+/// Waits until `app` lists just the messages `wanted` as pinned in `room`, in that order.
+async fn pinned_come_to(app: &App, room: &str, wanted: &[String]) {
+    let mut listed = Vec::new();
+    for _ in 0..100 {
+        listed = (app.pins(room).await.unwrap().messages)
+            .into_iter()
+            .map(|pinned| pinned.event_id)
+            .collect();
+        if listed == wanted {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("pinned: {listed:?}, not {wanted:?}");
 }
 
 /// A pinned message that its sender corrects is listed as it reads now, marked as

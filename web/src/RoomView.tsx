@@ -47,6 +47,7 @@ import { attending, onAttention } from "./notify";
 import { effectsWanted, playEffect, stopEffect } from "./effects";
 import { PeoplePicker } from "./PeoplePicker";
 import { PersonPanel } from "./PersonPanel";
+import { PinnedBar, pinsToShow } from "./PinnedBar";
 import { type PersonAsk, PersonMenu, PersonWays } from "./PersonMenu";
 import { type InfoStart, RoomInfoPanel } from "./RoomDetails";
 import { RoomLock, warnsUnencrypted } from "./RoomLock";
@@ -283,7 +284,16 @@ export function RoomView({
   // What the room keeps pinned, asked again when something happens in the room (pinning
   // is one of the things that happen), when the list of them is opened, as on Android and
   // iOS, and when one of them is corrected (`Pinning.reload`).
-  const [pins, setPins] = useState<Pins>();
+  const [listedPins, setPins] = useState<Pins>();
+  // A pinned message that the conversation shows as deleted is pinned no more from that very
+  // moment: deleting an older one is nothing that happens in the room (`happened`), and a list
+  // asked for before it must not bring its words back. (The core leaves it out of the next.)
+  const [deletedPins, setDeletedPins] = useState<ReadonlySet<string>>(() => new Set());
+  const pinsDeleted = useCallback((ids: string[]) => setDeletedPins((before) => new Set([...before, ...ids])), []);
+  const pins = useMemo(
+    () => listedPins && { ...listedPins, messages: listedPins.messages.filter((pinned) => !deletedPins.has(pinned.event_id)) },
+    [listedPins, deletedPins],
+  );
   const happened = room.latest?.timestamp;
   const pinnedOpen = side === "pinned";
   // How many changes of the pins made here were answered: a list asked for before one of
@@ -359,8 +369,9 @@ export function RoomView({
       changing: changingPins,
       set: setPinned,
       reload: reloadPins,
+      deleted: pinsDeleted,
     }),
-    [pins, changingPins, setPinned, reloadPins],
+    [pins, changingPins, setPinned, reloadPins, pinsDeleted],
   );
 
   // A link followed while this room is open names a message of it too.
@@ -646,6 +657,19 @@ export function RoomView({
             {joined && <JoinRequests client={client} roomId={room.id} />}
             {/* The way back to an older room this one replaced, where the user is in it. */}
             <Unfold>{joined && room.replaces && known.some((r) => r.id === room.replaces) && <Continues onOlder={() => onOpenRoom(room.replaces!)} />}</Unfold>
+            <Unfold>
+              {joined && pinsToShow(pins) && (
+                <PinnedBar
+                  // From the one pinned last again where other messages are pinned; the place
+                  // and the focus are kept as one of them is corrected.
+                  key={pins!.messages.map((pinned) => pinned.event_id).join(" ")}
+                  messages={pins!.messages}
+                  onJump={goToMessage}
+                  expanded={pinnedOpen}
+                  onViewAll={() => setSide(pinnedOpen ? undefined : "pinned")}
+                />
+              )}
+            </Unfold>
             <JoinTimelineCall.Provider value={room.may_call && !suspended && calls.state?.roomId !== room.id ? () => calls.join(room) : undefined}>
             <Conversation
               client={client}
@@ -1069,6 +1093,14 @@ function Conversation({
     // (Asked when what they say changes; not again for each new `pinning` that brings.)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pinnedCorrected]);
+  // And one deleted: gone from the bar and the list in the drawing that shows it so here.
+  const pinnedDeleted = items
+    .flatMap((item) => (item.kind === "event" && item.body.type === "redacted" && item.event_id && pinning.pinned.has(item.event_id) ? [item.event_id] : []))
+    .join(" ");
+  useLayoutEffect(() => {
+    if (pinnedDeleted) pinning.deleted(pinnedDeleted.split(" "));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinnedDeleted]);
   // Messages chosen to be forwarded together, while some are being chosen.
   const [chosen, setChosen] = useState<Set<string>>();
   useEffect(() => setChosen(undefined), [roomId, thread]);
@@ -1714,12 +1746,15 @@ const Pinning = createContext<{
   /** Pins or unpins; a refusal is said by the room, in the app's words (`pinFailure`). */
   set: (eventId: string, pinned: boolean) => Promise<void>;
   reload: () => void;
+  /** Says that the conversation shows these pinned messages as deleted: they are listed no more. */
+  deleted: (eventIds: string[]) => void;
 }>({
   pinned: new Set(),
   may: false,
   changing: false,
   set: () => Promise.resolve(),
   reload: () => undefined,
+  deleted: () => undefined,
 });
 
 /**
@@ -2409,7 +2444,17 @@ function Messages({
     const el = scroller.current;
     const all = list.current;
     if (!el || !all) return;
+    // Where the view begins on the page: a bar that comes or goes over it (what is pinned, a call)
+    // moves its top, not what is being read further back, which stays where it is on the screen:
+    // the view goes along by as much, in every step of the bar's opening. (Not while the
+    // conversation is out of sight, behind a panel on a narrow page: then it has no place.)
+    let top = el.clientHeight > 0 ? el.getBoundingClientRect().top : undefined;
     const watching = new ResizeObserver(() => {
+      const now = el.clientHeight > 0 ? el.getBoundingClientRect().top : undefined;
+      if (now !== undefined) {
+        if (top !== undefined && !pinned.current) el.scrollTop += now - top;
+        top = now;
+      }
       if (pinned.current && shortOfEnd(el)) el.scrollTop = el.scrollHeight;
       height.current = el.scrollHeight;
       fits.current = el.clientHeight;
