@@ -2841,6 +2841,22 @@ impl Timeline {
             .map_err(js_error)
     }
 
+    /// Changes the user's own poll before anyone votes or the poll ends.
+    #[wasm_bindgen(js_name = editPoll)]
+    pub async fn edit_poll(
+        &self,
+        id: String,
+        question: String,
+        answers: Vec<String>,
+        several: bool,
+        hidden: bool,
+    ) -> Result<(), JsError> {
+        self.handle()?
+            .edit_poll(&id, &question, &answers, several, hidden)
+            .await
+            .map_err(js_error)
+    }
+
     /// Sends a place: where the user is (`where_i_am`), or a pin placed on the map; in
     /// degrees, with how far off it may be in metres, described in words or not.
     #[wasm_bindgen(js_name = sendLocation)]

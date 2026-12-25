@@ -491,7 +491,7 @@ pub enum TimelineItem {
         forwarded_from: Option<ForwardedFrom>,
         /// The thread under this message, if answers were given in one.
         thread: Option<ThreadSummary>,
-        /// Whether the user may change the text (or caption) of this message.
+        /// Whether the user may change the text, caption or poll.
         editable: bool,
         /// Whether this message can be answered, reacted to and, if it is the user's own,
         /// deleted: it has reached the server.
@@ -1404,7 +1404,8 @@ pub(crate) fn view(item: &SdkItem, own_user: &UserId, known: &Known) -> Timeline
                 reply_to,
                 forwarded_from: known.origins.of(event),
                 thread: thread_of(event),
-                editable: event.is_editable(),
+                editable: event.is_editable()
+                    && (!event.content().is_poll() || event.is_remote_event()),
                 actionable: event.event_id().is_some() && event.can_be_replied_to(),
                 highlighted: event.is_highlighted(),
                 effect: effect_of_content(event.content()),
@@ -3993,6 +3994,9 @@ impl TimelineHandle {
     ) -> Result<()> {
         let _turn = self.turn.take(&self.pausing).await;
         let item = self.item(id).await?;
+        if item.content().is_poll() {
+            return Err(Error::PollNotEditable);
+        }
         let is_attachment = matches!(
             item.content().as_message().map(Message::msgtype),
             Some(
@@ -4262,6 +4266,74 @@ impl TimelineHandle {
                 extra,
             )
             .await?;
+        Ok(())
+    }
+
+    /// Change the original poll in place. The SDK counts any response, even if the
+    /// votes are hidden or a voter has taken their choice back.
+    pub async fn edit_poll(
+        &self,
+        id: &str,
+        question: &str,
+        answers: &[String],
+        several: bool,
+        hidden: bool,
+    ) -> Result<()> {
+        let _turn = self.turn.take(&self.pausing).await;
+        let timeline = self.timeline();
+        let room = timeline.room();
+        let allowed = |item: &EventTimelineItem| {
+            room.state() == matrix_sdk::RoomState::Joined
+                && item.is_remote_event()
+                && item.content().is_poll()
+                && item.is_editable()
+        };
+        let original = self.item(id).await?;
+        let event_id = original.event_id().ok_or(Error::NotSentYet)?;
+        if !allowed(&original) {
+            return Err(Error::PollNotEditable);
+        }
+        let answers: Vec<&str> = answers.iter().map(String::as_str).collect();
+        let mut start = crate::commands::poll_start(question, &answers, several, hidden)?;
+        let previous = body_of(&original);
+        // Preserve a narrower limit set by another client when multiple choices stay on.
+        if several
+            && let EventBody::Poll {
+                max_selections,
+                answers,
+                ..
+            } = &previous
+            && *max_selections > 1
+            && (*max_selections as usize) < answers.len()
+        {
+            start.poll_start.max_selections = start
+                .poll_start
+                .max_selections
+                .min((*max_selections).into());
+        }
+        let replacement = EditedContent::PollStart {
+            fallback_text: start.text.ok_or(Error::PollShape)?,
+            new_content: start.poll_start,
+        };
+        // Looking up the original may take a round trip. Check again in case a vote,
+        // another edit or the end of the poll arrived in the meantime.
+        let edit = room
+            .make_edit_event(event_id, replacement)
+            .await
+            .map_err(|e| {
+                matrix_sdk_ui::timeline::Error::from(matrix_sdk_ui::timeline::EditError::RoomError(
+                    e,
+                ))
+            })?;
+        let now = self.item(id).await?;
+        if !Arc::ptr_eq(&timeline, &self.timeline())
+            || !allowed(&now)
+            || now.event_id() != Some(event_id)
+            || body_of(&now) != previous
+        {
+            return Err(Error::PollNotEditable);
+        }
+        timeline.send(edit).await?;
         Ok(())
     }
 

@@ -3373,6 +3373,24 @@ impl Timeline {
         .await
     }
 
+    /// Changes the user's own poll before anyone votes or the poll ends.
+    pub async fn edit_poll(
+        self: Arc<Self>,
+        id: String,
+        question: String,
+        answers: Vec<String>,
+        several: bool,
+        hidden: bool,
+    ) -> Result<(), ClientError> {
+        in_runtime(async move {
+            Ok(self
+                .handle
+                .edit_poll(&id, &question, &answers, several, hidden)
+                .await?)
+        })
+        .await
+    }
+
     /// Sends a place: where the user is (`where_i_am`), or a pin placed on the map; in
     /// degrees, with how far off it may be in metres, described in words or not.
     #[uniffi::method(default(reply_to = None))]

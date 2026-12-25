@@ -1700,6 +1700,7 @@
   "that is not a code for signing in": "eso no es un código para iniciar sesión",
   "that is a code to verify a device or a person with, not to sign in with": "ese es un código para verificar un dispositivo o a una persona, no para iniciar sesión",
   "a poll needs a question and two to twenty answers": "una encuesta necesita una pregunta y de dos a veinte respuestas",
+  "only your own poll can be changed, and only before the first vote": "solo se puede cambiar una encuesta propia, y solo antes del primer voto",
   "this invitation is no longer open": "esta invitación ya no está pendiente",
   "who sent this invitation is not known yet": "aún no se sabe quién envió esta invitación",
   "the code is five digits": "el código son cinco cifras",

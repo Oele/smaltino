@@ -1700,6 +1700,7 @@
   "that is not a code for signing in": "dat is geen code om mee aan te melden",
   "that is a code to verify a device or a person with, not to sign in with": "dat is een code om een apparaat of een persoon mee te verifiëren, niet om mee aan te melden",
   "a poll needs a question and two to twenty answers": "een peiling heeft een vraag en twee tot twintig antwoorden nodig",
+  "only your own poll can be changed, and only before the first vote": "alleen je eigen peiling kan worden gewijzigd, en alleen voor de eerste stem",
   "this invitation is no longer open": "deze uitnodiging staat niet meer open",
   "who sent this invitation is not known yet": "wie deze uitnodiging stuurde, is nog niet bekend",
   "the code is five digits": "de code is vijf cijfers",

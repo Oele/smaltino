@@ -7631,6 +7631,129 @@ async fn a_poll_is_ended_only_by_who_may_end_it() {
     assert!(listed[0].ended, "in the list too");
 }
 
+/// An edit replaces the same encrypted poll for both people. Once a response is
+/// known even a hidden poll cannot be edited, including after withdrawing the vote.
+#[tokio::test(flavor = "multi_thread")]
+#[allow(clippy::too_many_lines)] // follow the same poll from both accounts
+async fn only_the_author_can_edit_a_poll_before_the_first_vote() {
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (anna, bert) = (format!("pollauthor{run}"), format!("pollvoter{run}"));
+    register(&lab, &anna, "anna-secret-1").await;
+    let voter = register(&lab, &bert, "bert-secret-1").await;
+    let (author, _author_sub, _author_rooms) = syncing(&store, &lab, &anna, "anna-secret-1").await;
+    let (other, _other_sub, mut rooms) = syncing(&store, &lab, &bert, "bert-secret-1").await;
+    let room = author
+        .create_room(Some("Glazes"), &[voter.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "the invitation", |list| {
+        find(list, &room).map(|_| ())
+    })
+    .await;
+    other.join_room(&room).await.unwrap();
+    wait_until_known(&author, &other).await;
+    let (on_author, mut mine) = channel::<Vec<TimelineItem>>();
+    let (on_other, mut theirs) = channel::<Vec<TimelineItem>>();
+    let asking = author.open_timeline(&room, on_author).await.unwrap();
+    let choosing = other.open_timeline(&room, on_other).await.unwrap();
+    let options = ["Blue", "Green", "Red"].map(str::to_owned);
+    asking
+        .send_poll("Which one?", &options[..2], false, false)
+        .await
+        .unwrap();
+    let (id, original) = wait_for(&mut mine, "my sent poll", |items| {
+        items.iter().find_map(|item| match item {
+            TimelineItem::Event {
+                id,
+                event_id: Some(event),
+                body: EventBody::Poll { .. },
+                editable: true,
+                ..
+            } => Some((id.clone(), event.clone())),
+            _ => None,
+        })
+    })
+    .await;
+    let (there, ..) = wait_for(&mut theirs, "the poll before editing", |items| {
+        poll_in(items)
+    })
+    .await;
+    assert!(matches!(
+        asking.edit(&id, "Not a text message").await,
+        Err(Error::PollNotEditable)
+    ));
+    assert!(matches!(
+        choosing
+            .edit_poll(&there, "Not mine", &options, false, false)
+            .await,
+        Err(Error::PollNotEditable)
+    ));
+    assert!(matches!(
+        asking
+            .edit_poll(&id, "Which?", &options[..1], false, false)
+            .await,
+        Err(Error::PollShape)
+    ));
+    asking
+        .edit_poll(&id, "  Which colours?  ", &options, true, true)
+        .await
+        .unwrap();
+    for (items, own) in [(&mut mine, true), (&mut theirs, false)] {
+        wait_for(items, "the same poll with the new options", |list| {
+            list.iter().find_map(|item| match item {
+                TimelineItem::Event {
+                    event_id: Some(event),
+                    editable,
+                    body:
+                        EventBody::Poll {
+                            question,
+                            answers,
+                            max_selections: 3,
+                            shows_votes: false,
+                            ended: false,
+                        },
+                    ..
+                } if event == &original
+                    && *editable == own
+                    && question == "Which colours?"
+                    && answers.iter().map(|a| &a.text).eq(&options) =>
+                {
+                    Some(())
+                }
+                _ => None,
+            })
+        })
+        .await;
+    }
+    let listed = polls_once_there(&other, &room, 1).await;
+    assert_eq!(listed.polls.len(), 1);
+    assert_eq!(listed.polls[0].event_id, original);
+    assert_eq!(listed.polls[0].question, "Which colours?");
+    let (_, answers, ..) = poll_in(&theirs.borrow()).unwrap();
+    for selection in [vec![answers[2].id.clone()], vec![]] {
+        let withdrawn = selection.is_empty();
+        choosing.vote(&there, selection).await.unwrap();
+        wait_for(&mut mine, "the response in the hidden poll", |items| {
+            let (_, answers, shows, _) = poll_in(items)?;
+            (!shows && answers.len() == 3 && answers[2].voters.is_empty() == withdrawn)
+                .then_some(())
+        })
+        .await;
+        assert!(matches!(
+            asking
+                .edit_poll(&id, "Too late", &options, false, false)
+                .await,
+            Err(Error::PollNotEditable)
+        ));
+    }
+}
+
 /// A poll is asked with a command, shows its answers to everyone, counts each person's
 /// latest vote, and takes no more once it has ended.
 #[tokio::test(flavor = "multi_thread")]

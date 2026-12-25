@@ -53,7 +53,7 @@ forwarded_from: ForwardedFrom | null,
  */
 thread: ThreadSummary | null, 
 /**
- * Whether the user may change the text (or caption) of this message.
+ * Whether the user may change the text, caption or poll.
  */
 editable: boolean, 
 /**
