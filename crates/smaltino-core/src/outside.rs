@@ -142,17 +142,16 @@ fn on_the_internet(ip: std::net::IpAddr) -> bool {
                 let end = (u32::from(s[6]) << 16) | u32::from(s[7]);
                 return on_the_internet(IpAddr::V4(end.into()));
             }
-            !(ip.is_unspecified()
-                || ip.is_loopback()
-                || ip.is_multicast()
-                // An IPv4 address the old way (`::127.0.0.1`), and a network's own NAT64.
-                || s[..6].iter().all(|&segment| segment == 0)
-                || (s[0] == 0x0064 && s[1] == 0xff9b)
-                // Unique local (a private network's) and link-local.
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                // For documentation.
-                || (s[0] == 0x2001 && s[1] == 0x0db8))
+            // What the internet's addresses are given out from, which leaves out this device's,
+            // a private network's, a link's, and an IPv4 address written as one of these
+            // (`::127.0.0.1`, `::ffff:0:10.0.0.1`, a network's own NAT64).
+            (s[0] & 0xe000) == 0x2000
+                // The IETF's own in it (with Teredo, which has an IPv4 address inside), 6to4
+                // (which has one too), and what is for documentation.
+                && !(s[0] == 0x2001 && s[1] < 0x0200)
+                && s[0] != 0x2002
+                && !(s[0] == 0x2001 && s[1] == 0x0db8)
+                && !(s[0] == 0x3fff && s[1] < 0x1000)
         }
     }
 }
@@ -377,7 +376,13 @@ mod tests {
 
     #[test]
     fn a_name_leads_to_addresses_on_the_internet_only() {
-        for ip in ["1.1.1.1", "2606:4700::1111", "64:ff9b::101:101"] {
+        for ip in [
+            "1.1.1.1",
+            "2606:4700::1111",
+            "2001:4860:4860::8888",
+            "2a00:1450::1",
+            "64:ff9b::101:101",
+        ] {
             assert!(on_the_internet(ip.parse().unwrap()), "{ip}");
         }
         for ip in [
@@ -394,8 +399,18 @@ mod tests {
             "::127.0.0.1",
             "64:ff9b::a00:1",
             "64:ff9b:1::101:101",
+            "::ffff:0:10.0.0.1",
+            "2002:7f00:1::",
+            "2002:a00:1::1",
+            "2001:0:7f00:1::1",
+            "2001:db8::1",
+            "3fff:12::1",
+            "100::1",
             "fd00::1",
             "fe80::1",
+            "fec0::1",
+            "ff02::1",
+            "::",
         ] {
             assert!(!on_the_internet(ip.parse().unwrap()), "{ip}");
         }
