@@ -108,13 +108,14 @@ class RoomsTest : AppTest() {
             return value
         }
         fun choosers() = Intents.getIntents().filter { it.action == Intent.ACTION_CHOOSER }
-        instrumentation.runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("test", "before")) }
         openMenu()
         val order = listOf("person", "room", "space", "join", "invite").map {
             app.onNodeWithTag("start-$it").fetchSemanticsNode().boundsInWindow.top
         }
         assertTrue("the invitation follows all four existing choices", order.zipWithNext().all { (a, b) -> a < b })
         shot("app-invite-menu")
+        // (Only now: Android shows what was copied over the sheet's last row for a while.)
+        instrumentation.runOnMainSync { clipboard.setPrimaryClip(ClipData.newPlainText("test", "before")) }
         back()
         backInList()
         assertTrue("dismissing does not share", choosers().isEmpty())
