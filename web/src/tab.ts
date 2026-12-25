@@ -5,6 +5,8 @@
 // other's state, so a tab uses the session only while it holds a browser lock; a second
 // tab says so and offers to take over, at which the first one lets go by reloading.
 
+import { loadAnew } from "./sendOrder";
+
 const LOCK = "smaltino.tab";
 const CHANNEL = "smaltino.tab";
 /** Set in a tab that gave way, so that its reload does not grab the session straight back. */
@@ -20,7 +22,7 @@ function hold(lock: Lock | null, held: (holding: boolean) => void): Promise<void
   new BroadcastChannel(CHANNEL).onmessage = (event) => {
     if (event.data !== "release") return;
     sessionStorage.setItem(GAVE_WAY, "1");
-    location.reload();
+    loadAnew();
   };
   held(true);
   // The lock is held for as long as this promise stays pending: until the page goes away.

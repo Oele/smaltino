@@ -162,6 +162,40 @@ final class MessageActionTests: RoomTest {
         shot("plain-words-picture")
     }
 
+    /// The words a message is corrected to, where that cannot be done after all (it was deleted
+    /// meanwhile, on another device): neither they nor what was being written before are lost.
+    func testACorrectionThatCannotBeSentIsThereToSendAgain() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = try await lab.register("cleo\(run)", "cleo-secret-1", signedIn: true)
+        let room = "Firing log \(run)"
+        let roomId = try await me.createRoom(named: room, invite: [])
+        let first = try await me.send("fire at 1180", to: roomId)
+
+        signIn(lab, "cleo\(run)", "cleo-secret-1")
+        touch(app.buttons["room \(room)"], until: message("fire at 1180"), "the conversation")
+        let composer = element("composer")
+        composer.tap()
+        composer.typeText("half written")
+        press(message("fire at 1180"), until: element("action-edit"), "correcting offered")
+        element("action-edit").tap()
+        composerHolds("fire at 1180", "what is corrected")
+        composer.typeText(" degrees")
+        composerHolds("fire at 1180 degrees", "the new words")
+        try await me.delete(first, in: roomId)
+        try await eventually("deleted here too") { !message("fire at 1180").exists }
+        app.buttons["send"].tap()
+        // The message is corrected again, with the new words.
+        composerHolds("fire at 1180 degrees", "the new words, back")
+        XCTAssertTrue(element("drafting").waitForExistence(timeout: 15), "corrected again")
+        XCTAssertEqual(element("drafting").label, "Editing your message")
+        shot("correction-back")
+        // Given up, what was written before is back.
+        element("draft-cancel").tap()
+        composerHolds("half written", "what was being written")
+        XCTAssertFalse(element("drafting").exists, "nothing corrected any more")
+    }
+
     /// What a corrected message said before; a link to a message, copied; and a message
     /// reported to those who run the server.
     func testEarlierVersionsALinkToAMessageAndReportingIt() async throws {

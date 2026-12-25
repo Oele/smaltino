@@ -1476,6 +1476,7 @@ private fun ConversationAt(
                     timeline,
                     draft,
                     onDone = { draft = Draft.New },
+                    onAgain = { draft = it },
                     onCommanded = onCommanded,
                     toLatest = {
                         if (at == null) {
@@ -3762,6 +3763,8 @@ private fun Composer(
     timeline: Timeline?,
     draft: Draft,
     onDone: () -> Unit,
+    /** Called with a correction that could not be sent, to go on with it: the box is free. */
+    onAgain: (Draft.Edit) -> Unit,
     /** Called when what was written was a command such as "/part" or "/join", and is done. */
     onCommanded: (Commanded) -> Unit,
     /** Brings the conversation to its latest message: asked for when a message is sent, as Element does it. */
@@ -3865,7 +3868,7 @@ private fun Composer(
                 else -> previewQuiet = own
             }
         }
-        if (draft is Draft.Edit) box.setTextAndPlaceCursorAtEnd(messageText(draft.item.body).first)
+        if (draft is Draft.Edit) box.setTextAndPlaceCursorAtEnd(draft.words ?: messageText(draft.item.body).first)
         if (draft !is Draft.New) {
             try {
                 boxFocus.requestFocus()
@@ -3874,6 +3877,15 @@ private fun Composer(
                 // No box to take it: a recording stands in its place.
             }
         }
+    }
+    // A correction that could not be sent is in the box again, as soon as nothing else is
+    // answered or corrected in it; what was being written waits behind it, as behind any.
+    val unsent = drafts.correction(kept)
+    LaunchedEffect(unsent, draft) {
+        if (unsent == null || draft !is Draft.New) return@LaunchedEffect
+        drafts[kept] = box.text.toString()
+        drafts.taken(kept, unsent)
+        onAgain(unsent)
     }
     // Files that were picked, to go out with the next "Send", one after the other; what is
     // written then goes under the first.
@@ -4662,18 +4674,18 @@ private fun Composer(
                                 } catch (e: ClientException) {
                                     problem = e.message
                                     if (answering != null) return@launch
-                                    // Not lost: back in the box, the people named in it with it,
-                                    // unless something else was typed since.
+                                    // Not lost: the message is corrected again, with these words.
+                                    if (writing is Draft.Edit) return@launch drafts.giveBack(kept, writing.copy(words = words))
+                                    // Back in the box, the people named in it with it, unless
+                                    // something else was typed since.
                                     if (box.text.isEmpty()) {
                                         box.setTextAndPlaceCursorAtEnd(words)
-                                        if (writing !is Draft.Edit) {
-                                            mentions = named
-                                            // (Kept at once: sent from an older part of the room,
-                                            // the box goes as the latest opens, and comes back there
-                                            // with what was kept.)
-                                            drafts[kept] = words
-                                            drafts.keepMentions(kept, named)
-                                        }
+                                        mentions = named
+                                        // (Kept at once: sent from an older part of the room,
+                                        // the box goes as the latest opens, and comes back there
+                                        // with what was kept.)
+                                        drafts[kept] = words
+                                        drafts.keepMentions(kept, named)
                                     }
                                     if (picked.isEmpty()) picked = files
                                     if (pickedStickers.isEmpty()) pickedStickers = chosen

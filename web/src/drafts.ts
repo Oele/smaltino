@@ -387,6 +387,7 @@ export function forgetDrafts(userId?: string) {
   for (const things of laidReady.values()) for (const one of things) if (one.url) URL.revokeObjectURL(one.url);
   laidReady.clear();
   laidAt.clear();
+  corrections.clear();
   stored.clear();
   restoring.clear();
   keptElsewhere = 0;
@@ -410,16 +411,31 @@ export const laidReadyKey = () => `${Date.now()}-${Math.random()}`;
 // where that is on the page, and in any case into what is kept of the conversation, so that
 // nothing is lost where it was left or stands behind the word that it could not be opened.
 
-/** What did not go: its words, the people named in them, the files and stickers. */
-export type Unsent = { words?: string; mentions?: Mention[]; things?: LaidReady[] };
+/** What did not go: its words, the people named in them, the files and stickers; or what a message was corrected to. */
+export type Unsent = { words?: string; mentions?: Mention[]; things?: LaidReady[]; correction?: Correction<unknown> };
+
+/** The new words of a message that could not be sent, and the message (`item`, as the box has it). */
+export type Correction<T> = { item: T; words: string };
+/** Those, by conversation, in the order in which they were made, until its box is free for them. */
+const corrections = new Map<string, Correction<unknown>[]>();
+
+/** The next correction in a conversation that could not be sent, if any: no longer waiting then. */
+export function takeCorrection<T>(userId: string, roomId: string): Correction<T> | undefined {
+  return corrections.get(key(userId, roomId))?.shift() as Correction<T> | undefined;
+}
 
 /** The boxes on the page, by conversation. */
-const boxes = new Map<string, (back: Required<Unsent>) => void>();
+const boxes = new Map<string, (back: Back) => void>();
 /** What came back a moment ago, by conversation, in the order in which it was sent. */
 const cameBack = new Map<string, Unsent[]>();
 
-/** Calls `take` with what comes back to a conversation, for the box that shows it, until the result is called. */
-export function takesBack(userId: string, roomId: string, take: (back: Required<Unsent>) => void): () => void {
+type Back = Required<Omit<Unsent, "correction">>;
+
+/**
+ * Calls `take` with what comes back to a conversation, for the box that shows it, until the
+ * result is called. (Whether a correction is among it: `takeCorrection`.)
+ */
+export function takesBack(userId: string, roomId: string, take: (back: Back) => void): () => void {
   const conversation = key(userId, roomId);
   boxes.set(conversation, take);
   return () => {
@@ -451,6 +467,8 @@ export function toGiveBack(userId: string, roomId: string): (unsent: Unsent) => 
       const words = these.flatMap((one) => (one.words ? [one.words] : [])).join("\n");
       const mentions = these.flatMap((one) => one.mentions ?? []);
       const things = these.flatMap((one) => one.things ?? []);
+      const corrected = these.flatMap((one) => one.correction ?? []);
+      if (corrected.length > 0) corrections.set(conversation, [...(corrections.get(conversation) ?? []), ...corrected]);
       const now = draftOf(userId, roomId);
       if (words) keepDraft(userId, roomId, now ? `${words}\n${now}` : words);
       if (mentions.length > 0) keepMentions(userId, roomId, [...mentions, ...mentionsOf(userId, roomId)]);

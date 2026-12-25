@@ -9,6 +9,7 @@
 // it and not sent, and what was laid ready to be sent with it (drafts.ts).
 
 import { anythingUnkept } from "./drafts";
+import { loadAnew } from "./sendOrder";
 
 const BUILT_AS: string | undefined = import.meta.env.VITE_SMALTINO_VERSION;
 const buildNumber: string | undefined = import.meta.env.VITE_SMALTINO_BUILD;
@@ -73,7 +74,7 @@ export function keepUpToDate() {
     const load = () => {
       if (busy()) return;
       sessionStorage.setItem(TRIED_KEY, now);
-      location.reload();
+      loadAnew();
     };
     waiting = setInterval(load, WAIT_FOR_A_GOOD_MOMENT);
     load();

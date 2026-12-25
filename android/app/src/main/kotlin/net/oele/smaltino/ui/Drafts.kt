@@ -1,6 +1,7 @@
 package net.oele.smaltino.ui
 
 import android.content.Context
+import androidx.compose.runtime.mutableStateMapOf
 import net.oele.smaltino.core.Attachment
 import net.oele.smaltino.core.Mention
 import net.oele.smaltino.core.PackImage
@@ -60,6 +61,24 @@ class Drafts(context: Context, private val userId: String) {
      */
     suspend fun restored(roomId: String): LaidReady = LaidReadyKept.restore(app, "$userId $roomId")
 
+    /** The next correction in a conversation that could not be sent, if any: see [giveBack]. */
+    fun correction(roomId: String): Draft.Edit? = corrections["$userId $roomId"]?.firstOrNull()
+
+    /**
+     * Keeps the new words of a message that could not be sent, for as long as this run of the
+     * app: the conversation's box takes them up again once it is free ([taken]).
+     */
+    fun giveBack(roomId: String, correction: Draft.Edit) {
+        val of = "$userId $roomId"
+        corrections[of] = corrections[of].orEmpty() + correction
+    }
+
+    fun taken(roomId: String, correction: Draft.Edit) {
+        val of = "$userId $roomId"
+        val rest = corrections[of].orEmpty() - correction
+        if (rest.isEmpty()) corrections.remove(of) else corrections[of] = rest
+    }
+
     fun keep(roomId: String, laid: LaidReady) = LaidReadyKept.keep(app, "$userId $roomId", laid)
 
     companion object {
@@ -68,8 +87,12 @@ class Drafts(context: Context, private val userId: String) {
         /** After the conversation's key: the key of the people named in its draft. */
         private const val NAMED = " named"
 
+        /** The corrections that could not be sent, by conversation, in the order in which they were made. */
+        private val corrections = mutableStateMapOf<String, List<Draft.Edit>>()
+
         /** Forgets every draft: nobody is signed in any more. */
         fun forget(context: Context) {
+            corrections.clear()
             context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().clear().apply()
             LaidReadyKept.forget(context.applicationContext)
         }

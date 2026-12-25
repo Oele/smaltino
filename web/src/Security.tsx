@@ -58,6 +58,7 @@ import { ErrorText, errorWords } from "./ErrorText";
 import { EmptyState } from "./EmptyState";
 import { LoadingInline, LoadingRows } from "./Loading";
 import { TextInput } from "./TextInput";
+import { loadAnew } from "./sendOrder";
 import { webAddress } from "./webAddress";
 import { Chip, ChipSet, Segmented, Select } from "./Choices";
 
@@ -2618,7 +2619,7 @@ function Accounts({ client }: { client: Client }) {
                       onClick={async () => {
                         await leave();
                         switchTo(account.userId);
-                        location.reload();
+                        loadAnew();
                       }}
                     >
                       {t("Switch")}
@@ -2638,7 +2639,7 @@ function Accounts({ client }: { client: Client }) {
         onClick={async () => {
           await leave();
           setAdding(true);
-          location.reload();
+          loadAnew();
         }}
       />
     </Part>

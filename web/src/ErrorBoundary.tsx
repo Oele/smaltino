@@ -1,6 +1,7 @@
 import { t } from "./i18n";
 import { Component, type ReactNode } from "react";
 import { ErrorView } from "./ErrorText";
+import { loadAnew } from "./sendOrder";
 
 /**
  * What the user sees if drawing the interface fails: an explanation and a way on, instead
@@ -25,7 +26,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { problem?
           words={t("The app ran into a problem it could not recover from. Your messages are safe; loading the page again brings you back to where you were.")}
           reason={this.state.problem}
           retryLabel={t("Load again")}
-          onRetry={() => location.reload()}
+          onRetry={() => loadAnew()}
         />
       </main>
     );
