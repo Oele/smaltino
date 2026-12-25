@@ -148,9 +148,9 @@ out. Akkoma, Pleroma and GoToSocial servers that answer the same question work
 too.
 
 A picture can be a PNG, GIF, JPEG or WebP up to 1 MiB and 1,024 pixels on each
-side. You are told how many could not be had or used. Your own pack is one piece
-of what your account keeps, which holds about 200 pictures. For more, make a pack
-in a room of your own and turn on **Use in every room** for it.
+side. You are told how many could not be had or used. Your own pack holds up to
+1,000 pictures. For more, make a pack in a room and turn on **Use in every room**
+for it.
 
 In a browser, a server can be asked only if it lets other websites ask. Mastodon
 does that for the list, but not every server does it for its pictures. If the
@@ -174,6 +174,30 @@ pack on your device. The stickers go to your homeserver **unlocked**, as all pac
 pictures do.
 
 Others made these emoji and stickers. Add them only if you may use them.
+
+## Where your own emoji and stickers are kept
+
+Your own pack is kept in a private room of your own, the way Matrix describes it,
+so that other apps can show your emoji and stickers too. Nobody else is in the
+room, and Smaltino shows it nowhere: not among your conversations, not in search,
+and not where you share or forward something. In another app you see it as a room
+called "My emoji".
+
+- **Nothing to do.** Smaltino makes the room when you first add a picture. If you
+  already have a pack, it moves there the next time you add or remove one, and
+  the old copy is emptied only after the pictures have been read back from the
+  room.
+- **Other apps** show the pack if they know Matrix's image packs, under their
+  current or their earlier names. An app that shows only packs kept with the
+  account, as Smaltino did before, no longer shows it. What another app or an
+  older Smaltino adds comes along with your next change. What another app removes
+  under the earlier names alone stays in your pack: remove it in Smaltino.
+- **Don't leave the room** in another app: the pack goes with it. If you invite
+  someone, it becomes a room like any other, with a pack that both of you see.
+- **The server can see the pictures**, as before. The room is not encrypted, and
+  pack pictures never are.
+- If your server or account may not make rooms, the pack stays where it was, kept
+  with your account. There it holds about 200 pictures.
 
 ## Save a pack as a ZIP
 
