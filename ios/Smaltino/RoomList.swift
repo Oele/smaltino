@@ -654,7 +654,7 @@ struct RoomListView<Notices: View>: View {
             }
             if let one = spaces.first(where: { $0.id == state.space }), !locked {
                 Button { state.looking = LookedAtSpace(room: one) } label: {
-                    Image(systemName: "info.circle").font(.titleLarge).frame(minWidth: Touch.least, minHeight: Touch.least)
+                    Image(systemName: "info.circle").font(.titleLarge).frame(minWidth: Touch.least).touchArea()
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel(t("Space info"))
