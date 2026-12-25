@@ -1,5 +1,6 @@
 import { t } from "./i18n";
 import { ALL_CONVERSATIONS, KnownRooms, useScopedRooms } from "./known-rooms";
+import { useListChips, useOwnLists, useRoomsOf } from "./OwnLists";
 import { RoomMenu } from "./RoomMenu";
 import { APP_LINK, shareApp } from "./projectSite";
 import { Ringing } from "./Ringing";
@@ -406,7 +407,26 @@ function Conversations({
   const searching = search?.everywhere && search.tab === "chats";
   const viewFilters = searching ? ALL_CONVERSATIONS : filters;
   const unfiltered = viewFilters.length === 0;
-  const scope = searching ? undefined : spaceIds;
+  // One of the user's own lists, chosen beside the filters: its conversations, whatever space is chosen.
+  const ownLists = useOwnLists(client);
+  const [listName, setListName] = useState<string>();
+  const ownList = ownLists?.find((l) => l.name === listName);
+  const listIds = useRoomsOf(ownList);
+  // (Gone, or renamed on another device: no longer chosen.)
+  useEffect(() => {
+    if (listName !== undefined && ownLists && !ownList) setListName(undefined);
+  }, [listName, ownLists, ownList]);
+  const scope = searching ? undefined : listIds ?? spaceIds;
+  // The space whose rooms the list holds: none while a list of the user's own is shown.
+  const shownSpace = ownList ? undefined : space;
+  const showSpace = (id: string | undefined) => {
+    setListName(undefined);
+    setSpace(id);
+  };
+  const showAll = () => {
+    setFilters(ALL_CONVERSATIONS);
+    setListName(undefined);
+  };
   const nameQuery = searching ? query : "";
   const { list: visible, watch } = useScopedRooms(client, true, viewFilters, scope, nameQuery);
   const sections = unfiltered || viewFilters.includes("invitations") ? ONE_LIST : MATCHES;
@@ -417,7 +437,7 @@ function Conversations({
     if (visible?.has_more) watch.current?.showMore();
     if (moreBase) baseWatch.current?.showMore();
   };
-  const more = !searching && filters.length === 0 && space && inSpace?.space === space ? inSpace.rooms.filter((r) => !r.joined) : [];
+  const more = !searching && filters.length === 0 && shownSpace && inSpace?.space === shownSpace ? inSpace.rooms.filter((r) => !r.joined) : [];
   // The rows of the list, and its headings, go to their new places as rooms move up with
   // something new, come, go, or are found by name (motion.ts), as on Android.
   const roomsNav = useRef<HTMLElement>(null);
@@ -512,6 +532,7 @@ function Conversations({
   const [joining, setJoining] = useState<{ address: string; eventId?: string }>();
   // A join that failed after what asked for it was closed is said over whatever is shown now.
   const overAll = useToasts();
+  const listChips = useListChips({ client, lists: ownLists, chosen: ownList?.name, onChoose: setListName, onSaid: overAll.say });
   // Someone a link leads to, outside a conversation of theirs (LinkedPerson.tsx); and a
   // link from outside that leads nowhere in Matrix, which is said.
   const [linkedPerson, setLinkedPerson] = useState<string>();
@@ -964,24 +985,31 @@ function Conversations({
         {spaces.length > 0 && (
           <div className="space-picker">
           <ChipSet className="spaces" label={t("Spaces")} scroll>
-            <Chip kind="choice" chosen={space === undefined} onClick={() => setSpace(undefined)}>
+            <Chip kind="choice" chosen={!ownList && space === undefined} onClick={() => showSpace(undefined)}>
               {t("All spaces")}
             </Chip>
             {spaces.map((s) => (
               // (The one that is chosen: a second click shows it closely.)
-              <Chip key={s.id} kind="choice" chosen={space === s.id} title={s.topic ?? undefined} onClick={() => (space === s.id ? setSpaceInfo(s.id) : setSpace(s.id))}>
+              <Chip key={s.id} kind="choice" chosen={shownSpace === s.id} title={s.topic ?? undefined} onClick={() => (shownSpace === s.id ? setSpaceInfo(s.id) : showSpace(s.id))}>
                 {s.name || t("Unnamed space")}
               </Chip>
             ))}
           </ChipSet>
-          {space && <IconButton icon="info" label={t("Space info")} onClick={() => setSpaceInfo(space)} />}
+          {shownSpace && <IconButton icon="info" label={t("Space info")} onClick={() => setSpaceInfo(shownSpace)} />}
           </div>
         )}
         {rooms !== undefined && !searching && (
-          <ConversationFilters value={filters} onChange={setFilters} />
+          <ConversationFilters
+            value={filters}
+            onChange={setFilters}
+            lists={listChips.chips}
+            listMore={listChips.more}
+            narrowed={filters.length > 0 || ownList !== undefined}
+            onClear={showAll}
+          />
         )}
         {/* While the hierarchy is pending, show its loading bar. */}
-        {askingSpace && <LoadingBar words={t("Loading your conversations…")} after={askingAgain ? 0 : undefined} />}
+        {askingSpace && shownSpace && <LoadingBar words={t("Loading your conversations…")} after={askingAgain ? 0 : undefined} />}
         <nav aria-label={t("Rooms")} ref={roomsNav}>
           {/* Folded to a rail: the same rooms, in the same order, as pictures (RailRoom); and
               nothing else of what the list holds below, but the way to more of its rooms,
@@ -1004,11 +1032,13 @@ function Conversations({
               wrong in their place where they could not be had). */}
           {railed ? null : inList === undefined ? (
             <LoadingRows count={ROOMS_WAITING} words={t("Loading your conversations…")} />
-          ) : inList.length === 0 && !(space && (more.length > 0 || askingSpace || spaceFailed)) ? (
+          ) : inList.length === 0 && !(shownSpace && (more.length > 0 || askingSpace || spaceFailed)) ? (
             !narrowed && !unfiltered ? (
               // A filter that leaves nothing: said so, with the way back to all of them (in the
               // space chosen, if one is), as Element X has it.
-              <EmptyState size="page" icon="filter" text={t("No conversations match this filter.")} action={{ label: t("Show all"), onClick: () => setFilters(ALL_CONVERSATIONS) }} />
+              <EmptyState size="page" icon="filter" text={t("No conversations match this filter.")} action={{ label: t("Show all"), onClick: showAll }} />
+            ) : ownList && !narrowed ? (
+              <EmptyState size="page" icon="room" text={t("Nothing in this list yet.")} action={{ label: t("Choose conversations"), onClick: () => listChips.edit(ownList) }} />
             ) : narrowed || space ? (
               <EmptyState text={narrowed ? t("No room with that name.") : t("You are in none of this space's rooms yet.")} />
             ) : (
@@ -1052,7 +1082,7 @@ function Conversations({
                           onLeft={() => setSelected((now) => (now === r.id ? undefined : now))}
                           // Accepted from its row: the conversation opened; a space chosen above
                           // the list instead, being no conversation (as on iOS).
-                          onAccepted={() => (r.is_space ? setSpace(r.id) : setSelected(r.id))}
+                          onAccepted={() => (r.is_space ? showSpace(r.id) : setSelected(r.id))}
                         />
                       ))}
                     </ul>
@@ -1063,7 +1093,7 @@ function Conversations({
           )}
           {/* (The space's rooms that could not be had are asked for again; a room of it that
               could not be joined is joined again by its own button.) */}
-          {!railed && spaceProblem && (
+          {!railed && shownSpace && spaceProblem && (
             <ErrorText
               text={spaceProblem}
               assertive
@@ -1099,12 +1129,13 @@ function Conversations({
             </button>
           )}
           {/* The rooms left, apart from the list, as Element keeps them: to join again or forget. */}
-          {!railed && left.length > 0 && !narrowed && !space && filters.length === 0 && (
+          {!railed && left.length > 0 && !narrowed && !space && !ownList && filters.length === 0 && (
             <button type="button" className="link more" data-flip="left" onClick={() => setShowingLeft(true)}>
               {t("Rooms you left ({n})", { n: left.length })}
             </button>
           )}
         </nav>
+        {listChips.over}
         {infoOf && (
           <SpaceInfo
             key={`info ${infoOf.id}`}
@@ -1324,7 +1355,7 @@ function Conversations({
           }}
           onSpace={(spaceId) => {
             setStarting(undefined);
-            setSpace(spaceId);
+            showSpace(spaceId);
           }}
         />
       )}
