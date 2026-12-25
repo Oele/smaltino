@@ -1486,22 +1486,22 @@ impl Client {
     /// The encrypted conversation with just this person, made if `make`: see
     /// `App::direct_call_room`.
     pub async fn direct_call_room(
-        &self,
+        self: Arc<Self>,
         user_id: String,
         make: bool,
     ) -> Result<Option<String>, ClientError> {
-        in_runtime(async { Ok(self.app.direct_call_room(&user_id, make).await?) }).await
+        in_runtime(async move { Ok(self.app.direct_call_room(&user_id, make).await?) }).await
     }
 
     /// Calls one person: see `App::join_person_call`.
     pub async fn join_person_call(
-        &self,
+        self: Arc<Self>,
         room_id: String,
         user_id: String,
         video: bool,
         listener: Arc<dyn CallListener>,
     ) -> Result<Arc<Call>, ClientError> {
-        in_runtime(async {
+        in_runtime(async move {
             let on_update = Box::new(move |update| listener.on_update(update));
             let handle = self
                 .app
