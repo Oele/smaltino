@@ -1155,7 +1155,7 @@ test("reporting a room from the list asks first and reports the chosen room", as
   await report(chosen);
   const reason = "nothing but noise";
   await why.fill(reason);
-  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/report-from-list.png" });
+  await themedShots(page, "report-from-list");
   expect(reports).toEqual([]);
   await asking.getByRole("button", { name: "Report", exact: true }).click();
   await expect(asking).toHaveCount(0);
@@ -1215,7 +1215,7 @@ test("an invitation can be declined and reported from its row or once opened", a
   await expect(dialog.getByText("It is reported to those who run your server. Nobody in it is told.")).toBeVisible();
   await expect(dialog.getByLabel("Reason (optional)")).toHaveValue("");
   await dialog.getByLabel("Reason (optional)").fill("  unsolicited  ");
-  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/invitation-report.png" });
+  await themedShots(page, "invitation-report");
   expect(writes).toEqual([]);
   await dialog.getByRole("button", action).click();
   await expect(row(page, "Glaze")).toHaveCount(0);
@@ -1481,7 +1481,7 @@ test("a problem report previews only the build and sync changes and copies only 
 
   await open.click();
   const shown = await read();
-  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/problem-preview.png" });
+  await themedShots(page, "problem-preview");
   await copy.click();
   await expect(dialog.getByRole("button", { name: "Copied" })).toBeVisible();
   expect(await clipboard()).toBe(shown);
@@ -1530,7 +1530,7 @@ test("a problem report previews only the build and sync changes and copies only 
   await expect(copy).toBeEnabled();
   expect(await denied.jsonValue()).toEqual([manual]);
   expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(manual);
-  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/problem-manual.png" });
+  await themedShots(page, "problem-manual");
   expect(await logs.jsonValue()).toHaveLength(4);
 });
 
@@ -5952,7 +5952,7 @@ async function notificationSounds(
   }
   if (shot && process.env.SHOTS) {
     await panel.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: shot });
+    await themedShots(page, shot);
   }
   await page.getByRole("button", { name: "Close" }).click();
 }
@@ -5984,10 +5984,10 @@ test("messages and calls can be silenced separately in this browser without hidi
   const connections = () => b.evaluate(() => (window as unknown as { webAudioEars: AnalyserNode[] }).webAudioEars.length);
   const ringing = b.getByRole("alert").filter({ hasText: `${ann.name} is calling` });
 
-  await notificationSounds(b, [false, false], [true, false], "../.lab/shots/quiet-messages.png");
+  await notificationSounds(b, [false, false], [true, false], "quiet-messages");
   await sendRaw(annToken, room, { msgtype: "m.text", body: "quietly" });
   await expect.poll(() => silent(room, "quietly")).toBe(true);
-  await notificationSounds(b, [true, false], [false, true], "../.lab/shots/quiet-calls.png");
+  await notificationSounds(b, [true, false], [false, true], "quiet-calls");
   await sendRaw(annToken, room, { msgtype: "m.text", body: "again" });
   await expect.poll(() => silent(room, "again")).toBe(false);
 
@@ -7998,7 +7998,7 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
     await hearing.scrollIntoViewIfNeeded();
     await expect(hearing).toBeInViewport({ ratio: 1 });
     await expect(hearing.getByRole("radio", { checked: true })).toHaveText([inherited]);
-    await i.screenshot({ path: "../.lab/shots/hearing-default.png" });
+    await themedShots(i, "hearing-default");
   }
   expect(await kept()).toBe("default");
 
@@ -8044,7 +8044,7 @@ test("how much to hear of a room is chosen in its info, and its menu in the list
     await expect(hearing.getByRole("radio", { checked: true })).toHaveText(["All messages"]);
     for (const name of choices) await expect(menuChoice(name)).toBeInViewport({ ratio: 1 });
     await expect(menu.getByRole("menuitemradio", { checked: true })).toHaveText(["All messages"]);
-    await i.screenshot({ path: "../.lab/shots/hearing-override.png" });
+    await themedShots(i, "hearing-override");
   }
   await i.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
@@ -8273,7 +8273,7 @@ test("unread counts can become dots on this device while mentions and totals sta
     }
   };
   await hover("@1");
-  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/unread-counts.png" });
+  await themedShots(page, "unread-counts");
   await expanded(false, "@1");
   const width = page.getByRole("separator", { name: "Width of the list" });
   await width.press("Home");
@@ -8295,7 +8295,7 @@ test("unread counts can become dots on this device while mentions and totals sta
   await choice.press("Space");
   await expect(choice).not.toBeChecked();
   await expect(choice).toBeFocused();
-  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/unread-setting.png" });
+  await themedShots(page, "unread-setting");
   await close();
 
   const dots = async () => {
@@ -8320,7 +8320,7 @@ test("unread counts can become dots on this device while mentions and totals sta
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(named).toBeInViewport();
   await hover("@");
-  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/unread-dots.png" });
+  await themedShots(page, "unread-dots");
   await page.setViewportSize({ width: 1280, height: 720 });
 
   await menu("Glaze", "Mark as read");
@@ -8338,7 +8338,7 @@ test("unread counts can become dots on this device while mentions and totals sta
   await expect(folded.getByRole("img", { name: "2 unread" })).toHaveText("");
   await expect(folded.locator(".badge")).toHaveCSS("width", "10px");
   await hover("@");
-  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/unread-section.png" });
+  await themedShots(page, "unread-section");
   await expanded(true, "@");
 
   await openRow(page, "Wheel");
@@ -8904,7 +8904,7 @@ test("the list invites people to Smaltino with only the public link and respects
   await expect(invite).toBeFocused();
   await expect(invite.locator(".icon")).toBeVisible();
   expect(await sheet.jsonValue()).toEqual([]);
-  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/invite-app-menu.png" });
+  await themedShots(page, "invite-app-menu");
   await page.keyboard.press("Enter");
   await expect(plus).toBeFocused();
   expect(await sheet.jsonValue()).toEqual([{ url: link }]);
@@ -8919,7 +8919,7 @@ test("the list invites people to Smaltino with only the public link and respects
   await expect(plus).toBeFocused();
   await expect(toast(page)).toHaveText("Link copied.");
   expect(await clipboard()).toBe(link);
-  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/invite-app-copied.png" });
+  await themedShots(page, "invite-app-copied");
 
   // Denial of both APIs leaves a selected, read-only link for manual copying.
   const attempts = await page.evaluateHandle(() => {
@@ -8944,7 +8944,7 @@ test("the list invites people to Smaltino with only the public link and respects
   await expect(field).toHaveValue(link);
   await expect(field).not.toBeEditable();
   expect(await field.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd])).toEqual([0, link.length]);
-  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/invite-app-manual.png" });
+  await themedShots(page, "invite-app-manual");
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   expect(await copied.count()).toBe(0);
@@ -15021,7 +15021,7 @@ test("conversation filters combine, separate DMs from rooms and isolate invitati
   await chooseFilter(page, "Rooms");
   await expect(pressed).toHaveText(["Rooms", "Favourites"]);
   await expect(names).toHaveText(["Kiln"]);
-  if (process.env.SHOTS) await page.screenshot({ path: "../.lab/shots/conversation-chips.png" });
+  await themedShots(page, "conversation-chips");
   await chooseFilter(page, "DMs");
   await expect(pressed).toHaveText(["DMs", "Favourites"]);
   await expect(names).toHaveText(["Direct line"]);
