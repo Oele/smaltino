@@ -74,10 +74,8 @@ import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.ui.window.DialogProperties
 import net.oele.smaltino.core.ShowMedia
 import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.RoomSummary
@@ -2707,7 +2705,7 @@ internal fun Comparison(
                 party != null -> t("The verification was called off by {name}.", "name" to party.name)
                 else -> t("The verification was called off on the other device.")
             }
-            Text("$calledOff ${verification.reason}.")
+            Text(if (verification.reason.isEmpty()) calledOff else "$calledOff ${verification.reason}.")
             Button(onClick = { attempt { client.endVerification() } }) { Text(t("Close")) }
         }
         is Verification.Idle -> Unit
@@ -3227,62 +3225,63 @@ private fun AllowedDialog(client: Client, parental: Parental, rooms: List<RoomSu
         AllowedOrder.ALLOWED_FIRST -> narrowed.sortedByDescending(::allowed)
         AllowedOrder.BY_NAME -> narrowed.sortedBy { it.name.lowercase() }
     }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize().testTag("parental-allowed"), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-                FullScreenDialogHeader(t("What is allowed"), t("Cancel"), onClose) {
-                    TextButton(
-                        enabled = !attempt.busy,
-                        onClick = { attempt { onSaved(client.setParental(parental.enabled, allowedRooms.toList(), allowedPeople.toList())) } },
-                        modifier = Modifier.testTag("parental-save"),
-                    ) { Text(t("Save")) }
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = Space.l),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                ) {
-                    SearchField(sought, { sought = it }, t("Find a room or a person"), "parental-find", Modifier.weight(1f))
-                    Box {
-                        DrawnButton(Drawing.Arrange, t("Order"), onClick = { ordering = true }, modifier = Modifier.testTag("parental-order"))
-                        DropdownMenu(expanded = ordering, onDismissRequest = { ordering = false }) {
-                            for ((which, name) in listOf(
-                                AllowedOrder.ROOMS_FIRST to t("Rooms first, then people"),
-                                AllowedOrder.ALLOWED_FIRST to t("Allowed first"),
-                                AllowedOrder.BY_NAME to t("By name"),
-                            )) {
-                                DropdownMenuItem(
-                                    text = { Text(name) },
-                                    trailingIcon = { if (order == which) Icon(Drawing.Save.image, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                                    onClick = {
-                                        order = which
-                                        ordering = false
-                                    },
-                                    modifier = Modifier.testTag("parental-order-${which.name.lowercase()}"),
-                                )
-                            }
-                        }
-                    }
-                }
-                attempt.problem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
-                if (people == null) LoadingRows(RowShape.TwoLine, 3, t("Loading…"))
-                LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("parental-allowables"), contentPadding = PaddingValues(vertical = Space.s)) {
-                    items(shown, key = { (if (it.person) "person " else "room ") + it.id }) { thing ->
-                        ListRow(
-                            thing.name,
-                            Modifier.testTag("allow ${thing.id}"),
-                            supporting = if (thing.person) t("Person") else t("Room"),
-                            leading = Leading.Picture(client, thing.id, thing.avatarUrl, thing.name),
-                            trailing = Trailing.Check(allowed(thing)) { now ->
-                                if (thing.person) {
-                                    allowedPeople = if (now) allowedPeople + thing.id else allowedPeople - thing.id
-                                } else {
-                                    allowedRooms = if (now) allowedRooms + thing.id else allowedRooms - thing.id
-                                }
+    FullScreenDialog(
+        t("What is allowed"),
+        t("Cancel"),
+        onClose,
+        modifier = Modifier.testTag("parental-allowed"),
+        action = {
+            TextButton(
+                enabled = !attempt.busy,
+                onClick = { attempt { onSaved(client.setParental(parental.enabled, allowedRooms.toList(), allowedPeople.toList())) } },
+                modifier = Modifier.testTag("parental-save"),
+            ) { Text(t("Save")) }
+        },
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Space.l),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+        ) {
+            SearchField(sought, { sought = it }, t("Find a room or a person"), "parental-find", Modifier.weight(1f))
+            Box {
+                DrawnButton(Drawing.Arrange, t("Order"), onClick = { ordering = true }, modifier = Modifier.testTag("parental-order"))
+                DropdownMenu(expanded = ordering, onDismissRequest = { ordering = false }) {
+                    for ((which, name) in listOf(
+                        AllowedOrder.ROOMS_FIRST to t("Rooms first, then people"),
+                        AllowedOrder.ALLOWED_FIRST to t("Allowed first"),
+                        AllowedOrder.BY_NAME to t("By name"),
+                    )) {
+                        DropdownMenuItem(
+                            text = { Text(name) },
+                            trailingIcon = { if (order == which) Icon(Drawing.Save.image, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            onClick = {
+                                order = which
+                                ordering = false
                             },
+                            modifier = Modifier.testTag("parental-order-${which.name.lowercase()}"),
                         )
                     }
                 }
+            }
+        }
+        attempt.problem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
+        if (people == null) LoadingRows(RowShape.TwoLine, 3, t("Loading…"))
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("parental-allowables"), contentPadding = PaddingValues(vertical = Space.s)) {
+            items(shown, key = { (if (it.person) "person " else "room ") + it.id }) { thing ->
+                ListRow(
+                    thing.name,
+                    Modifier.testTag("allow ${thing.id}"),
+                    supporting = if (thing.person) t("Person") else t("Room"),
+                    leading = Leading.Picture(client, thing.id, thing.avatarUrl, thing.name),
+                    trailing = Trailing.Check(allowed(thing)) { now ->
+                        if (thing.person) {
+                            allowedPeople = if (now) allowedPeople + thing.id else allowedPeople - thing.id
+                        } else {
+                            allowedRooms = if (now) allowedRooms + thing.id else allowedRooms - thing.id
+                        }
+                    },
+                )
             }
         }
     }

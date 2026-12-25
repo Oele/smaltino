@@ -7,9 +7,10 @@
 //! A pack is a state event of a room (`m.room.image_pack`), with any state key; which
 //! rooms' packs go with the user everywhere is kept with their account
 //! (`m.image_pack.rooms`). Both had other names before they were part of Matrix proper
-//! (`im.ponies.room_emotes`, `im.ponies.emote_rooms`), as had a pack kept with the account
-//! itself (`im.ponies.user_emotes`); packs made by other clients still carry those, so
-//! they are read too. What is written here is written under the names that last.
+//! (`im.ponies.room_emotes`, `im.ponies.emote_rooms`); packs made by other clients still carry
+//! those, so they are read too. What is written here is written under the names that last.
+//!
+//! The user's own pack is one of these too, in a room of their own (`stickers/own.rs`).
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -28,17 +29,20 @@ use matrix_sdk::ruma::{
     },
     serde::Raw,
 };
-use matrix_sdk::sleep::sleep;
+use matrix_sdk::{
+    Room, deserialized_responses::RawAnySyncOrStrippedState, sleep::sleep, timeout::timeout,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::{App, Error, Result, timeline::TimelineHandle};
+use crate::{App, Error, Result, timeline::TimelineHandle, words::t};
 
 mod brought;
 mod emoji_zip;
 mod linked;
 mod manage;
 mod mastodon;
+mod own;
 mod signal;
 mod spaces;
 pub use brought::Brought;
@@ -47,7 +51,12 @@ pub use linked::LinkedPacks;
 use manage::{CREDIT_CHARS, NAME_CHARS, is_pack, picture_of, shown_line, use_of};
 pub use manage::{HeldPacks, PackDetails};
 pub use mastodon::{ServerEmoji, ServerEmojiGroup, ServerEmojiList};
+pub(crate) use own::hidden;
 pub use signal::{SignalPack, SignalSticker};
+
+/// How long the server is given for the packs that are asked of it: a message waits for them,
+/// and so does the picker.
+const ASKED_WITHIN: Duration = Duration::from_secs(5);
 
 const PACK: &str = "m.room.image_pack";
 const PACK_BEFORE: &str = "im.ponies.room_emotes";
@@ -322,6 +331,26 @@ fn can_edit_packs(state: &[Raw<AnyStateEvent>], user: &UserId) -> Option<bool> {
     )
 }
 
+/// Whether the server answered, if only to refuse: not where it cannot be reached.
+fn is_answer(error: &Error) -> bool {
+    matches!(error, Error::Http(e) if e.as_client_api_error().is_some())
+}
+
+/// The packs a room holds itself, by key, as sync brought them: under the name that lasts.
+async fn from_sync(room: &Room) -> BTreeMap<String, Value> {
+    let state: Vec<_> = room
+        .get_state_events(StateEventType::from(PACK))
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|event| match event {
+            RawAnySyncOrStrippedState::Sync(event) => Some(event),
+            RawAnySyncOrStrippedState::Stripped(_) => None,
+        })
+        .collect();
+    packs_among(&state)
+}
+
 /// The packs among the state of a room, by key. Under both names the same key is one pack,
 /// and the name that lasts wins, also where that says the pack was deleted.
 fn packs_among<T>(state: &[Raw<T>]) -> BTreeMap<String, Value> {
@@ -416,7 +445,7 @@ impl Packs<'_> {
             .map_or_else(|| "Stickers".to_owned(), |name| name.to_string())
     }
 
-    /// The packs of pictures for `usage` in a room: first the one kept with the account,
+    /// The packs of pictures for `usage` in a room: first the user's own (`own.rs`),
     /// then, in the order Matrix has for them, those that the user has switched on for
     /// everywhere, those of the room itself, and those of the space it belongs to
     /// (`spaces.rs`); each once, where it comes first. Packs without a picture for it are left out, except, for
@@ -452,7 +481,15 @@ impl Packs<'_> {
         usage: &str,
         everywhere: &[(String, String)],
     ) -> Result<(Vec<ImagePack>, Option<bool>)> {
-        let (own, permission) = self.held(here).await?;
+        let (own, permission) = match timeout(self.held(here), ASKED_WITHIN).await {
+            Ok(Err(e)) if is_answer(&e) => return Err(e),
+            Ok(Ok(held)) => held,
+            // Without a connection, what sync brought: one's own pack does not wait for it.
+            Ok(Err(_)) | Err(_) => match self.0.get_room(here) {
+                Some(room) => (from_sync(&room).await, None),
+                None => (BTreeMap::new(), None),
+            },
+        };
         let may_change = permission.unwrap_or(false);
         let mut packs = Vec::new();
         // Only stickers are added to a pack from here.
@@ -505,11 +542,19 @@ impl Packs<'_> {
         .await;
         let (mut local, permission) = local?;
 
+        // The room of the user's own emoji holds the own pack alone, which comes first.
+        let own = |room: &RoomId| self.0.get_room(room).is_some_and(|room| hidden(&room));
+        if own(here) {
+            local.clear();
+        }
         let mut packs = Vec::new();
         for (room, key) in &everywhere {
             let Ok(room) = <&RoomId>::try_from(room.as_str()) else {
                 continue;
             };
+            if own(room) {
+                continue;
+            }
             if room == here {
                 if let Some(at) = local.iter().position(|pack| pack.key == *key) {
                     packs.push(local.remove(at));
@@ -589,15 +634,17 @@ impl Packs<'_> {
         Ok(HeldPacks { may_change, packs })
     }
 
-    /// The user's own pack, kept with the account: always there, and first among the
-    /// packs, so that there is somewhere to put a sticker in any room.
+    /// The user's own pack (`own.rs`): always there, and first among the packs, so that there
+    /// is somewhere to put a sticker in any room.
     async fn own_pack(&self, usage: &str) -> ImagePack {
-        let read = self
-            .kept(OWN_BEFORE)
-            .await
-            .as_ref()
-            .and_then(|content| read_pack(content, usage));
-        let named = || "My stickers".to_owned();
+        let read = read_pack(&self.own().await.as_one(), usage);
+        let named = || {
+            if usage == STICKER {
+                t("My stickers")
+            } else {
+                t("My emoji")
+            }
+        };
         read.unwrap_or_else(|| Read {
             name: None,
             attribution: None,
@@ -692,7 +739,8 @@ impl App {
     }
 
     /// The original pictures of one pack, including stickers, for saving outside the app.
-    /// No room and an empty key select the user's own pack. Room members need no edit rights.
+    /// No room and an empty key select the user's own pack, all of it. Room members need no edit
+    /// rights.
     pub async fn export_emoji_zip(&self, room_id: Option<&str>, key: &str) -> Result<Vec<u8>> {
         let room = room_id.map(|id| self.room(id)).transpose()?;
         self.check_pack_export(room.as_ref())?;
@@ -710,14 +758,8 @@ impl App {
             if !key.is_empty() {
                 return Err(Error::NoSuchPack);
             }
-            // The account may have changed since the last sync.
-            let raw = self
-                .client
-                .account()
-                .fetch_account_data(GlobalAccountDataEventType::from(OWN_BEFORE))
-                .await?
-                .ok_or(Error::NoSuchPack)?;
-            serde_json::from_str(raw.json().get()).map_err(|_| Error::NoSuchPack)?
+            // It may have changed since the last sync.
+            self.packs().own_there().await?.ok_or(Error::NoSuchPack)?
         };
 
         // Validate every source before downloading the first. A bad picture must
@@ -754,39 +796,18 @@ impl App {
         self.packs().emoji_permissions(room_id).await
     }
 
-    /// Puts pictures that are on the server already into the user's own pack, which is
-    /// kept with the account and is with them in every room; `attribution` says whom
-    /// they are owed to, if that is to be said. One with a name that is there already
-    /// takes its place. The pack is made if there is none.
-    ///
-    /// A pack kept with the account is not part of the Matrix specification: it is the
-    /// `im.ponies.user_emotes` of the draft that came before, which other clients with
-    /// sticker packs read too.
+    /// Puts pictures that are on the server already into the user's own pack, which is with
+    /// them in every room (`own.rs`); `attribution` says whom they are owed to, if that is to be
+    /// said. One with a name that is there already takes its place. The pack is made if there
+    /// is none.
     pub async fn put_in_own_pack(
         &self,
         images: Vec<PackImage>,
         attribution: Option<&str>,
         usage: PackUse,
     ) -> Result<()> {
-        let _turn = self.setting.lock().await;
-        let mut content = self
-            .packs()
-            .kept(OWN_BEFORE)
-            .await
-            .unwrap_or_else(|| json!({}));
-        let whole = content.as_object_mut().ok_or(Error::NoSuchPack)?;
-        let pack = whole.entry("pack").or_insert_with(|| json!({}));
-        if let (Some(pack), Some(owed)) = (pack.as_object_mut(), attribution) {
-            pack.insert("attribution".to_owned(), json!(owed));
-        }
-        let kept = whole
-            .entry("images")
-            .or_insert_with(|| json!({}))
-            .as_object_mut()
-            .ok_or(Error::NoSuchPack)?;
-        let wanted: Vec<String> = images.iter().map(|image| image.name.clone()).collect();
+        let mut entries = Vec::with_capacity(images.len());
         for image in images {
-            let name = pack_name(&image.name)?;
             let mut info = Map::new();
             if let Some(mime) = &image.mime {
                 info.insert("mimetype".to_owned(), json!(mime));
@@ -798,14 +819,23 @@ impl App {
                 info.insert("w".to_owned(), json!(width));
                 info.insert("h".to_owned(), json!(height));
             }
-            let mut kept_image = json!({ "url": image.url, "body": image.body, "info": info });
-            if let Some(uses) = usage.written() {
-                kept_image["usage"] = uses;
-            }
-            kept.insert(name, kept_image);
+            let entry = Map::from_iter([
+                ("url".to_owned(), json!(image.url)),
+                ("body".to_owned(), json!(image.body)),
+                ("info".to_owned(), Value::Object(info)),
+            ]);
+            entries.push((pack_name(&image.name)?, entry));
         }
-        self.write_own_pack(&content, |names| {
-            wanted.iter().all(|name| names.contains(name))
+        self.change_own(|whole| {
+            let before = whole.len();
+            for (name, entry) in entries {
+                whole.put(name, entry, usage);
+            }
+            if whole.len() > own::PICTURES_AT_MOST && whole.len() > before {
+                return Err(Error::OwnPackFull);
+            }
+            whole.owe(attribution);
+            Ok(())
         })
         .await
     }
@@ -820,48 +850,14 @@ impl App {
 
     /// Takes a picture out of the user's own pack.
     pub async fn remove_from_own_pack(&self, name: &str) -> Result<()> {
-        let _turn = self.setting.lock().await;
-        let mut content = self
-            .packs()
-            .kept(OWN_BEFORE)
-            .await
-            .ok_or(Error::NoSuchPack)?;
-        content
-            .get_mut("images")
-            .and_then(Value::as_object_mut)
-            .and_then(|images| images.remove(name))
-            .ok_or(Error::NoSuchPack)?;
-        let gone = name.to_owned();
-        self.write_own_pack(&content, move |names| !names.contains(&gone))
-            .await
-    }
-
-    /// Keeps the user's own pack with the account, and waits until this device has it
-    /// back from sync as it should now be: `settled` is asked with the names in it.
-    async fn write_own_pack(
-        &self,
-        content: &Value,
-        settled: impl Fn(&[String]) -> bool,
-    ) -> Result<()> {
-        let raw = Raw::from_json_string(content.to_string()).map_err(|_| Error::NoSuchPack)?;
-        self.client
-            .account()
-            .set_account_data_raw(GlobalAccountDataEventType::from(OWN_BEFORE), raw)
-            .await?;
-        for _ in 0..KEPT_CHECKS {
-            let names: Vec<String> = self
-                .packs()
-                .kept(OWN_BEFORE)
-                .await
-                .as_ref()
-                .and_then(|kept| kept.get("images")?.as_object().cloned())
-                .map_or_default(|images| images.keys().cloned().collect());
-            if settled(&names) {
-                break;
+        self.change_own(|whole| {
+            if whole.remove(name) {
+                Ok(())
+            } else {
+                Err(Error::NoSuchPack)
             }
-            sleep(KEPT_CHECK_INTERVAL).await;
-        }
-        Ok(())
+        })
+        .await
     }
 
     /// Writes a pack of a room back, under the name it was found under.

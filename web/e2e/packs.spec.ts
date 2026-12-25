@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { type Browser, expect, type Locator, type Page, test } from "@playwright/test";
-import { apiToken, createPlainRoom, createSpace, joinRoom, LAB, rawEvents, register, runId, sendState, type User } from "./lab";
+import { accountData, apiToken, createPlainRoom, createSpace, joinedRooms, joinRoom, LAB, rawEvents, register, runId, sendState, setAccountData, type User } from "./lab";
 
 // Packs of emoji and stickers that come from somewhere else than the room itself: from the
 // space it belongs to, and from other services. (A room's own packs, and those behind a link
@@ -57,7 +57,8 @@ test("the packs of a space are managed from its info, and offered in the rooms t
   const shelf = await createPlainRoom(token, shelfName, [ben]);
   const attic = await createPlainRoom(token, atticName, [ben]);
   const kiln = await createSpace(token, "Kiln", `packkiln-${run}`, [shelf, attic], serverOf(ada));
-  // (The attic is listed by the space, and does not say that it belongs there.)
+  // (The attic is listed by the space, and does not say that it belongs there, as most rooms
+  // that were added to one later.)
   await sendState(token, shelf, "m.space.parent", kiln, { via: [serverOf(ada)], canonical: true });
   await sendState(token, shelf, "m.room.image_pack", "", { pack: { display_name: "Bowls" }, images: { bowl: { url: await upload(token) } } });
   for (const room of [shelf, attic, kiln]) await joinRoom(theirs, room);
@@ -103,7 +104,7 @@ test("the packs of a space are managed from its info, and offered in the rooms t
     .toBe(1);
 
   // Among the stickers as well; there it is taken along, and then it no longer is there
-  // because of the space: also in a room that says of no space that it belongs to it.
+  // because of the space. In every room no more, the attic still has it: from the space.
   picker = await openPicker(b, "Stickers");
   const stickers = picker.getByRole("group", { name: "Glazes" });
   await expect(stickers).toContainText("From the space Kiln");
@@ -115,8 +116,10 @@ test("the packs of a space are managed from its info, and offered in the rooms t
   await openRoom(b, atticName);
   picker = await openPicker(b, "Stickers");
   await expect(stickers).toBeVisible();
+  await expect(stickers).not.toContainText("From the space");
   await stickers.getByRole("button", { name: "In every room" }).click();
-  await expect(stickers).toHaveCount(0);
+  await expect(stickers).toContainText("From the space Kiln");
+  await expect(stickers.getByRole("button", { name: "Use in every room" })).toBeVisible();
 });
 
 /** Opens "Add emoji" from the picker beside the box. */
@@ -290,4 +293,98 @@ test("a sticker pack of Signal's is shown by its link, and taken along", async (
   await dialog.getByRole("button", { name: "Add", exact: true }).click();
   await dialog.getByRole("button", { name: "Close" }).last().click();
   await expect(picker.getByRole("group", { name: "Clay cups" }).getByRole("button", { name: "Send sticker: ☕" })).toBeVisible();
+});
+
+// One's own pack, which older versions kept with the account: the first change moves it to a
+// room of one's own, where other apps find it, and which this app shows nowhere.
+test("one's own emoji move to a room that is in none of the lists", async ({ browser }) => {
+  const run = runId();
+  const ada = await register(`ownroomada${run}`);
+  const token = await apiToken(ada);
+  const [name, other] = [`Kiln ${run}`, `Shed ${run}`];
+  for (const room of [name, other]) await createPlainRoom(token, room, []);
+  await setAccountData(token, ada.userId, "im.ponies.user_emotes", { images: { cup: { url: await upload(token) } } });
+  const page = await signIn(browser, ada);
+  const list = page.getByRole("navigation", { name: "Rooms" });
+  await openRoom(page, name);
+  let picker = await openPicker(page, "Emoji");
+  let mine = picker.getByRole("group", { name: "My emoji" });
+  await expect(mine.getByRole("button", { name: ":cup:" }).locator("img")).toBeVisible();
+  // Seen, it is not moved.
+  expect(await joinedRooms(token)).toHaveLength(2);
+
+  await picker.getByRole("button", { name: "Add emoji", exact: true }).click();
+  const adding = page.getByRole("dialog", { name: "Add emoji" });
+  await adding.getByLabel("Picture").setInputFiles({ name: "wheel.png", mimeType: "image/png", buffer: PICTURE });
+  await adding.getByRole("radio", { name: "Me, in every room" }).check();
+  await adding.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(adding).toHaveCount(0);
+  await expect(mine.getByRole("button", { name: ":wheel:" }).locator("img")).toBeVisible();
+  await expect(mine.getByRole("button", { name: ":cup:" })).toHaveCount(1);
+  await expect(picker.getByRole("button", { name: ":cup:" })).toHaveCount(1);
+
+  // On the server: a room with both, on for every room, and nothing in the old place.
+  const rooms = await joinedRooms(token);
+  expect(rooms).toHaveLength(3);
+  const everywhere = (await accountData(token, ada.userId, "m.image_pack.rooms")) as { rooms: Record<string, object> };
+  const [own] = Object.keys(everywhere.rooms);
+  expect(rooms).toContain(own);
+  const state = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(own!)}/state`, { headers: { authorization: `Bearer ${token}` } });
+  const events = (await state.json()) as { type: string; content: { images?: object; name?: string } }[];
+  const packs = events.filter((event) => event.type === "m.room.image_pack");
+  expect(packs.flatMap((pack) => Object.keys(pack.content.images ?? {})).sort()).toEqual(["cup", "wheel"]);
+  expect(events.find((event) => event.type === "m.room.name")?.content.name).toBe("My emoji");
+  const left = await accountData(token, ada.userId, "im.ponies.user_emotes");
+  expect(Object.keys((left?.images as object | undefined) ?? {})).toEqual([]);
+
+  // The room is not in the list, now or on a page opened anew,
+  await page.keyboard.press("Escape");
+  await expect(picker).toHaveCount(0);
+  const listed = async () => {
+    await expect(list.getByRole("listitem").filter({ hasText: name })).toBeVisible();
+    await expect(list.getByRole("listitem").filter({ hasText: other })).toBeVisible();
+    await expect(list.getByRole("listitem").filter({ hasText: "My emoji" })).toHaveCount(0);
+  };
+  await listed();
+  await page.reload();
+  await listed();
+  // nor found by its name, where the others are found by theirs,
+  await page.keyboard.press("ControlOrMeta+K");
+  const search = page.getByRole("complementary", { name: "Search" });
+  await search.getByRole("searchbox").fill(other);
+  await expect(search.getByText(other).first()).toBeVisible();
+  await search.getByRole("searchbox").fill("My emoji");
+  await expect(search.getByText("No conversation by that name.")).toBeVisible();
+  await search.getByRole("button", { name: "Close" }).click();
+  // nor offered to forward to. (Written here with one of them, from the pack in its new place.)
+  await openRoom(page, name);
+  picker = await openPicker(page, "Emoji");
+  mine = picker.getByRole("group", { name: "My emoji" });
+  await mine.getByRole("button", { name: ":cup:" }).click();
+  await page.keyboard.press("Escape");
+  await expect(composer(page)).toHaveValue(":cup:");
+  await composer(page).press("End");
+  await composer(page).pressSequentially(" on the shelf");
+  await composer(page).press("Enter");
+  const said = page.getByRole("list", { name: "Messages" }).locator("li.message").filter({ hasText: "on the shelf" });
+  await expect(said.locator('img[data-mxc][alt=":cup:"]')).toBeVisible();
+  await said.locator(".text").first().hover();
+  await said.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Forward", exact: true }).click();
+  const forwarding = page.getByRole("dialog", { name: "Forward to" });
+  await expect(forwarding.getByRole("checkbox", { name: other, exact: true })).toBeVisible();
+  await expect(forwarding.getByText("My emoji")).toHaveCount(0);
+  await forwarding.getByRole("searchbox", { name: "Search conversations" }).fill("My emoji");
+  await expect(forwarding.getByRole("checkbox")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(forwarding).toHaveCount(0);
+
+  // Taken out again where one's own stickers are.
+  const stickers = await openPicker(page, "Stickers");
+  const pack = stickers.getByRole("group", { name: "My stickers" });
+  await pack.getByRole("button", { name: "Take out of the pack: cup" }).click();
+  await page.getByRole("alertdialog", { name: "Take this sticker out of the pack?" }).getByRole("button", { name: "Take out" }).click();
+  await expect(pack.getByRole("button", { name: "Send sticker: cup" })).toHaveCount(0);
+  expect(await joinedRooms(token)).toHaveLength(3);
 });

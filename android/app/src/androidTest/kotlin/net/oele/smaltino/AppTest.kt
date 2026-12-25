@@ -11,6 +11,8 @@ import android.os.ParcelFileDescriptor
 import com.google.android.apps.common.testing.accessibility.framework.uielement.ViewHierarchyElement
 import android.os.SystemClock
 import android.util.Log
+import android.view.WindowManager
+import android.view.inspector.WindowInspector
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -311,8 +313,30 @@ abstract class AppTest {
      */
     protected fun back() {
         app.waitForIdle()
+        topWindowHasFocus()
         instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
         app.waitForIdle()
+    }
+
+    /**
+     * Waits until the topmost of the app's windows that takes keys has them, [most]
+     * milliseconds at most (none of them has where the system stands over the app). A sheet or
+     * a dialog is a window of its own, made anew with other colours: it is there for Compose
+     * before it is drawn, and a key pressed then goes to no window at all.
+     */
+    private fun topWindowHasFocus(most: Long = 5_000) {
+        val until = SystemClock.uptimeMillis() + most
+        while (SystemClock.uptimeMillis() < until) {
+            var has = false
+            instrumentation.runOnMainSync {
+                val top = WindowInspector.getGlobalWindowViews().lastOrNull {
+                    ((it.layoutParams as? WindowManager.LayoutParams)?.flags ?: 0) and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE == 0
+                }
+                has = top == null || top.hasWindowFocus()
+            }
+            if (has) return
+            Thread.sleep(50)
+        }
     }
 
     /**
@@ -325,6 +349,14 @@ abstract class AppTest {
         val bounds = app.onAllNodes(matcher).onFirst().fetchSemanticsNode().boundsInWindow
         val wide = instrumentation.targetContext.resources.displayMetrics.widthPixels
         assertTrue("$what from ${bounds.left} to ${bounds.right} of $wide: not in a sheet", bounds.left < 2f && bounds.right > wide - 2f)
+    }
+
+    /** That what [matcher] finds (a page in a window of its own) lies over the whole screen, the system's bars too. */
+    protected fun overTheWholeScreen(what: String, matcher: SemanticsMatcher) {
+        app.waitForIdle()
+        val at = app.onNode(matcher).fetchSemanticsNode()
+        val screen = instrumentation.targetContext.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        assertTrue("$what is ${at.size}, on a screen of $screen", at.size.width == screen.width() && at.size.height == screen.height())
     }
 
     /** Waits for something that is not on the screen, such as what the second party sees. */
@@ -472,19 +504,22 @@ abstract class AppTest {
     protected fun shot(name: String) {
         if (!shots) return
         app.waitForIdle()
+        topWindowHasFocus(2_000)
         shotNow(name)
     }
 
     /** As [shot], in light, dark and black (NAME-light and so on); then as the device has it again. */
     protected fun themedShots(name: String) {
         if (!shots) return
+        // (The app's own context: after [startAgain] the rule's activity is gone.)
+        val context = instrumentation.targetContext
         try {
             for (brightness in listOf(Brightness.LIGHT, Brightness.DARK, Brightness.BLACK)) {
-                app.runOnUiThread { Appearance.choose(app.activity, brightness) }
+                app.runOnUiThread { Appearance.choose(context, brightness) }
                 shot("$name-${brightness.id}")
             }
         } finally {
-            app.runOnUiThread { Appearance.choose(app.activity, Brightness.SYSTEM) }
+            app.runOnUiThread { Appearance.choose(context, Brightness.SYSTEM) }
         }
     }
 

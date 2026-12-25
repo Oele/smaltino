@@ -185,31 +185,38 @@ impl App {
     ) -> Result<Subscription> {
         let room = self.room(room_id)?;
         let client = self.client.clone();
+        let at_server = self.pinned_at_server.clone();
         Ok(Subscription::spawn(async move {
             let (tell, mut told) = mpsc::unbounded_channel();
             let _changes =
                 client.event_handler_drop_guard(client.add_room_event_handler(room.room_id(), {
                     move |event: AnySyncMessageLikeEvent, room: Room| {
-                        if let Some(id) = changes(&event, &room)
-                            && (room.pinned_event_ids()).is_none_or(|pinned| pinned.contains(&id))
-                        {
+                        // (What the server said counts where sync has not brought the room's
+                        // pinned messages: a room that never had any stays that way.)
+                        let is_pinned = |id: &OwnedEventId| {
+                            let held = room.pinned_event_ids();
+                            held.is_some_and(|held| held.contains(id))
+                                || (at_server.lock().unwrap().get(room.room_id()))
+                                    .is_some_and(|said| said.ids.contains(id))
+                        };
+                        if let Some(id) = changes(&event, &room).filter(is_pinned) {
                             let _ = tell.send((id, event.event_id().to_owned()));
                         }
                         async {}
                     }
                 }));
             let mut now = pin!(room.pinned_event_ids_stream());
-            let mut held = room.pinned_event_ids();
+            let mut held = room.pinned_event_ids().unwrap_or_default();
             let mut number = 0;
             loop {
                 tokio::select! {
                     next = now.next() => {
                         let Some(next) = next else { return };
                         // (The room says it with whatever else is new of it.)
-                        if held.as_ref() == Some(&next) {
+                        if held == next {
                             continue;
                         }
-                        held = Some(next);
+                        held = next;
                     }
                     next = told.recv() => {
                         let Some((id, change)) = next else { return };

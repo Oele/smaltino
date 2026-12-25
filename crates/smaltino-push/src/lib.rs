@@ -699,17 +699,16 @@ fn on_the_internet(ip: IpAddr) -> bool {
                 return on_the_internet(IpAddr::V4(ip));
             }
             let s = ip.segments();
-            !(ip.is_unspecified()
-                || ip.is_loopback()
-                || ip.is_multicast()
-                // An IPv4 address the old way (`::127.0.0.1`).
-                || s[..6].iter().all(|&segment| segment == 0)
-                // Unique local (a private network's) and link-local.
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                // For documentation, and IPv4 behind NAT64 (which may be anyone's).
-                || (s[0] == 0x2001 && s[1] == 0x0db8)
-                || (s[0] == 0x0064 && s[1] == 0xff9b))
+            // What the internet's addresses are given out from, which leaves out this device's,
+            // a private network's, a link's, and an IPv4 address written as one of these
+            // (`::127.0.0.1`, `::ffff:0:10.0.0.1`, behind NAT64).
+            (s[0] & 0xe000) == 0x2000
+                // The IETF's own in it (with Teredo, which has an IPv4 address inside), 6to4
+                // (which has one too), and what is for documentation.
+                && !(s[0] == 0x2001 && s[1] < 0x0200)
+                && s[0] != 0x2002
+                && !(s[0] == 0x2001 && s[1] == 0x0db8)
+                && !(s[0] == 0x3fff && s[1] < 0x1000)
         }
     }
 }
@@ -888,7 +887,12 @@ mod tests {
             "https://169.254.169.254/latest/meta-data",
             "https://[fe80::1]/push",
             "https://[fd12:3456::1]/push",
+            "https://[fec0::1]/push",
             "https://[64:ff9b::a00:1]/push",
+            "https://[::ffff:0:10.0.0.1]/push",
+            "https://[2002:7f00:1::]/push",
+            "https://[2001:0:7f00:1::1]/push",
+            "https://[2001:db8::1]/push",
             "https://224.0.0.1/push",
             "https://255.255.255.255/push",
             "file:///etc/passwd",

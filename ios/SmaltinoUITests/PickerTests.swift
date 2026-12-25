@@ -242,10 +242,11 @@ final class PickerTests: RoomTest {
         app.buttons["emoji-add"].tap()
         let added = app.buttons[":glaze_kiln:"]
         XCTAssertTrue(added.waitForExistence(timeout: 60), "the emoji among those offered")
-        try await eventually("kept with the account, as an emoji only") {
-            let kept = await mine.accountData("im.ponies.user_emotes")?["images"] as? [String: Any]
-            let image = kept?["glaze_kiln"] as? [String: Any]
-            return (image?["url"] as? String)?.hasPrefix("mxc://") == true && image?["usage"] as? [String] == ["emoticon"]
+        try await eventually("kept in a room of one's own, as an emoji only") {
+            let kept = await mine.ownPacks()
+            let image = (kept.first?["images"] as? [String: Any])?["glaze_kiln"] as? [String: Any]
+            let usage = (kept.first?["pack"] as? [String: Any])?["usage"] as? [String]
+            return kept.count == 1 && (image?["url"] as? String)?.hasPrefix("mxc://") == true && usage == ["emoticon"]
         }
         added.tap()
         composerHolds(":glaze_kiln:", "its name in the box")
@@ -712,8 +713,8 @@ final class PickerTests: RoomTest {
         }
         XCTAssertTrue(showing("All emojis designed by OpenMoji").waitForExistence(timeout: 10), "whom they are owed to")
         shot("openmoji")
-        try await eventually("kept with the account, all of them") {
-            let kept = await mine.accountData("im.ponies.user_emotes")
+        try await eventually("kept in a room of one's own, all of them") {
+            let kept = await mine.ownPacks().first
             let images = kept?["images"] as? [String: Any] ?? [:]
             let owed = (kept?["pack"] as? [String: Any])?["attribution"] as? String ?? ""
             return images.count >= 30 && images.keys.allSatisfy { $0.hasPrefix("openmoji_") } && owed.contains("OpenMoji")
@@ -1007,8 +1008,9 @@ final class PickerTests: RoomTest {
         XCTAssertEqual(before.count, 1, "nothing goes before the answer")
         asked.buttons["Delete"].tap()
         XCTAssertTrue(app.staticTexts["This room has no emoji or stickers of its own."].waitForExistence(timeout: 30))
-        let after = try await held()
-        XCTAssertTrue(after.isEmpty, "gone for everyone")
+        // (The app read the room's state, which has it at once. Synapse's history, read here, comes
+        // after what others are writing at that moment.)
+        try await eventually("gone for everyone") { try await held().isEmpty }
     }
 
     /// A link to a room shows its packs. Adding them joins the room, which is said before it is done.
@@ -1502,6 +1504,19 @@ extension Someone {
     /// Has the account keep `content` under `type`.
     func setAccountData(_ type: String, _ content: [String: Any]) async throws {
         _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(pickerPart(userId))/account_data/\(pickerPart(type))", content, token: token)
+    }
+
+    /// The packs of the room this account keeps its own emoji and stickers in, as another app
+    /// reads them: those that are on for every room.
+    func ownPacks() async -> [[String: Any]] {
+        var packs: [[String: Any]] = []
+        let rooms = await accountData("m.image_pack.rooms")?["rooms"] as? [String: [String: Any]] ?? [:]
+        for (room, keys) in rooms where await state(of: room, "m.room.create")?["type"] as? String == "net.oele.smaltino.own_emoji" {
+            for key in keys.keys.sorted() {
+                if let pack = await state(of: room, "m.room.image_pack", key) { packs.append(pack) }
+            }
+        }
+        return packs
     }
 
     /// Uploads a file, and gives its address at the server (mxc://…).

@@ -214,7 +214,8 @@ final class Session {
         for roomId in done where !(here && Push.shared.onScreen(roomId, of: userId)) {
             CallNotifications.answered(roomId, account: userId)
         }
-        Push.shared.done(with: done, of: userId)
+        // (By now: what iOS shows a moment later is news.)
+        Push.shared.done(with: done, of: userId, before: .now)
     }
 
     /// Caught up after a while away: what was announced meanwhile, before `then`, in a room
@@ -500,6 +501,10 @@ struct Party: Equatable {
 /// the button's, and the banner's drawing (an SF Symbol). As on Android (ui/Trust.kt). (An
 /// identity replaced on another device asks something first: ReplacedView.swift.)
 func advice(_ security: Security) -> (text: String, action: String, symbol: String)? {
+    // (Not asked for what cannot be done: the one way that is left.)
+    if security.device == .unverified && security.nothingConfirms {
+        return (t("This account has no recovery key, and no other device that can confirm this one."), t("Start over"), "lock.shield")
+    }
     if security.device == .unverified || (security.device == .verified && security.recovery == .incomplete) {
         return (t("Confirm it is you to read your message history on this device."), t("Verify"), "lock.shield")
     }

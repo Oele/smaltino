@@ -83,13 +83,10 @@ function watched(page: Page, walk: Walk): Page {
  */
 async function twiceTheText(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const put = () => {
-      const twice = document.createElement("style");
-      twice.textContent = ":root { font-size: 200% !important; }";
-      document.head.append(twice);
-    };
-    if (document.head) put();
-    else document.addEventListener("DOMContentLoaded", put, { once: true });
+    // (Not an element: a published page's policy lets none in that it did not come with.)
+    const twice = new CSSStyleSheet();
+    twice.replaceSync(":root { font-size: 200% !important; }");
+    document.adoptedStyleSheets.push(twice);
   });
 }
 
@@ -411,6 +408,7 @@ async function screens(browser: Browser, large: boolean) {
   await a.screenshot({ path: `${SHOTS}/login.png` });
   await signIn(a, ada.name, ada.password);
   await signIn(g, grace.name, grace.password);
+  if (large) await expect(g.locator("html")).toHaveAttribute("data-large-text", "");
 
   // Ada gives herself a name and a picture.
   await a.getByTitle("Account", { exact: true }).click();

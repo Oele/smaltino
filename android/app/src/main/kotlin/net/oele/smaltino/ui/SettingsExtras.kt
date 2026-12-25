@@ -2,14 +2,11 @@ package net.oele.smaltino.ui
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,8 +21,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -219,12 +214,7 @@ private fun LicencesPage(onClose: () -> Unit) {
 /** A page over the account's screen, as Material's full-screen dialog: a cross that closes it, its title, and a list. */
 @Composable
 private fun Page(title: String, tag: String, onClose: () -> Unit, content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize().testTag(tag), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().systemBarsPadding()) {
-                FullScreenDialogHeader(title, t("Close"), onClose)
-                LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("$tag-list"), contentPadding = PaddingValues(bottom = Space.l), content = content)
-            }
-        }
+    FullScreenDialog(title, t("Close"), onClose, Modifier.testTag(tag)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("$tag-list"), contentPadding = PaddingValues(bottom = Space.l), content = content)
     }
 }

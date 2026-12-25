@@ -147,7 +147,8 @@ pub enum Verification {
     Confirmed,
     Done,
     Cancelled {
-        /// Why, in English, as the protocol words it.
+        /// Why, in the user's words and without a full stop; empty where someone simply
+        /// called it off, which there is no more to say about.
         reason: String,
         by_us: bool,
     },
@@ -164,14 +165,8 @@ impl Verification {
     }
 
     fn cancelled(info: &CancelInfo) -> Self {
-        let reason = match info.cancel_code() {
-            // (The emoji differ, the keys in a code do, or its secret does.)
-            CancelCode::MismatchedSas | CancelCode::KeyMismatch => mismatch(),
-            CancelCode::UserMismatch => other_account(),
-            _ => info.reason().to_owned(),
-        };
         Self::Cancelled {
-            reason,
+            reason: why(info.cancel_code()),
             by_us: info.cancelled_by_us(),
         }
     }
@@ -211,6 +206,24 @@ impl CodeFor {
             code if code.starts_with(b"IO_ELEMENT_MSC4388") => Self::SigningIn,
             _ => Self::SomethingElse,
         }
+    }
+}
+
+/// Why a verification ended, by the code that the one that ended it gave.
+fn why(code: &CancelCode) -> String {
+    match code {
+        CancelCode::User => String::new(),
+        // (The emoji differ, or what was promised of them; the keys in a code do, or its secret.)
+        CancelCode::MismatchedSas | CancelCode::MismatchedCommitment | CancelCode::KeyMismatch => {
+            mismatch()
+        }
+        CancelCode::UserMismatch => other_account(),
+        CancelCode::Timeout => crate::words::t("It took too long. Ask again"),
+        CancelCode::Accepted => crate::words::t("Another device has answered"),
+        CancelCode::UnknownMethod => {
+            crate::words::t("The two devices know no way to verify in common")
+        }
+        _ => crate::words::t("Something went wrong between the two devices. Ask again"),
     }
 }
 
@@ -1863,7 +1876,29 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{CodeFor, Verification, VerificationCode};
+    use matrix_sdk::ruma::events::key::verification::cancel::CancelCode;
+
+    use super::{CodeFor, Verification, VerificationCode, why};
+
+    /// The apps put the reason between their own sentence and a full stop. The protocol's own
+    /// words were shown there: English in every language, and a sentence that ended twice.
+    #[test]
+    fn why_a_verification_ended_is_in_the_apps_words() {
+        assert_eq!(why(&CancelCode::User), "", "there is no more to say");
+        assert_eq!(why(&CancelCode::Timeout), "It took too long. Ask again");
+        let tampered = why(&CancelCode::MismatchedSas);
+        assert_eq!(why(&CancelCode::MismatchedCommitment), tampered);
+        assert_eq!(why(&CancelCode::KeyMismatch), tampered);
+        for code in [
+            "m.accepted",
+            "m.unknown_method",
+            "m.unexpected_message",
+            "org.example.new",
+        ] {
+            let said = why(&CancelCode::from(code));
+            assert!(!said.is_empty() && !said.ends_with('.'), "{code}: {said:?}");
+        }
+    }
 
     #[test]
     fn codes_are_told_apart_by_how_they_begin() {

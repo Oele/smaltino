@@ -114,6 +114,7 @@ class ParentalTest : AppTest() {
             val other = app.onNode(hasText("Elsewhere $run")).fetchSemanticsNode().boundsInRoot.top
             allowed < other
         }
+        overTheWholeScreen("what is allowed", hasTestTag("parental-allowed"))
         shot("parental-allowed")
         app.onNodeWithTag("parental-save").performClick()
         waitUntil("the dialog closed") { app.onAllNodes(hasTestTag("parental-allowed")).fetchSemanticsNodes().isEmpty() }

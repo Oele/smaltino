@@ -1634,8 +1634,8 @@ export class Client {
   }
 
   /**
-   * Puts uploaded pictures into the user's own pack, which is kept with the account and is
-   * with them in every room; `attribution` says whom they are owed to.
+   * Puts uploaded pictures into the user's own pack, which is kept in a private room of theirs
+   * that no list has, and is with them in every room; `attribution` says whom they are owed to.
    */
   putInOwnPack(images: PackImage[], attribution?: string, usage: PackUse = "both"): Promise<void> {
     return this.call("putInOwnPack", [images, attribution, usage]);

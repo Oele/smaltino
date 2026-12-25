@@ -47,6 +47,7 @@ use serde::Serialize;
 use crate::{
     App, Error, Failure, PublicRoom, Result,
     rooms::note_gone,
+    stickers::hidden,
     words::{t, t_with},
 };
 
@@ -375,7 +376,12 @@ impl App {
         request.limit = Some(UInt::from(SPACE_ROOMS));
         request.from = from;
         request.max_depth = depth.map(UInt::from);
-        let found = self.client.send(request).await?;
+        let mut found = self.client.send(request).await?;
+        // (Another app may have listed the room of the user's own emoji in a space.)
+        found.rooms.retain(|chunk| {
+            let known = self.client.get_room(&chunk.summary.room_id);
+            !known.is_some_and(|room| hidden(&room))
+        });
         // Each space says through which servers its rooms can be joined; without those a
         // room on another server cannot be found by its ID. (Of a space read by itself only
         // its own word counts: what a space inside it holds is on that one's page.)
@@ -618,7 +624,7 @@ impl App {
                 let Some(room) = self.client.get_room(&child) else {
                     continue;
                 };
-                if room.state() != RoomState::Joined {
+                if room.state() != RoomState::Joined || hidden(&room) {
                     continue;
                 }
                 if room.is_space() {

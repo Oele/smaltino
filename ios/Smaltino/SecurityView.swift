@@ -450,7 +450,7 @@ struct ComparisonView: View {
             let calledOff = byUs ? t("The verification was called off here.")
                 : party.map { t("The verification was called off by {name}.", ["name": $0.name]) }
                 ?? t("The verification was called off on the other device.")
-            Text("\(calledOff) \(reason).")
+            Text(reason.isEmpty ? calledOff : "\(calledOff) \(reason).")
             Button(t("Close")) { attempt { await client.endVerification() } }
                 .buttonStyle(.filledPrimary)
         case .idle:

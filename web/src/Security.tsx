@@ -73,6 +73,9 @@ const DEVICES_WAITING = 3;
  * drawing. (An identity replaced on another device asks something first: Replaced.tsx.)
  */
 function advice(security: Security): { text: string; action: string; icon: IconName } | undefined {
+  // (Not asked for what cannot be done: the one way that is left.)
+  if (security.device === "unverified" && nothingConfirms(security))
+    return { text: t("This account has no recovery key, and no other device that can confirm this one."), action: t("Start over"), icon: "unverified" };
   if (security.device === "unverified" || (security.device === "verified" && security.recovery === "incomplete"))
     return { text: t("Confirm it is you to read your message history on this device."), action: t("Verify"), icon: "unverified" };
   if (security.device === "verified" && security.recovery === "disabled")
@@ -2421,8 +2424,8 @@ export function Comparison({
               ? t("The verification was called off here.")
               : person
                 ? t("The verification was called off by {name}.", { name: person.name })
-                : t("The verification was called off on the other device.")}{" "}
-            {verification.reason}.
+                : t("The verification was called off on the other device.")}
+            {verification.reason && ` ${verification.reason}.`}
           </p>
           <button className="filled" onClick={run(() => client.endVerification())}>{t("Close")}</button>
         </>

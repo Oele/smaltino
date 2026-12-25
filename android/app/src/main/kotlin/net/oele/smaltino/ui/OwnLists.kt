@@ -2,11 +2,8 @@ package net.oele.smaltino.ui
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
@@ -15,7 +12,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,7 +29,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -350,59 +345,60 @@ internal fun EditList(
         }
     }
     val title = if (list != null) t("Edit list") else t("New list")
-    Dialog(onDismissRequest = { if (!busy) onDismiss() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize().semantics { paneTitle = title }.testTag("own-list-edit"), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-                FullScreenDialogHeader(title, t("Cancel"), { if (!busy) onDismiss() }) {
-                    TextButton(enabled = !busy && name.isNotBlank(), onClick = ::save, modifier = Modifier.testTag("own-list-save")) {
-                        Text(if (list != null) t("Save") else t("Make list"))
-                    }
+    FullScreenDialog(
+        title,
+        t("Cancel"),
+        onClose = { if (!busy) onDismiss() },
+        modifier = Modifier.testTag("own-list-edit"),
+        action = {
+            TextButton(enabled = !busy && name.isNotBlank(), onClick = ::save, modifier = Modifier.testTag("own-list-save")) {
+                Text(if (list != null) t("Save") else t("Make list"))
+            }
+        },
+    ) {
+        problem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
+        val first = insideNow?.rooms.orEmpty().filter(::listable)
+        val others = allNow?.rooms.orEmpty().filter { listable(it) && it.id !in held }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("own-list-rooms"), contentPadding = PaddingValues(bottom = Space.l)) {
+            item(key = "name") {
+                TextInput(
+                    name,
+                    { name = it },
+                    Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.xs).testTag("own-list-name").focusedAtOnce(list == null),
+                    label = t("Name of the list"),
+                    supporting = t("Only you see your lists, on all your devices."),
+                    limit = LONGEST_NAME,
+                )
+            }
+            item(key = "search") {
+                SearchField(
+                    all.sought,
+                    { text ->
+                        all.find(text)
+                        inside?.find(text)
+                    },
+                    t("Search conversations"),
+                    "own-list-search",
+                    Modifier.padding(horizontal = Space.l, vertical = Space.xs),
+                    size = SearchSize.Compact,
+                )
+            }
+            if (allNow == null || (inside != null && insideNow == null)) {
+                item(key = "waiting") { LoadingRows(RowShape.TwoLine, 3, t("Loading your conversations…")) }
+                return@LazyColumn
+            }
+            if (first.isNotEmpty()) {
+                item(key = "in it") { SectionHeader(t("In this list")) }
+                tickable(client, first, ::ticked, ::tick)
+                if (others.isNotEmpty()) item(key = "others") { SectionHeader(t("Other conversations")) }
+            }
+            tickable(client, others, ::ticked, ::tick)
+            if (allNow?.hasMore == true) {
+                item(key = "more") {
+                    TextButton(onClick = all::showMore, modifier = Modifier.padding(horizontal = Space.m)) { Text(t("Show more rooms")) }
                 }
-                problem?.let { ErrorText(it, Modifier.padding(horizontal = Space.l), urgent = true) }
-                val first = insideNow?.rooms.orEmpty().filter(::listable)
-                val others = allNow?.rooms.orEmpty().filter { listable(it) && it.id !in held }
-                LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("own-list-rooms"), contentPadding = PaddingValues(bottom = Space.l)) {
-                    item(key = "name") {
-                        TextInput(
-                            name,
-                            { name = it },
-                            Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.xs).testTag("own-list-name").focusedAtOnce(list == null),
-                            label = t("Name of the list"),
-                            supporting = t("Only you see your lists, on all your devices."),
-                            limit = LONGEST_NAME,
-                        )
-                    }
-                    item(key = "search") {
-                        SearchField(
-                            all.sought,
-                            { text ->
-                                all.find(text)
-                                inside?.find(text)
-                            },
-                            t("Search conversations"),
-                            "own-list-search",
-                            Modifier.padding(horizontal = Space.l, vertical = Space.xs),
-                            size = SearchSize.Compact,
-                        )
-                    }
-                    if (allNow == null || (inside != null && insideNow == null)) {
-                        item(key = "waiting") { LoadingRows(RowShape.TwoLine, 3, t("Loading your conversations…")) }
-                        return@LazyColumn
-                    }
-                    if (first.isNotEmpty()) {
-                        item(key = "in it") { SectionHeader(t("In this list")) }
-                        tickable(client, first, ::ticked, ::tick)
-                        if (others.isNotEmpty()) item(key = "others") { SectionHeader(t("Other conversations")) }
-                    }
-                    tickable(client, others, ::ticked, ::tick)
-                    if (allNow?.hasMore == true) {
-                        item(key = "more") {
-                            TextButton(onClick = all::showMore, modifier = Modifier.padding(horizontal = Space.m)) { Text(t("Show more rooms")) }
-                        }
-                    } else if (first.isEmpty() && others.isEmpty()) {
-                        item(key = "nothing") { EmptyState(if (all.sought.isBlank()) t("No conversations yet.") else t("No conversation has that name.")) }
-                    }
-                }
+            } else if (first.isEmpty() && others.isEmpty()) {
+                item(key = "nothing") { EmptyState(if (all.sought.isBlank()) t("No conversations yet.") else t("No conversation has that name.")) }
             }
         }
     }

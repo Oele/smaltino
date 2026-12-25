@@ -364,7 +364,7 @@ export function Picker({
         if (into) {
           await client.addToPack(into, pack.key, { name, mime: read.mime, bytes: read.bytes, width: read.width, height: read.height });
         } else {
-          // One's own pack is kept with the account: the pictures first, then all at once.
+          // One's own pack is changed as a whole: the pictures first, then all at once.
           const size = read.bytes.byteLength;
           const url = await client.uploadForPack(read.mime, read.bytes);
           own.push({ name, url, body: name, mime: read.mime, width: read.width ?? null, height: read.height ?? null, size });

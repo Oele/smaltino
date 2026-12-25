@@ -51,6 +51,7 @@ use crate::{
     App, Error, Person, Result,
     previews::first_link,
     renewals,
+    stickers::hidden,
     timeline::{EventBody, describe_msgtype},
 };
 
@@ -750,6 +751,9 @@ impl App {
     async fn rooms_by_who_searches(&self) -> (Vec<Room>, Vec<Room>) {
         let (mut readable, mut sealed) = (Vec::new(), Vec::new());
         for room in self.client.joined_rooms() {
+            if hidden(&room) {
+                continue;
+            }
             if server_can_read(&room).await {
                 readable.push(room);
             } else {

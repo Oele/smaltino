@@ -180,6 +180,7 @@ class SettingsExtrasTest : AppTest() {
         waitFor("the way to the ignored", hasTestTag("ignored-people"))
         app.onNodeWithTag("ignored-people").performScrollTo().performClick()
         waitFor("the page", hasTestTag("ignored-page"))
+        overTheWholeScreen("the page", hasTestTag("ignored-page"))
         waitFor("what it means", hasText(t("You do not see what the people you ignore write, and they cannot invite you. They are not told.")))
         waitFor("ben, by his Matrix ID", hasTestTag("ignored $ben") and hasText(ben))
         waitFor("carl, by his name over his ID", hasTestTag("ignored $carl") and hasText("Zeno Kiln") and hasText(carl))

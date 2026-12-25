@@ -1917,5 +1917,13 @@
   "Importing stickers…": "Importando stickers…",
   "that is not a link to a sticker pack of Signal": "eso no es un enlace a un paquete de stickers de Signal",
   "Signal does not have this sticker pack (any more)": "Signal no tiene este paquete de stickers (o ya no lo tiene)",
-  "this sticker pack does not open: the link may not be whole": "este paquete de stickers no se abre: puede que el enlace no esté completo"
+  "this sticker pack does not open: the link may not be whole": "este paquete de stickers no se abre: puede que el enlace no esté completo",
+  "My emoji": "Mis emojis",
+  "My stickers": "Mis stickers",
+  "My emoji and stickers": "Mis emojis y stickers",
+  "Smaltino keeps your own emoji and stickers in this room, so that other apps can show them too. If you leave it, they are gone.": "Smaltino guarda tus propios emojis y stickers en esta sala, para que otras aplicaciones también puedan mostrarlos. Si sales de ella, desaparecen.",
+  "It took too long. Ask again": "Ha tardado demasiado. Vuelve a pedirla",
+  "Another device has answered": "Ha respondido otro dispositivo",
+  "The two devices know no way to verify in common": "Los dos dispositivos no tienen ninguna forma de verificar en común",
+  "Something went wrong between the two devices. Ask again": "Algo ha ido mal entre los dos dispositivos. Vuelve a pedirla"
 }

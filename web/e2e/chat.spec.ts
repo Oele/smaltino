@@ -2484,9 +2484,12 @@ test("where no recovery key and no other device is left, the step says so and st
   if (process.env.SHOTS) await first.screenshot({ path: "../.lab/shots/confirm-nothing.png" });
   await first.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(first.getByRole("navigation", { name: "Rooms" })).toBeVisible();
-  // And from there, the account's Security page has the one way that is left.
-  await first.getByRole("button", { name: "Verify", exact: true }).click();
+  // The banner says the same, and asks for nothing that cannot be done. From there, the
+  // account's Security page has the one way that is left.
   await expect(alone).toBeVisible();
+  await expect(first.getByRole("button", { name: "Verify", exact: true })).toHaveCount(0);
+  await first.getByRole("button", { name: "Start over", exact: true }).click();
+  await expect(first.getByRole("dialog", { name: "Account" }).getByText("This account has no recovery key, and no other device that can confirm this one.")).toBeVisible();
   await expect(first.getByRole("button", { name: "Start over with a new identity" })).toBeVisible();
   await expect(first.getByLabel("Recovery key")).toHaveCount(0);
   await expect(other).toHaveCount(0);
@@ -7331,7 +7334,6 @@ test("light or dark as chosen in the settings, whatever the browser says", async
 // (It was fixed at 16 px, and such a browser showed the page as small as ever.)
 test("the browser's own size of text is the page's as it comes, the app's own on top, and lays the window out", async ({ browser, browserName }) => {
   test.skip(browserName !== "chromium", "the browser's size of text is set through Chromium's DevTools");
-  await needsDevServer("the style that stands for a zoom of the text is refused");
   const run = runId();
   const ida = await register(`ida${run}`);
   await createPlainRoom(await apiToken(ida), "Tile sizes", []);
@@ -7388,13 +7390,11 @@ test("the browser's own size of text is the page's as it comes, the app's own on
   // a window of 1200 is one pane at a time from the first. (Chromium measured the layout's widths
   // by the 16 px the page began with, as the sign-in form has none of them in use: styles.css.)
   const zoomed = await openPage(browser, undefined, { viewport: { width: 1200, height: 760 } });
-  await zoomed.addInitScript(() =>
-    document.addEventListener("DOMContentLoaded", () => {
-      const twice = document.createElement("style");
-      twice.textContent = ":root { font-size: 200% !important; }";
-      document.head.append(twice);
-    }),
-  );
+  await zoomed.addInitScript(() => {
+    const twice = new CSSStyleSheet();
+    twice.replaceSync(":root { font-size: 200% !important; }");
+    document.adoptedStyleSheets.push(twice);
+  });
   await signInWithoutConfirming(zoomed, ida);
   await row(zoomed, "Tile sizes").click();
   await expect(composer(zoomed)).toBeVisible();
@@ -9115,12 +9115,22 @@ test("unread counts can become dots on this device while mentions and totals sta
     expect(button.width).toBe(28);
     for (const part of [time, named]) {
       await expect(part).toBeVisible();
-      expect(end(await box(part))).toBeLessThan(button.x);
+      await expect.poll(async () => end(await box(part))).toBeLessThan(button.x);
     }
     return button;
   };
+  // (What unfolds above the list moves its rows from under the pointer.)
+  const settled = async () => {
+    let before = -1;
+    await expect.poll(async () => {
+      const now = (await box(wheelRow)).y, same = now === before;
+      before = now;
+      return same;
+    }, { intervals: [200] }).toBe(true);
+  };
   const hover = async (mention: string) => {
     await page.mouse.move(1, 1);
+    await settled();
     expect(await wheelRow.evaluate((el) => el.matches(":hover"))).toBe(false);
     const resting = await position();
     const edge = end(await box(wheelRow)) - 12; // 16px from the list edge.
@@ -9196,6 +9206,7 @@ test("unread counts can become dots on this device while mentions and totals sta
   await page.reload();
   await dots();
   await expect(marked).toBeVisible();
+  await expect(page.getByRole("button", { name: "Set up recovery" })).toBeVisible();
   await page.emulateMedia({ colorScheme: "dark" });
   await expect(plain).toHaveCSS("background-color", "rgb(243, 189, 110)");
   await expect(named).toHaveCSS("background-color", "rgb(255, 180, 171)");
@@ -15115,7 +15126,6 @@ test("a room's settings and a member's role are changed by who may", async ({ br
   // Asked first, and left alone after "Cancel". Then anyone may invite again, and Zoe is
   // still the moderator Yke made of them.
   const powers = async () => (await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/state/m.room.power_levels/`, { headers: { authorization: `Bearer ${token}` } })).json();
-  await about.getByRole("button", { name: "Close" }).click();
   rolesAtYke = await rolesOf(y);
   const reset = rolesAtYke.getByRole("button", { name: "Reset permissions" });
   const question = y.getByRole("alertdialog", { name: "Reset permissions?" });
@@ -28014,7 +28024,7 @@ test("a room's packs are made empty, described, filled and deleted by who may ch
   // On a narrow window with large text, the form is whole.
   if (process.env.SHOTS) {
     await page.setViewportSize({ width: 360, height: 740 });
-    await page.addStyleTag({ content: "html { font-size: 200%; }" });
+    await page.evaluate(() => document.documentElement.style.setProperty("font-size", "200%"));
     await packs.getByRole("region", { name: "Bowls" }).getByRole("button", { name: "Edit pack" }).click();
     await page.screenshot({ path: "../.lab/shots/pack-edit-narrow-large.png" });
   }

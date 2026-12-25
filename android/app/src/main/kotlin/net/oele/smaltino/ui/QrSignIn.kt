@@ -5,14 +5,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.Canvas
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.material3.Surface
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.background
@@ -286,35 +281,30 @@ private const val STAGES = 4
 @Composable
 private fun QrScreen(title: String, tag: String, step: QrStep?, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val done = step is QrStep.Done
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-                // (The cross by a name of its own: a button at the foot says "Cancel", or "Close".)
-                FullScreenDialogHeader(title, if (done) t("Close QR sign-in") else t("Cancel QR sign-in"), onDismiss)
-                val stage = stageOf(step)
-                LinearProgressIndicator(
-                    progress = { stage / STAGES.toFloat() },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.s),
-                )
-                Text(
-                    t("Step {n} of {all}", "n" to stage, "all" to STAGES),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = Space.l).testTag("qr-stage"),
-                )
-                Column(
-                    Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(Space.xl).testTag(tag),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(Space.l, Alignment.CenterVertically),
-                    content = content,
-                )
-                Row(Modifier.fillMaxWidth().padding(Space.l), horizontalArrangement = Arrangement.End) {
-                    if (done) {
-                        Button(onClick = onDismiss) { Text(t("Close")) }
-                    } else {
-                        TextButton(onClick = onDismiss) { Text(t("Cancel")) }
-                    }
-                }
+    // (The cross by a name of its own: a button at the foot says "Cancel", or "Close".)
+    FullScreenDialog(title, if (done) t("Close QR sign-in") else t("Cancel QR sign-in"), onDismiss) {
+        val stage = stageOf(step)
+        LinearProgressIndicator(
+            progress = { stage / STAGES.toFloat() },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.s),
+        )
+        Text(
+            t("Step {n} of {all}", "n" to stage, "all" to STAGES),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = Space.l).testTag("qr-stage"),
+        )
+        Column(
+            Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(Space.xl).testTag(tag),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(Space.l, Alignment.CenterVertically),
+            content = content,
+        )
+        Row(Modifier.fillMaxWidth().padding(Space.l), horizontalArrangement = Arrangement.End) {
+            if (done) {
+                Button(onClick = onDismiss) { Text(t("Close")) }
+            } else {
+                TextButton(onClick = onDismiss) { Text(t("Cancel")) }
             }
         }
     }
