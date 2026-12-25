@@ -138,10 +138,30 @@ final class Conversation {
     /// the core says otherwise.
     private(set) var posting = Posting(mayPost: true, mayReact: true)
     private(set) var timeline: Timeline?
-    /// All that the core told of the timeline, in its order, what is not shown too: `items`
+    /// All that the core told of the timeline, in its order, what is not shown too: `whole`
     /// is made from it (`shown`). The core tells what changed (TimelineChanges.swift); what it
     /// does not name stays as it was, the very same values.
     @ObservationIgnored private var told: [TimelineItem] = []
+    /// What there is to show, all of it: `items`, but for older messages that wait for the
+    /// reader's hand (`handMoves`).
+    @ObservationIgnored private var whole: [TimelineItem] = []
+    /// Whether the reader moves the conversation with a finger, or it still moves from that
+    /// (`ScrollWatched`). Older messages that come in just then wait until it stands still:
+    /// iOS puts the conversation back where the finger has it, so what was read went down by
+    /// the height of what came above it, and the reader up by as much
+    /// (`HoldsThePlaceRead`). All else is shown as it comes.
+    @ObservationIgnored var handMoves = false {
+        didSet { if handMoves != oldValue { letIn() } }
+    }
+    /// Whether a message is looked for (`goTo`): what comes is then shown as it comes.
+    @ObservationIgnored var seeking = false {
+        didSet { if seeking != oldValue { letIn() } }
+    }
+    /// Whether older messages wait so.
+    @ObservationIgnored private var olderWaits = false
+    /// Whether the start of the room was reached while older messages wait: said with them, for
+    /// the spinner over the messages goes then, which moves what is under it too.
+    @ObservationIgnored private var startWaits = false
     /// Whether the start of the timeline is among `told`.
     @ObservationIgnored private var hasStart = false
     /// Whether the changes stopped fitting `told` (which should never be): the whole list is
@@ -278,6 +298,7 @@ final class Conversation {
         do {
             let live = at == nil && thread == nil
             lost = false
+            startWaits = false
             timelines += 1
             let mine = timelines
             let heard = TimelineChangesHeard { [weak self] changes in
@@ -287,7 +308,7 @@ final class Conversation {
                     // Count every batch, including any that could not be applied.
                     if let n = self.batchesWhileWaiting { self.batchesWhileWaiting = n + 1 }
                     #endif
-                    let before = self.items
+                    let before = self.whole
                     let after: [TimelineItem]
                     if !self.lost, let set = setInPlace(changes, to: &self.told, shown: before) {
                         // Only items set in their places, each shown as the one before it
@@ -363,7 +384,11 @@ final class Conversation {
     /// Shows `items`, and keeps what the page reads of them (above) up with them. (The line
     /// above what is new is looked for only where it may have moved: not where only other
     /// items were set in their places.)
-    private func show(_ items: [TimelineItem], lineMoved: Bool = true) {
+    private func show(_ all: [TimelineItem], lineMoved: Bool = true) {
+        whole = all
+        let below = handMoves && !seeking ? withoutOlder(all) : nil
+        olderWaits = below != nil
+        let items = below ?? all
         // (More items over the first message that was shown: older ones, loaded above it.)
         if items.count > self.items.count, let first = self.items.firstIndex(where: { $0.message != nil }),
            let moved = items.firstIndex(where: { $0.id == self.items[first].id }), moved > first {
@@ -379,6 +404,28 @@ final class Conversation {
         guard lineMoved else { return }
         let line = items.first { if case .readMarker = $0 { true } else { false } }?.id
         if newLine != line { newLine = line }
+    }
+
+    /// `all`, without what came above the first message that is shown now, which stands under
+    /// what it stood under: older messages, loaded while the reader's hand moves the
+    /// conversation (`handMoves`). Nil where nothing came above it.
+    private func withoutOlder(_ all: [TimelineItem]) -> [TimelineItem]? {
+        guard let first = items.firstIndex(where: { $0.message != nil }),
+              let now = all.firstIndex(where: { $0.id == items[first].id }), now > first else { return nil }
+        let under = all[now...]
+        // (A line above it that stands elsewhere now is not shown twice.)
+        return items[..<first].filter { line in !under.contains { $0.id == line.id } } + under
+    }
+
+    /// Shows what waited for the reader's hand, once nothing keeps it waiting.
+    private func letIn() {
+        guard !handMoves || seeking else { return }
+        if olderWaits { show(whole) }
+        if startWaits {
+            startWaits = false
+            // (Not where the timeline began anew meanwhile, after a gap.)
+            if hasStart || opened.at != nil || opened.thread != nil { atStart = true }
+        }
     }
 
     #if DEBUG
@@ -450,7 +497,11 @@ final class Conversation {
             // now (`open`), and opened anew only where it came back before it was open.)
             guard timeline === self.timeline else { continue }
             olderFailed = start == nil
-            if let start { atStart = start }
+            if start == true, handMoves, !seeking {
+                startWaits = true
+            } else if let start {
+                atStart = start
+            }
             return
         }
     }

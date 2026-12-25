@@ -107,6 +107,9 @@ struct FoundRoom: View {
 @MainActor
 func goTo(_ wanted: String, in conversation: Conversation, around: Bool, inThread: Bool = false, _ scroller: ScrollViewProxy, fits: Binding<Bool>,
           looking: Binding<Bool>, marked: Binding<String?>, marking: Bool = true, furniture: Furniture? = nil, missing: () -> Void) async {
+    // (Older messages do not wait for a finger that moves the conversation meanwhile.)
+    conversation.seeking = true
+    defer { conversation.seeking = false }
     func item() -> String? { conversation.items.first { $0.message?.eventId == wanted }?.id }
     func pause() async { try? await Task.sleep(for: .milliseconds(100)) }
     // The room could not be opened: that is said, and there is nothing to look through.

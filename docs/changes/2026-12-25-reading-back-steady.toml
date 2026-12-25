@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "Reading back in a conversation, the messages stay under your finger as older ones load: they no longer jump by a page."
+nl = "Als je terugleest in een gesprek, blijven de berichten onder je vinger terwijl oudere worden geladen: ze verspringen niet meer een heel stuk."
+es = "Al leer hacia atrás en una conversación, los mensajes siguen bajo tu dedo mientras se cargan los anteriores: ya no saltan una página."

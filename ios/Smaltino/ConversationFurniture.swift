@@ -277,7 +277,7 @@ struct ConversationFurniture: ViewModifier {
                     .zIndex(1)
             }
             content
-                .modifier(ScrollWatched(furniture: furniture))
+                .modifier(ScrollWatched(furniture: furniture, conversation: conversation))
                 .environment(furniture)
                 .environment(conversation)
                 .environment(\.conversationRoom, ConversationRoom(id: roomId, sealed: room?.isEncrypted ?? true))
@@ -769,7 +769,8 @@ private struct PlaceHeld: ViewModifier {
 /// longer after each failure in a row. Each page once the conversation stands still: iOS
 /// takes no place to go to from the app while the reader's finger moves it, or it still moves
 /// from that, so a page that came then moved what was read by its height after all
-/// (`HoldsThePlaceRead`); and one that came on the way up to the line above what is new, as
+/// (`HoldsThePlaceRead`; one that was asked for before that waits, `Conversation.handMoves`);
+/// and one that came on the way up to the line above what is new, as
 /// the spinner passed, had the conversation put back by its height from a place on the way,
 /// short of the line (UnreadAwayTests).
 struct AsksForOlder: ViewModifier {
@@ -806,6 +807,7 @@ struct AsksForOlder: ViewModifier {
 /// the conversation, and `EndWatched` tells the last).
 private struct ScrollWatched: ViewModifier {
     let furniture: Furniture
+    let conversation: Conversation
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
@@ -817,7 +819,10 @@ private struct ScrollWatched: ViewModifier {
                     let moving = phase == .interacting || phase == .decelerating
                     if moving != furniture.moving { furniture.moving = moving }
                     furniture.goes = phase != .idle
+                    conversation.handMoves = moving
                 }
+                // (Left while it still moves, as a page opens over it: iOS tells no end of that.)
+                .onDisappear { conversation.handMoves = false }
                 // How much of the conversation lies below what is on screen: at the end, none.
                 // (What is on screen reaches under the box, as far as its inset: the end of the
                 // messages stands that far above its foot. Not the container's size, which is
