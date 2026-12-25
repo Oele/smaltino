@@ -377,7 +377,7 @@ struct StickerBody: View {
                     _ = try await session.client.addToPack(roomId: roomId, key: pack.key, name: name, mime: read.mime, bytes: read.bytes,
                                                            width: read.width, height: read.height, usage: .both)
                 } else {
-                    // One's own pack is kept with the account: the pictures first, then all at once.
+                    // One's own pack is changed as a whole: the pictures first, then all at once.
                     let url = try await session.client.uploadForPack(mime: read.mime, bytes: read.bytes)
                     own.append(PackImage(name: name, url: url, body: name, mime: read.mime, width: read.width, height: read.height,
                                          size: UInt64(read.bytes.count)))

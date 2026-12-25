@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::{App, Error, Person, Result, rings::now_ms};
+use crate::{App, Error, Person, Result, rings::now_ms, stickers::hidden};
 
 /// Where it is kept, in the account's store.
 const STORE_KEY: &[u8] = b"smaltino.parental";
@@ -334,6 +334,9 @@ impl App {
         let mut seen = HashSet::new();
         let mut people = Vec::new();
         for room in self.client.joined_rooms() {
+            if hidden(&room) {
+                continue;
+            }
             // (Asked of the server where this device does not hold them all: a list of rooms
             // does not bring every member along.)
             for member in room

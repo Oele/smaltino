@@ -192,7 +192,7 @@ fun Picker(
                 if (pack.roomId != null) {
                     client.addToPack(roomId, pack.key, name, read.mime, read.bytes, read.width, read.height, PackUse.BOTH)
                 } else {
-                    // One's own pack is kept with the account: the pictures first, then all at once.
+                    // One's own pack is changed as a whole: the pictures first, then all at once.
                     val url = client.uploadForPack(read.mime, read.bytes)
                     own += PackImage(name, url, name, read.mime, read.width, read.height, read.bytes.size.toULong())
                 }

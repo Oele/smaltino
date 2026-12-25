@@ -67,6 +67,7 @@ use crate::{
     App, Callback, Error, Person, Result, Subscription,
     joins::Way,
     room_address::new_room_alias,
+    stickers::hidden,
     timeline::describe,
     unread_gaps::{Counted, Filling},
 };
@@ -1471,7 +1472,8 @@ impl App {
     }
 
     /// Calls `on_update` with the room list, most recently active first, now and whenever
-    /// anything in it changes. Rooms the user has left are not included. The list starts
+    /// anything in it changes. Rooms the user has left are not included, nor is the one that
+    /// holds their own emoji (`stickers/own.rs`). The list starts
     /// with the first two hundred rooms; the handle that is returned narrows it down to
     /// the rooms whose name matches a text, and asks for more. Updates stop when the
     /// handle is dropped.
@@ -1583,7 +1585,10 @@ impl App {
                 let shown = pages * page;
                 let allowed: Vec<&RoomListItem> = {
                     let rules = rules.borrow_and_update();
-                    rooms.iter().filter(|room| rules.allows(room)).collect()
+                    rooms
+                        .iter()
+                        .filter(|room| rules.allows(room) && !hidden(room))
+                        .collect()
                 };
                 let mut visible = Vec::with_capacity(shown.min(allowed.len()));
                 let mut has_more = false;
