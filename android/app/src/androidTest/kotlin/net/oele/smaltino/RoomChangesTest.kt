@@ -167,10 +167,11 @@ class RoomChangesTest : MadeRoomTest() {
         waitFor("what is said next", hasText("the end is followed"))
 
         // Further up: the line stays, and so does what is over it.
-        for (turn in 1..8) {
-            if (shown(closed and many(12))) break
-            app.onNode(hasTestTag("messages")).performTouchInput { swipeDown() }
+        // (Away from the end first, a little at a time: a tall screen has that line in sight there.)
+        for (turn in 1..12) {
+            app.onNode(hasTestTag("messages")).performTouchInput { swipeDown(centerY, centerY + height / 5, 800) }
             app.waitForIdle()
+            if (shown(closed and many(12))) break
         }
         val long = lines and many(12)
         waitFor("the long run in one line", closed and many(12))
