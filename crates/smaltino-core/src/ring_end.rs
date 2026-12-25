@@ -51,6 +51,7 @@ use vermiculatum::{
 
 use crate::{
     Session,
+    redactions::Named,
     rings::{self, DECLINE_TYPES, INVITE_TYPE, now_ms},
     rooms::{SLOT_EVENT_TYPES, slot_keys},
 };
@@ -292,10 +293,10 @@ async fn look(
                 )
         })
     });
-    let redacted = since.iter().any(|event| {
-        event["type"] == "m.room.redaction"
-            && (event["redacts"] == event_id || event["content"]["redacts"] == event_id)
-    });
+    let named = Named::in_state(&state);
+    let redacted = since
+        .iter()
+        .any(|event| event["type"] == "m.room.redaction" && named.event(event) == Some(event_id));
     if taken_back || redacted {
         return Ok(Some(RingEnd::GivenUp));
     }

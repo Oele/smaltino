@@ -32,6 +32,7 @@ use vermiculatum::Member;
 use crate::{
     Error, Result,
     calls::{CallEmoji, CallUpdate},
+    redactions::Named,
     rings::now_ms,
     status::is_one_emoji,
 };
@@ -97,16 +98,16 @@ pub(crate) enum Heard {
 }
 
 impl Heard {
-    /// Reads an event as the homeserver, or its decryption, gives it.
-    pub(crate) fn read(event: &Value) -> Option<Self> {
+    /// Reads an event as the homeserver, or its decryption, gives it, in a room where
+    /// redactions name the event they take away as `named` says.
+    pub(crate) fn read(event: &Value, named: Named) -> Option<Self> {
         let text = |value: &Value| value.as_str().map(str::to_owned);
         let content = &event["content"];
         let relates = &content["m.relates_to"];
         let sent = event["origin_server_ts"].as_u64().unwrap_or_default();
         match event["type"].as_str()? {
-            // (In the content from room version 11 on.)
             "m.room.redaction" => Some(Self::Redacted {
-                event_id: text(&content["redacts"]).or_else(|| text(&event["redacts"]))?,
+                event_id: named.event(event)?.to_owned(),
             }),
             "m.reaction" if relates["rel_type"] == "m.annotation" && is_hand(&relates["key"]) => {
                 Some(Self::Hand {
@@ -507,13 +508,14 @@ pub(crate) async fn ask(
             ),
             ..Default::default()
         };
+        let named = Named::of(&room);
         match room.relations(id, options).await {
             Ok(listed) => {
                 let hands = listed
                     .chunk
                     .iter()
                     .filter_map(|event| event.raw().deserialize_as_unchecked::<Value>().ok())
-                    .filter_map(|event| Heard::read(&event))
+                    .filter_map(|event| Heard::read(&event, named))
                     .filter(|heard| matches!(heard, Heard::Hand { .. }))
                     .collect();
                 let told = Heard::Listed {
@@ -555,7 +557,7 @@ mod tests {
         Heard::read(&json!({
             "type": "m.reaction", "event_id": event_id, "sender": by, "origin_server_ts": 1,
             "content": { "m.relates_to": { "event_id": membership, "key": "🖐️", "rel_type": "m.annotation" } },
-        }))
+        }), Named::InContent)
         .unwrap()
     }
 
@@ -566,7 +568,7 @@ mod tests {
                 "emoji": emoji, "name": "generic",
                 "m.relates_to": { "event_id": membership, "rel_type": "m.reference" },
             },
-        }))
+        }), Named::InContent)
         .unwrap()
     }
 
@@ -596,7 +598,7 @@ mod tests {
             "type": "m.reaction", "event_id": "$hand", "sender": ELI, "origin_server_ts": 7,
             "content": { "m.relates_to": { "event_id": "$in", "key": "🖐️", "rel_type": "m.annotation" } },
         });
-        let read = Heard::read(&raised);
+        let read = Heard::read(&raised, Named::InContent);
         let Some(Heard::Hand {
             event_id,
             by,
@@ -614,15 +616,19 @@ mod tests {
         // version 11 on and before.
         assert_eq!(
             Heard::read(
-                &json!({ "type": "m.reaction", "event_id": "$hand", "sender": ELI, "content": {} })
+                &json!({ "type": "m.reaction", "event_id": "$hand", "sender": ELI, "content": {} }),
+                Named::InContent
             ),
             None
         );
-        for lowered in [
-            json!({ "type": "m.room.redaction", "content": { "redacts": "$hand" } }),
-            json!({ "type": "m.room.redaction", "redacts": "$hand", "content": {} }),
-        ] {
-            assert_eq!(Heard::read(&lowered), Some(redaction("$hand")));
+        let within = json!({ "type": "m.room.redaction", "content": { "redacts": "$hand" } });
+        let beside = json!({ "type": "m.room.redaction", "redacts": "$hand", "content": {} });
+        for (lowered, named) in [(&within, Named::InContent), (&beside, Named::Beside)] {
+            assert_eq!(Heard::read(lowered, named), Some(redaction("$hand")));
+        }
+        // Named where no homeserver of this room looked at it, it lowers nothing.
+        for (lowered, named) in [(&within, Named::Beside), (&beside, Named::InContent)] {
+            assert_eq!(Heard::read(lowered, named), None);
         }
         let shown = |emoji: &str| {
             json!({
@@ -631,16 +637,20 @@ mod tests {
             })
         };
         assert!(
-            matches!(Heard::read(&shown("👍")), Some(Heard::Emoji { emoji, .. }) if emoji == "👍")
+            matches!(Heard::read(&shown("👍"), Named::InContent), Some(Heard::Emoji { emoji, .. }) if emoji == "👍")
         );
         // One emoji, and nothing else.
         for other in ["", "ok", "👍👍", "a", "👍 come here", "1"] {
-            assert_eq!(Heard::read(&shown(other)), None, "{other:?}");
+            assert_eq!(
+                Heard::read(&shown(other), Named::InContent),
+                None,
+                "{other:?}"
+            );
         }
         // An ordinary reaction to a message.
         let mut thumb = raised;
         thumb["content"]["m.relates_to"]["key"] = "👍".into();
-        assert_eq!(Heard::read(&thumb), None);
+        assert_eq!(Heard::read(&thumb, Named::InContent), None);
     }
 
     #[test]

@@ -27,6 +27,7 @@ use vermiculatum_matrix_sdk::SfuAccess;
 use crate::{
     App, Callback, Error, Result, Subscription,
     gestures::{self, Gestures, Heard, Wanted},
+    redactions::Named,
     rings::{AUDIO, Rung, VIDEO, heard_of, in_two, now_ms},
     rooms::{call_members_as_read, in_call, membership_since},
     status::is_one_emoji,
@@ -434,12 +435,12 @@ impl App {
         let hearing = room
             .client()
             .event_handler_drop_guard(room.add_event_handler({
-                let hear = hear.clone();
+                let (hear, room) = (hear.clone(), room.clone());
                 move |raw: Raw<AnySyncTimelineEvent>| {
                     if let Some(heard) = raw
                         .deserialize_as_unchecked()
                         .ok()
-                        .and_then(|event| Heard::read(&event))
+                        .and_then(|event| Heard::read(&event, Named::of(&room)))
                     {
                         let _ = hear.send(heard);
                     }
