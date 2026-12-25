@@ -651,13 +651,13 @@ async fn a_ring_declined_during_the_callers_silence_is_over() {
 
     // Nor does his device ring for a ring that goes on from it: sent before word of his decline.
     let room_id = <&RoomId>::try_from(&*room).unwrap();
-    let rooms = ann.app.client().get_room(room_id).unwrap();
+    let hers = ann.app.client().get_room(room_id).unwrap();
     let id = <&EventId>::try_from(&*first.event_id).unwrap();
-    let ring = rooms.event(id, None).await.unwrap();
-    let mut content: Value = ring.raw().get_field("content").unwrap().unwrap();
-    let kind: String = ring.raw().get_field("type").unwrap().unwrap();
+    let first_event = hers.event(id, None).await.unwrap();
+    let mut content: Value = first_event.raw().get_field("content").unwrap().unwrap();
+    let kind: String = first_event.raw().get_field("type").unwrap().unwrap();
     content["net.oele.smaltino.goes_on_from"] = json!(first.event_id);
-    let sent = rooms.send_raw(&kind, content).await.unwrap();
+    let sent = hers.send_raw(&kind, content).await.unwrap();
     let again = sent.response.event_id;
     let bobs = bob.app.client().get_room(room_id).unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
