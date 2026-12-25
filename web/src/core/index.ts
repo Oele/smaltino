@@ -1091,17 +1091,17 @@ export class Client {
     return this.openCall("joinCall", [roomId], listener);
   }
 
-  /** Resolves an encrypted two-person room for a call from a profile. */
-  directCallRoom(userId: string): Promise<string> {
-    return this.call("directCallRoom", [userId]);
+  /** The encrypted conversation with just this person, for a call to them; where there is none, a new one with `make`, else none. */
+  async directCallRoom(userId: string, make: boolean): Promise<string | undefined> {
+    return (await this.call<string | null | undefined>("directCallRoom", [userId, make])) ?? undefined;
   }
 
-  /** Verifies the recipient again before joining the call. */
-  joinPersonCall(roomId: string, userId: string, listener: (update: CallUpdate) => void): Promise<JoinedCall> {
-    return this.openCall("joinPersonCall", [roomId, userId], listener);
+  /** Calls one person, as `joinCall` joins, but only where the room is (still) an encrypted conversation with just them. */
+  joinPersonCall(roomId: string, userId: string, video: boolean, listener: (update: CallUpdate) => void): Promise<JoinedCall> {
+    return this.openCall("joinPersonCall", [roomId, userId, video], listener);
   }
 
-  private async openCall(method: "joinCall" | "joinPersonCall", args: string[], listener: (update: CallUpdate) => void): Promise<JoinedCall> {
+  private async openCall(method: "joinCall" | "joinPersonCall", args: (string | boolean)[], listener: (update: CallUpdate) => void): Promise<JoinedCall> {
     const number = ++lastNumber;
     listeners.set(number, listener as (value: unknown) => void);
     try {

@@ -27,7 +27,7 @@ import type { CallSfu } from "./core/generated/CallSfu";
 import type { CallStatus } from "./core/generated/CallStatus";
 import type { CallUpdate } from "./core/generated/CallUpdate";
 
-/** A call from a profile or direct conversation is for this person even if the room changes before joining. */
+/** One person who is called, by voice or by video, in the conversation with just them: refused by the core where others are in it by then. */
 export interface PersonCall {
   readonly userId: string;
   readonly name: string;
@@ -37,7 +37,7 @@ export interface PersonCall {
 /** What a call looks like from outside, for whatever shows it. */
 export interface CallState {
   roomId: string;
-  /** The profile's name, even before a new conversation has a useful name. */
+  /** Whoever is called, by name: a conversation just made for it may have none of its own yet. */
   personName?: string;
   /** Our own standing in the call, as the core tells it; "connecting" before it has told. */
   status: CallStatus | "connecting";
@@ -168,13 +168,21 @@ export class Call {
     this.onChange(this.state);
   }
 
-  /** Begins: the membership first, then the SFU and the microphone. */
+  /** Whether it is over: nothing more comes of it. */
+  get over(): boolean {
+    return this.ended;
+  }
+
+  /**
+   * Begins: the membership first, then the SFU and the microphone; and the camera, where one
+   * `person` is called by video.
+   */
   async start(person?: PersonCall): Promise<void> {
     this.change({ personName: person && (person.name.trim() || person.userId) });
     try {
       const listen = (update: CallUpdate) => void this.hear(update);
       const joined = person
-        ? await this.client.joinPersonCall(this.state.roomId, person.userId, listen)
+        ? await this.client.joinPersonCall(this.state.roomId, person.userId, person.video, listen)
         : await this.client.joinCall(this.state.roomId, listen);
       // Leaving before the worker returned the handle still releases our membership.
       if (this.ended) return joined.close();
@@ -190,9 +198,11 @@ export class Call {
         this.wantsMicrophone = false;
         this.change({ muted: true, problem: t("The microphone could not be used: {problem}", { problem: e instanceof Error ? e.message : String(e) }) });
       }
-      // Only an explicit video call asks for the camera at the start. Sound
-      // doesn't have to wait for permission. An earlier manual choice wins.
-      if (person?.video && !this.left && !this.ended && !this.cameraChosen) await this.film(true);
+      // A video call begins with the camera on, asked for once there is sound, which need not
+      // wait for that answer. What was chosen since goes before it: turned off, it stays off,
+      // and one turned on before the SFU was reached goes out now.
+      const camera = this.cameraChosen ? this.state.camera : person?.video;
+      if (camera && !this.left && !this.ended) await this.film(true);
     } catch (e) {
       // (Left while its SFU was being reached, which LiveKit's library then gives up as
       // "Client initiated disconnect": simply left.)

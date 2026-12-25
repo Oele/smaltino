@@ -21,6 +21,11 @@ topic: string | null, membership: Membership, is_direct: boolean,
  */
 direct_with: string | null, 
 /**
+ * Who can be called here by voice or by video: the other one of an encrypted conversation
+ * of two, with nobody else in it or invited (`person_calls.rs`).
+ */
+call_partner: string | null, 
+/**
  * The room that replaced this one in an upgrade, if one did: this one is no longer used.
  */
 replaced_by: string | null, 

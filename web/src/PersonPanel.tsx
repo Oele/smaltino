@@ -150,10 +150,13 @@ export function PersonPanel({
   const isInvited = member?.membership === "invited";
   const calls = useContext(CallsContext);
   const suspended = useSuspended();
-  const canCall = !isOwn && !suspended && !calls.state && !asking && !reporting;
+  const canCall = !isOwn && !suspended && (!calls.state || calls.state.over) && !asking && !reporting;
+  // Asked first where there is no conversation to call them in: whether to make one, by video or not.
+  const [newCall, setNewCall] = useState<{ video: boolean }>();
+  useEffect(() => setNewCall(undefined), [client, userId]);
   const pending = useRef<(() => void) | undefined>(undefined);
-  // Closing this profile or moving to a different person or account cancels the
-  // request even if the server is still making the conversation.
+  // Closing this panel, or looking at someone else or from another account, begins no call
+  // after it, also where the server is still making the conversation.
   useLayoutEffect(() => {
     const cancel = () => pending.current?.();
     window.addEventListener(LEAVING_ACCOUNT, cancel);
@@ -164,7 +167,7 @@ export function PersonPanel({
       cancel();
     };
   }, [client, room.id, userId, canCall]);
-  function callPerson(video: boolean) {
+  function callPerson(video: boolean, make = false) {
     if (!canCall || busy || pending.current) return;
     setBusy("call");
     setProblem(undefined);
@@ -180,18 +183,23 @@ export function PersonPanel({
       finish();
       setProblem(t("The conversation could not be opened. Try again."));
     }, 30_000);
-    // The room this profile was opened in can be a group. Ask for the direct
-    // conversation and wait for its own summary, even beyond the list's first page.
-    client.directCallRoom(userId).then((id) => {
+    // In the conversation with just them, wherever they are looked at: it is asked for by
+    // itself, as it may have been made just now, or be far down the list.
+    client.directCallRoom(userId, make).then((id) => {
       if (pending.current !== finish) return;
+      if (id === undefined) {
+        finish();
+        setNewCall({ video });
+        return;
+      }
       watch = client.watchRooms(({ rooms }) => {
         if (pending.current !== finish) return;
-        // A new room can reach sync before the m.direct entry needed to call this person.
-        const target = rooms.find((r) => r.id === id && r.membership === "joined" && r.is_encrypted && r.direct_with === userId);
+        // (It may be there before the word that it is the conversation with them.)
+        const target = rooms.find((r) => r.id === id && r.membership === "joined" && r.call_partner === userId);
         if (!target) return;
         finish();
         if (calls.join(target, { userId, name, video })) {
-          onClose();
+          onClose?.();
           onOpenRoom(id);
         }
       }, "all", [id]);
@@ -318,6 +326,20 @@ export function PersonPanel({
         >
           <TextInput label={t("Reason (optional)")} value={why} onChange={setWhy} limit={300} />
         </ConfirmDialog>
+      )}
+      {/* Before a conversation is made, and they are invited to it, for a call: what comes of it. */}
+      {newCall && (
+        <ConfirmDialog
+          title={t("Call {name}?", { name })}
+          text={t("You have no encrypted conversation with {name} yet. One is made, and {name} is invited to it. They can answer once they have accepted the invitation.", { name })}
+          action={t("Invite and call")}
+          danger={false}
+          onConfirm={async () => {
+            setNewCall(undefined);
+            callPerson(newCall.video, true);
+          }}
+          onCancel={() => setNewCall(undefined)}
+        />
       )}
       {/* Taking them out and banning them, asked first in a dialog, as on Android and iOS
           (the question stood in the panel, its red answer filled and first). */}

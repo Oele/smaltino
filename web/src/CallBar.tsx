@@ -17,7 +17,10 @@ import { Unfold } from "./Unfold";
 /** The call that is going on here, if any, and what can be done about calls. */
 export interface Calls {
   state?: CallState;
-  /** Calling a person never displaces an existing call. */
+  /**
+   * Joins the call of a room, or starts it; leaves the one that was going on elsewhere. Calling
+   * one `person` there takes no other call's place. Whether it was begun.
+   */
   join(room: RoomSummary, person?: PersonCall): boolean;
   mute(muted: boolean): void;
   /** Turns the camera on or off. */
@@ -34,7 +37,7 @@ export interface Calls {
   showScreen(on: boolean): void;
 }
 
-/** The same choices in the conversation bar, its menu and room info. */
+/** Something that can be done about a call in a room: the same in the conversation's bar, under its "More" and in the room's info. */
 export interface RoomCallAction {
   icon: "phone" | "call";
   label: string;
@@ -42,17 +45,18 @@ export interface RoomCallAction {
   onSelect: () => boolean;
 }
 
-export function roomCallActions(calls: Calls, room: RoomSummary, ownId: string, suspended: boolean): RoomCallAction[] {
+/** The calls a room offers, none while in its call: joined where one is going on; in a conversation of two begun by voice or by video; else begun. */
+export function roomCallActions(calls: Calls, room: RoomSummary, suspended: boolean): RoomCallAction[] {
   if (suspended || room.membership !== "joined" || room.is_space || calls.state?.roomId === room.id) return [];
   const join = () => calls.join(room);
   if (room.in_call.length) return [{ icon: "call", label: t("Join the call"), short: t("Join"), onSelect: join }];
-  const other = room.direct_with;
-  if (!room.is_direct || !other || other === ownId || !room.is_encrypted || room.member_count > 2) {
+  const other = room.call_partner;
+  if (!other) {
     return [{ icon: "call", label: t("Start a call"), short: t("Call"), onSelect: join }];
   }
-  // Start only in this DM. The core rechecks the exact room and person, including
-  // any new invitation, before joining. Never retry a refusal as a group call.
-  if (calls.state) return [];
+  // A call to one person takes no other call's place. The core looks at the room and at who is
+  // in it again before it joins: refused, it is not begun as a call of the room instead.
+  if (calls.state && !calls.state.over) return [];
   const start = (video: boolean) => calls.join(room, { userId: other, name: room.name || localpart(other), video });
   return [
     { icon: "phone", label: t("Voice call"), onSelect: () => start(false) },

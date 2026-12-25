@@ -21991,7 +21991,7 @@ const keysStayInPage = (page: Page) =>
   });
 const KEYS_STAY_IN_PAGE = "Playwright's WebKit on the Mac cannot hand a call's keys to LiveKit's worker (the keychain is locked over ssh); Safari can";
 
-// A profile in a group must lead to a call in the private conversation with the person.
+// Someone looked at in a group is called in the conversation with just them.
 async function groupForProfile(a: Page, ann: User, ben: User, ours: string, theirs: string) {
   const cy = await register(`profilecy${runId()}`);
   const room = await createPlainRoom(ours, "Workshop", [ben, cy]);
@@ -22012,6 +22012,15 @@ async function groupForProfile(a: Page, ann: User, ben: User, ours: string, thei
   return { room, profile };
 }
 
+/** Where there is no conversation with them yet: what a call does first is said, before anyone is invited. */
+async function inviteAndCall(a: Page, name: string) {
+  const question = a.getByRole("alertdialog", { name: `Call ${name}?` });
+  await expect(question).toContainText(`You have no encrypted conversation with ${name} yet.`);
+  await expect(question).toContainText(`${name} is invited to it.`);
+  await question.getByRole("button", { name: "Invite and call" }).click();
+  await expect(question).toHaveCount(0);
+}
+
 test("closing a profile while opening a direct call cancels the call", async ({ browser }) => {
   const run = runId();
   const ann = await register(`pendingann${run}`);
@@ -22021,7 +22030,16 @@ test("closing a profile while opening a direct call cancels the call", async ({ 
   await signIn(a, ann);
   const { room, profile } = await groupForProfile(a, ann, ben, ours, await apiToken(ben));
   if (process.env.SHOTS) await a.screenshot({ path: "../.lab/shots/person-calls.png" });
-  // A failure to make the private room leaves the profile open, ready to try again.
+  // Said first, where there is no conversation with them: turned down, nothing is made.
+  await profile.getByRole("button", { name: "Voice call" }).click();
+  const question = a.getByRole("alertdialog", { name: `Call ${ben.name}?` });
+  await expect(question).toBeVisible();
+  if (process.env.SHOTS) await a.screenshot({ path: "../.lab/shots/person-call-new.png" });
+  await question.getByRole("button", { name: "Cancel" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(profile.getByRole("button", { name: "Voice call" })).toBeEnabled();
+  expect(await joinedRooms(ours)).toEqual([room]);
+  // A failure to make the conversation leaves the profile open, ready to try again.
   const create = /\/createRoom(?:\?|$)/;
   const refuse = async (route: Route) => {
     if (route.request().method() !== "POST") return route.continue();
@@ -22029,6 +22047,7 @@ test("closing a profile while opening a direct call cancels the call", async ({ 
   };
   await a.context().route(create, refuse);
   await profile.getByRole("button", { name: "Voice call" }).click();
+  await inviteAndCall(a, ben.name);
   await expect(profile.getByRole("alert")).toBeVisible();
   await expect(profile.getByRole("button", { name: "Video call" })).toBeEnabled();
   await expect(a.locator(".in-call-bar")).toHaveCount(0);
@@ -22047,6 +22066,7 @@ test("closing a profile while opening a direct call cancels the call", async ({ 
       button.click();
       button.click();
     });
+    await inviteAndCall(a, ben.name);
     await expect.poll(() => requested).toBe(1);
     await expect(profile.getByRole("button", { name: "Voice call" })).toBeDisabled();
     await profile.getByRole("button", { name: "Close" }).click();
@@ -22094,7 +22114,7 @@ test("switching accounts while opening a call from a profile cancels the call", 
         this.onmessage = (event) => {
           if (event.data.event !== message.listener) return receive.call(this, event);
           const first = event.data.value.rooms[0];
-          if (first?.membership === "joined" && first.is_encrypted && first.direct_with === userId) {
+          if (first?.membership === "joined" && first.call_partner === userId) {
             direct = first.id;
             deliver = () => receive.call(this, event);
           }
@@ -22110,6 +22130,7 @@ test("switching accounts while opening a call from a profile cancels the call", 
   });
   const video = profile.getByRole("button", { name: "Video call" });
   await video.click();
+  await inviteAndCall(a, ben.name);
   await expect.poll(() => held.evaluate((pending) => pending.room())).not.toBe("");
   const direct = await held.evaluate((pending) => pending.room());
   expect(direct).not.toBe(room);
@@ -22168,7 +22189,7 @@ test("a voice call from a profile waits for the new direct conversation", async 
         this.addEventListener("message", ({ data }) => {
           if (data.event !== message.listener) return;
           const first = data.value.rooms[0];
-          if (first?.membership === "joined" && first.is_encrypted && !first.direct_with) id = first.id;
+          if (first?.membership === "joined" && first.is_encrypted && !first.call_partner) id = first.id;
         });
       }
       post.call(this, message, transfer as StructuredSerializeOptions);
@@ -22177,6 +22198,7 @@ test("a voice call from a profile waits for the new direct conversation", async 
   });
   const voice = profile.getByRole("button", { name: "Voice call" });
   await voice.click();
+  await inviteAndCall(a, ben.name);
   await expect.poll(() => early.evaluate((read) => read())).not.toBe("");
   const direct = await early.evaluate((read) => read());
   expect(saved[ben.userId]).toEqual([direct]);
@@ -22271,8 +22293,8 @@ async function directCall(browser: Browser, video: boolean, from: "profile" | "h
       await expect(camera).toBeHidden();
       await header.getByRole("button", { name: "More", exact: true }).click();
       const menu = a.getByRole("menu", { name: "More" });
-      await expect(menu.getByRole("menuitem").or(menu.getByRole("menuitemcheckbox"))).toHaveText([
-        "Voice call", "Video call", "Reading view", "Search", "Room info",
+      await expect(menu.getByRole("menuitem")).toHaveText([
+        "Voice call", "Video call", "Search", "Room info",
       ]);
       if (process.env.SHOTS) await a.screenshot({ path: "../.lab/shots/dm-call-menu.png" });
       await menu.getByRole("menuitem", { name: action }).click();
@@ -22407,6 +22429,45 @@ test("a voice call from a profile stays listen-only when the microphone is denie
 
 test("a video call from a profile keeps sound when the camera is denied", async ({ browser }) => {
   await directCall(browser, true, "profile", "camera");
+});
+
+// Someone else invited while the call is being set up: nobody is called, not as a call of the
+// room either, and the reason is said.
+test("a call to one person reaches nobody once a third is invited", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`onlyann${run}`);
+  const ben = await register(`onlyben${run}`);
+  const cy = await register(`onlycy${run}`);
+  const a = await openPage(browser);
+  await signIn(a, ann);
+  await startNew(a, "Chat with someone");
+  await a.getByLabel("Who do you want to talk to?").fill(ben.userId);
+  await a.getByRole("button", { name: ben.userId }).click();
+  const header = a.locator(".room > header");
+  await expect(header.getByRole("button", { name: "Voice call" })).toBeVisible();
+  const ours = await apiToken(ann);
+  const [direct] = await joinedRooms(ours);
+  // The homeserver takes its time to say which SFU it has.
+  let asked = 0;
+  let release!: () => void;
+  const waiting = new Promise<void>((done) => { release = done; });
+  await a.context().route((url) => url.pathname.endsWith("/rtc/transports"), async (route) => {
+    asked++;
+    await waiting;
+    await route.continue();
+  });
+  const bar = a.locator(".in-call-bar");
+  try {
+    await header.getByRole("button", { name: "Voice call" }).click();
+    await expect.poll(() => asked).toBeGreaterThan(0);
+    await inviteToRoom(ours, direct!, cy);
+  } finally {
+    release();
+  }
+  await expect(bar).toContainText("Nobody was called: this is no longer an encrypted conversation with just the two of you.", { timeout: 30_000 });
+  await bar.getByRole("button", { name: "Close" }).click();
+  expect((await rawEvents(ours, direct!)).some(({ type }) => /\.(call\.member|rtc\.member|rtc\.notification)$/.test(type))).toBe(false);
+  await expect(header.getByRole("button", { name: "Start a call" })).toBeVisible();
 });
 
 // A call with sound, between two people in an encrypted conversation: begun by one, seen
@@ -24916,14 +24977,10 @@ test("someone is invited from the info of a conversation of two", async ({ brows
   await expect(toast(r)).toContainText(`Invited ${tove.name}.`);
   await expect(messages(r).getByText(`You invited ${tove.name}`)).toBeVisible();
 
-  // The joined count still says two. Refuse a video call now that there is a third
-  // invitation. No fallback to a group call, no search for a different DM.
-  await r.locator(".room > header").getByRole("button", { name: "Video call" }).click();
-  const bar = r.locator(".in-call-bar");
-  await expect(bar).toContainText("the call needs an encrypted conversation with just this person");
-  await bar.getByRole("button", { name: "Close" }).click();
-  expect(await joinedRooms(rosaToken)).toEqual([direct!]);
-  expect((await rawEvents(rosaToken, direct!)).some(({ type }) => type.endsWith(".call.member") || type.endsWith(".rtc.member"))).toBe(false);
+  // With a third invited, Sven is not called from here any more: a call here is the room's.
+  const barActions = r.locator(".room > header");
+  await expect(barActions.getByRole("button", { name: "Start a call" })).toHaveCount(1);
+  await expect(barActions.getByRole("button", { name: /^(Voice call|Video call)$/ })).toHaveCount(0);
 
   // Tove has the invitation, and joins; what she says reaches Rosa there.
   const t = await openPage(browser);
@@ -24932,7 +24989,6 @@ test("someone is invited from the info of a conversation of two", async ({ brows
   await row(t, /Invitation from|Rosa|dmrosa/).first().click();
   await t.getByRole("button", { name: "Accept", exact: true }).click();
   await expect(messages(r).getByText(`${tove.name} joined`)).toBeVisible({ timeout: 30_000 });
-  const barActions = r.locator(".room > header");
   await expect(barActions.getByRole("button", { name: "Start a call" })).toHaveCount(1);
   await expect(barActions.getByRole("button", { name: /^(Voice call|Video call)$/ })).toHaveCount(0);
   await say(t, "thanks for asking me in");

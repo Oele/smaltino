@@ -247,7 +247,7 @@ function Conversations({
       state: callState,
       join: (room, person) => {
         if (account.state !== "usable" || room.membership !== "joined") return false;
-        if (person && (call.current || !room.is_encrypted || room.direct_with !== person.userId)) return false;
+        if (person && ((call.current && !call.current.over) || room.call_partner !== person.userId)) return false;
         // Answered or joined: the calls missed there are answered for too.
         void takeMissed(room.id);
         // One call at a time: joining another leaves the one before.

@@ -245,7 +245,7 @@ export function RoomView({
 }) {
   const calls = useContext(CallsContext);
   const suspended = useSuspended();
-  const callActions = roomCallActions(calls, room, client.userId, suspended);
+  const callActions = roomCallActions(calls, room, suspended);
   const [asking, setAsking] = useState<"invite" | "leave">();
   // Every command there is, while it is shown after "/help".
   const [help, setHelp] = useState<CommandHelp[]>();
