@@ -379,6 +379,7 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
     // The room's own emoji, first, pack by pack, where there are any; asked again once one
     // was added.
     var added by remember { mutableStateOf(0) }
+    val save = if (custom != null) rememberPackZip(custom.client, custom.roomId, personal = true) else null
     var adding by remember(custom?.client, custom?.roomId) { mutableStateOf(false) }
     val packs by produceState(emptyList<ImagePack>(), custom?.client, custom?.roomId, added) {
         val asked = custom ?: return@produceState
@@ -548,12 +549,15 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
         else -> LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.fillMaxWidth().weight(1f).padding(top = Space.xs), state = grid) {
             packs.forEachIndexed { index, pack ->
                 item(key = "pack:$index", span = { GridItemSpan(maxLineSpan) }) {
-                    Text(
-                        pack.name,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = Space.s, bottom = Space.xxs, start = Space.xs).semantics { heading() },
-                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            pack.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f).padding(top = Space.s, bottom = Space.xxs, start = Space.xs).semantics { heading() },
+                        )
+                        if (pack.roomId == null) save?.Personal()
+                    }
                 }
                 items(pack.images, key = { "pack:$index:${it.name}" }) { ownTile(it) }
             }

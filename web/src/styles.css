@@ -1301,7 +1301,8 @@ button.icon-button.back { display: none; }
 /* One as a reaction. */
 .reaction .custom-emoji { display: inline-block; height: 1.25em; width: auto; max-width: 3em; min-width: 1.25em; vertical-align: -0.25em; object-fit: contain; }
 /* Stickers: larger than emoji, each in a square of its own, in the same kind of box. */
-.sticker-pack { display: flex; justify-content: space-between; align-items: center; gap: var(--space-s); }
+.sticker-pack { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-xs); }
+.sticker-pack h3 { min-width: 0; overflow-wrap: anywhere; }
 .sticker-pack button { font-size: 0.75rem; font-weight: 400; }
 .sticker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr)); gap: var(--space-xs); }
 /* A room's packs, on a page of its info (RoomPacks.tsx): each picture over its name, as it is

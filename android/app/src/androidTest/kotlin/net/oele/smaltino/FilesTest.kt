@@ -15,6 +15,9 @@ import net.oele.smaltino.ui.SmaltinoTheme
 import net.oele.smaltino.ui.pasteEmojiPictures
 import net.oele.smaltino.ui.readEmojiFolder
 import androidx.compose.ui.test.hasAnyAncestor
+import net.oele.smaltino.core.PackUse
+import net.oele.smaltino.core.PackImage
+import java.util.zip.ZipFile
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -308,6 +311,97 @@ class FilesTest : AppTest() {
         waitFor("the emoji among the room's own", hasContentDescription(":glaze_kiln:"))
         app.onNode(hasContentDescription(":glaze_kiln:")).performClick()
         waitFor("its name in the box", hasTestTag("composer") and hasText(":glaze_kiln:"))
+    }
+
+    /** A member can keep a named room pack and their own, each with its original pictures. */
+    @Test
+    fun aMemberSavesRoomAndPersonalPacksAsZip() {
+        val ida = register("ida$run", "ida-secret-1")
+        register("jon$run", "jon-secret-1")
+        val jon = peer("jon$run", "jon-secret-1")
+        val room = runBlocking { jon.createRoom("Kiln", listOf(ida), false, null) }
+        val wave = picture(64, 48)
+        val pack = ByteArrayOutputStream()
+        ZipOutputStream(pack).use { zip ->
+            zip.putNextEntry(ZipEntry("wave.png"))
+            zip.write(wave)
+        }
+        runBlocking { jon.importEmojiZip(room, "Glaze", pack.toByteArray(), listOf("wave")) }
+        signIn("ida$run", "ida-secret-1")
+        waitFor("the invitation", hasText("Kiln"))
+        app.onNodeWithText("Kiln").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val client = (account.stage.value as Stage.SignedIn).client
+        val held = runBlocking { client.roomPacks(room) }.single()
+        assertTrue("a named pack", held.key.isNotEmpty())
+        assertFalse("a member cannot edit the pack", held.mayChange)
+        val mine = picture(32, 32)
+        runBlocking {
+            val url = client.uploadForPack("image/png", mine)
+            val image = PackImage("mine", url, "mine", "image/png", 32u, 32u, mine.size.toULong())
+            client.putInOwnPack(listOf(image), null, PackUse.BOTH)
+        }
+
+        fun requests() = Intents.getIntents().filter { it.action == Intent.ACTION_CREATE_DOCUMENT }
+        fun save(tag: String, name: String, original: ByteArray) {
+            val kept = File(cache, "$name-$run.zip")
+            answer(Intent.ACTION_CREATE_DOCUMENT, atHand(kept.name))
+            val count = requests().size
+            app.onNodeWithTag(tag).performClick()
+            waitUntil("the original $name in the chosen document") {
+                kept.isFile && runCatching {
+                    ZipFile(kept).use { zip ->
+                        zip.getInputStream(zip.getEntry("$name.png")).use { it.readBytes().contentEquals(original) }
+                    }
+                }.getOrDefault(false)
+            }
+            assertEquals(count + 1, requests().size)
+            assertEquals("application/zip", requests().last().type)
+            assertEquals("emoji.zip", requests().last().getStringExtra(Intent.EXTRA_TITLE))
+        }
+
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the way to the room's pack", hasTestTag("packs-row"))
+        app.onNodeWithTag("packs-row").performScrollTo().performClick()
+        val offer = hasTestTag("room-pack-save") and hasText(t("Save as ZIP"))
+        waitFor("the member can save the room pack", offer)
+        shot("room-pack-save")
+        intending(hasAction(Intent.ACTION_CREATE_DOCUMENT))
+            .respondWith(Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null))
+        app.onNodeWithTag("room-pack-save").performClick()
+        waitUntil("asked for a destination") { requests().size == 1 }
+        waitFor("back at the same pack after cancelling", offer)
+        save("room-pack-save", "wave", wave)
+        waitFor("ready after saving", offer)
+        back()
+        waitFor("at the room's info again", hasTestTag("packs-row"))
+        back()
+        waitFor("the conversation again", hasTestTag("composer"))
+        touchUntil("the picker's tabs", hasContentDescription(t("Emoji")), hasTestTag("tab-Emoji"))
+        app.onNodeWithTag("tab-Emoji").performClick()
+        val personal = hasTestTag("personal-pack-save") and hasContentDescription(t("Save as ZIP"))
+        waitFor("saving one's own emoji", personal)
+        shot("personal-pack-save")
+        save("personal-pack-save", "mine", mine)
+        waitFor("ready after saving one's own", personal)
+        app.onNodeWithTag("tab-Stickers").performClick()
+        waitFor("saving from stickers too", personal)
+        app.onNodeWithText(packNotice).assertIsDisplayed()
+        app.onNode(hasTestTag("sticker-add") and hasStateDescription(packNotice)).assertIsEnabled()
+        shot("personal-stickers-save")
+        // A directory cannot be opened as a document. Keep path and provider details private.
+        answer(Intent.ACTION_CREATE_DOCUMENT, Uri.fromFile(cache))
+        app.onNodeWithTag("personal-pack-save").performClick()
+        waitFor("a failed write", hasText(t("Could not save this pack. Try again.")))
+        app.onNodeWithText(t("Close")).performClick()
+        waitFor("the option still available", personal)
+        // Choosing pictures for a sticker pack uploads them immediately.
+        app.onNodeWithText(packNotice).assertIsDisplayed()
+        answer(Intent.ACTION_GET_CONTENT, atHand("cup.png", picture(32, 24)))
+        app.onNodeWithTag("sticker-add").performScrollTo().performClick()
+        waitFor("the added personal sticker", hasTestTag("sticker") and hasContentDescription("cup"))
     }
 
     private fun openEmojiZipPicker(user: String): Pair<Client, String> {
@@ -650,6 +744,35 @@ class FilesTest : AppTest() {
         assertEquals("Cups", pack.name)
         assertEquals(2, pack.images.size)
         assertEquals(mapOf("blue_cup" to "image/png", "emoji" to "image/gif"), pack.images.associate { it.name to it.mime })
+    }
+
+    /** As in emoji-names.zip, both manifests come after the pictures they name. */
+    @Test
+    fun importEmojiZipWithManifestNames() {
+        val (client, room) = openEmojiZipPicker("zipnames$run")
+        offerEmojiZip(
+            "emoji-names.zip",
+            "images/79fe.png" to picture(64, 48),
+            "18bc.gif" to turningGif(),
+            "pack.json" to """{"pack":{},"files":{"blue_cup":"images/79fe.png"}}""".toByteArray(),
+            "meta.json" to """{"metaVersion":2,"emojis":[{"fileName":"18bc.gif","downloaded":true,"emoji":{"name":"clay-cat","type":"image/gif"}}]}""".toByteArray(),
+        )
+        app.onNodeWithTag("emoji-zip-pick").performClick()
+        waitFor("the suggested pack name", hasTestTag("emoji-zip-name") and hasText("emoji-names"))
+        waitFor("neither manifest counts as skipped", hasText(t("Ready to import {count} emoji. Skipped {skipped}.", "count" to 2, "skipped" to 0)))
+        waitFor("the name from pack.json", hasText(":blue_cup:"))
+        waitFor("the name from meta.json", hasText(":clay-cat:"))
+        waitUntil("both thumbnails decoded") { app.onAllNodes(hasTestTag("emoji-zip-picture")).fetchSemanticsNodes().size == 2 }
+        assertTrue(runBlocking { client.roomPacks(room) }.isEmpty())
+        shot("emoji-zip-manifest-names")
+        app.onNodeWithTag("emoji-zip-import").assertIsEnabled().performClick()
+        waitFor("the imported pack in the picker", hasText("emoji-names"))
+        waitFor("the nested image by its shortcode", hasContentDescription(":blue_cup:"))
+        waitFor("the GIF by its shortcode", hasContentDescription(":clay-cat:"))
+        val pack = runBlocking { client.roomPacks(room) }.single()
+        assertEquals("emoji-names", pack.name)
+        assertEquals(2, pack.images.size)
+        assertEquals(mapOf("blue_cup" to "image/png", "clay-cat" to "image/gif"), pack.images.associate { it.name to it.mime })
     }
 
     /** A ZIP is previewed locally. Only confirmation creates the named room pack. */

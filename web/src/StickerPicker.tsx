@@ -18,6 +18,7 @@ import {
   UNDER_WAY_UP,
 } from "./pickerSize";
 import { Sticker } from "./PackPicture";
+import { SavePack } from "./SavePack";
 import { Icon, IconButton } from "./Icon";
 import { Button } from "./Button";
 import { ConfirmDialog } from "./Dialog";
@@ -448,8 +449,9 @@ export function Picker({
             // (A group under a third-level heading, as the emoji's are, EmojiPicker.tsx: a
             // room's pack has the room's name, which the room's landmark has already.)
             <section key={`${pack.room_id ?? ""} ${pack.key}`} role="group" aria-label={pack.name}>
-              <h3 className="sticker-pack">
-                <span>{pack.name}</span>
+              <div className="sticker-pack">
+                <h3>{pack.name}</h3>
+                {tab === "stickers" && pack.room_id === null && pack.images.length > 0 && <SavePack key={roomId} client={client} />}
                 {pack.room_id === null && !pack.images.some((i) => i.name.startsWith("openmoji_")) && (
                   <button type="button" className="link" disabled={busy} aria-describedby={pictureNotice} title={t("36 stickers from OpenMoji, put into your own pack.")} onClick={addBundled}>
                     {bundling ? t("Adding {bundling}…", { bundling }) : t("Add the OpenMoji stickers")}
@@ -468,7 +470,7 @@ export function Picker({
                     {pack.everywhere ? t("In every room") : t("Use in every room")}
                   </Button>
                 )}
-              </h3>
+              </div>
               <div className="sticker-grid">
                 {pack.images.map((image) => (
                   <span key={image.name} className="sticker-cell">

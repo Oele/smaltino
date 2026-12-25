@@ -36,7 +36,7 @@ to use.
   as files and choose **Import pictures**.
 - Choose **Import ZIP** to open an archive of pictures, such as a collection
   from Slack. You need the actual image files. A list of links or emoji names
-  alone won't work.
+  alone won't work. Keep any pack manifest in the ZIP.
 
 Check the pictures, their names and the number of skipped files. Edit the
 pack name if you like. You can cancel here without uploading any pictures.
@@ -58,6 +58,25 @@ To use a pack yourself in another room, open **Room info → Emoji and stickers*
 in its original room and turn on **Use in every room** for that pack. This keeps
 one copy of the pack and adds it to your picker across rooms.
 
+## Save a pack as a ZIP
+
+For a room pack, open **Room info → Emoji and stickers** and choose
+**Save as ZIP** under the pack you want. Everyone in the room can save its
+packs, also without permission to change them. For your own pack, use the
+download button beside the pack in the emoji or sticker picker.
+
+The ZIP contains the original pictures, including stickers, and two files
+that match emoji names to pictures: `pack.json`, as Pleroma and Akkoma read
+it, and `meta.json`, as Misskey reads it. Smaltino opens the ZIP again with
+the same names. It is always called `emoji.zip`: neither the room nor your
+account is named in it. Check the images before you share the ZIP, as they
+keep any details embedded in them. Smaltino may adjust names to keep file
+names unique and usable on different systems.
+
+A pack is saved whole or not at all. If a picture is missing, unreadable or
+larger than 1 MiB or 1024 pixels on a side, or if the pack holds more than
+1,000 pictures or 16 MiB, saving it fails.
+
 ## Preparing the archive
 
 - Put PNG, GIF, JPEG or WebP images anywhere in the ZIP, including inside
@@ -67,9 +86,14 @@ one copy of the pack and adds it to your picker across rooms.
   16 MiB and contain up to 1,000 emoji in at most 2,048 entries. If you hit the
   size limits, split the collection into smaller ZIPs. The reader also bounds
   decompressed data and total pixels.
-- The file name becomes the emoji name. For example, `Party Cat.gif` becomes
-  `:Party_Cat:`. Smaltino adds `_2`, `_3` and so on for names already in use.
-  The preview shows the names that will be imported.
+- If the ZIP has a `pack.json` (Pleroma, Akkoma) or `meta.json` (Misskey) at
+  its top level, Smaltino can use a name from that file. For example,
+  `images/79fe.png` can appear as `:blue_cup:`. The path must match exactly,
+  including any folders.
+- If there's no matching name or the two files disagree, the file name becomes
+  the emoji name. For example, `Party Cat.gif` becomes `:Party_Cat:`. Smaltino
+  adds `_2`, `_3` and so on for names already in use. The preview shows the
+  names that will be imported.
 - A large collection may appear as several numbered packs to fit the server's
   message size limit. If the connection drops during import, check which packs
   appeared before trying again. Reimporting the same files creates new emoji.

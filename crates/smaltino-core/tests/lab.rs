@@ -10104,6 +10104,224 @@ async fn emoji_zip_creates_a_new_room_pack_after_confirmation() {
     }
 }
 
+/// A pack from another app can give its pictures human names in manifests
+/// written after the pictures. Approving the archive filenames no longer suffices.
+#[tokio::test(flavor = "multi_thread")]
+async fn emoji_zip_imports_names_from_pack_manifests() {
+    use std::io::{Cursor, Write as _};
+
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    const STICKER: &[u8] = include_bytes!("../../../tests/fixtures/sticker.png");
+    let Some(lab) = lab_url() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (anna, ben) = (format!("manifestowner{run}"), format!("manifestguest{run}"));
+    register(&lab, &anna, "anna-secret-1").await;
+    let ben_id = register(&lab, &ben, "ben-secret-1").await;
+    let (owner, _a, _rooms) = syncing(&store, &lab, &anna, "anna-secret-1").await;
+    let (member, _b, mut rooms) = syncing(&store, &lab, &ben, "ben-secret-1").await;
+    let room = owner
+        .create_room(Some("Pottery"), &[ben_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    member.join_room(&room).await.unwrap();
+    wait_for(&mut rooms, "joined", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+
+    let files: [(&str, &[u8]); 4] = [
+        ("images/79fe.png", PICTURE),
+        ("18bc.png", STICKER),
+        ("pack.json", br#"{"files":{"blue_cup":"images/79fe.png"}}"#),
+        (
+            "meta.json",
+            br#"{"emojis":[{"fileName":"18bc.png","downloaded":true,"emoji":{"name":"clay-cat"}}]}"#,
+        ),
+    ];
+    let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
+    for (path, data) in files {
+        archive
+            .start_file(path, SimpleFileOptions::default())
+            .unwrap();
+        archive.write_all(data).unwrap();
+    }
+    let bytes = archive.finish().unwrap().into_inner();
+    let preview = owner.preview_emoji_zip(&room, &bytes).await.unwrap();
+    assert_eq!(preview.skipped, 0);
+    assert_eq!(preview.images.len(), 2);
+    let names = preview
+        .images
+        .iter()
+        .map(|image| image.name.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["blue_cup", "clay-cat"]);
+    let old = ["79fe".to_owned(), "18bc".to_owned()];
+    assert!(matches!(
+        owner.import_emoji_zip(&room, "Kiln", &bytes, &old).await,
+        Err(Error::EmojiPreviewChanged)
+    ));
+    assert_eq!(member.room_packs(&room).await.unwrap(), []);
+    assert_eq!(
+        owner
+            .import_emoji_zip(&room, "Kiln", &bytes, &names)
+            .await
+            .unwrap(),
+        2
+    );
+    let packs = member.room_packs(&room).await.unwrap();
+    assert_eq!(packs.len(), 1);
+    let pack = &packs[0];
+    assert_eq!(pack.name, "Kiln");
+    assert!(!pack.may_change);
+    assert_eq!(pack.images.len(), 2);
+    for (shown, original) in preview.images.iter().zip([PICTURE, STICKER]) {
+        assert_eq!(STANDARD.decode(&shown.base64).unwrap(), original);
+        let saved = pack.images.iter().find(|p| p.name == shown.name).unwrap();
+        let source = serde_json::json!({"url": saved.url}).to_string();
+        assert_eq!(member.media(&source).await.unwrap(), original);
+    }
+    member.pause().await.unwrap();
+    owner.pause().await.unwrap();
+}
+
+/// The parental lock also covers exports of an allowed room and the user's own pack.
+async fn check_locked_pack_export(member: &App, room: &str, key: &str) {
+    member.set_parental_code("24680").await.unwrap();
+    member
+        .set_parental(true, vec![room.to_owned()], vec![])
+        .await
+        .unwrap();
+    assert!(member.lock_parental().locked);
+    assert!(matches!(
+        member.export_emoji_zip(Some(room), key).await,
+        Err(Error::ParentalControl)
+    ));
+    assert!(matches!(
+        member.export_emoji_zip(None, "").await,
+        Err(Error::ParentalControl)
+    ));
+    assert!(!member.unlock_parental("24680").unwrap().locked);
+    assert!(
+        member
+            .export_emoji_zip(Some(room), "missing")
+            .await
+            .is_err()
+    );
+    assert!(member.export_emoji_zip(None, key).await.is_err());
+}
+
+/// A member can take the room's pack without permission to edit it. A personal
+/// pack using one of the same pictures stays separate, even when both are available.
+#[tokio::test(flavor = "multi_thread")]
+async fn emoji_zip_exports_only_the_selected_pack_for_a_joined_member() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (anna, ben) = (format!("zipowner{run}"), format!("zipmember{run}"));
+    register(&lab, &anna, "anna-secret-1").await;
+    let ben_id = register(&lab, &ben, "ben-secret-1").await;
+    let (owner, _a, _rooms) = syncing(&store, &lab, &anna, "anna-secret-1").await;
+    let (member, _b, mut rooms) = syncing(&store, proxy.url(), &ben, "ben-secret-1").await;
+    let room = owner
+        .create_room(Some("Emoji club"), &[ben_id.to_string()], true, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+    member.join_room(&room).await.unwrap();
+    wait_until_known(&owner, &member).await;
+
+    let zip = include_bytes!("../../../tests/fixtures/emoji.zip");
+    let mut original = owner.preview_emoji_zip(&room, zip).await.unwrap();
+    let names = ["wave".to_owned(), "party-cat".to_owned()];
+    assert_eq!(
+        owner
+            .import_emoji_zip(&room, "Club", zip, &names)
+            .await
+            .unwrap(),
+        2
+    );
+    let packs = member.room_packs(&room).await.unwrap();
+    assert_eq!(packs.len(), 1);
+    let pack = &packs[0];
+    assert!(!pack.may_change);
+    let key = pack.key.as_str();
+    assert_ne!(key, "");
+    let mut wave = pack
+        .images
+        .iter()
+        .find(|p| p.name == "wave")
+        .unwrap()
+        .clone();
+    wave.name = "mine".to_owned();
+    member
+        .put_in_own_pack(vec![wave], None, PackUse::Emoji)
+        .await
+        .unwrap();
+
+    // Do this before either export can fill a media cache. The same proxy must
+    // see the requests once the parent opens the settings again.
+    let downloads = serde_json::json!({"path": "/download/"});
+    check_locked_pack_export(&member, &room, key).await;
+    assert_eq!(proxy.log(&downloads).await.len(), 0);
+
+    // In a fresh room the preview does not have to rename anything. Compare
+    // names, MIME types and the complete encoded bytes, including the animated GIF.
+    let target = owner
+        .create_room(Some("New club"), &[], false, None)
+        .await
+        .unwrap();
+    let shared = member.export_emoji_zip(Some(&room), key).await.unwrap();
+    assert!(proxy.log(&downloads).await.len() >= 2);
+    let mut copy = owner.preview_emoji_zip(&target, &shared).await.unwrap();
+    assert_eq!(copy.skipped, 0);
+    original.images.sort_by(|a, b| a.name.cmp(&b.name));
+    copy.images.sort_by(|a, b| a.name.cmp(&b.name));
+    assert_eq!(copy.images, original.images);
+    let personal = member.export_emoji_zip(None, "").await.unwrap();
+    let own = owner.preview_emoji_zip(&target, &personal).await.unwrap();
+    let mut expected = original
+        .images
+        .into_iter()
+        .find(|p| p.name == "wave")
+        .unwrap();
+    expected.name = "mine".to_owned();
+    assert_eq!(own.skipped, 0);
+    assert_eq!(own.images, [expected]);
+    assert_eq!(member.room_packs(&room).await.unwrap(), packs);
+
+    member.leave_room(&room).await.unwrap();
+    wait_for(&mut rooms, "the room left", |rooms| {
+        find(rooms, &room).is_none().then_some(())
+    })
+    .await;
+    assert!(member.export_emoji_zip(Some(&room), key).await.is_err());
+    member.pause().await.unwrap();
+    owner.pause().await.unwrap();
+}
+
 /// Two selected files suggest the same name. A room change after preview makes
 /// both names stale. No picture may be uploaded until the new list is approved.
 #[tokio::test(flavor = "multi_thread")]

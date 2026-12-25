@@ -324,6 +324,7 @@ struct EmojiBody: View {
     /// The group at the top of what is shown.
     @State private var looking: Int?
     @State private var adding = false
+    @State private var savingPack: String?
     @FocusState private var seeking: Bool
     /// Under the box, the conversation's colours; in a sheet for a reaction, the theme's.
     @Environment(\.inChat) private var inChat
@@ -378,6 +379,7 @@ struct EmojiBody: View {
             if let kept = await Emojis.kept(by: home?.session) { often = kept }
         }
         .task(id: adding) { if !adding { await readPacks() } }
+        .modifier(PackExport(session: home?.session, roomId: nil, key: $savingPack))
         .onChange(of: seeking) { searching(seeking) }
         .sheet(isPresented: $adding) {
             if let home {
@@ -432,13 +434,19 @@ struct EmojiBody: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(sections) { section in
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(section.name)
-                                .font(.labelMedium)
-                                .foregroundStyle(inChat ? InChat.onSurfaceVariant : Theme.onSurfaceVariant)
-                                .padding(.top, Space.s)
-                                .padding(.bottom, Space.xxs)
-                                .padding(.leading, Space.xs)
-                                .accessibilityAddTraits(.isHeader)
+                            HStack {
+                                Text(section.name)
+                                    .font(.labelMedium)
+                                    .foregroundStyle(inChat ? InChat.onSurfaceVariant : Theme.onSurfaceVariant)
+                                    .padding(.top, Space.s)
+                                    .padding(.bottom, Space.xxs)
+                                    .padding(.leading, Space.xs)
+                                    .accessibilityAddTraits(.isHeader)
+                                if !section.own.isEmpty, packs.indices.contains(section.id), packs[section.id].roomId == nil {
+                                    Spacer(minLength: 0)
+                                    SaveOwnPack(key: $savingPack)
+                                }
+                            }
                             LazyVGrid(columns: columns, spacing: 0) {
                                 ForEach(section.own, id: \.name) { ownTile($0) }
                                 ForEach(section.emoji, id: \.symbol) { tile($0) }

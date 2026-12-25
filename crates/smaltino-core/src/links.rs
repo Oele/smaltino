@@ -163,7 +163,7 @@ impl App {
 impl App {
     /// Whether the server has the user in that room; not as far as can be told when it does
     /// not answer.
-    async fn joined_on_server(&self, room: &matrix_sdk::ruma::RoomId) -> bool {
+    pub(crate) async fn joined_on_server(&self, room: &matrix_sdk::ruma::RoomId) -> bool {
         use matrix_sdk::ruma::api::client::membership::joined_rooms;
         self.client
             .send(joined_rooms::v3::Request::new())

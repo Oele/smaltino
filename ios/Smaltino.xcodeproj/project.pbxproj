@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		5A17A10000000000000000D2 /* emoji.zip in Resources */ = {isa = PBXBuildFile; fileRef = 5A17A10000000000000000D1 /* emoji.zip */; };
+		5A17A10000000000000000D4 /* emoji-names.zip in Resources */ = {isa = PBXBuildFile; fileRef = 5A17A10000000000000000D3 /* emoji-names.zip */; };
 		5A17A10000000000000000C2 /* BrowserSignIn.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A17A10000000000000000C1 /* BrowserSignIn.swift */; };
 		5A17CA110000000000000001 /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 5A17CA110000000000000003 /* LiveKit */; };
 		5A17CA110000000000000002 /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = 5A17CA110000000000000004 /* LiveKit */; };
@@ -66,6 +67,7 @@
 
 /* Begin PBXFileReference section */
 		5A17A10000000000000000D1 /* emoji.zip */ = {isa = PBXFileReference; lastKnownFileType = archive.zip; path = ../tests/fixtures/emoji.zip; sourceTree = SOURCE_ROOT; };
+		5A17A10000000000000000D3 /* emoji-names.zip */ = {isa = PBXFileReference; lastKnownFileType = archive.zip; path = ../tests/fixtures/emoji-names.zip; sourceTree = SOURCE_ROOT; };
 		5A17A10000000000000000C1 /* BrowserSignIn.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Smaltino/BrowserSignIn.swift; sourceTree = SOURCE_ROOT; };
 		5A17A1000000000000000011 /* Smaltino.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Smaltino.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		5A17A1000000000000000021 /* SmaltinoUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SmaltinoUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -198,6 +200,7 @@
 				5A17A1000000000000000032 /* Words */,
 				5A17A1000000000000000033 /* SmaltinoUITests */,
 				5A17A10000000000000000D1 /* emoji.zip */,
+				5A17A10000000000000000D3 /* emoji-names.zip */,
 				5A17A1000000000000000034 /* SmaltinoNotifications */,
 				5A17A1000000000000000035 /* Shared */,
 				5A17A1000000000000000036 /* NotifyBindings */,
@@ -424,6 +427,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				5A17A10000000000000000D2 /* emoji.zip in Resources */,
+				5A17A10000000000000000D4 /* emoji-names.zip in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

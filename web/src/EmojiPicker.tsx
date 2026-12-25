@@ -6,6 +6,7 @@ import type { EmojiGroup } from "./emoji-data";
 import { drawnOnly } from "./emojiDrawn";
 import { type EmojiWords, emojiWords, folded } from "./emojiNames";
 import { Sticker } from "./PackPicture";
+import { SavePack } from "./SavePack";
 import { Button } from "./Button";
 import { Dialog } from "./Dialog";
 import { IconButton } from "./Icon";
@@ -261,11 +262,12 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
       </div>
     );
   // Everything listed, in order: the room's own packs, then the emoji.
-  const sections: { key: string; title: string; sign: ReactNode; body: ReactNode }[] = [
+  const sections: { key: string; title: string; sign: ReactNode; action?: ReactNode; body: ReactNode }[] = [
     ...packs.map((pack) => ({
       key: `pack ${pack.room_id ?? ""} ${pack.key}`,
       title: pack.name,
       sign: client && pack.images[0] && <Sticker client={client} image={pack.images[0]} />,
+      action: client && pack.room_id === null && <SavePack key={roomId} client={client} />,
       body: ownGrid(pack.images),
     })),
     ...emojiSections.map((group) => ({
@@ -371,7 +373,9 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
           // sticker pack has the room's name, as the room's own landmark has (axe, screens.spec.ts).
           sections.map((section) => (
             <section key={section.key} role="group" aria-label={section.title}>
-              <h3>{section.title}</h3>
+              {section.action ? (
+                <div className="sticker-pack"><h3>{section.title}</h3>{section.action}</div>
+              ) : <h3>{section.title}</h3>}
               {section.body}
             </section>
           ))

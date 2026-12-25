@@ -291,6 +291,7 @@ fun Picker(
                 )
                 return@Column
             }
+            val save = rememberPackZip(client, roomId, personal = true)
             Column(
                 Modifier.fillMaxWidth().weight(1f).scrolling(),
                 verticalArrangement = Arrangement.spacedBy(Space.s),
@@ -319,6 +320,7 @@ fun Picker(
                                 modifier = Modifier.weight(1f).semantics { heading() },
                             )
                             val room = pack.roomId
+                            if (room == null && pack.images.isNotEmpty()) save?.Personal(enabled = !busy)
                             if (room == null && pack.images.none { it.name.startsWith("openmoji_") }) {
                                 TextButton(
                                     enabled = !busy,

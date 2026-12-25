@@ -2,6 +2,27 @@ import CoreText
 import UIKit
 import XCTest
 
+extension RoomTest {
+    /// Ask Files where to save the real export. Cancel before writing anything to a provider.
+    func cancelPackSave(_ id: String, shot name: String) {
+        let export = element(id)
+        XCTAssertTrue(export.waitForExistence(timeout: 30))
+        XCTAssertTrue(export.label.contains("Save as ZIP"), export.label)
+        export.tap()
+        let save = app.buttons.matching(NSPredicate(format: "label IN {'Save', 'Move'}")).firstMatch
+        guard save.waitForExistence(timeout: 60) else { return XCTFail("the Files save sheet") }
+        let filename = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label IN {'emoji', 'emoji.zip'} OR value IN {'emoji', 'emoji.zip'} OR label CONTAINS 'emoji.zip'"
+        )).firstMatch
+        XCTAssertTrue(filename.waitForExistence(timeout: 10), "a neutral filename, with the extension possibly hidden")
+        shot(name)
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 20), "the sheet dismissed")
+        XCTAssertTrue(export.waitForExistence(timeout: 20))
+        XCTAssertTrue(export.isEnabled, "ready again after cancellation")
+    }
+}
+
 /// Whether the device's emoji font draws `symbol` as one picture, as the app's picker asks.
 private func drawnAsOne(_ symbol: String) -> Bool {
     let font = CTFontCreateWithName("AppleColorEmoji" as CFString, 20, nil)
@@ -251,6 +272,41 @@ final class PickerTests: RoomTest {
             let image = images?["lid"] as? [String: Any]
             return (image?["url"] as? String)?.hasPrefix("mxc://") == true && image?["usage"] == nil && images?["blobcat"] != nil
         }
+    }
+
+    /// Both personal shelves save the same pack. A change at another device after
+    /// opening the picker must never cause an old picture to be silently saved.
+    func testSavePersonalPackFromEmojiAndStickers() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "clay\(run)"
+        let mine = try await lab.register(me, "clay-secret-1", signedIn: true)
+        let room = "Clay works \(run)"
+        let roomId = try await mine.createRoom(named: room, invite: [])
+        try await mine.send("the kiln is cooling", to: roomId)
+        let url = try await mine.uploadMedia(pngOf(.systemOrange, width: 48, height: 48), mime: "image/png")
+        let type = "im.ponies.user_emotes"
+        let pack = ["images": ["cone": ["url": url]]]
+        try await mine.setAccountData(type, pack)
+        signIn(lab, me, "clay-secret-1")
+        touch(app.buttons["room \(room)"], until: message("the kiln is cooling"), "the room")
+        touch(element("emoji-button"), until: app.buttons[":cone:"], "the account's own emoji")
+        let save = element("own-pack-save")
+        XCTAssertTrue(save.waitForExistence(timeout: 30))
+        shot("own-pack-emoji")
+        // A broken additional entry leaves the original picture in the picker.
+        try await mine.setAccountData(type, ["images": ["cone": ["url": url], "broken": ["url": "bad"]]])
+        save.tap()
+        XCTAssertTrue(showing("Could not save this pack. Try again.").waitForExistence(timeout: 30))
+        shot("own-pack-failed")
+        app.alerts.buttons["OK"].tap()
+        try await mine.setAccountData(type, pack)
+        cancelPackSave("own-pack-save", shot: "own-pack-zip")
+        touch(element("tab-Stickers"), until: element("sticker"), "the account's sticker")
+        XCTAssertTrue(save.waitForExistence(timeout: 30))
+        shot("own-pack-sticker")
+        cancelPackSave("own-pack-save", shot: "own-sticker-zip")
+        XCTAssertFalse(element("picked-sticker").exists)
     }
 
     private func openEmojiImport() async throws -> (Someone, String) {
@@ -517,6 +573,36 @@ final class PickerTests: RoomTest {
                       let images = content["images"] as? [String: [String: Any]] else { return false }
                 return images.count == 2 && ["wave", "party-cat"].allSatisfy {
                     (images[$0]?["url"] as? String)?.hasPrefix("mxc://") == true
+                }
+            }
+        }
+    }
+
+    /// The two manifests name different files. The preview and the room must agree
+    /// on which name goes with the nested PNG and which goes with the GIF.
+    func testEmojiZipReadsBothManifests() async throws {
+        let (mine, roomId) = try await previewEmojiZip("emoji-names")
+        XCTAssertTrue(showing("Ready to import 2 emoji. Skipped 0.").exists)
+        XCTAssertTrue(app.staticTexts[":blue_cup:"].exists)
+        XCTAssertTrue(app.staticTexts[":clay-cat:"].exists)
+        XCTAssertFalse(app.staticTexts[":79fe:"].exists)
+        XCTAssertFalse(app.staticTexts[":18bc:"].exists)
+        shot("emoji-zip-names")
+        let before = try await mine.events(in: roomId)
+        XCTAssertFalse(before.contains { ["m.room.image_pack", "im.ponies.room_emotes"].contains($0["type"] as? String ?? "") })
+
+        element("emoji-zip-import").tap()
+        XCTAssertTrue(app.buttons[":blue_cup:"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.buttons[":clay-cat:"].exists)
+        try await eventually("both names kept with the right pictures in the room") {
+            try await mine.events(in: roomId).contains { event in
+                guard event["type"] as? String == "m.room.image_pack",
+                      let key = event["state_key"] as? String, !key.isEmpty,
+                      let content = event["content"] as? [String: Any],
+                      let images = content["images"] as? [String: [String: Any]], images.count == 2 else { return false }
+                return ["blue_cup": "image/png", "clay-cat": "image/gif"].allSatisfy { name, mime in
+                    guard let image = images[name], let info = image["info"] as? [String: Any] else { return false }
+                    return info["mimetype"] as? String == mime && (image["url"] as? String)?.hasPrefix("mxc://") == true
                 }
             }
         }

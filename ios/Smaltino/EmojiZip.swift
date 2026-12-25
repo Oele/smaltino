@@ -1,4 +1,105 @@
 import SwiftUI
+import UniformTypeIdentifiers
+
+/// Pass the core's ZIP straight to Files. The proposed name never identifies the
+/// account or room, even when the pack is named after one of them.
+private struct PackArchive: FileDocument {
+    static let readableContentTypes: [UTType] = [.zip]
+    let bytes: Data
+
+    init(_ bytes: Data) { self.bytes = bytes }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        bytes = data
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: bytes)
+    }
+}
+
+/// One export at a time for the whole page, independent of which rows are on screen.
+/// A nil key is idle. The empty key selects the default room pack or, without a room,
+/// the account's own pack.
+struct PackExport: ViewModifier {
+    let session: Session?
+    let roomId: String?
+    @Binding var key: String?
+    @Environment(Account.self) private var account
+    @State private var archive: PackArchive?
+    @State private var saving = false
+    @State private var failed = false
+
+    private var allowed: Bool {
+        guard let session, case let .signedIn(current) = account.stage, current === session,
+              account.switching == nil, !AppLock.shared.locked, !ParentalControl.shared.locked,
+              session.sync != .signedOut, session.sync != .signInAgain else { return false }
+        if case .locked = session.account { return false }
+        return true
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: key) {
+                guard let selected = key, let session, archive == nil else { return }
+                guard allowed else { clear(); return }
+                do {
+                    let data = try await session.client.exportEmojiZip(roomId: roomId, key: selected)
+                    guard !Task.isCancelled, key == selected, allowed else { return }
+                    archive = PackArchive(data)
+                    saving = true
+                } catch {
+                    guard !Task.isCancelled, key == selected else { return }
+                    key = nil
+                    failed = allowed && !(error is CancellationError)
+                }
+            }
+            .fileExporter(isPresented: $saving, document: archive, contentType: .zip, defaultFilename: "emoji.zip") { result in
+                if case let .failure(error) = result, allowed, (error as? CocoaError)?.code != .userCancelled {
+                    failed = true
+                }
+            }
+            .alert(t("Could not save this pack. Try again."), isPresented: $failed) {
+                Button(t("OK"), role: .cancel) {}
+            }
+            // Files also dismisses without a completion when the user cancels.
+            .onChange(of: saving) { if !saving { clear() } }
+            .onChange(of: allowed) { if !allowed { clear(); failed = false } }
+            .onDisappear { if !saving { clear() } }
+    }
+
+    private func clear() {
+        saving = false
+        archive = nil
+        key = nil
+    }
+}
+
+/// The same compact action beside the personal pack in both pickers.
+struct SaveOwnPack: View {
+    @Binding var key: String?
+
+    var body: some View {
+        if !ParentalControl.shared.locked {
+            Button {
+                if key == nil { key = "" }
+            } label: {
+                Group {
+                    if key == nil {
+                        Image(systemName: "square.and.arrow.down")
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .touchArea()
+            }
+            .disabled(key != nil)
+            .accessibilityLabel(key == nil ? t("Save as ZIP") : t("Preparing ZIP…"))
+            .accessibilityIdentifier("own-pack-save")
+        }
+    }
+}
 
 var emojiZipReadError: String {
     t("Could not read the ZIP. Check the format and size (up to 16 MiB).")

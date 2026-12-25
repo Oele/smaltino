@@ -2588,11 +2588,20 @@ impl Client {
     }
 
     pub async fn preview_emoji_files(
-        &self,
+        self: Arc<Self>,
         room_id: String,
         files: Vec<EmojiFile>,
     ) -> Result<EmojiZipPreview, ClientError> {
         in_runtime(async move { Ok(self.app.preview_emoji_files(&room_id, files).await?) }).await
+    }
+
+    pub async fn export_emoji_zip(
+        self: Arc<Self>,
+        room_id: Option<String>,
+        key: String,
+    ) -> Result<Vec<u8>, ClientError> {
+        in_runtime(async move { Ok(self.app.export_emoji_zip(room_id.as_deref(), &key).await?) })
+            .await
     }
 
     pub async fn import_emoji_zip(
@@ -2612,13 +2621,13 @@ impl Client {
     }
 
     pub async fn import_emoji_files(
-        &self,
+        self: Arc<Self>,
         room_id: String,
         pack_name: String,
         files: Vec<EmojiFile>,
         names: Vec<String>,
     ) -> Result<u32, ClientError> {
-        in_runtime(async {
+        in_runtime(async move {
             Ok(self
                 .app
                 .import_emoji_files(&room_id, &pack_name, files, &names)

@@ -168,6 +168,7 @@ struct StickerBody: View {
     @State private var problem: String?
     @State private var busy = false
     @State private var leaving: StickerLeaving?
+    @State private var savingPack: String?
     /// The pack that pictures are being chosen for.
     @State private var addingTo: ImagePack?
     @State private var choosing = false
@@ -209,6 +210,7 @@ struct StickerBody: View {
             do { packs = try await session.client.imagePacks(roomId: roomId) } catch { problem = said(error) }
         }
         .photosPicker(isPresented: $choosing, selection: $chosen, maxSelectionCount: 10, matching: .images)
+        .modifier(PackExport(session: session, roomId: nil, key: $savingPack))
         .onChange(of: chosen) {
             let items = chosen
             guard !items.isEmpty, let pack = addingTo else { return }
@@ -247,9 +249,12 @@ struct StickerBody: View {
                     Text(bundling.map { t("Adding {bundling}…", ["bundling": $0]) } ?? t("Add the OpenMoji stickers")).touchArea()
                 }
                 .font(.bodySmall)
-                .disabled(busy)
+                .disabled(busy || savingPack != nil)
                 .accessibilityHint(packPictureNotice)
                 .accessibilityIdentifier("add-openmoji")
+            }
+            if pack.roomId == nil, !pack.images.isEmpty {
+                SaveOwnPack(key: $savingPack).disabled(busy)
             }
             if let room = pack.roomId, !pack.images.isEmpty {
                 // (Taken along: a tick drawn before the words, as on Android and the web.)

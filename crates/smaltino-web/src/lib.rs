@@ -2025,6 +2025,18 @@ impl Client {
         )
     }
 
+    #[wasm_bindgen(js_name = exportEmojiZip)]
+    pub async fn export_emoji_zip(
+        &self,
+        room_id: Option<String>,
+        key: String,
+    ) -> Result<Vec<u8>, JsError> {
+        self.app
+            .export_emoji_zip(room_id.as_deref(), &key)
+            .await
+            .map_err(js_error)
+    }
+
     #[wasm_bindgen(js_name = importEmojiZip)]
     pub async fn import_emoji_zip(
         &self,

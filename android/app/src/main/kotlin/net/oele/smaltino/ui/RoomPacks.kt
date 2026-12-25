@@ -23,7 +23,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,7 +63,7 @@ internal fun pictureCount(n: Int): String = if (n == 1) t("1 picture") else t("{
  * whoever may change the room.
  */
 @Composable
-internal fun RoomPacks(client: Client, roomId: String, modifier: Modifier) {
+internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, modifier: Modifier) {
     var problem by remember { mutableStateOf<String?>(null) }
     var asked by remember { mutableStateOf(0) }
     var changing by remember { mutableStateOf<String?>(null) }
@@ -90,6 +92,7 @@ internal fun RoomPacks(client: Client, roomId: String, modifier: Modifier) {
         }
     }
     val shown = packs
+    val save = if (joined) rememberPackZip(client, roomId, personal = false) else null
     LazyColumn(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentPadding = PaddingValues(vertical = Space.s)) {
         problem?.let { item { ErrorText(it, Modifier.padding(start = Space.l, end = Space.s), onRetry = { asked += 1 }) } }
         when {
@@ -112,6 +115,17 @@ internal fun RoomPacks(client: Client, roomId: String, modifier: Modifier) {
                         leading = Leading.Icon(Drawing.Sticker),
                         trailing = Trailing.Switch(pack.everywhere) { on -> takeAlong(pack, on) },
                     )
+                    if (save != null && pack.roomId == roomId && pack.images.isNotEmpty()) {
+                        ListRow(
+                            if (save.pending == pack.key) t("Preparing ZIP…") else t("Save as ZIP"),
+                            Modifier.testTag("room-pack-save").semantics { liveRegion = LiveRegionMode.Polite },
+                            leading = Leading.Icon(Drawing.Download),
+                            enabled = save.pending == null,
+                            wrap = true,
+                            onClickLabel = t("Save {name}", "name" to pack.name),
+                            onClick = { save.choose(pack.key) },
+                        )
+                    }
                     FlowRow(
                         Modifier.padding(horizontal = Space.l).semantics { contentDescription = t("Pictures in {name}", "name" to pack.name) },
                         horizontalArrangement = Arrangement.spacedBy(Space.xs),

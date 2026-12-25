@@ -1475,6 +1475,16 @@ export class Client {
     return this.call("previewEmojiFiles", [roomId, files]);
   }
 
+  async exportEmojiZip(roomId: string | null, key: string): Promise<Uint8Array> {
+    // Another tab can sign out or change accounts while the pictures are loading.
+    const current = () => !adding() && !signInAgainOf(this.userId) && keptStoreOf(this.userId) === this.device.storeName
+      && accounts().some((account) => account.active && account.userId === this.userId);
+    if (!current()) throw new Error("Inactive account");
+    const bytes = await this.call<Uint8Array>("exportEmojiZip", [roomId, key]);
+    if (!current()) throw new Error("Inactive account");
+    return bytes;
+  }
+
   importEmojiZip(roomId: string, packName: string, bytes: Uint8Array, names: string[]): Promise<number> {
     return this.call("importEmojiZip", [roomId, packName, bytes, names]);
   }
