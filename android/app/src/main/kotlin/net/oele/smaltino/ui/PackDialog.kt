@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 import net.oele.smaltino.Client
 import net.oele.smaltino.ClientException
 import net.oele.smaltino.backOnMain
+import net.oele.smaltino.core.Attachment
 import net.oele.smaltino.core.ImagePack
 import net.oele.smaltino.core.PackDetails
 import net.oele.smaltino.t
