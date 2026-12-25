@@ -21369,23 +21369,25 @@ async function holdOpening(page: Page) {
     };
   });
 }
-/** The same, but the messages are there: only the answer that the conversation is open is held. */
+/**
+ * The same from now on, without a load, and with the messages there: only the answer that the
+ * conversation is open is held.
+ */
 async function holdOpened(page: Page) {
-  await page.addInitScript(() => {
+  await page.evaluate(() => {
     const opening = new Set<number>();
     const decided = new Promise((done) => window.addEventListener("decide-opening", done, { once: true }));
     const post = Worker.prototype.postMessage;
     Worker.prototype.postMessage = function (message, transfer) {
-      if (message.op === "openTimeline") opening.add(message.id);
+      if (message.op === "openTimeline") {
+        if (opening.size === 0) {
+          const hear = this.onmessage!;
+          this.onmessage = (event) => (opening.has(event.data.id) ? void decided.then(() => hear.call(this, event)) : hear.call(this, event));
+        }
+        opening.add(message.id);
+      }
       return post.call(this, message, transfer as StructuredSerializeOptions);
     };
-    const heard = Object.getOwnPropertyDescriptor(Worker.prototype, "onmessage")!;
-    Object.defineProperty(Worker.prototype, "onmessage", {
-      ...heard,
-      set(this: Worker, hear: (event: MessageEvent) => void) {
-        heard.set!.call(this, (event: MessageEvent) => (opening.has(event.data.id) ? void decided.then(() => hear(event)) : hear(event)));
-      },
-    });
   });
 }
 const decideOpening = (page: Page, how: "open" | "refuse") =>
@@ -21469,6 +21471,7 @@ test("a reaction pressed while a conversation opens is given once it is open", a
   const [annToken, bobToken] = [await apiToken(ann), await apiToken(bob)];
   const room = await createPlainRoom(bobToken, "Kiln", [ann]);
   await joinRoom(annToken, room);
+  await createPlainRoom(annToken, "Shelf");
   const said = await sendRaw(bobToken, room, { msgtype: "m.text", body: "the celadon came out well" });
   const reacted = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/m.reaction/r-${runId()}`, {
     method: "PUT",
@@ -21481,8 +21484,10 @@ test("a reaction pressed while a conversation opens is given once it is open", a
   await openRow(a, "Kiln");
   const chip = messages(a).locator(".reactions.given button");
   await expect(chip).toHaveText(/1/);
+  await openRow(a, "Shelf");
+  await expect(chip).toHaveCount(0);
   await holdOpened(a);
-  await a.reload();
+  await openRow(a, "Kiln");
   await expect(chip).toHaveText(/1/);
   await expect(a.getByRole("button", { name: "Attach" })).toBeDisabled();
   await chip.click();
