@@ -224,8 +224,10 @@ final class NotificationActionTests: AppTest {
         try await tom.send(next, to: roomId)
         XCTAssertTrue(notified(next).waitForExistence(timeout: 20), "the new notification while the reply is held")
         app.activate()
-        try await eventually("both deliveries before the reply completes") {
-            told.exists && told.label.contains(first) && told.label.contains(next)
+        // (The first may have gone already: the app hears its own answer from sync as well, and
+        // where that comes in before the next message, nothing waits in the room for a moment.)
+        try await eventually("the newer notification delivered before the reply completes") {
+            told.exists && told.label.contains(next)
         }
         let stillHeld = try await replyIsHeld()
         XCTAssertTrue(stillHeld, "the newer delivery preceded the release of the reply")
