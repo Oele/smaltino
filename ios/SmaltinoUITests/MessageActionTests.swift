@@ -172,8 +172,8 @@ final class MessageActionTests: RoomTest {
         touch(app.buttons["room \(room)"], until: message("mine:"), "the conversation")
 
         // Over the box, as each is answered.
-        for (some, words) in [("kiln --cone 6", "run kiln --cone 6, then wait"), ("it ends well", "New message"),
-                              ("shelf", "the top shelf"), ("look:", "New message (colour)")] {
+        for (some, words) in [("kiln --cone 6", "run kiln --cone 6, then wait"), ("it ends well", "Message with a spoiler"),
+                              ("shelf", "the top shelf"), ("look:", "Message with a spoiler (colour)")] {
             press(message(some), until: element("action-reply"), "what can be done with \(some)")
             element("action-reply").tap()
             let card = element("drafting")
@@ -189,7 +189,7 @@ final class MessageActionTests: RoomTest {
         element("action-select").tap()
         XCTAssertTrue(element("choosing-bar").waitForExistence(timeout: 15), "the bar of what is chosen")
         let marks = app.buttons.matching(identifier: "choose").allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }.map(\.label)
-        XCTAssertEqual(marks, ["run kiln --cone 6, then wait", "New message", "the top shelf", "New message (colour)", "New message"].map { "Choose: \($0)" })
+        XCTAssertEqual(marks, ["run kiln --cone 6, then wait", "Message with a spoiler", "the top shelf", "Message with a spoiler (colour)", "Message with a spoiler"].map { "Choose: \($0)" })
         app.buttons["choosing-cancel"].tap()
         XCTAssertTrue(element("composer").waitForExistence(timeout: 15), "the box again")
 
@@ -215,7 +215,7 @@ final class MessageActionTests: RoomTest {
         XCTAssertEqual(whole.label, "the top shelf, full size")
         next.tap()
         try await eventually("the second") { !next.isEnabled }
-        XCTAssertEqual(whole.label, "New message (colour), full size")
+        XCTAssertEqual(whole.label, "Message with a spoiler (colour), full size")
         shot("plain-words-picture")
     }
 

@@ -169,7 +169,7 @@ test("the pin bar passes over whoever is ignored, and hides what a spoiler hides
   await expect(preview(page)).toHaveAccessibleName(/^Pinned message 1 of 2 .*Mine is the best shelf$/);
   await setAccountData(token, ida.userId, "m.ignored_user_list", { ignored_users: { [ben.userId]: {} } });
   // (Nothing of such a message is told, as in a room's row and a notification.)
-  await expect(preview(page)).toHaveAccessibleName(/^Pinned message 2 of 2 .*New message$/);
+  await expect(preview(page)).toHaveAccessibleName(/^Pinned message 2 of 2 .*Message with a spoiler$/);
   await expect(pinBar(page)).not.toContainText("blue vase");
   await expect(pinBar(page)).not.toContainText("best shelf");
   // Round again it stays with what is shown.

@@ -230,9 +230,9 @@ pub enum EventBody {
 }
 
 /// What one line says of a message with a spoiler in it: that it is there, with the writer's
-/// reason after it where they gave one ("New message (the ending)"). (The apps have it in their
-/// languages.)
-const HIDDEN: &str = "New message";
+/// reason after it where they gave one ("Message with a spoiler (the ending)"). (The apps have it
+/// in their languages.)
+const HIDDEN: &str = "Message with a spoiler";
 
 /// What one line says of a message, from its formatting, where a part of it is hidden.
 fn hidden_line(html: &str) -> Option<String> {

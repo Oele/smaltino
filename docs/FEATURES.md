@@ -138,7 +138,7 @@ differs, its Android cell says so.
 | "@room" for everyone in the room | yes | yes | yes |
 | Commands at the start of a message (/me, /topic, /invite, /join, ...; /help lists them) | yes | yes | yes |
 | Those who keep order delete what others wrote | yes | yes | yes |
-| What its writer hid (a spoiler) stays hidden until it is opened, to the eye and to a screen reader alike: that hears "hidden text" and never the words, and has an action "Show hidden text" for each piece. A link in it is not named in the message's menu, has no preview and is asked about nowhere until then. Why it is hidden, where its writer says so, stands before it: "(the ending)" | yes: by a click, or from the keyboard (Tab, then Enter or Space) | yes: by a touch | yes: by a touch |
+| What its writer hid (a spoiler) stays hidden until it is opened, to the eye and to a screen reader alike: that hears "hidden text" and never the words, and has an action "Show hidden text" for each piece. A link in it is not named in the message's menu, has no preview and is asked about nowhere until then. Why it is hidden, where its writer says so, stands before it: "(the ending)". On one line (the list of rooms, an answer, a notification) such a message is "Message with a spoiler", with that reason | yes: by a click, or from the keyboard (Tab, then Enter or Space) | yes: by a touch | yes: by a touch |
 | Copy the text of a message | yes | yes | yes |
 | A link to a message, to give to others | yes | yes | yes: "Copy link to message" among what can be done with it |
 | Send a message on to another conversation | yes | yes | yes: "Forward" among what can be done with it, to the conversations ticked by picture and name |

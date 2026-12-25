@@ -295,7 +295,7 @@ fun oneLine(text: String): String {
     when (text) {
         "Voice message", "Message deleted", "Waiting for this message", "Room updated", "Call", "Unsupported message" -> return t(text)
         // What a notification says of a sticker, a poll, or a message this device cannot read yet.
-        "Sticker", "Poll", "New message" -> return t(text)
+        "Sticker", "Poll", "New message", "Message with a spoiler" -> return t(text)
         "[Live location]" -> return "[${t("Live location")}]"
     }
     for ((kind, name) in listOf("image" to "picture", "video" to "video", "audio" to "sound", "file" to "file")) {
@@ -304,7 +304,7 @@ fun oneLine(text: String): String {
     if (text == "[Location]") return "[${t("Location")}]"
     if (text.startsWith("[Location] ")) return "[${t("Location")}] ${text.removePrefix("[Location] ")}"
     // A message with something hidden in it, and why, in its writer's words.
-    if (text.startsWith("New message (")) return t("New message") + text.removePrefix("New message")
+    if (text.startsWith("Message with a spoiler (")) return t("Message with a spoiler") + text.removePrefix("Message with a spoiler")
     return if (text.startsWith("Poll: ")) t("Poll: {question}", "question" to text.removePrefix("Poll: ")) else text
 }
 

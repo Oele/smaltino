@@ -13268,7 +13268,7 @@ test("the card of what is answered and a picture's name show neither Markdown no
   await row(page, name).click();
 
   // Each picture by what it is called, first while it waits.
-  const called = { shelf: "the top shelf", pot: "New message (colour)", plain: "a `plain` caption" };
+  const called = { shelf: "the top shelf", pot: "Message with a spoiler (colour)", plain: "a `plain` caption" };
   for (const [at, title] of Object.values(called).entries()) {
     const waiting = messages(page).getByRole("button", { name: /Show the picture/ }).first();
     await expect(waiting).toBeVisible();
@@ -13306,7 +13306,7 @@ test("the card of what is answered and a picture's name show neither Markdown no
   const pictures = page.getByRole("button", { name: /^Show picture: / });
   for (const [message, words] of [
     [line(page.locator(".text code", { hasText: "kiln --cone 6" })), "run kiln --cone 6, then wait"],
-    [line(page.locator(".text", { hasText: "it ends well" })), "New message"],
+    [line(page.locator(".text", { hasText: "it ends well" })), "Message with a spoiler"],
     [line(pictures).nth(0), called.shelf],
     [line(pictures).nth(1), called.pot],
     [line(pictures).nth(2), called.plain],

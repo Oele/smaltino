@@ -17,7 +17,7 @@ func oneLine(_ text: String) -> String {
     switch text {
     case "Voice message", "Message deleted", "Waiting for this message", "Room updated", "Call", "Unsupported message": return t(text)
     // What a notification says of a sticker, a poll, or a message this device cannot read yet.
-    case "Sticker", "Poll", "New message": return t(text)
+    case "Sticker", "Poll", "New message", "Message with a spoiler": return t(text)
     case "[Location]": return "[\(t("Location"))]"
     case "[Live location]": return "[\(t("Live location"))]"
     default: break
@@ -26,7 +26,7 @@ func oneLine(_ text: String) -> String {
         if text.hasPrefix("[\(kind)] ") { return "[\(t(name))] \(text.dropFirst(kind.count + 3))" }
     }
     // A message with something hidden in it, and why, in its writer's words.
-    if text.hasPrefix("New message (") { return t("New message") + text.dropFirst(11) }
+    if text.hasPrefix("Message with a spoiler (") { return t("Message with a spoiler") + text.dropFirst(22) }
     if text.hasPrefix("[Location] ") { return "[\(t("Location"))] \(text.dropFirst(11))" }
     if text.hasPrefix("Poll: ") { return t("Poll: {question}", ["question": String(text.dropFirst(6))]) }
     return text

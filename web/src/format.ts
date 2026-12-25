@@ -291,7 +291,7 @@ export function oneLine(text: string): string {
   if (text.startsWith("[Location] ")) return `[${t("Location")}] ${text.slice(11)}`;
   if (text === "[Live location]") return `[${t("Live location")}]`;
   // A message with something hidden in it, and why, in its writer's words.
-  if (text.startsWith("New message (")) return `${t("New message")}${text.slice(11)}`;
+  if (text.startsWith("Message with a spoiler (")) return `${t("Message with a spoiler")}${text.slice(22)}`;
   return text;
 }
 
@@ -306,6 +306,7 @@ const ONE_LINERS: Record<string, () => string> = {
   Sticker: () => t("Sticker"),
   Poll: () => t("Poll"),
   "New message": () => t("New message"),
+  "Message with a spoiler": () => t("Message with a spoiler"),
 };
 
 const MEDIA_KINDS: Record<string, () => string> = {

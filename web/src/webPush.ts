@@ -133,6 +133,7 @@ async function keepWords(): Promise<void> {
       Sticker: t("Sticker"),
       Poll: t("Poll"),
       "New message": t("New message"),
+      "Message with a spoiler": t("Message with a spoiler"),
       "[Live location]": `[${t("Live location")}]`,
     },
     kinds: { image: t("picture"), video: t("video"), audio: t("sound"), file: t("file") },

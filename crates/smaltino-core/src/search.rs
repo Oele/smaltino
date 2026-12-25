@@ -1292,7 +1292,7 @@ mod tests {
             "it was <span data-mx-spoiler>the cat</span>",
         ));
         assert!(hidden.answers(&Query::read("cat")));
-        assert_eq!(hidden.text, "New message");
+        assert_eq!(hidden.text, "Message with a spoiler");
         // A correction brings both.
         let correction = Found {
             corrects: Some("$kiln".try_into().unwrap()),

@@ -669,11 +669,11 @@ mod tests {
         for (html, said) in [
             (
                 "The winner is <span data-mx-spoiler>Fin</span>",
-                "New message",
+                "Message with a spoiler",
             ),
             (
                 "The winner is <span DATA-MX-SPOILER='final'>Fin</span>",
-                "New message (final)",
+                "Message with a spoiler (final)",
             ),
         ] {
             let content = json!({

@@ -81,6 +81,7 @@ const ENGLISH = {
     Sticker: "Sticker",
     Poll: "Poll",
     "New message": "New message",
+    "Message with a spoiler": "Message with a spoiler",
     "[Live location]": "[Live location]",
   },
   kinds: { image: "picture", video: "video", audio: "sound", file: "file" },
@@ -179,7 +180,9 @@ function oneLine(text, say) {
   const media = /^\[(image|video|audio|file)\] /.exec(text);
   if (media) return `[${say.kinds[media[1]] ?? media[1]}] ${text.slice(media[0].length)}`;
   if (text.startsWith("Poll: ")) return filled(say.poll, { question: text.slice(6) });
-  if (text.startsWith("New message (")) return `${say.message}${text.slice(11)}`;
+  // A message with something hidden in it, and why, in its writer's words. (The words kept by an
+  // older page have no line for it.)
+  if (text.startsWith("Message with a spoiler (")) return `${say.lines["Message with a spoiler"] ?? "Message with a spoiler"}${text.slice(22)}`;
   if (text === "[Location]") return `[${say.location}]`;
   if (text.startsWith("[Location] ")) return `[${say.location}] ${text.slice(11)}`;
   return text;

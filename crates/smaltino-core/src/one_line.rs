@@ -397,7 +397,7 @@ mod tests {
             "<p>it was <b><span data-mx-spoiler=\"who\"><i>the cat</i></span></b></p>",
         ] {
             let body = formatted("it was the cat", html);
-            assert!(body.preview().starts_with("New message"), "{html}");
+            assert!(body.preview().starts_with("Message with a spoiler"), "{html}");
             assert!(!body.preview().contains("cat"), "{html}");
             assert_eq!(body.in_lines(), body.preview(), "{html}");
         }
@@ -417,26 +417,26 @@ mod tests {
     #[test]
     fn why_something_is_hidden_is_said() {
         for (html, said) in [
-            ("it was <span data-mx-spoiler>the cat</span>", "New message"),
+            ("it was <span data-mx-spoiler>the cat</span>", "Message with a spoiler"),
             (
                 "it was <span data-mx-spoiler=\" \">the cat</span>",
-                "New message",
+                "Message with a spoiler",
             ),
             (
                 "it was <span data-mx-spoiler=\"who\">the cat</span>",
-                "New message (who)",
+                "Message with a spoiler (who)",
             ),
             (
                 "it was <span data-mx-spoiler=\"&quot;A &amp; B&quot; &lt;3\">the cat</span>",
-                "New message (\"A & B\" <3)",
+                "Message with a spoiler (\"A & B\" <3)",
             ),
             (
                 "<span data-mx-spoiler>a</span> <b><span data-mx-spoiler=\"who\">b</span></b> <span data-mx-spoiler=\"why\">c</span>",
-                "New message (who)",
+                "Message with a spoiler (who)",
             ),
             (
                 "<span data-mx-spoiler><i>it was</i> <span data-mx-spoiler=\"the cat\">who</span></span> <span>so</span>",
-                "New message",
+                "Message with a spoiler",
             ),
         ] {
             let body = formatted("it was the cat", html);
@@ -463,7 +463,7 @@ mod tests {
         let hidden = "it was <span data-mx-spoiler>the cat</span>";
         for (body, html, words) in [
             ("for **you**", Some("for <b>you</b>"), Some("for you")),
-            ("it was the cat", Some(hidden), Some("New message")),
+            ("it was the cat", Some(hidden), Some("Message with a spoiler")),
             // The same words, or none: the text is what there is.
             ("for you", Some("for <b>you</b>"), None),
             ("for **you**", Some("<hr>"), None),

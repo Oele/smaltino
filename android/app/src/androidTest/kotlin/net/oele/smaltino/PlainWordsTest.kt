@@ -102,7 +102,7 @@ class PlainWordsTest : AppTest() {
             if (found != expected) wrong += "$where: $found, not $expected"
         }
         val messages = app.onNodeWithTag("messages")
-        val hidden = t("New message")
+        val hidden = t("Message with a spoiler")
         // (With why it is hidden, where its writer says so.)
         val coloured = "$hidden (colour)"
 
