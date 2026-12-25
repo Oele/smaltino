@@ -420,13 +420,16 @@ export function CallScreen({ client, ownId, room }: { client: Client; ownId: str
     <section className="call-screen" aria-label={t("The call")}>
       <div className="call-view">
         <div className="call-over">
-          {unreachable.length > 0 && (
-            <ul className="call-notices" role="status">
-              {unreachable.map((why) => (
-                <li key={why}>{why}</li>
-              ))}
-            </ul>
-          )}
+          {/* (There from the start, empty, as the gestures under it; and a list inside it, which a list that is a status itself no longer is.) */}
+          <div className="call-notices" role="status">
+            {unreachable.length > 0 && (
+              <ul>
+                {unreachable.map((why) => (
+                  <li key={why}>{why}</li>
+                ))}
+              </ul>
+            )}
+          </div>
           {!state.over && <Gestures state={state} nameOf={(of) => (state.members.some((m) => m.own && m.member_id === of) ? t("You") : nameOf(of))} />}
         </div>
         {theirs.length === 0 && (

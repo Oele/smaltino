@@ -670,7 +670,7 @@ test("as published, someone in a call on an SFU on plain HTTP elsewhere is said 
   await expect(bar).toContainText(/Nobody else is yet|The call ended/, { timeout: 30_000 });
   test.skip(await bar.getByText(/The call ended/).isVisible(), "this homeserver offers no calls");
   const screen = a.getByRole("region", { name: "The call" });
-  const said = screen.locator(".call-notices li");
+  const said = screen.getByRole("status").getByRole("listitem").and(screen.locator(".call-notices li"));
   const unheard = `${ben.name} can't be heard or seen: their call server isn't secure.`;
 
   // Ben on an SFU on plain HTTP elsewhere, Cy on one on HTTPS: Ben is said to be unheard.

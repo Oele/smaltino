@@ -2786,7 +2786,8 @@ body { letter-spacing: var(--interface-spacing, normal); }
   position: absolute; top: 0; left: 0; right: 0; z-index: 1; max-height: 100%; box-sizing: border-box; overflow: hidden; /* (not over the bar below) */
   display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--space-m); padding: var(--space-m); pointer-events: none;
 }
-.call-notices { display: grid; justify-items: center; gap: var(--space-xs); margin: 0; padding: 0; list-style: none; }
+.call-notices:empty { position: absolute; } /* (no gap for nothing) */
+.call-notices ul { display: grid; justify-items: center; gap: var(--space-xs); margin: 0; padding: 0; list-style: none; }
 .call-notices li {
   max-width: 40rem; padding: var(--space-xs) var(--space-m); border-radius: var(--radius-l);
   background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); font: var(--md-sys-typescale-body-medium); text-align: center;
