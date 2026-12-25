@@ -10104,6 +10104,143 @@ async fn emoji_zip_creates_a_new_room_pack_after_confirmation() {
     }
 }
 
+/// Two selected files suggest the same name. A room change after preview makes
+/// both names stale. No picture may be uploaded until the new list is approved.
+#[tokio::test(flavor = "multi_thread")]
+async fn emoji_files_import_only_the_names_confirmed_for_the_room() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (anna, ben) = (format!("looseowner{run}"), format!("looseguest{run}"));
+    register(&lab, &anna, "anna-secret-1").await;
+    let ben_id = register(&lab, &ben, "ben-secret-1").await;
+    let (owner, _a, _rooms) = syncing(&store, proxy.url(), &anna, "anna-secret-1").await;
+    let (member, _b, mut rooms) = syncing(&store, proxy.url(), &ben, "ben-secret-1").await;
+    let room = owner
+        .create_room(Some("Pottery"), &[ben_id.to_string()], false, None)
+        .await
+        .unwrap();
+    wait_for(&mut rooms, "invitation", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Invited)
+            .map(|_| ())
+    })
+    .await;
+    member.join_room(&room).await.unwrap();
+    wait_for(&mut rooms, "joined", |rooms| {
+        find(rooms, &room)
+            .filter(|r| r.membership == Membership::Joined)
+            .map(|_| ())
+    })
+    .await;
+
+    check_emoji_files_in_room(&owner, &member, &room, &proxy).await;
+    member.pause().await.unwrap();
+    owner.pause().await.unwrap();
+}
+
+async fn check_emoji_files_in_room(owner: &App, member: &App, room: &str, proxy: &Proxy) {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use smaltino_core::EmojiFile;
+
+    const STICKER: &[u8] = include_bytes!("../../../tests/fixtures/sticker.png");
+    let files = [
+        ("blue cup.png", PICTURE),
+        ("broken.png", b"not a picture"),
+        ("blue_cup.png", STICKER),
+    ]
+    .into_iter()
+    .map(|(name, bytes)| EmojiFile {
+        name: name.to_owned(),
+        bytes: bytes.to_vec(),
+    })
+    .collect::<Vec<_>>();
+    let uploads = serde_json::json!({"path": "/media/.*upload"});
+    let show = || owner.preview_emoji_files(room, files.clone());
+    let first = show().await.unwrap();
+    let old = first.images.into_iter().map(|p| p.name).collect::<Vec<_>>();
+    assert_eq!(old, ["blue_cup", "blue_cup_2"]);
+    assert!(matches!(
+        member.preview_emoji_files(room, files.clone()).await,
+        Err(Error::CannotAddEmoji)
+    ));
+    assert!(matches!(
+        member
+            .import_emoji_files(room, "Kiln", files.clone(), &old)
+            .await,
+        Err(Error::CannotAddEmoji)
+    ));
+    assert_eq!(proxy.log(&uploads).await.len(), 0);
+
+    // The single upload before confirmation belongs to the existing pack.
+    owner
+        .add_to_pack(
+            room,
+            "",
+            "blue_cup",
+            "image/png",
+            PICTURE.to_vec(),
+            None,
+            None,
+            PackUse::Emoji,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        owner
+            .import_emoji_files(room, "Kiln", files.clone(), &old)
+            .await,
+        Err(Error::EmojiPreviewChanged)
+    ));
+    let preview = show().await.unwrap();
+    assert_eq!(preview.skipped, 1);
+    let names: Vec<_> = preview.images.iter().map(|p| p.name.clone()).collect();
+    assert_eq!(names, ["blue_cup_2", "blue_cup_3"]);
+    let reversed = [names[1].clone(), names[0].clone()];
+    assert!(matches!(
+        owner
+            .import_emoji_files(room, "Kiln", files.clone(), &reversed)
+            .await,
+        Err(Error::EmojiPreviewChanged)
+    ));
+    assert_eq!(proxy.log(&uploads).await.len(), 1);
+    let before = member.room_packs(room).await.unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].key, "");
+    assert_eq!(before[0].images.len(), 1);
+    assert_eq!(before[0].images[0].name, "blue_cup");
+
+    assert_eq!(
+        owner
+            .import_emoji_files(room, " Kiln ", files, &names)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(proxy.log(&uploads).await.len(), 3);
+    let packs = member.room_packs(room).await.unwrap();
+    assert_eq!(packs.len(), 2);
+    let existing = packs.iter().find(|pack| pack.key.is_empty()).unwrap();
+    assert_eq!(existing.images, before[0].images);
+    let pack = packs.iter().find(|pack| pack.name == "Kiln").unwrap();
+    assert_ne!(pack.key, "");
+    assert!(!pack.may_change);
+    assert_eq!(pack.images.len(), 2);
+    assert_eq!(room_packs(member, room).await, []);
+    for (shown, original) in preview.images.iter().zip([PICTURE, STICKER]) {
+        assert_eq!(STANDARD.decode(&shown.base64).unwrap(), original);
+        let saved = pack.images.iter().find(|p| p.name == shown.name).unwrap();
+        assert_eq!(saved.mime.as_deref(), Some("image/png"));
+        let source = serde_json::json!({"url": saved.url}).to_string();
+        assert_eq!(member.media(&source).await.unwrap(), original);
+    }
+}
+
 /// A picture in a room's pack is an emoji of the room's own: written as `:name:`, it
 /// arrives as that picture (with the name in the plain text), and a reaction with it is
 /// that picture too. A name that is no emoji stays as written.

@@ -33,7 +33,7 @@ use serde_json::{Map, Value, json};
 use crate::{App, Error, Result, timeline::TimelineHandle};
 
 mod emoji_zip;
-pub use emoji_zip::{EmojiZipImage, EmojiZipPreview};
+pub use emoji_zip::{EmojiFile, EmojiZipImage, EmojiZipPreview};
 
 const PACK: &str = "m.room.image_pack";
 const PACK_BEFORE: &str = "im.ponies.room_emotes";

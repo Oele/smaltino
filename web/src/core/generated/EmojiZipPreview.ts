@@ -2,6 +2,6 @@
 import type { EmojiZipImage } from "./EmojiZipImage";
 
 /**
- * The usable pictures in archive order and how many files were left out.
+ * The usable pictures in selection or archive order and how many files were left out.
  */
 export type EmojiZipPreview = { images: Array<EmojiZipImage>, skipped: number, };

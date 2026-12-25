@@ -1,4 +1,5 @@
-//! Import a ZIP of custom emoji, e.g. from Slack. Nothing is extracted to disk.
+//! Import custom emoji from selected pictures or a ZIP. Nothing is
+//! extracted to disk.
 //! Keep the uploaded bytes intact (in particular, preserve animation).
 use std::{
     collections::HashSet,
@@ -22,6 +23,23 @@ const MAX_ARCHIVE: usize = 16 * MIB;
 const MAX_ENTRIES: usize = 2048;
 const MAX_IMAGES: usize = 1000;
 const MAX_SIDE: u32 = 1024;
+const MAX_PIXELS: u64 = 24 * MIB as u64;
+/// Longer names than this are not read at all.
+const MAX_HINT_BYTES: usize = 1024;
+
+/// An in-memory image selection. The supplied name is never opened as a path.
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct EmojiFile {
+    pub name: String,
+    #[serde(with = "serde_bytes")]
+    pub bytes: Vec<u8>,
+}
+
+enum Source<'a> {
+    Zip(&'a [u8]),
+    Files(Vec<EmojiFile>),
+}
 
 /// A picture shown before importing. Its name is how it will be written in the room.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -33,7 +51,7 @@ pub struct EmojiZipImage {
     pub base64: String,
 }
 
-/// The usable pictures in archive order and how many files were left out.
+/// The usable pictures in selection or archive order and how many files were left out.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -109,6 +127,57 @@ fn picture(bytes: &[u8], pixels_left: &mut u64) -> Result<Option<(&'static str, 
     Ok(Some((format.to_mime_type(), width, height)))
 }
 
+fn checked_picture(
+    name: String,
+    bytes: Vec<u8>,
+    pixels_left: &mut u64,
+    accepted: usize,
+) -> Result<Option<Picture>> {
+    let Some((mime, width, height)) = picture(&bytes, pixels_left)? else {
+        return Ok(None);
+    };
+    if accepted == MAX_IMAGES {
+        return Err(Error::BadEmojiZip);
+    }
+    Ok(Some(Picture {
+        name,
+        mime,
+        bytes,
+        width,
+        height,
+    }))
+}
+
+// Keep the picker's order, including distinct files with the same basename.
+fn selected_files(files: Vec<EmojiFile>, mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)> {
+    let count = files.len();
+    if !(1..=MAX_ENTRIES).contains(&count) {
+        return Err(Error::BadEmojiZip);
+    }
+    let mut budget = MAX_ARCHIVE;
+    for file in &files {
+        budget = budget
+            .checked_sub(file.bytes.len())
+            .ok_or(Error::BadEmojiZip)?;
+    }
+    let mut images = Vec::new();
+    let mut pixels_left = MAX_PIXELS;
+    for EmojiFile { name, bytes } in files {
+        if bytes.len() > MIB || name.len() > MAX_HINT_BYTES || name.ends_with(['/', '\\']) {
+            continue;
+        }
+        let Some(base) = shortcode(&name) else {
+            continue;
+        };
+        if let Some(mut image) = checked_picture(base, bytes, &mut pixels_left, images.len())? {
+            image.name = unique_name(image.name, &mut used);
+            images.push(image);
+        }
+    }
+    let skipped = u32::try_from(count - images.len()).map_err(|_| Error::BadEmojiZip)?;
+    Ok((images, skipped))
+}
+
 fn unpack(bytes: &[u8], mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)> {
     if bytes.len() > MAX_ARCHIVE {
         return Err(Error::BadEmojiZip);
@@ -120,7 +189,7 @@ fn unpack(bytes: &[u8], mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)
     let mut files = 0;
     let mut images = Vec::new();
     let mut bytes_left = 24 * MIB;
-    let mut pixels_left = 24 * MIB as u64;
+    let mut pixels_left = MAX_PIXELS;
     for index in 0..zip.len() {
         let raw = zip.by_index_raw(index).map_err(|_| Error::BadEmojiZip)?;
         if raw.is_dir() {
@@ -147,19 +216,10 @@ fn unpack(bytes: &[u8], mut used: HashSet<String>) -> Result<(Vec<Picture>, u32)
         if result.is_err() || data.len() as u64 != size {
             continue;
         }
-        let Some((mime, width, height)) = picture(&data, &mut pixels_left)? else {
-            continue;
-        };
-        if images.len() == MAX_IMAGES {
-            return Err(Error::BadEmojiZip);
+        if let Some(mut image) = checked_picture(base, data, &mut pixels_left, images.len())? {
+            image.name = unique_name(image.name, &mut used);
+            images.push(image);
         }
-        images.push(Picture {
-            name: unique_name(base, &mut used),
-            mime,
-            bytes: data,
-            width,
-            height,
-        });
     }
     let skipped = files - images.len();
     Ok((
@@ -202,7 +262,7 @@ fn packs(title: &str, uploaded: Vec<(String, Value)>) -> Result<Vec<Value>> {
 }
 
 impl App {
-    async fn read_emoji_zip(&self, room_id: &str, bytes: &[u8]) -> Result<(Vec<Picture>, u32)> {
+    async fn read_emoji(&self, room_id: &str, source: Source<'_>) -> Result<(Vec<Picture>, u32)> {
         let room = self.room(room_id)?;
         if room.state() != RoomState::Joined {
             return Err(Error::CannotAddEmoji);
@@ -216,12 +276,28 @@ impl App {
             .flat_map(|pack| pack.images)
             .map(|image| image.name.to_ascii_lowercase())
             .collect();
-        unpack(bytes, used)
+        match source {
+            Source::Zip(bytes) => unpack(bytes, used),
+            Source::Files(files) => selected_files(files, used),
+        }
     }
 
     /// Check names against the room and the user's other packs without uploading anything.
     pub async fn preview_emoji_zip(&self, room_id: &str, bytes: &[u8]) -> Result<EmojiZipPreview> {
-        let (pictures, skipped) = self.read_emoji_zip(room_id, bytes).await?;
+        self.preview_emoji(room_id, Source::Zip(bytes)).await
+    }
+
+    /// Preview local files in selection order without creating a ZIP or uploading them.
+    pub async fn preview_emoji_files(
+        &self,
+        room_id: &str,
+        files: Vec<EmojiFile>,
+    ) -> Result<EmojiZipPreview> {
+        self.preview_emoji(room_id, Source::Files(files)).await
+    }
+
+    async fn preview_emoji(&self, room_id: &str, source: Source<'_>) -> Result<EmojiZipPreview> {
+        let (pictures, skipped) = self.read_emoji(room_id, source).await?;
         let images = pictures
             .into_iter()
             .map(|p| EmojiZipImage {
@@ -242,11 +318,34 @@ impl App {
         bytes: &[u8],
         names: &[String],
     ) -> Result<u32> {
+        self.import_emoji(room_id, title, Source::Zip(bytes), names)
+            .await
+    }
+
+    /// Pass the same files, in the same order, and the names approved in the preview.
+    pub async fn import_emoji_files(
+        &self,
+        room_id: &str,
+        title: &str,
+        files: Vec<EmojiFile>,
+        names: &[String],
+    ) -> Result<u32> {
+        self.import_emoji(room_id, title, Source::Files(files), names)
+            .await
+    }
+
+    async fn import_emoji(
+        &self,
+        room_id: &str,
+        title: &str,
+        source: Source<'_>,
+        names: &[String],
+    ) -> Result<u32> {
         let title = title.trim();
         if title.is_empty() || title.chars().count() > 80 || names.is_empty() {
             return Err(Error::EmojiPreviewChanged);
         }
-        let (pictures, _) = self.read_emoji_zip(room_id, bytes).await?;
+        let (pictures, _) = self.read_emoji(room_id, source).await?;
         if !pictures.iter().map(|p| &p.name).eq(names) {
             return Err(Error::EmojiPreviewChanged);
         }
@@ -383,5 +482,116 @@ mod tests {
                 assert_eq!(part["pack"]["usage"], json!(["emoticon"]));
             }
         }
+    }
+
+    fn selected(name: &str, bytes: &[u8]) -> EmojiFile {
+        EmojiFile {
+            name: name.to_owned(),
+            bytes: bytes.to_vec(),
+        }
+    }
+
+    #[test]
+    fn selected_files_agree_with_a_zip_of_the_same_pictures() {
+        let files: &[(&str, &[u8])] = &[
+            ("../away.png", PNG),
+            ("/root.png", PNG),
+            (r"C:\system\hidden.png", PNG),
+            (".cache/icon.png", PNG),
+            ("emoji/.hidden.png", PNG),
+            ("__MACOSX/icon.png", PNG),
+            ("broken.png", &PNG[..32]),
+            ("left/my cat.png", PNG),
+            ("right/MY_cat.png", PNG),
+            ("./+1.png", PNG),
+        ];
+        let used = HashSet::from(["my_cat".to_owned()]);
+        let (expected, omitted) = unpack(&archive(files), used.clone()).unwrap();
+        let loose = files
+            .iter()
+            .map(|&(name, data)| selected(name, data))
+            .collect();
+        let (images, skipped) = selected_files(loose, used).unwrap();
+        assert_eq!((skipped, omitted), (7, 7));
+        assert_eq!(
+            images.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["my_cat_2", "MY_cat_3", "plus_one"]
+        );
+        assert_eq!(images.len(), expected.len());
+        for (image, entry) in images.iter().zip(expected) {
+            assert_eq!(image.name, entry.name);
+            assert_eq!(image.bytes, entry.bytes);
+            assert_eq!(image.mime, entry.mime);
+            assert_eq!((image.width, image.height), (entry.width, entry.height));
+        }
+    }
+
+    #[test]
+    fn selected_files_keep_duplicate_filenames_in_order_and_ignore_manifests() {
+        let (original, _) = unpack(ZIP, HashSet::new()).unwrap();
+        let gif = &original[1].bytes;
+        let files = vec![
+            selected("pack.json", br#"{"files":{"first":"Cat.png"}}"#),
+            selected("Cat.png", PNG),
+            selected("Cat.png", gif),
+            selected("cat.gif", PNG),
+            selected(
+                "meta.json",
+                br#"{"emojis":[{"fileName":"cat.gif","downloaded":true,"emoji":{"name":"last"}}]}"#,
+            ),
+        ];
+        let used = HashSet::from(["cat".to_owned(), "cat_2".to_owned()]);
+        let (images, skipped) = selected_files(files, used).unwrap();
+        assert_eq!(skipped, 2);
+        assert_eq!(
+            images.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["Cat_3", "Cat_4", "cat_5"]
+        );
+        assert_eq!(images[0].bytes, PNG);
+        assert_eq!(&images[1].bytes, gif);
+        assert_eq!(images[1].mime, "image/gif");
+        assert_eq!(images[2].bytes, PNG);
+        assert_eq!(images[2].mime, "image/png");
+    }
+
+    #[test]
+    fn selected_files_limit_the_selection_and_the_number_of_pictures_separately() {
+        let (original, _) = unpack(ZIP, HashSet::new()).unwrap();
+        let pictures = |count| {
+            (0..count)
+                .map(|n| selected(&format!("cat{n}.gif"), &original[1].bytes))
+                .collect::<Vec<_>>()
+        };
+        assert!(selected_files(Vec::new(), HashSet::new()).is_err());
+        let (one, skipped) = selected_files(pictures(1), HashSet::new()).unwrap();
+        assert_eq!((one.len(), skipped), (1, 0));
+        assert!(selected_files(pictures(MAX_IMAGES + 1), HashSet::new()).is_err());
+        let invalid = selected("notes.txt", b"no picture");
+        let mut files = pictures(MAX_IMAGES);
+        files.resize(MAX_ENTRIES, invalid.clone());
+        let (images, skipped) = selected_files(files, HashSet::new()).unwrap();
+        assert_eq!(images.len(), MAX_IMAGES);
+        assert_eq!(skipped, u32::try_from(MAX_ENTRIES - MAX_IMAGES).unwrap());
+        let mut extra = vec![invalid; MAX_ENTRIES];
+        extra.push(selected("cat.png", PNG));
+        assert!(selected_files(extra, HashSet::new()).is_err());
+    }
+
+    #[test]
+    fn selected_files_count_even_skipped_data_towards_the_byte_limit() {
+        let files = |limit: usize| {
+            let mut large = selected("cat.png", PNG);
+            large.bytes.resize(MIB + 1, 0);
+            let invalid = EmojiFile {
+                name: ".ignored".to_owned(),
+                bytes: vec![0; limit - large.bytes.len() - PNG.len()],
+            };
+            vec![large, selected("cat.png", PNG), invalid]
+        };
+        let (images, skipped) = selected_files(files(MAX_ARCHIVE), HashSet::new()).unwrap();
+        assert_eq!((images.len(), skipped), (1, 2));
+        assert_eq!(images[0].name, "cat");
+        assert_eq!(images[0].bytes, PNG);
+        assert!(selected_files(files(MAX_ARCHIVE + 1), HashSet::new()).is_err());
     }
 }

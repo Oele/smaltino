@@ -1,5 +1,19 @@
 package net.oele.smaltino
 
+import android.content.ClipData
+import android.database.MatrixCursor
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
+import androidx.activity.compose.setContent
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import net.oele.smaltino.ui.AddEmoji
+import net.oele.smaltino.ui.SmaltinoTheme
+import net.oele.smaltino.ui.pasteEmojiPictures
+import net.oele.smaltino.ui.readEmojiFolder
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -296,11 +310,9 @@ class FilesTest : AppTest() {
         waitFor("its name in the box", hasTestTag("composer") and hasText(":glaze_kiln:"))
     }
 
-    /** A ZIP is previewed locally. Only confirmation creates the named room pack. */
-    @Test
-    fun importEmojiZipFromThePicker() {
-        register("zip$run", "zip-secret-1")
-        signIn("zip$run", "zip-secret-1")
+    private fun openEmojiZipPicker(user: String): Pair<Client, String> {
+        register(user, "zip-secret-1")
+        signIn(user, "zip-secret-1")
         waitFor("an empty room list", hasText(t("No conversations yet.")))
         val client = (account.stage.value as Stage.SignedIn).client
         val room = runBlocking { client.createRoom("Kiln", emptyList(), true, null) }
@@ -317,20 +329,339 @@ class FilesTest : AppTest() {
                 "editable pack in this room: ${packs.any { it.roomId == room && it.mayChange }}"
             }.getOrElse { "reading packs failed: ${it.javaClass.simpleName}" }
         }
-        val file = File(cache, "shared/Slack.zip")
+        return client to room
+    }
+
+    private fun offerEmojiZip(name: String, vararg entries: Pair<String, ByteArray>): File {
+        val file = File(cache, "shared/$name")
         file.parentFile!!.mkdirs()
         ZipOutputStream(file.outputStream()).use { zip ->
-            fun entry(path: String, bytes: ByteArray) {
+            for ((path, bytes) in entries) {
                 zip.putNextEntry(ZipEntry(path))
                 zip.write(bytes)
                 zip.closeEntry()
             }
-            entry("./wave.png", picture(32, 32))
-            entry("custom/party-cat.gif", turningGif())
-            entry("README.txt", "Slack".toByteArray())
         }
         val context = instrumentation.targetContext
         answer(Intent.ACTION_OPEN_DOCUMENT, FileProvider.getUriForFile(context, "${context.packageName}.files", file))
+        return file
+    }
+
+    /** The provider's names, picker order and original contents survive through confirmation. */
+    @Test
+    fun importEmojiPicturesFromThePicker() {
+        val (client, room) = openEmojiZipPicker("loosepics$run")
+        val pick = hasTestTag("emoji-files-pick") and hasText(t("Import pictures"))
+        val context = instrumentation.targetContext
+        val folder = File(cache, "shared").apply { mkdirs() }
+        val png = File(folder, "79fe.png").apply { writeBytes(picture(64, 48)) }
+        val gif = File(folder, "18bc.gif").apply { writeBytes(turningGif()) }
+        val large = File(folder, "c1aa.png").apply { writeBytes(picture(16, 16)) }
+        fun document(file: File, display: String) = FileProvider.getUriForFile(context, context.packageName + ".files", file, display)
+        val result = Intent().apply {
+            clipData = ClipData.newRawUri("pictures", document(png, "blue cup.png")).apply {
+                addItem(ClipData.Item(document(gif, "blue_cup.gif")))
+                addItem(ClipData.Item(document(large, "large.png")))
+            }
+        }
+        intending(hasAction(Intent.ACTION_OPEN_DOCUMENT)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_OK, result))
+        // One byte over the combined limit, though no individual file exceeds 16 MiB.
+        RandomAccessFile(large, "rw").use { it.setLength(16L * 1024 * 1024 - png.length() - gif.length() + 1) }
+        app.onNode(pick).performScrollTo().performClick()
+        waitFor("the total size limit", hasText(t("Could not read the pictures. Check the format and size (up to 16 MiB in total).")))
+        val request = Intents.getIntents().last { it.action == Intent.ACTION_OPEN_DOCUMENT }
+        assertTrue(request.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
+        assertEquals(setOf("image/png", "image/gif", "image/jpeg", "image/webp"), request.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toSet())
+        app.onNodeWithText(t("Close")).performClick()
+        waitFor("choosing again", pick)
+
+        RandomAccessFile(large, "rw").use { it.setLength(1024L * 1024 + 1) }
+        png.writeBytes(byteArrayOf())
+        gif.writeBytes(byteArrayOf())
+        app.onNode(pick).performScrollTo().performClick()
+        waitFor("no usable files", hasText(t("No usable pictures selected.")))
+        waitFor("all three skipped", hasText(t("Ready to import {count} emoji. Skipped {skipped}.", "count" to 0, "skipped" to 3)))
+        app.onNodeWithTag("emoji-zip-import").assertDoesNotExist()
+        app.onNodeWithText(t("Close")).performClick()
+        waitFor("choosing usable pictures", pick)
+
+        png.writeBytes(picture(64, 48))
+        gif.writeBytes(turningGif())
+        fun preview() {
+            app.onNode(pick).performScrollTo().performClick()
+            waitFor("the default pack name", hasTestTag("emoji-zip-name") and hasText(t("Emoji")))
+            waitFor("the upload warning", hasText(t("These emoji are for everyone in this room. The pictures are not encrypted. The server can see them."), substring = true))
+            waitFor("only the large file is skipped", hasText(t("Ready to import {count} emoji. Skipped {skipped}.", "count" to 2, "skipped" to 1)))
+            waitFor("the first display name", hasText(":blue_cup:"))
+            waitFor("the name adjusted for the clash", hasText(":blue_cup_2:"))
+            waitUntil("both thumbnails decoded") { app.onAllNodes(hasTestTag("emoji-zip-picture")).fetchSemanticsNodes().size == 2 }
+            assertTrue(runBlocking { client.roomPacks(room) }.isEmpty())
+        }
+        preview()
+        shot("emoji-files-preview")
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitFor("back without importing", pick)
+        preview()
+        for (file in listOf(png, gif, large)) assertTrue(file.delete())
+        app.onNodeWithTag("emoji-zip-name").performTextReplacement("  Cups  ")
+        app.onNode(hasTestTag("emoji-zip-import") and hasStateDescription(packNotice)).assertIsEnabled().performClick()
+        waitFor("the named room pack", hasText("Cups"))
+        waitFor("the PNG", hasContentDescription(":blue_cup:"))
+        waitFor("the GIF", hasContentDescription(":blue_cup_2:"))
+        val pack = runBlocking { client.roomPacks(room) }.single()
+        assertEquals("Cups", pack.name)
+        assertEquals(2, pack.images.size)
+        assertEquals(mapOf("blue_cup" to "image/png", "blue_cup_2" to "image/gif"), pack.images.associate { it.name to it.mime })
+    }
+
+    /** The chooser can be cancelled. A tree is read only through the provider that supplied it. */
+    @Test
+    fun importEmojiFolderFromThePicker() {
+        val (client, room) = openEmojiZipPicker("emojifolder$run")
+        val hint = t("Includes pictures in subfolders.")
+        val pick = hasTestTag("emoji-folder-pick") and hasText(t("Import folder")) and hasStateDescription(hint)
+        app.onNodeWithText(hint).performScrollTo().assertIsDisplayed()
+        val action = Intent.ACTION_OPEN_DOCUMENT_TREE
+        intending(hasAction(action)).respondWith(Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null))
+        app.onNode(pick).performScrollTo().performClick()
+        waitUntil("asked for a folder") { Intents.getIntents().count { it.action == action } == 1 }
+        waitFor("the option still there", pick)
+        answer(action, Uri.fromFile(cache))
+        app.onNode(pick).performScrollTo().performClick()
+        waitFor("a local path is not a tree grant", hasText(t("Could not read the folder. Check access and select up to 16 MiB of pictures.")))
+        app.onNodeWithTag("emoji-zip-import").assertDoesNotExist()
+        app.onNodeWithText(t("Close")).performClick()
+        waitFor("choosing a folder again", pick)
+
+        // Model the provider's actual child cursors and streams without registering an exported provider.
+        val tree = DocumentsContract.buildTreeDocumentUri("test.pictures", "root:private")
+        val png = picture(32, 32)
+        val gif = turningGif()
+        fun MatrixCursor.entry(id: String, name: String, mime: String = "image/png", flags: Int = 0, size: Long? = null) {
+            newRow().add(Document.COLUMN_DOCUMENT_ID, id).add(Document.COLUMN_DISPLAY_NAME, name)
+                .add(Document.COLUMN_MIME_TYPE, mime).add(Document.COLUMN_FLAGS, flags).add(Document.COLUMN_SIZE, size)
+        }
+        fun children(uri: Uri, columns: Array<String>) = MatrixCursor(columns).apply {
+            val parent = DocumentsContract.getDocumentId(uri)
+            assertEquals(DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent), uri)
+            when (parent) {
+                "root:private" -> {
+                    // U+E000 precedes U+1F600 in UTF-8 but follows it in UTF-16.
+                    entry("two", "😀", Document.MIME_TYPE_DIR)
+                    entry("one", "\uE000", Document.MIME_TYPE_DIR)
+                    entry("metadata", "pack.json")
+                    entry("sidecar", "__MACOSX", Document.MIME_TYPE_DIR)
+                    entry("hidden", ".private", Document.MIME_TYPE_DIR)
+                    entry("link", "alias.png", "inode/symlink")
+                    entry("virtual", "virtual.png", flags = Document.FLAG_VIRTUAL_DOCUMENT)
+                    for (name in listOf(".x.png", "../bad.png", "a\\b.jpg", "a:b.png", "a\u0000.png", "é".repeat(511) + ".gif")) {
+                        entry("unsafe", name)
+                    }
+                }
+                "one" -> entry("opaque:png", "blue cup.PnG")
+                "two" -> entry("opaque:gif", "blue_cup.GIF", "image/gif")
+                else -> error("unselected directory")
+            }
+        }
+        val opened = mutableListOf<String>()
+        val files = runBlocking {
+            readEmojiFolder(tree, ::children) { uri ->
+                val id = DocumentsContract.getDocumentId(uri)
+                assertEquals(DocumentsContract.buildDocumentUriUsingTree(tree, id), uri)
+                opened += id
+                ByteArrayInputStream(if (id == "opaque:png") png else gif)
+            }
+        }
+        assertEquals(listOf("opaque:png", "opaque:gif"), opened)
+        assertEquals(listOf("\uE000/blue cup.PnG", "😀/blue_cup.GIF"), files.map { it.name })
+        assertTrue(files[0].bytes.contentEquals(png) && files[1].bytes.contentEquals(gif))
+        val preview = runBlocking { client.previewEmojiFiles(room, files) }
+        assertEquals(listOf("blue_cup", "blue_cup_2"), preview.images.map { it.name })
+        assertEquals(0, preview.skipped.toInt())
+
+        fun rejected(fill: MatrixCursor.() -> Unit) {
+            val failure = runCatching {
+                runBlocking {
+                    readEmojiFolder(tree, { _, columns -> MatrixCursor(columns).apply(fill) }) { error("must not open") }
+                }
+            }.exceptionOrNull()
+            assertTrue("incomplete or over-budget tree", failure is IOException)
+        }
+        rejected { entry("root:private", "loop", Document.MIME_TYPE_DIR) }
+        rejected { repeat(2049) { entry("ignore", "note.txt") } }
+        rejected {
+            entry("big", "a.jpg", size = 16L * 1024 * 1024)
+            entry("more", "b.png", size = 1)
+        }
+        rejected { setExtras(android.os.Bundle().apply { putBoolean(DocumentsContract.EXTRA_LOADING, true) }) }
+        val truncated = runCatching {
+            runBlocking {
+                readEmojiFolder(tree, { _, columns ->
+                    MatrixCursor(columns).apply { entry("short", "short.png", size = png.size.toLong() + 1) }
+                }) { ByteArrayInputStream(png) }
+            }
+        }.exceptionOrNull()
+        assertTrue("the provider ended a stream before its declared length", truncated is IOException)
+        val failure = runCatching {
+            runBlocking {
+                readEmojiFolder(tree, ::children) { uri ->
+                    if (DocumentsContract.getDocumentId(uri) == "opaque:png") ByteArrayInputStream(png) else null
+                }
+            }
+        }.exceptionOrNull()
+        assertTrue("the first picture alone is not a preview", failure is IOException)
+        assertTrue(runBlocking { client.roomPacks(room) }.isEmpty())
+    }
+
+    /** Stand in for the clipboard and its provider. Never read or replace the device's clipboard. */
+    @Test
+    fun importEmojiPicturesFromTheClipboard() {
+        val (client, room) = openEmojiZipPicker("pastepics$run")
+        val pick = hasTestTag("emoji-paste") and hasText(t("Paste pictures")) and hasStateDescription(t("Paste pictures from the clipboard."))
+        app.onNode(pick).performScrollTo().assertIsDisplayed().assertIsEnabled()
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitFor("the picker after cancelling", hasTestTag("add-emoji"))
+        val png = picture(64, 48)
+        val gif = turningGif()
+        val first = Uri.parse("content://gallery/79fe")
+        val second = Uri.parse("content://gallery/18bc")
+        val short = Uri.parse("content://gallery/short")
+        val denied = Uri.parse("content://gallery/denied")
+        val large = Uri.parse("content://gallery/large")
+        val text = Uri.parse("content://gallery/unrelated")
+        fun clip(uri: Uri) = ClipData("pictures", arrayOf("image/png", "image/gif"), ClipData.Item(uri))
+        val pair = clip(first).apply { addItem(ClipData.Item(second)) }
+        val offer = AtomicReference<ClipData?>()
+        val reads = AtomicInteger()
+        val lookups = AtomicInteger()
+        val opened = AtomicInteger()
+        val gone = AtomicBoolean()
+        val shown = androidx.compose.runtime.mutableStateOf(true)
+        app.runOnUiThread {
+            app.activity.setContent {
+                SmaltinoTheme {
+                    if (shown.value) AddEmoji(
+                        client, room, onAdded = { shown.value = false }, onDismiss = { error("unexpected dismissal") },
+                        paste = { context ->
+                            pasteEmojiPictures(
+                                context,
+                                current = {
+                                    reads.incrementAndGet()
+                                    offer.get()
+                                },
+                                type = { uri ->
+                                    lookups.incrementAndGet()
+                                    when (uri) {
+                                        first, denied, short, large -> "image/png"
+                                        second -> "image/gif"
+                                        text -> "text/plain"
+                                        else -> error("unexpected provider")
+                                    }
+                                },
+                                query = { uri, columns ->
+                                    MatrixCursor(columns).apply {
+                                        when (uri) {
+                                            first -> addRow(arrayOf<Any?>("Album/blue cup.png", png.size))
+                                            second -> addRow(arrayOf<Any?>("茶.gif", null))
+                                            short -> addRow(arrayOf<Any?>("short.png", png.size + 1))
+                                            large -> addRow(arrayOf<Any?>("large.png", 16 * 1024 * 1024))
+                                            denied -> throw SecurityException()
+                                            else -> error("unsupported content")
+                                        }
+                                    }
+                                },
+                                open = { uri ->
+                                    opened.incrementAndGet()
+                                    check(!gone.get())
+                                    when (uri) {
+                                        first, short -> ByteArrayInputStream(png)
+                                        second -> ByteArrayInputStream(gif)
+                                        else -> error("unexpected stream")
+                                    }
+                                },
+                            )
+                        },
+                    )
+                }
+            }
+        }
+        waitFor("the explicit paste action", pick)
+        assertEquals(0, reads.get())
+        fun paste(data: ClipData?) {
+            offer.set(data)
+            val before = reads.get()
+            app.onNode(pick).performScrollTo().performClick()
+            assertEquals(before + 1, reads.get())
+        }
+        val empty = t("No usable pictures on the clipboard.")
+        val failed = t("Could not paste pictures. Check access and copy up to 16 MiB of pictures.")
+        fun rejected(data: ClipData?, message: String) {
+            paste(data)
+            waitFor("no partial or stale preview", hasText(message))
+            app.onNodeWithTag("emoji-zip-import").assertDoesNotExist()
+            app.onNodeWithTag("emoji-zip-name").assertDoesNotExist()
+            app.onNodeWithText(t("Close")).performClick()
+            waitFor("the file picker fallback", hasTestTag("emoji-files-pick"))
+        }
+        rejected(ClipData.newPlainText("text", first.toString()), empty)
+        rejected(ClipData.newRawUri("plain URI", first), empty)
+        rejected(ClipData("unsupported", arrayOf("image/svg+xml"), ClipData.Item(first)), empty)
+        rejected(clip(first).apply { repeat(2048) { addItem(ClipData.Item(first)) } }, failed)
+        val own = instrumentation.targetContext.packageName + ".files"
+        rejected(clip(Uri.parse("content://$own/picture")).apply {
+            addItem(ClipData.Item(Uri.parse("content://0@$own/picture")))
+            addItem(ClipData.Item(Uri.fromFile(File(cache, "picture.png"))))
+            addItem(ClipData.Item(Uri.parse("https://example.org/picture.png")))
+            addItem(ClipData.Item(null, Intent(Intent.ACTION_VIEW), first))
+        }, empty)
+        assertEquals(0, lookups.get())
+        rejected(clip(text), empty)
+        assertEquals(1, lookups.get())
+        assertEquals(0, opened.get())
+        fun preview() {
+            paste(pair)
+            waitFor("the suggested title", hasTestTag("emoji-zip-name") and hasText(t("Emoji")))
+            waitFor("no encryption for uploads", hasText(t("These emoji are for everyone in this room. The pictures are not encrypted. The server can see them."), substring = true))
+            waitFor("both copied images", hasText(t("Ready to import {count} emoji. Skipped {skipped}.", "count" to 2, "skipped" to 0)))
+            waitFor("the basename only", hasText(":blue_cup:"))
+            waitFor("the default for an unusable name", hasText(":emoji:"))
+            waitUntil("both thumbnails decoded") { app.onAllNodes(hasTestTag("emoji-zip-picture")).fetchSemanticsNodes().size == 2 }
+            assertTrue(runBlocking { client.roomPacks(room) }.isEmpty())
+        }
+        preview()
+        app.onNodeWithText(t("Cancel")).performClick()
+        waitFor("another paste", pick)
+        rejected(null, empty)
+        for (last in listOf(denied, short, large)) {
+            rejected(clip(first).apply { addItem(ClipData.Item(last)) }, failed)
+        }
+        preview()
+        shot("emoji-clipboard-preview")
+        val before = reads.get()
+        val streams = opened.get()
+        offer.set(null)
+        gone.set(true)
+        app.onNodeWithTag("emoji-zip-name").performTextReplacement("Cups")
+        app.onNode(hasTestTag("emoji-zip-import") and hasStateDescription(packNotice)).assertIsEnabled().performClick()
+        waitUntil("only confirmation writes the room pack") { !shown.value }
+        assertEquals(before, reads.get())
+        assertEquals(streams, opened.get())
+        val pack = runBlocking { client.roomPacks(room) }.single()
+        assertEquals("Cups", pack.name)
+        assertEquals(2, pack.images.size)
+        assertEquals(mapOf("blue_cup" to "image/png", "emoji" to "image/gif"), pack.images.associate { it.name to it.mime })
+    }
+
+    /** A ZIP is previewed locally. Only confirmation creates the named room pack. */
+    @Test
+    fun importEmojiZipFromThePicker() {
+        val (client, room) = openEmojiZipPicker("zip$run")
+        val file = offerEmojiZip(
+            "Slack.zip",
+            "./wave.png" to picture(32, 32),
+            "custom/party-cat.gif" to turningGif(),
+            "README.txt" to "Slack".toByteArray(),
+        )
         fun preview() {
             app.onNodeWithTag("emoji-zip-pick").performClick()
             waitFor("the pack named for the ZIP", hasTestTag("emoji-zip-name") and hasText("Slack"))

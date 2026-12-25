@@ -28,6 +28,8 @@ matrix-sdk-base = { version = "0.21.0", default-features = false }
 matrix-sdk-crypto = { version = "0.21.0", default-features = false }
 mime = "0.3"
 serde = { version = "1", features = ["derive"] }
+# Read a browser's Uint8Array as a byte buffer in one operation.
+serde_bytes = "0.11"
 serde_json = "1"
 # The hash of parental control's code.
 sha2 = "0.10"

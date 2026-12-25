@@ -253,8 +253,7 @@ final class PickerTests: RoomTest {
         }
     }
 
-    /// A ZIP from Files, checked and named before any emoji are added to the room.
-    func testEmojiZipForTheRoom() async throws {
+    private func openEmojiImport() async throws -> (Someone, String) {
         let lab = try Lab()
         let run = Lab.run
         let me = "clay\(run)"
@@ -263,17 +262,240 @@ final class PickerTests: RoomTest {
         let roomId = try await mine.createRoom(named: room, invite: [])
         try await mine.send("the kiln is cooling", to: roomId)
 
-        let zip = try XCTUnwrap(Bundle(for: PickerTests.self).url(forResource: "emoji", withExtension: "zip"))
-        app.launchEnvironment["SMALTINO_EMOJI_ZIP"] = try Data(contentsOf: zip).base64EncodedString()
         signIn(lab, me, "clay-secret-1")
         touch(app.buttons["room \(room)"], until: message("the kiln is cooling"), "the room")
         touch(element("emoji-button"), until: element("add-emoji"), "the emoji picker")
         touch(element("add-emoji"), until: element("emoji-picture-pick"), "the question")
+        return (mine, roomId)
+    }
+
+    /// On its side and with the largest text: the notice comes before the picture, the name can
+    /// be read while it is written, and the preview says what is not encrypted.
+    func testLargeTextBeforeAddingAndImportingEmoji() async throws {
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        let picture = pngOf(.systemTeal, width: 48)
+        app.launchEnvironment["SMALTINO_EMOJI_PASTE"] = String(decoding: try JSONEncoder().encode([[picture]]), as: UTF8.self)
+        let (mine, roomId) = try await openEmojiImport()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        addTeardownBlock { MainActor.assumeIsolated { XCUIDevice.shared.orientation = .portrait } }
+        let window = app.windows.firstMatch
+        try await eventually("a short screen") { window.frame.width > window.frame.height }
+        let notice = element("emoji-pack-notice")
+        XCTAssertTrue(notice.waitForExistence(timeout: 10))
+        still(notice)
+        XCTAssertEqual(notice.label, "Pack pictures are not encrypted. The server can see them.")
+        XCTAssertLessThanOrEqual(notice.frame.maxY, element("emoji-picture-pick").frame.minY, "the notice before Picture")
+
+        let name = element("emoji-name")
+        reach(name, "the name below the notice")
+        write("clay", in: "emoji-name")
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+        still(keyboard)
+        XCTAssertEqual(name.value as? String, "clay")
+        XCTAssertLessThanOrEqual(name.frame.midY, keyboard.frame.minY, "the name can be read while editing")
+        shot("emoji-name-large")
+        name.typeText("\n")
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 10), "Done gives the space back to the form")
+        XCTAssertEqual(name.value as? String, "clay")
+
+        let paste = element("emoji-paste-pick")
+        reach(paste, "the last choice below the name")
+        touch(paste, until: element("emoji-zip-name"), "preview a pasted picture")
+        let warning = element("emoji-zip-warning")
+        reach(warning, "the warning above the preview")
+        XCTAssertEqual(warning.label, "These emoji are for everyone in this room. The pictures are not encrypted. The server can see them.")
+        let confirm = element("emoji-zip-import")
+        XCTAssertTrue(confirm.isEnabled && confirm.isHittable)
+        shot("emoji-preview-large")
+        let events = try await mine.events(in: roomId)
+        XCTAssertFalse(events.contains { ["m.room.image_pack", "im.ponies.room_emotes"].contains($0["type"] as? String ?? "") })
+    }
+
+    /// Open the bundled archive in the room owner's picker, stopping at the preview.
+    private func previewEmojiZip(_ resource: String) async throws -> (Someone, String) {
+        let zip = try XCTUnwrap(Bundle(for: PickerTests.self).url(forResource: resource, withExtension: "zip"))
+        app.launchEnvironment["SMALTINO_EMOJI_ZIP"] = try Data(contentsOf: zip).base64EncodedString()
+        let (mine, roomId) = try await openEmojiImport()
         let pick = element("emoji-zip-pick")
         reach(pick, "the room's owner can import a ZIP")
         let name = element("emoji-zip-name")
         touch(pick, until: name, "the preview of the new pack")
         XCTAssertEqual(name.value as? String, "Kiln emoji", "the file's name without its extension")
+        return (mine, roomId)
+    }
+
+    /// Two pictures called clay.png with a broken one between them. The simulator
+    /// removes the picked files as soon as they're read, before the user confirms.
+    func testEmojiPicturesForTheRoom() async throws {
+        let samples = [pngOf(.systemTeal, width: 48), Data([0]), pngOf(.magenta, width: 32)]
+        app.launchEnvironment["SMALTINO_EMOJI_PICTURES"] = String(decoding: try JSONEncoder().encode(samples), as: UTF8.self)
+        let (mine, roomId) = try await openEmojiImport()
+        let pick = element("emoji-pictures-pick")
+        let name = element("emoji-zip-name")
+        reach(pick, "the room's owner can choose several pictures")
+        XCTAssertEqual(pick.label, "Import pictures")
+        XCTAssertTrue(element("emoji-zip-pick").exists, "ZIP is still a separate choice")
+        touch(pick, until: name, "preview the selection")
+        XCTAssertEqual(name.value as? String, "Emoji")
+        XCTAssertTrue(showing("Ready to import 2 emoji. Skipped 1.").exists)
+        XCTAssertTrue(showing("The pictures are not encrypted.").exists)
+        XCTAssertTrue(app.staticTexts[":clay:"].exists)
+        XCTAssertTrue(app.staticTexts[":clay_2:"].exists)
+        shot("emoji-pictures-preview")
+        app.navigationBars["Import pictures"].buttons.firstMatch.tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 10), "back discards this selection")
+        let before = try await mine.events(in: roomId)
+        XCTAssertFalse(before.contains { ["m.room.image_pack", "im.ponies.room_emotes"].contains($0["type"] as? String ?? "") })
+
+        reach(pick, "another selection")
+        touch(pick, until: name, "the preview again")
+        write(" set", in: "emoji-zip-name")
+        element("emoji-zip-import").tap()
+        XCTAssertTrue(app.buttons[":clay:"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.buttons[":clay_2:"].exists)
+        try await eventually("both names kept in selection order with the same pictures as in the preview") {
+            try await mine.events(in: roomId).contains { event in
+                guard event["type"] as? String == "m.room.image_pack",
+                      let content = event["content"] as? [String: Any],
+                      let pack = content["pack"] as? [String: Any], pack["display_name"] as? String == "Emoji set",
+                      let images = content["images"] as? [String: [String: Any]], images.count == 2 else { return false }
+                return ["clay": 48, "clay_2": 32].allSatisfy { name, width in
+                    guard let image = images[name], let info = image["info"] as? [String: Any] else { return false }
+                    return info["w"] as? Int == width && (image["url"] as? String)?.hasPrefix("mxc://") == true
+                }
+            }
+        }
+    }
+
+    /// Files in Z/sets precede a/ by UTF-8 bytes. Both pictures are called clay,
+    /// so the widths in the resulting room state tell which one got each name.
+    func testEmojiFolderForTheRoom() async throws {
+        let samples = [pngOf(.systemTeal, width: 52), pngOf(.magenta, width: 36)]
+        app.launchEnvironment["SMALTINO_EMOJI_FOLDER"] = String(decoding: try JSONEncoder().encode(samples), as: UTF8.self)
+        let (mine, roomId) = try await openEmojiImport()
+        let pick = element("emoji-folder-pick")
+        reach(pick, "the room's owner can choose a folder")
+        XCTAssertEqual(pick.label, "Import folder")
+        XCTAssertEqual(element("emoji-folder-includes").label, "Includes pictures in subfolders.")
+        let name = element("emoji-zip-name")
+        touch(pick, until: name, "preview the nested pictures")
+        XCTAssertEqual(name.value as? String, "Emoji", "the selected directory's name stays private")
+        XCTAssertTrue(showing("Ready to import 2 emoji. Skipped 2.").exists, "only the broken and oversized pictures count as skipped")
+        XCTAssertTrue(showing("The pictures are not encrypted.").exists)
+        XCTAssertTrue(app.staticTexts[":clay:"].exists)
+        XCTAssertTrue(app.staticTexts[":clay_2:"].exists)
+        shot("emoji-folder-preview")
+        app.navigationBars["Import folder"].buttons.firstMatch.tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 10), "discard the entire preview")
+        let before = try await mine.events(in: roomId)
+        XCTAssertFalse(before.contains { ["m.room.image_pack", "im.ponies.room_emotes"].contains($0["type"] as? String ?? "") })
+
+        reach(pick, "choose again after cancelling")
+        touch(pick, until: name, "a fresh selection")
+        element("emoji-zip-import").tap()
+        XCTAssertTrue(app.buttons[":clay:"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.buttons[":clay_2:"].exists)
+        try await eventually("the original pictures under the names shown, even after the folder was removed") {
+            try await mine.events(in: roomId).contains { event in
+                guard event["type"] as? String == "m.room.image_pack",
+                      let content = event["content"] as? [String: Any],
+                      let pack = content["pack"] as? [String: Any], pack["display_name"] as? String == "Emoji",
+                      let images = content["images"] as? [String: [String: Any]], images.count == 2 else { return false }
+                return ["clay": 52, "clay_2": 36].allSatisfy { name, width in
+                    guard let image = images[name], let info = image["info"] as? [String: Any] else { return false }
+                    return info["w"] as? Int == width && (image["url"] as? String)?.hasPrefix("mxc://") == true
+                }
+            }
+        }
+    }
+
+    private func refuseEmojiFolder(_ fixture: String, saying message: String) async throws {
+        app.launchEnvironment["SMALTINO_EMOJI_FOLDER"] = fixture
+        _ = try await openEmojiImport()
+        let pick = element("emoji-folder-pick")
+        reach(pick, "choose the folder")
+        touch(pick, until: showing(message), "why this folder cannot be imported")
+        XCTAssertFalse(element("emoji-zip-import").isEnabled)
+        XCTAssertFalse(element("emoji-zip-name").exists)
+        app.navigationBars["Import folder"].buttons.firstMatch.tap()
+        reach(pick, "ready to choose again")
+    }
+
+    func testAnEmptyEmojiFolderCannotBeImported() async throws {
+        try await refuseEmojiFolder("[]", saying: "No usable pictures in this folder.")
+    }
+
+    func testLargePicturesStillCountTowardsTheEmojiFolderLimit() async throws {
+        try await refuseEmojiFolder("too-large", saying: "Could not read the folder. Check access and select up to 16 MiB of pictures.")
+    }
+
+    /// The simulator offers item providers instead of touching the system clipboard.
+    func testPastedPicturesForTheRoomsEmoji() async throws {
+        let pictures = [pngOf(.systemTeal, width: 48), pngOf(.magenta, width: 32), pngOf(.orange, width: 36), Data([0])]
+        app.launchEnvironment["SMALTINO_EMOJI_PASTE"] = String(decoding: try JSONEncoder().encode([pictures]), as: UTF8.self)
+        let (mine, roomId) = try await openEmojiImport()
+        let pick = element("emoji-paste-pick")
+        reach(pick, "the owner can paste pictures")
+        XCTAssertEqual(pick.label, "Paste pictures")
+        let name = element("emoji-zip-name")
+        touch(pick, until: name, "preview the pasted pictures")
+        XCTAssertEqual(name.value as? String, "Emoji")
+        XCTAssertTrue(showing("Ready to import 3 emoji. Skipped 1.").exists)
+        XCTAssertTrue(showing("The pictures are not encrypted.").exists)
+        for word in [":clay:", ":clay_2:", ":emoji:"] {
+            XCTAssertTrue(app.staticTexts[word].exists, "a duplicate filename and a name without letters")
+        }
+        shot("emoji-paste-preview")
+        let before = try await mine.events(in: roomId)
+        XCTAssertFalse(before.contains { ["m.room.image_pack", "im.ponies.room_emotes"].contains($0["type"] as? String ?? "") })
+        write(" set", in: "emoji-zip-name")
+        element("emoji-zip-import").tap()
+        XCTAssertTrue(app.buttons[":clay:"].waitForExistence(timeout: 60))
+        try await eventually("the three pasted pictures with their original widths and names in paste order") {
+            try await mine.events(in: roomId).contains { event in
+                guard event["type"] as? String == "m.room.image_pack",
+                      let content = event["content"] as? [String: Any],
+                      let pack = content["pack"] as? [String: Any], pack["display_name"] as? String == "Emoji set",
+                      let images = content["images"] as? [String: [String: Any]], images.count == 3 else { return false }
+                return ["clay": 48, "clay_2": 32, "emoji": 36].allSatisfy { name, width in
+                    guard let image = images[name], let info = image["info"] as? [String: Any] else { return false }
+                    return info["w"] as? Int == width && (image["url"] as? String)?.hasPrefix("mxc://") == true
+                }
+            }
+        }
+    }
+
+    func testPastingEmojiCannotKeepAnEarlierPreview() async throws {
+        let picture = pngOf(.systemTeal, width: 48)
+        let selections: [[Data]] = [[picture], [picture, Data()], []]
+        app.launchEnvironment["SMALTINO_EMOJI_PASTE"] = String(decoding: try JSONEncoder().encode(selections), as: UTF8.self)
+        let (mine, roomId) = try await openEmojiImport()
+        let pick = element("emoji-paste-pick")
+        let name = element("emoji-zip-name")
+        reach(pick, "paste a picture")
+        touch(pick, until: name, "a valid preview")
+        XCTAssertTrue(app.staticTexts[":clay:"].exists)
+        app.navigationBars["Paste pictures"].buttons.firstMatch.tap()
+        XCTAssertTrue(name.waitForNonExistence(timeout: 10), "discard the pasted picture")
+        // A provider fails after a valid picture. The last paste offers only text.
+        for reason in ["Could not paste pictures. Check access and copy up to 16 MiB of pictures.",
+                       "No usable pictures on the clipboard."] {
+            reach(pick, "paste again")
+            touch(pick, until: showing(reason), "explain why the paste could not be used")
+            XCTAssertFalse(name.exists)
+            XCTAssertFalse(element("emoji-zip-import").isEnabled)
+            XCTAssertFalse(app.staticTexts[":clay:"].exists)
+            app.navigationBars["Paste pictures"].buttons.firstMatch.tap()
+        }
+        reach(element("emoji-pictures-pick"), "picking files is still available")
+        let events = try await mine.events(in: roomId)
+        XCTAssertFalse(events.contains { ["m.room.image_pack", "im.ponies.room_emotes"].contains($0["type"] as? String ?? "") })
+    }
+
+    /// A ZIP from Files, checked and named before any emoji are added to the room.
+    func testEmojiZipForTheRoom() async throws {
+        let (mine, roomId) = try await previewEmojiZip("emoji")
         XCTAssertTrue(showing("Ready to import 2 emoji. Skipped 1.").exists)
         XCTAssertTrue(showing("The pictures are not encrypted.").exists)
         XCTAssertTrue(app.staticTexts[":wave:"].exists)

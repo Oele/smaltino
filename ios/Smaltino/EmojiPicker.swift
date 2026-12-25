@@ -542,7 +542,12 @@ struct AddEmoji: View {
     @Environment(\.dismiss) private var dismiss
     @State private var choosing = false
     @State private var choosingZip = false
-    @State private var zip: URL?
+    @State private var choosingPictures = false
+    @State private var choosingFolder = false
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var pasteStep = 0
+    #endif
+    @State private var source: EmojiImportSource?
     @State private var chosen: [PhotosPickerItem] = []
     @State private var picture: Attachment?
     @State private var name = ""
@@ -565,6 +570,7 @@ struct AddEmoji: View {
                     TextField(t("Name"), text: $name, prompt: .quiet(t("Name")))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .submitLabel(.done)
                         .accessibilityLabel(t("Name"))
                         .accessibilityIdentifier("emoji-name")
                 } header: {
@@ -575,9 +581,19 @@ struct AddEmoji: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("emoji-pack-notice")
                 } footer: {
-                    if !written.isEmpty {
-                        Text(t("Written as {name}", ["name": ":\(written):"])).formNote().accessibilityIdentifier("emoji-written")
+                    VStack(alignment: .leading, spacing: Space.xxs) {
+                        if !written.isEmpty {
+                            Text(t("Written as {name}", ["name": ":\(written):"])).accessibilityIdentifier("emoji-written")
+                        }
+                        if permissions?.mayImport == false {
+                            Text(t("You need permission to manage this room’s emoji packs to import pictures or a ZIP."))
+                                .accessibilityIdentifier("emoji-import-denied")
+                        }
                     }
+                    .formNote()
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityElement(children: .contain)
                 }
                 .raised()
                 Section {
@@ -606,6 +622,39 @@ struct AddEmoji: View {
                         Text(t("PNG, GIF, JPEG or WebP up to 1 MiB each. ZIP up to 16 MiB.")).formNote()
                     }
                     .raised()
+                    Section {
+                        Button(t("Import pictures"), action: choosePictures)
+                            .disabled(busy)
+                            .accessibilityIdentifier("emoji-pictures-pick")
+                        Button(t("Import folder"), action: chooseFolder)
+                            .disabled(busy)
+                            .accessibilityHint(t("Includes pictures in subfolders."))
+                            .accessibilityIdentifier("emoji-folder-pick")
+                    } footer: {
+                        VStack(alignment: .leading, spacing: Space.xxs) {
+                            Text(t("Includes pictures in subfolders."))
+                                .accessibilityIdentifier("emoji-folder-includes")
+                            Text(t("PNG, GIF, JPEG or WebP up to 1 MiB each. Select up to 16 MiB in total."))
+                        }
+                        .formNote().lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .contain)
+                    }
+                    .raised()
+                    Section {
+                        HStack {
+                            Text(t("Paste pictures")).fixedSize(horizontal: false, vertical: true)
+                                .accessibilityHidden(true)
+                            Spacer()
+                            pasteControl
+                                .labelStyle(.iconOnly)
+                                .controlSize(.large)
+                                .disabled(busy)
+                                .accessibilityLabel(t("Paste pictures"))
+                                .accessibilityHint(t("Paste pictures from the clipboard."))
+                                .accessibilityIdentifier("emoji-paste-pick")
+                        }
+                    }
+                    .raised()
                 }
                 if let problem {
                     Section { ErrorText(problem, id: "emoji-problem") }
@@ -615,8 +664,26 @@ struct AddEmoji: View {
             .surfaces()
             .navigationTitle(t("Add emoji"))
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(item: $zip) { url in
-                EmojiZipImport(session: session, roomId: roomId, url: url, finished: { dismiss() })
+            .navigationDestination(item: $source) { selected in
+                EmojiZipImport(session: session, roomId: roomId, source: selected, finished: { dismiss() })
+                    .id(selected)
+            }
+            .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
+                guard mayImport, !busy else { return }
+                do { source = .folder(try result.get()) }
+                catch {
+                    if (error as? CocoaError)?.code != .userCancelled { problem = emojiFolderReadError }
+                }
+            }
+            .fileImporter(isPresented: $choosingPictures, allowedContentTypes: [.png, .gif, .jpeg, .webP],
+                          allowsMultipleSelection: true) { result in
+                guard mayImport, !busy else { return }
+                do {
+                    let urls = try result.get()
+                    if !urls.isEmpty { source = .pictures(urls) }
+                } catch {
+                    if (error as? CocoaError)?.code != .userCancelled { problem = emojiPicturesReadError }
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(t("Cancel")) { dismiss() }.onGlass() }
@@ -630,7 +697,7 @@ struct AddEmoji: View {
             }
         }
         .fileImporter(isPresented: $choosingZip, allowedContentTypes: [.zip]) { result in
-            do { zip = try result.get() }
+            do { source = .zip(try result.get()) }
             catch { problem = emojiZipReadError }
         }
         .photosPicker(isPresented: $choosing, selection: $chosen, maxSelectionCount: 1, matching: .images)
@@ -655,6 +722,33 @@ struct AddEmoji: View {
         }
     }
 
+    @ViewBuilder private var pasteControl: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture = ProcessInfo.processInfo.environment["SMALTINO_EMOJI_PASTE"] {
+            Button {
+                paste(EmojiPaste.sample(fixture, step: pasteStep))
+                pasteStep += 1
+            } label: { Image(systemName: "doc.on.clipboard").touchArea() }
+        } else {
+            systemPaste
+        }
+        #else
+        systemPaste
+        #endif
+    }
+
+    private var systemPaste: some View {
+        PasteButton(supportedContentTypes: EmojiPaste.types) { providers in
+            paste(EmojiPaste(providers))
+        }
+    }
+
+    private func paste(_ pictures: EmojiPaste) {
+        guard !busy, mayImport, source == nil else { return }
+        problem = nil
+        source = .paste(pictures)
+    }
+
     private func chooseZip() {
         guard !busy, mayImport else { return }
         problem = nil
@@ -665,12 +759,36 @@ struct AddEmoji: View {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("Kiln emoji.zip")
             do {
                 try bytes.write(to: url)
-                zip = url
+                source = .zip(url)
             } catch { problem = emojiZipReadError }
             return
         }
         #endif
         choosingZip = true
+    }
+
+    private func choosePictures() {
+        guard !busy, mayImport else { return }
+        problem = nil
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture = ProcessInfo.processInfo.environment["SMALTINO_EMOJI_PICTURES"] {
+            source = .samplePictures(fixture)
+            return
+        }
+        #endif
+        choosingPictures = true
+    }
+
+    private func chooseFolder() {
+        guard !busy, mayImport else { return }
+        problem = nil
+        #if DEBUG && targetEnvironment(simulator)
+        if let fixture = ProcessInfo.processInfo.environment["SMALTINO_EMOJI_FOLDER"] {
+            source = .sampleFolder(fixture)
+            return
+        }
+        #endif
+        choosingFolder = true
     }
 
     private func add() {

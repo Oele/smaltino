@@ -16,14 +16,14 @@ use std::{
 
 use smaltino_core::{
     AccountState, Announcement, App, Attachment, CallHandle, CallSfu, CallUpdate, Commanded,
-    Device, EmojiPermissions, EmojiZipPreview, EventSource, Gif, Hearing, History, IdentityChange,
-    IdentityReset, ImagePack, JoinRequest, Joining, Levels, LinkPreview, LinkTarget, Mention,
-    MessageVersion, Notifying, OutgoingPreview, PackImage, PackUse, Parental, Person, Pins,
-    Posting, Presence, Privacy, PublicRoom, QrStep, Ring, RingEnd, Role, RoomDetails, RoomFiles,
-    RoomList, RoomListFilter, RoomPolls, RoomPreview, RoomSettings, RoomSources, RoomThread,
-    SearchAbilities, SearchFilter, SearchResults, Security, Session, SessionKeeper, SignInWays,
-    SignOutRisk, SpaceDeparture, SpaceHome, SpaceLeaving, Standing, Status, StoreConfig, SyncState,
-    Tending, TimelineChange, TimelineHandle, TimelineItem, Verification,
+    Device, EmojiFile, EmojiPermissions, EmojiZipPreview, EventSource, Gif, Hearing, History,
+    IdentityChange, IdentityReset, ImagePack, JoinRequest, Joining, Levels, LinkPreview,
+    LinkTarget, Mention, MessageVersion, Notifying, OutgoingPreview, PackImage, PackUse, Parental,
+    Person, Pins, Posting, Presence, Privacy, PublicRoom, QrStep, Ring, RingEnd, Role, RoomDetails,
+    RoomFiles, RoomList, RoomListFilter, RoomPolls, RoomPreview, RoomSettings, RoomSources,
+    RoomThread, SearchAbilities, SearchFilter, SearchResults, Security, Session, SessionKeeper,
+    SignInWays, SignOutRisk, SpaceDeparture, SpaceHome, SpaceLeaving, Standing, Status,
+    StoreConfig, SyncState, Tending, TimelineChange, TimelineHandle, TimelineItem, Verification,
 };
 use tokio::{runtime::Runtime, task::JoinHandle};
 
@@ -2587,6 +2587,14 @@ impl Client {
         in_runtime(async move { Ok(self.app.preview_emoji_zip(&room_id, &bytes).await?) }).await
     }
 
+    pub async fn preview_emoji_files(
+        &self,
+        room_id: String,
+        files: Vec<EmojiFile>,
+    ) -> Result<EmojiZipPreview, ClientError> {
+        in_runtime(async move { Ok(self.app.preview_emoji_files(&room_id, files).await?) }).await
+    }
+
     pub async fn import_emoji_zip(
         self: Arc<Self>,
         room_id: String,
@@ -2598,6 +2606,22 @@ impl Client {
             Ok(self
                 .app
                 .import_emoji_zip(&room_id, &pack_name, &bytes, &names)
+                .await?)
+        })
+        .await
+    }
+
+    pub async fn import_emoji_files(
+        &self,
+        room_id: String,
+        pack_name: String,
+        files: Vec<EmojiFile>,
+        names: Vec<String>,
+    ) -> Result<u32, ClientError> {
+        in_runtime(async {
+            Ok(self
+                .app
+                .import_emoji_files(&room_id, &pack_name, files, &names)
                 .await?)
         })
         .await
