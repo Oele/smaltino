@@ -288,12 +288,12 @@ export async function sendRaw(token: string, roomId: string, content: Record<str
   return ((await call("PUT", path, content, token)) as { event_id: string }).event_id;
 }
 
-/** Puts state of any type in a room, as another client could. */
 /** Deletes a message, as another of the user's devices would. */
 export async function redact(token: string, roomId: string, eventId: string): Promise<void> {
   await call("PUT", `/rooms/${encodeURIComponent(roomId)}/redact/${encodeURIComponent(eventId)}/${runId()}`, {}, token);
 }
 
+/** Puts state of any type in a room, as another client could. */
 export async function sendState(
   token: string,
   roomId: string,
@@ -359,6 +359,11 @@ export async function roomInfo(page: Page, part?: "People" | "Files" | "Polls" |
   const called = part === "Settings" ? "Security & privacy" : part === "Roles" ? "Roles & permissions" : part;
   await info.getByRole("button", { name: new RegExp(`^${called}`) }).click();
   return page.getByRole("complementary", { name: called });
+}
+
+/** The files listed in `list`, one of the lists of the room's files: its items but for the months' names. */
+export function filesIn(list: Locator): Locator {
+  return list.getByRole("listitem").filter({ hasNot: list.page().getByRole("heading") });
 }
 
 /**

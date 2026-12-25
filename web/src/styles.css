@@ -1140,7 +1140,7 @@ button.room-info-address:hover { background: var(--md-sys-color-surface-containe
 /* A page of the room's info: in from the right when gone to, the info back in from the
    left (as on Android; with the rest of the motion, at the end of this file). */
 .room-info { overflow-x: hidden; }
-.room-info-page { display: flex; flex-direction: column; gap: var(--space-s); }
+.room-info-page, .files-panel { display: flex; flex-direction: column; gap: var(--space-s); }
 /* A space looked at closely, in a dialog (SpaceInfo.tsx): its pages as those of a room's info.
    The way into one the user is not in, under its name. */
 .space-page { min-width: 0; }
@@ -1162,6 +1162,26 @@ dialog:has(> .dialog-body > .staying) { scroll-padding-bottom: 6rem; }
 .room-files .list-row-under { justify-items: start; }
 /* (Its words in line with the row's, its ground around them.) */
 .room-files .list-row-under > button.link { margin-inline-start: calc(-1 * var(--space-m)); }
+/* All of them, or the pictures and videos alone: those in squares, a new row of them under
+   each month, and a row that is not full with its squares as large as the others. */
+.tabs.files-tabs { margin-bottom: 0; }
+.tabs.files-tabs button { flex: 1 1 auto; padding-inline: var(--space-s); overflow-wrap: anywhere; }
+/* (Inside its edges: the row of them scrolls, and cuts off what goes past.) */
+.tabs.files-tabs button:focus-visible { outline-offset: -3px; }
+.media-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 5.25rem), 1fr)); gap: var(--space-xs); }
+.media-grid > :is(.file-month, .media-offer-row) { grid-column: 1 / -1; padding: 0; }
+.media-grid .section-header { padding-inline: 0; }
+.room-file-tile {
+  position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1; padding: 0; border: 0;
+  border-radius: var(--radius-s); overflow: hidden;
+  background: var(--md-sys-color-surface-container-high); color: var(--md-sys-color-on-surface-variant);
+}
+.room-file-tile > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.room-file-tile:hover { filter: brightness(0.9); }
+.room-file-tile .file-play {
+  position: absolute; inset: 0; margin: auto; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%;
+  background: rgb(0 0 0 / 55%); color: #fff;
+}
 .hit-room { font-size: 0.75rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search ol { list-style: none; display: grid; gap: var(--space-xs); margin: var(--space-xs) -0.5rem; }
 .search .hit { display: grid; gap: var(--space-xxs); width: 100%; padding: var(--space-s); border-radius: var(--radius-s); background: none; color: var(--fg); font-weight: 400; text-align: left; }
@@ -2455,7 +2475,7 @@ button.outlined:active:not(:disabled), button.voice-speed:active:not(:disabled),
 button.link.danger:active:not(:disabled) { color: var(--pressed-error); }
 :where(button).list-row.destructive:active:not(:disabled) { --destructive: var(--pressed-error); }
 .banner button.link:active:not(:disabled) { color: var(--banner-action-pressed); }
-:where(.picture, .video-tile, .avatar-button, .gif-grid button):active:not(:disabled) { filter: brightness(0.9); }
+:where(.picture, .video-tile, .room-file-tile, .avatar-button, .gif-grid button):active:not(:disabled) { filter: brightness(0.9); }
 
 /* Touch: where the pointer is a finger, what can be touched takes a touch at least 48px
    each way (Material's touch target), however small it is drawn. A pseudo-element around

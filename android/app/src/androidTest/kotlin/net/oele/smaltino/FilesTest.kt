@@ -60,6 +60,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.text.format.DateFormat
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputContentInfo
 import androidx.compose.ui.geometry.Offset
@@ -99,6 +100,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -2017,6 +2020,82 @@ class FilesTest : AppTest() {
         } finally {
             timeline.close()
         }
+    }
+
+    /**
+     * A room's files stand under the month they were sent in, all of them in a list, or the
+     * pictures and videos alone as squares, the latest first; from a square the viewer goes on
+     * to the others, as from the list. Pictures of both (`room-files-months`, `room-files-grid`).
+     */
+    @Test
+    fun theFilesOfARoomByMonthAndAsSquares() {
+        val wil = register("wil$run", "wil-secret-1")
+        register("yve$run", "yve-secret-1")
+        val yve = peer("yve$run", "yve-secret-1")
+        val room = runBlocking { yve.createRoom("Shelves", listOf(wil), true, null) }
+        signIn("wil$run", "wil-secret-1")
+        waitFor("the invitation", hasText("Shelves"))
+        app.onNodeWithText("Shelves").performClick()
+        waitFor("the offer to join", hasTestTag("accept"))
+        app.onNodeWithTag("accept").performClick()
+        waitFor("the conversation", hasTestTag("composer"))
+        val timeline = runBlocking {
+            yve.openTimeline(room, object : TimelineListener { override fun onUpdate(items: List<TimelineItem>) {} })
+        }
+        val film = instrumentation.context.assets.open("second.mp4").use { it.readBytes() }
+        runBlocking {
+            timeline.sendFile(Attachment("first.png", "image/png", picture(64, 48), 64u, 48u, null, null, null, null))
+            timeline.sendFile(Attachment("notes.txt", "text/plain", "notes".toByteArray(), null, null, null, null, null, null))
+            timeline.sendFile(Attachment("middle.mp4", "video/mp4", film, 64u, 48u, 1000uL, null, null, null))
+            timeline.sendFile(Attachment("last.png", "image/png", picture(80, 60), 80u, 60u, null, null, null, null))
+        }
+        waitFor("the latest picture in the conversation", hasContentDescription(t("Picture: {name}", "name" to "last.png")))
+        app.onNodeWithTag("room-title").performClick()
+        waitFor("the files in the room's info", hasTestTag("files-row"))
+        app.onNodeWithTag("files-row").performClick()
+        val all = hasTestTag("files-all") and hasText(t("All"))
+        val media = hasTestTag("files-media") and hasText(t("Pictures and videos"))
+        val month = SimpleDateFormat(DateFormat.getBestDateTimePattern(Language.locale, "yMMMM"), Language.locale).format(Date())
+        val heading = hasTestTag("files-month") and isHeading() and hasText(month)
+        waitFor("all files at first", all and isSelected())
+        waitFor("the month over the list", heading)
+        waitFor("the latest file", hasText("last.png"))
+        waitFor("a file that is no picture", hasText("notes.txt"))
+        shot("room-files-months")
+
+        app.onNode(media).performClick()
+        waitFor("the pictures and videos chosen", media and isSelected())
+        waitFor("the same month over them", heading)
+        val tile = hasTestTag("file-tile")
+        val picture = tile and hasContentDescription(t("Picture: {name}", "name" to "last.png"), substring = true)
+        val movie = tile and hasContentDescription(t("Video: {name}", "name" to "middle.mp4"), substring = true)
+        waitFor("the latest picture", picture)
+        waitFor("the video", movie)
+        waitFor("the oldest picture", tile and hasContentDescription(t("Picture: {name}", "name" to "first.png"), substring = true))
+        assertEquals("only the pictures and the video", 3, app.onAllNodes(tile).fetchSemanticsNodes().size)
+        app.onNodeWithText("notes.txt").assertDoesNotExist()
+        waitUntil("both pictures drawn") {
+            app.onAllNodes(hasTestTag("file-thumbnail"), useUnmergedTree = true).fetchSemanticsNodes().size >= 2
+        }
+        val newest = app.onNode(picture).fetchSemanticsNode().boundsInWindow
+        val middle = app.onNode(movie).fetchSemanticsNode().boundsInWindow
+        assertTrue(
+            "squares, the latest first across the row: $newest, $middle",
+            abs(newest.width - newest.height) < 2f && newest.top == middle.top && newest.left < middle.left,
+        )
+        shot("room-files-grid")
+        app.onNode(movie).performClick()
+        waitFor("the video by itself", hasContentDescription(t("{name}, playing", "name" to "middle.mp4")))
+        app.onNode(hasContentDescription(t("Previous picture or video"))).performClick()
+        val first = hasContentDescription(t("{name}, full size", "name" to "first.png"))
+        waitFor("the older picture, past the file", first)
+        app.onNodeWithContentDescription(t("Back to {room}", "room" to "Shelves")).performClick()
+        waitUntil("the viewer closed") { app.onAllNodes(first).fetchSemanticsNodes().isEmpty() }
+        waitFor("the squares again", media and isSelected())
+        app.onNode(all).performClick()
+        waitFor("all files again", all and isSelected())
+        waitFor("the file that is no picture", hasText("notes.txt"))
+        timeline.close()
     }
 
     /**

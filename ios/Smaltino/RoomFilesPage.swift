@@ -2,7 +2,8 @@ import QuickLook
 import SwiftUI
 
 /// What a file of a room is, by name: the core's `EventBody.media`.
-private struct Shared {
+private struct Shared: Identifiable {
+    let file: RoomFile
     let kind: MediaKind
     let filename: String
     let source: String
@@ -14,9 +15,14 @@ private struct Shared {
     let drawn: Bool
     let undrawn: Bool
 
+    var id: String { file.eventId }
+    /// Whether it is a picture or a video: among those alone, and looked at in the app's viewer.
+    var seen: Bool { kind == .image || kind == .video }
+
     @MainActor
-    init?(_ body: EventBody) {
-        guard case let .media(kind, _, _, filename, source, thumbnail, mime, size, _, _, _, voice, _) = body else { return nil }
+    init?(_ file: RoomFile) {
+        guard case let .media(kind, _, _, filename, source, thumbnail, mime, size, _, _, _, voice, _) = file.body else { return nil }
+        self.file = file
         self.kind = kind
         self.filename = filename
         self.source = source
@@ -35,6 +41,17 @@ private struct Shared {
         case .audio: voice ? t("Voice message") : t("Sound")
         case .file: t("File")
         }
+    }
+}
+
+/// What was sent in one month, as the clock of this device has it, with its year.
+private struct FileMonth: Identifiable {
+    /// When it began.
+    let id: Date
+    let files: [Shared]
+
+    var title: String {
+        id.formatted(Date.FormatStyle().month(.wide).year().locale(Locale(identifier: Language.current)))
     }
 }
 
@@ -60,15 +77,18 @@ private struct Detailing: Identifiable {
 /// them (in an encrypted room it looks through what the device holds): a page of history at
 /// a time, and further back when asked. A touch opens the same viewer as the conversation.
 /// "Show in conversation" under a file goes to the message it came with. As on
-/// Android (ui/RoomDetails.kt, RoomFiles): a flat list, as the room's people are, each file a
-/// row of two lines (`ListRow`) with its thumbnail, and the way to its message under its
-/// words. A long press on a picture or a video offers its details (MediaDetails.swift), as
-/// its message's actions do.
+/// Android (ui/RoomDetails.kt, RoomFiles): by the month they were sent in, all of them in a flat
+/// list, as the room's people are, each file a row of two lines (`ListRow`) with its thumbnail,
+/// and the way to its message under its words; or the pictures and videos alone, as squares. A
+/// long press on a picture or a video offers its details (MediaDetails.swift), as its
+/// message's actions do.
 struct RoomFilesPage: View {
     let session: Session
     let roomId: String
     @Environment(\.showInConversation) private var showInConversation
 
+    /// Whether the pictures and videos alone are shown, as squares.
+    @State private var squares = false
     /// The files found so far; nil until the first were looked for.
     @State private var files: [RoomFile]?
     /// What the core wants back to look for older ones; nil at the room's beginning.
@@ -90,58 +110,44 @@ struct RoomFilesPage: View {
     /// The message to go to once the picture is put away ("Show in conversation" over it).
     @State private var goingTo: String?
 
-    var body: some View {
-        List {
-            Group {
-                // (Could not be had: said, with the way to ask the server again; a file that could
-                // not be fetched, with the way to fetch it again.)
-                if let problem {
-                    ErrorText(problem, id: "files-problem") { Task { await again() } }
-                        .stateInset()
-                        .listRowSeparator(.hidden)
-                }
-                // While they are looked for: rows with a small square picture, as the files' are.
-                if files == nil && problem == nil {
-                    LoadingRows(shape: .thumbnail, words: t("Looking for files…")).stateRow()
-                }
-                let offeredBy = offerBy
-                ForEach(files ?? [], id: \.eventId) { file in
-                    if let shared = Shared(file.body) {
-                        row(file, shared)
-                        // The choice of when pictures show, by the latest that waits (MediaOffer.swift).
-                        if file.eventId == offeredBy {
-                            MediaOffer(session: session)
-                                .padding(.horizontal, Space.l)
-                                .padding(.vertical, Space.xs)
-                                .listRowInsets(EdgeInsets())
-                                .listRowSeparator(.hidden)
-                        }
-                    }
-                }
-                if let files, !files.isEmpty, let more {
-                    Button(busy ? t("Looking…") : t("Look further back")) { Task { await load(from: more) } }
-                        .disabled(busy)
-                        .frame(minHeight: Touch.least)
-                        .listRowInsets(EdgeInsets(top: 0, leading: Space.l, bottom: 0, trailing: Space.l))
-                        .listRowSeparator(.hidden)
-                        .accessibilityIdentifier("files-further")
-                }
-            }
-            // (Its rows on the page's own ground where the app draws it: Looks.swift.)
-            .flat()
+    /// What is shown of what was found so far, each month once, also where a message reached the
+    /// server late; within it, as the server has them.
+    private var months: [FileMonth] {
+        let shown = (files ?? []).compactMap { Shared($0) }.filter { !squares || $0.seen }
+        let sent = Dictionary(grouping: shown) { shared in
+            let at = Date(timeIntervalSince1970: Double(shared.file.timestamp) / 1000)
+            return Calendar.current.dateInterval(of: .month, for: at)?.start ?? at
         }
-        .listStyle(.plain)
-        .listOfRows()
-        .surfaces()
-        // None (among the latest, or at all): a page that says so, with the way further back
-        // where there is more.
-        .emptyPage(files?.isEmpty == true && problem == nil,
-                   more != nil ? t("No files among the latest messages.") : t("Nothing has been shared here yet."),
-                   symbol: "doc.on.doc",
-                   action: further,
-                   id: "files-none")
-        // (More files, from further back, come in as rows do: `listMotion`.)
-        .listMotion((files ?? []).map(\.eventId))
+        return sent.map { FileMonth(id: $0.key, files: $0.value) }.sorted { $0.id > $1.id }
+    }
+
+    var body: some View {
+        let months = months
+        VStack(spacing: 0) {
+            Picker(t("Files"), selection: $squares) {
+                Text(t("All")).tag(false)
+                Text(t("Pictures and videos")).tag(true)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("files-which")
+            .chipsAtLargeText(t("Files"), id: "files-which", options: [(false, t("All")), (true, t("Pictures and videos"))],
+                              chosen: squares) { squares = $0 }
+            .padding(.horizontal, Space.l)
+            .padding(.vertical, Space.s)
+            Group {
+                if squares { grid(months) } else { list(months) }
+            }
+            // None (among the latest, or at all): a page that says so, with the way further back
+            // where there is more.
+            .emptyPage(files != nil && months.isEmpty && problem == nil,
+                       files?.isEmpty == true && more == nil ? t("Nothing has been shared here yet.")
+                           : squares ? t("No pictures or videos among the latest messages.")
+                           : t("No files among the latest messages."),
+                       symbol: squares ? "photo.on.rectangle" : "doc.on.doc",
+                       action: further,
+                       id: "files-none")
+        }
+        .background(PageGround().ignoresSafeArea(edges: .vertical))
         .navigationTitle(t("Files"))
         .navigationBarTitleDisplayMode(.inline)
         .task { if files == nil { await load(from: nil) } }
@@ -167,25 +173,157 @@ struct RoomFilesPage: View {
         }
     }
 
+    /// (Could not be had: said, with the way to ask the server again; a file that could not be
+    /// fetched, with the way to fetch it again.)
+    @ViewBuilder private var trouble: some View {
+        if let problem {
+            ErrorText(problem, id: "files-problem") { Task { await again() } }
+                .stateInset()
+                .listRowSeparator(.hidden)
+        }
+    }
+
+    @ViewBuilder private var older: some View {
+        if files?.isEmpty == false, let further {
+            Button(further.title, action: further.act)
+                .disabled(busy)
+                .frame(minHeight: Touch.least)
+                .listRowInsets(EdgeInsets(top: 0, leading: Space.l, bottom: 0, trailing: Space.l))
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("files-further")
+        }
+    }
+
+    private func list(_ months: [FileMonth]) -> some View {
+        let offeredBy = offerBy
+        return List {
+            Group {
+                trouble
+                // While they are looked for: rows with a small square picture, as the files' are,
+                // under the place of the first month, so that they do not move as they come.
+                if files == nil && problem == nil {
+                    Section {
+                        LoadingRows(shape: .thumbnail, words: t("Looking for files…")).stateRow()
+                    } header: {
+                        SectionHeader(" ").accessibilityHidden(true)
+                    }
+                }
+                ForEach(months) { month in
+                    Section {
+                        ForEach(month.files) { shared in
+                            row(shared)
+                            // The choice of when pictures show, by the latest that waits (MediaOffer.swift).
+                            if shared.id == offeredBy {
+                                MediaOffer(session: session)
+                                    .padding(.horizontal, Space.l)
+                                    .padding(.vertical, Space.xs)
+                                    .listRowInsets(EdgeInsets())
+                                    .listRowSeparator(.hidden)
+                            }
+                        }
+                    } header: {
+                        SectionHeader(month.title).accessibilityIdentifier("files-month")
+                    }
+                }
+                older
+            }
+            // (Its rows on the page's own ground where the app draws it: Looks.swift.)
+            .flat()
+        }
+        .listStyle(.plain)
+        .listOfRows()
+        .surfaces()
+        // (More files, from further back, come in as rows do: `listMotion`.)
+        .listMotion((files ?? []).map(\.eventId))
+    }
+
+    /// The pictures and videos in squares, in one lazy grid: a month with many of them fetches
+    /// only what comes in sight.
+    private func grid(_ months: [FileMonth]) -> some View {
+        let offeredBy = offerBy
+        return ScrollView {
+            trouble.padding(.horizontal, Space.l)
+            if files == nil && problem == nil { LoadingRows(shape: .thumbnail, words: t("Looking for files…")) }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: Space.xs)], spacing: Space.xs) {
+                ForEach(months) { month in
+                    Section {
+                        ForEach(month.files) { square($0) }
+                    } header: {
+                        VStack(alignment: .leading, spacing: 0) {
+                            SectionHeader(month.title)
+                                .padding(.horizontal, -Space.l)
+                                .accessibilityIdentifier("files-month")
+                            // (Over the month of the one that waits: a square has no room for it,
+                            // nor does iOS's grid have rows of another kind among its squares.)
+                            if month.files.contains(where: { $0.id == offeredBy }) {
+                                MediaOffer(session: session).padding(.vertical, Space.xs)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, Space.l)
+            if !months.isEmpty { older }
+        }
+        .surfaces()
+    }
+
+    private func thumbnail(_ shared: Shared) -> FileThumbnail {
+        FileThumbnail(session: session, shared: shared, fetching: fetching == shared.id,
+                      hidden: MediaWaiting(shared.file.body, own: shared.file.sender.userId == session.userId, roomIsPublic: isPublic) != nil)
+    }
+
+    private func details(_ shared: Shared) -> some View {
+        Button { detailing = Detailing(file: shared.file) } label: { Label(t("Details"), systemImage: "info.circle") }
+            .accessibilityIdentifier("file-details")
+    }
+
+    /// A picture or video as a square among the others: a touch shows it by itself, a long press
+    /// offers its details and the way to its message.
+    private func square(_ shared: Shared) -> some View {
+        let sender = shared.file.sender.displayName ?? localpart(shared.file.sender.userId)
+        return Button { look(at: shared) } label: {
+            Color.clear.aspectRatio(1, contentMode: .fit)
+                .overlay { thumbnail(shared) }
+                .clipShape(RoundedRectangle(cornerRadius: Radius.s))
+                .overlay(alignment: .bottomTrailing) {
+                    if shared.kind == .video {
+                        Image(systemName: "play.circle.fill")
+                            .font(.titleLarge)
+                            .foregroundStyle(Theme.onSurface, Theme.surface)
+                            .padding(Space.xs)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.pressed)
+        .accessibilityLabel("\(shared.called), \(shared.filename), \(sender), \(dayLabel(shared.file.timestamp))")
+        .accessibilityHint(t("Look at it by itself"))
+        .accessibilityIdentifier("file-square")
+        .contextMenu {
+            details(shared)
+            if let showInConversation {
+                Button { showInConversation(shared.id) } label: { Label(t("Show in conversation"), systemImage: "text.bubble") }
+                    .accessibilityIdentifier("file-in-conversation")
+            }
+        }
+    }
+
     /// One file: a row of two lines, with its thumbnail and what is known of it (what it is,
     /// how large, who sent it and when); a touch shows it by itself. Under its words the way to
     /// the message it came with, in the conversation, as on Android.
-    private func row(_ file: RoomFile, _ shared: Shared) -> some View {
+    private func row(_ shared: Shared) -> some View {
+        let file = shared.file
         let sender = file.sender.displayName ?? localpart(file.sender.userId)
         let size = shared.size.map { ", \(fileSize($0))" } ?? ""
-        let hidden = MediaWaiting(file.body, own: file.sender.userId == session.userId, roomIsPublic: isPublic) != nil
-        let thumbnail = FileThumbnail(session: session, file: file, shared: shared, fetching: fetching == file.eventId, hidden: hidden)
         return VStack(alignment: .leading, spacing: 0) {
             ListRow(shared.filename, supporting: "\(shared.called)\(size) · \(sender) · \(dayLabel(file.timestamp))",
-                    leading: .thumbnail(AnyView(thumbnail)), density: .twoLine) { look(at: shared, of: file) }
+                    leading: .thumbnail(AnyView(thumbnail(shared))), density: .twoLine) { look(at: shared) }
                 .accessibilityHint(t("Look at it by itself"))
                 .accessibilityIdentifier("room-file")
                 // A picture's or a video's details, after a long press (as from its message).
                 .contextMenu {
-                    if shared.kind == .image || shared.kind == .video {
-                        Button { detailing = Detailing(file: file) } label: { Label(t("Details"), systemImage: "info.circle") }
-                            .accessibilityIdentifier("file-details")
-                    }
+                    if shared.seen { details(shared) }
                 }
             if let showInConversation {
                 Button { showInConversation(file.eventId) } label: { Text(t("Show in conversation")).touchArea(rising: Space.xxs) }
@@ -214,8 +352,7 @@ struct RoomFilesPage: View {
     private var offerBy: String? {
         guard mediaOffered() else { return nil }
         return files?.first { file in
-            guard case let .media(kind, _, _, _, _, _, _, _, _, _, _, _, _) = file.body, kind == .image || kind == .video else { return false }
-            return MediaWaiting(file.body, own: file.sender.userId == session.userId, roomIsPublic: isPublic) != nil
+            Shared(file)?.seen == true && MediaWaiting(file.body, own: file.sender.userId == session.userId, roomIsPublic: isPublic) != nil
         }?.eventId
     }
 
@@ -229,7 +366,8 @@ struct RoomFilesPage: View {
         }
     }
 
-    /// The way further back, as the empty page's action, where there is more.
+    /// The way further back, where there is more: under what is shown, and as the empty page's
+    /// action.
     private var further: (title: String, act: () -> Void)? {
         guard let more else { return nil }
         return (title: busy ? t("Looking…") : t("Look further back"), act: { Task { await load(from: more) } })
@@ -241,13 +379,14 @@ struct RoomFilesPage: View {
         if let failed = failedFile {
             problem = nil
             failedFile = nil
-            if let shared = Shared(failed.body) { look(at: shared, of: failed) }
+            if let shared = Shared(failed) { look(at: shared) }
             return
         }
         await load(from: files == nil ? nil : asked)
     }
 
     private func load(from: String?) async {
+        guard !busy else { return }
         busy = true
         problem = nil
         failedFile = nil
@@ -262,10 +401,11 @@ struct RoomFilesPage: View {
         busy = false
     }
 
-    private func look(at shared: Shared, of file: RoomFile) {
+    private func look(at shared: Shared) {
+        let file = shared.file
         // A touch on a picture or video that waits to be asked for is the asking: it shows from
         // then on, here and in the conversation, as one asked for there does (PictureRules.swift).
-        if shared.kind == .image || shared.kind == .video { Shown.shared.ask(for: shared.source) }
+        if shared.seen { Shown.shared.ask(for: shared.source) }
         if shared.kind == .image && !shared.undrawn || shared.kind == .video {
             alone = Detailing(file: file)
             return
@@ -283,11 +423,10 @@ struct RoomFilesPage: View {
     }
 }
 
-/// The small picture of a file of the room, at the start of its row: of the picture itself,
-/// or a drawing of what kind of file it is; with a spinner over it while it is fetched.
+/// The small picture of a file of the room, at the start of its row or as its square: of the
+/// picture itself, or a drawing of what kind of file it is; with a spinner over it while it is fetched.
 private struct FileThumbnail: View {
     let session: Session
-    let file: RoomFile
     let shared: Shared
     let fetching: Bool
     let hidden: Bool
@@ -306,7 +445,7 @@ private struct FileThumbnail: View {
             if fetching { ProgressView() }
         }
         .accessibilityHidden(true)
-        .task(id: hidden ? nil : file.eventId) {
+        .task(id: hidden ? nil : shared.id) {
             guard !hidden, let small = shared.thumbnail ?? (shared.kind == .image && !shared.undrawn ? shared.source : nil) else { return }
             // (An SVG drawing without a small version, drawn as the conversation draws it.)
             picture = shared.drawn ? await session.drawing(small, side: Svg.smallSide) : await session.picture(small)

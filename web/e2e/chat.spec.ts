@@ -33,6 +33,7 @@ import {
   listsPublicRoom,
   rawEvents,
   advertises,
+  filesIn,
   register,
   roomInfo,
   roomState,
@@ -9397,7 +9398,7 @@ test("a room's info lists its files and gives its link; a room is left from the 
   for (let n = 1; n <= 30; n += 1) await say(w, `a firing note ${n}`);
   await expect(messages(w).getByText("a firing note 30")).toBeVisible();
   files = await roomInfo(w, "Files");
-  const listed = files.getByRole("list", { name: "Files" }).getByRole("listitem");
+  const listed = filesIn(files.getByRole("list", { name: "Files" }));
   await expect(listed).toHaveCount(2);
   await expect(listed.nth(0)).toContainText("tone.ogg");
   await expect(listed.nth(0)).toContainText(xia.name);
@@ -10862,9 +10863,16 @@ test("pictures wait to be asked for, as the settings say", async ({ browser }) =
   // as well; the video, not asked for, waits there too.
   const files = await roomInfo(a, "Files");
   const list = files.getByRole("list", { name: "Files" });
-  await expect(list.getByRole("listitem")).toHaveCount(2);
+  await expect(filesIn(list)).toHaveCount(2);
   await expect(list.getByRole("listitem").filter({ hasText: "picture.png" }).locator("img")).toHaveCount(1);
   await expect(list.getByRole("listitem").filter({ hasText: "clip.webm" }).locator("img")).toHaveCount(0);
+  // Nor among the pictures and videos alone.
+  await files.getByRole("tab", { name: "Pictures and videos" }).click();
+  const grid = files.getByRole("list", { name: "Pictures and videos" });
+  await expect(grid.getByRole("button", { name: /^Show picture: picture[.]png/ }).locator("img")).toHaveCount(1);
+  await expect(grid.getByRole("button", { name: /^Show video: clip[.]webm/ })).toBeVisible();
+  await expect(grid.getByRole("button", { name: /^Show video: clip[.]webm/ }).locator("img")).toHaveCount(0);
+  await files.getByRole("tab", { name: "All" }).click();
   await list.getByRole("button", { name: /^picture[.]png/ }).click();
   await expect(viewer).toBeVisible();
   await expect(viewer.getByRole("button", { name: /Next picture or video|Previous picture or video/ })).toHaveCount(0);
@@ -19748,7 +19756,7 @@ test("what can be done is listed in one kind of row, the red ones red", async ({
   // to the message under its words, in line with them.
   await panel.getByRole("button", { name: /^Files/ }).click();
   const files = a.getByRole("complementary", { name: "Files" });
-  const file = files.getByRole("list", { name: "Files" }).getByRole("listitem");
+  const file = filesIn(files.getByRole("list", { name: "Files" }));
   await expect(file).toHaveCount(1);
   await expect(file.locator("img")).toBeVisible();
   let seen = await measured(file.getByRole("button", { name: /^glaze\.png/ }));
@@ -20799,7 +20807,7 @@ test("lists wait in rows of their own shape, and a conversation that does not op
   const [fileHeight, fileTop] = [await height(filePlaceholder), await top(filePlaceholder)];
   letGo(filesAsked);
   await expect(files.getByText("glazes.pdf")).toBeVisible();
-  const fileRow = files.getByRole("list", { name: "Files" }).getByRole("listitem").first().locator(".list-row");
+  const fileRow = filesIn(files.getByRole("list", { name: "Files" })).first().locator(".list-row");
   expect(Math.abs((await height(fileRow)) - fileHeight), "a file's row as high as its placeholder").toBeLessThan(1);
   expect(Math.abs((await top(fileRow)) - fileTop), "the first file where its placeholder was").toBeLessThan(1);
   await close(files);

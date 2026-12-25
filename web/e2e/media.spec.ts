@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { type Browser, expect, type Locator, type Page, type Route, test } from "@playwright/test";
+import { type Browser, type BrowserContextOptions, expect, type Locator, type Page, type Route, test } from "@playwright/test";
 import type { TimelineItem } from "../src/core";
 import { foldRoomChanges } from "../src/room-changes";
 import {
-  apiToken, banFromRoom, createPlainRoom, joinRoom, LAB, rawEvents, redact, register, roomInfo, runId, sendRaw, sendState, setAccountData,
+  apiToken, banFromRoom, createPlainRoom, filesIn, joinRoom, LAB, rawEvents, redact, register, roomInfo, runId, sendRaw, sendState, setAccountData,
   type User,
 } from "./lab";
 
@@ -27,8 +27,8 @@ test.afterEach(async () => {
   if (test.info().status === test.info().expectedStatus) for (const page of pages) await page.context().close();
 });
 
-async function openPage(browser: Browser, size?: { width: number; height: number }): Promise<Page> {
-  const context = await browser.newContext({ reducedMotion: "reduce", ...(size && { viewport: size }) });
+async function openPage(browser: Browser, size?: { width: number; height: number }, options?: BrowserContextOptions): Promise<Page> {
+  const context = await browser.newContext({ reducedMotion: "reduce", ...(size && { viewport: size }), ...options });
   const page = await context.newPage();
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (message) => {
@@ -620,4 +620,75 @@ test("only what is what it says opens in a tab of its own, and the viewer's tool
     await page.waitForTimeout(700);
     await expect(action(page, "Open in new tab")).toHaveCount(0);
   }
+});
+
+test("a room's files stand under the month they were sent in, and its pictures and videos in a grid", async ({ browser }) => {
+  const run = runId();
+  const ann = await register(`month${run}`);
+  const token = await apiToken(ann);
+  const name = `Winter firings ${run}`;
+  const room = await createPlainRoom(token, name);
+  const [picture, film] = [await upload(token, PICTURE, "image/png"), await upload(token, readFileSync(resolve("../tests/fixtures/clip.webm")), "video/webm")];
+  const image = (body: string) => sendRaw(token, room, { msgtype: "m.image", body, url: picture, info: { mimetype: "image/png", w: 64, h: 48 } });
+  await image("first.png");
+  // (Reached the server late: January stays one month around it.)
+  const lastYear = await image("december.png");
+  await sendRaw(token, room, {
+    msgtype: "m.video", body: "clip.webm", url: film, info: { mimetype: "video/webm", w: 160, h: 120, duration: 1000, thumbnail_url: picture },
+  });
+  await image("last.png");
+  // A first page of files without a picture or video among them.
+  for (let n = 1; n <= 24; n++) {
+    await sendRaw(token, room, { msgtype: "m.file", body: `notes-${n}.pdf`, url: `mxc://example.org/notes${n}`, info: { mimetype: "application/pdf" } });
+  }
+  const page = await openPage(browser, undefined, { timezoneId: "Europe/Amsterdam", locale: "en-GB" });
+  await signIn(page, ann);
+  await openRow(page, name);
+  await expect(messages(page).getByText("notes-24.pdf")).toBeVisible();
+  // Shorter pages from the server, and everything sent around the turn of the year where the
+  // device is: by UTC it would all be December.
+  await page.context().route((url) => decodeURIComponent(url.pathname).endsWith(`/rooms/${room}/messages`), async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const url = new URL(route.request().url());
+    url.searchParams.set("limit", "24");
+    const response = await route.fetch({ url: url.href });
+    const json = await response.json() as { chunk: { event_id: string; origin_server_ts: number }[] };
+    for (const event of json.chunk) event.origin_server_ts = Date.parse(event.event_id === lastYear ? "2023-12-31T22:59Z" : "2023-12-31T23:01Z");
+    await route.fulfill({ response, json });
+  });
+  const files = await roomInfo(page, "Files");
+  const all = files.getByRole("tab", { name: "All" });
+  const media = files.getByRole("tab", { name: "Pictures and videos" });
+  const rows = files.getByRole("list", { name: "Files" });
+  await expect(all).toHaveAttribute("aria-selected", "true");
+  await expect(filesIn(rows)).toHaveCount(24);
+  await expect(rows.getByRole("heading")).toHaveText(["January 2024"]);
+  await all.press("ArrowRight");
+  await expect(media).toBeFocused();
+  await expect(media).toHaveAttribute("aria-selected", "true");
+  await expect(files.getByText("No pictures or videos among the latest messages.")).toBeVisible();
+  await files.getByRole("button", { name: "Look further back" }).click();
+  const tiles = files.getByRole("list", { name: "Pictures and videos" });
+  await expect(tiles.getByRole("heading")).toHaveText(["January 2024", "December 2023"]);
+  await expect(filesIn(tiles)).toHaveCount(4);
+  await expect(tiles.locator("img")).toHaveCount(4);
+  const squares = tiles.getByRole("button");
+  await expect(squares.first()).toHaveAccessibleName(/^Show picture: last[.]png/);
+  const first = (await squares.first().boundingBox())!;
+  expect(Math.abs(first.width - first.height)).toBeLessThan(1);
+  expect((await squares.nth(1).boundingBox())!.y).toBe(first.y);
+  await shot(page, "files-grid");
+  await squares.nth(1).click();
+  await expect(viewer(page)).toHaveAccessibleName("clip.webm");
+  // The viewer goes on as the messages were sent, past the one that came late.
+  await action(page, "Previous picture or video").click();
+  await expect(viewer(page)).toHaveAccessibleName("december.png");
+  await page.keyboard.press("Escape");
+  await expect(viewer(page)).toHaveCount(0);
+  await media.press("Home");
+  await expect(all).toBeFocused();
+  await expect(filesIn(rows)).toHaveCount(28);
+  await expect(rows.getByRole("heading")).toHaveText(["January 2024", "December 2023"]);
+  await expect(filesIn(rows).first()).toContainText("notes-24.pdf");
+  await shot(page, "files-months");
 });

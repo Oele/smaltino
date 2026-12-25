@@ -74,6 +74,24 @@ final class MediaTests: AppTest {
         picture.swipeDown()
         XCTAssertTrue(picture.waitForNonExistence(timeout: 10), "a vertical swipe still closes the viewer")
         XCTAssertTrue(oldest.exists, "back on the files page")
+
+        // As squares, without the document between them, the latest first; from the first the
+        // viewer has the earlier picture on its left and nothing on its right.
+        let squares = app.buttons.matching(identifier: "file-square")
+        tap(app.segmentedControls["files-which"].buttons["Pictures and videos"], until: squares.element(boundBy: 1), "both squares")
+        XCTAssertEqual(squares.count, 2)
+        let movie = squares.element(boundBy: 0), still = squares.element(boundBy: 1)
+        XCTAssertTrue(movie.label.contains("Video") && movie.label.contains("kiln.mp4"), movie.label)
+        XCTAssertTrue(still.label.contains("Picture") && still.label.contains("tile.png"), still.label)
+        XCTAssertEqual(movie.frame.midY, still.frame.midY, accuracy: 1)
+        settle()
+        shot("files-squares-video")
+        tap(movie, until: clip, "the video from its square")
+        XCTAssertTrue(previous.isEnabled)
+        XCTAssertFalse(next.isEnabled)
+        previous.tap()
+        XCTAssertTrue(picture.waitForExistence(timeout: 30))
+        XCTAssertEqual(picture.label, "tile.png, full size")
     }
 
     /// What can be done with a picture or video that is looked at, under "More" on its bar: it

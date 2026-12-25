@@ -9,6 +9,7 @@ const LOCALE = locale;
 const time = new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", minute: "2-digit" });
 const weekday = new Intl.DateTimeFormat(LOCALE, { weekday: "short" });
 const shortDate = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short" });
+const monthAndYear = new Intl.DateTimeFormat(LOCALE, { month: "long", year: "numeric" });
 const longDate = new Intl.DateTimeFormat(LOCALE, { weekday: "long", day: "numeric", month: "long" });
 const fullDate = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "long", year: "numeric" });
 const dateAndTime = new Intl.DateTimeFormat(LOCALE, { dateStyle: "full", timeStyle: "medium" });
@@ -20,6 +21,11 @@ const DAY = 24 * 60 * 60 * 1000;
 
 export function clockTime(timestamp: number): string {
   return time.format(timestamp);
+}
+
+/** The month something was sent in, as the clock of this device has it ("January 2024"). */
+export function monthOf(timestamp: number): string {
+  return monthAndYear.format(timestamp);
 }
 
 /** The day something happened, with its year, as the user's language writes it shortly ("3 Mar 2024"). */
