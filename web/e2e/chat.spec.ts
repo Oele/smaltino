@@ -9882,7 +9882,7 @@ test("a new browser signs in by a QR code that a signed-in one scans", async ({ 
   // Verified by what it was handed: nothing asks to confirm it is you.
   await expect(fresh.getByText("Confirm it is you to read your message history on this device.")).toHaveCount(0);
   // And it says what it is called, which it had no way to as it signed in.
-  await linking.getByRole("button", { name: "Close" }).click();
+  await linking.locator("button.filled", { hasText: "Close" }).click();
   await expect(signedIn.getByRole("list", { name: "Verified devices" })).toContainText("Smaltino web (Chrome, Windows)", { timeout: 40_000 });
 });
 
