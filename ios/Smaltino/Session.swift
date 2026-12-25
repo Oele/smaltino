@@ -214,7 +214,8 @@ final class Session {
         for roomId in done where !(here && Push.shared.onScreen(roomId, of: userId)) {
             CallNotifications.answered(roomId, account: userId)
         }
-        Push.shared.done(with: done, of: userId)
+        // (By now: what iOS shows a moment later is news.)
+        Push.shared.done(with: done, of: userId, before: .now)
     }
 
     /// Caught up after a while away: what was announced meanwhile, before `then`, in a room

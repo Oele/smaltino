@@ -50,12 +50,13 @@ test("a join that takes long says so, goes on when its dialog is closed, and bri
   const xan = await register(`xanl${run}`);
   const token = await apiToken(wim);
   const server = wim.userId.split(":").slice(1).join(":");
-  const names = { slow: `Slow ${run}`, linked: `Linked ${run}`, refused: `Refused ${run}`, offered: `Offered ${run}` };
+  const names = { slow: `Slow ${run}`, linked: `Linked ${run}`, refused: `Refused ${run}`, offered: `Offered ${run}`, soon: `Soon ${run}` };
   await createPublicRoom(token, names.slow, `slow-${run}`, "Many people");
   await createPublicRoom(token, names.linked, `linked-${run}`, "Many people");
   await createPublicRoom(token, names.refused, `refused-${run}`, "Many people");
   const offered = await createPublicRoom(token, names.offered, `offered-${run}`, "Many people");
-  await createSpace(token, `Studio ${run}`, `studio-l-${run}`, [offered], server);
+  const soon = await createPublicRoom(token, names.soon, `soon-${run}`, "Many people");
+  await createSpace(token, `Studio ${run}`, `studio-l-${run}`, [offered, soon], server);
   await signIn(page, xan);
   const joins = await holdJoins(page);
 
@@ -117,11 +118,20 @@ test("a join that takes long says so, goes on when its dialog is closed, and bri
   const row = inList(page, names.offered);
   await row.getByRole("button", { name: `Join: ${names.offered}` }).click();
   await expect(row.getByText(LONG_IN_LIST)).toBeVisible({ timeout: 10_000 });
+  await page.waitForTimeout(3_500); // (Until those words can have been read.)
   await joins.go((route) => route.continue());
   await expect(row.getByRole("button", { name: "Joining…" })).toHaveCount(0);
   await expect(heading(page, names.offered)).toHaveCount(0);
   await inList(page, names.offered).click();
   await expect(heading(page, names.offered)).toBeVisible();
+
+  // One that is there right after that was said is still waited for, and gone to.
+  joins.again();
+  const second = inList(page, names.soon);
+  await second.getByRole("button", { name: `Join: ${names.soon}` }).click();
+  await expect(second.getByText(LONG_IN_LIST)).toBeVisible({ timeout: 10_000 });
+  await joins.go((route) => route.continue());
+  await expect(heading(page, names.soon)).toBeVisible();
 });
 
 test("a room the server cannot tell about in time can still be joined", async ({ page }) => {

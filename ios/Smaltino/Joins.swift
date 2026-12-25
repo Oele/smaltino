@@ -10,9 +10,13 @@ import SwiftUI
 /// How long a join goes on before it is said that it can take minutes.
 private let joinTakesLong = Duration.seconds(5)
 
+/// How long those words stand in a list's row before the room is no longer gone to by itself:
+/// until they can have been read, the user still waits.
+private let joinWordsRead = Duration.seconds(3)
+
 /// Joining from one place: a sheet, or (`inList`) a row of a list. That place waits for the room
 /// until it is closed (`close`); and in a list, where there is nothing to close, until it was
-/// said that nobody needs to wait.
+/// said that nobody needs to wait, and there was time to read that.
 @MainActor @Observable
 final class RoomJoin {
     /// Whether a room is being joined from here.
@@ -20,6 +24,8 @@ final class RoomJoin {
     /// Whether that has gone on for long enough to say so.
     private(set) var long = false
     @ObservationIgnored private var closed = false
+    /// Whether that was said long enough ago to have been read.
+    @ObservationIgnored private var read = false
     @ObservationIgnored private let inList: Bool
 
     init(inList: Bool = false) { self.inList = inList }
@@ -33,11 +39,15 @@ final class RoomJoin {
               joined: @escaping (String) -> Void) {
         joining = true
         long = false
+        read = false
         let saying = Task {
             try? await Task.sleep(for: joinTakesLong)
             guard !Task.isCancelled else { return }
             long = true
             announce(inList ? joiningLongInList() : joiningLong())
+            try? await Task.sleep(for: joinWordsRead)
+            guard !Task.isCancelled else { return }
+            read = true
         }
         // (A task of its own, which nothing that is closed ends.)
         Task {
@@ -48,7 +58,7 @@ final class RoomJoin {
                 outcome = .failure(error)
             }
             saying.cancel()
-            let waitedFor = !closed && !(inList && long)
+            let waitedFor = !closed && !(inList && read)
             joining = false
             long = false
             switch outcome {
