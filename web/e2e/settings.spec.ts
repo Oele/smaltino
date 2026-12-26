@@ -1,7 +1,8 @@
 // The settings: a list of subjects, each a page of its own (SettingsList.tsx, Security.tsx), with
-// every setting on one of them, the browser's Back and an address for each. And settings that Element X has and Smaltino gained with them: an eye on every secret field, the
-// typing notifications kept to oneself, the people one ignores (each to be let go again), and
-// under About the privacy policy and the open-source licences. As on Android (SettingsExtrasTest)
+// every setting on one of them, the browser's Back and an address for each. And settings that
+// Element X has and Smaltino gained with them: an eye on every secret field, the typing
+// notifications kept to oneself, the people one ignores (each to be let go again), and under
+// About the privacy policy and the open-source licences. As on Android (SettingsExtrasTest)
 // and iOS (SettingsExtrasTests).
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -508,6 +509,32 @@ test("the settings' list says what is urgent and how each subject stands", async
   await expect(silent).toContainText("Notifications do not arrive in this browser.");
   await silent.getByRole("button", { name: "See why" }).click();
   await expect(settingsPage(a, "notifications")).toBeVisible();
+
+  // Let through (a stand-in for the browser's own, which refuses here), they are on, but for the
+  // rooms that are muted.
+  const token = await apiToken(ola);
+  const kiln = await createPlainRoom(token, "Kiln");
+  await createPlainRoom(token, "Glaze");
+  const mute = await fetch(`${LAB}/_matrix/client/v3/pushrules/global/override/${encodeURIComponent(kiln)}`, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ actions: [], conditions: [{ kind: "event_match", key: "room_id", pattern: kiln }] }),
+  });
+  expect(mute.ok, "the room, muted at the server").toBe(true);
+  await a.addInitScript(() => {
+    Object.assign(window, {
+      Notification: class {
+        static permission = "granted";
+        static requestPermission(): Promise<string> {
+          return Promise.resolve("granted");
+        }
+        close() {}
+      },
+    });
+  });
+  await a.reload();
+  await openSettings(a);
+  await expect(row("notifications")).toHaveText("On, except 1 room", { timeout: 30_000 });
 
   // What is chosen on a page is what its row says.
   await (await openSettings(a, "appearance")).getByRole("radiogroup", { name: "Appearance" }).getByRole("radio", { name: "Dark" }).click();

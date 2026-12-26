@@ -1450,15 +1450,19 @@ button.icon-button.back { display: none; }
    On a wide window beside each other, the list as wide as Material's fixed pane and each scrolled
    by itself, in a dialog that keeps its size from one page to the next; what is on a page is no
    wider than can be read, at the start of its place. On a narrower one the list, or the page over
-   it, in a dialog that keeps its height from the one to the other, as far as they fit. */
+   it, in a dialog as high for the one as for the other (up to what a browser lets a dialog be);
+   what takes the place of both for a while (emoji compared, a new recovery key) is as high as it is. */
 dialog.settings { width: min(92vw, 32rem); }
-dialog.settings > .dialog-body { min-height: min(40rem, 80vh); align-content: start; }
+dialog.settings:has(> .dialog-body > :is(.settings-list, .settings-page)) { height: min(calc(100% - 6px - 2em), 48rem); }
+dialog.settings > .dialog-body { align-content: start; }
+/* (A title in one piece in large text: "Notifications" at twice the size is wider than a device's screen.) */
+dialog.settings > .dialog-body > header > h2 { font-size: min(1.5rem, 10vw); }
 dialog.settings.beside { width: min(92vw, 60rem); height: min(88vh, 48rem); overflow: hidden; }
 dialog.settings.beside > .dialog-body { display: flex; flex-direction: column; min-height: 0; height: 100%; padding-bottom: 0; }
 .settings-panes { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / 20rem minmax(0, 1fr); column-gap: var(--space-xl); }
-.settings-list { display: grid; gap: var(--space-l); align-content: start; }
+.settings-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-l); align-content: start; }
 .settings-list .banner { border-radius: var(--radius-m); }
-.settings-panes > * { min-width: 0; overflow-y: auto; padding-bottom: var(--space-xl); }
+.settings-panes > * { min-width: 0; overflow-y: auto; padding-bottom: var(--space-xl); scroll-padding-block: var(--space-l); }
 .settings-page { align-content: start; grid-template-columns: minmax(0, 1fr); }
 .settings-panes > .settings-page { max-width: 40rem; }
 .settings-page > h3 { margin: 0; font: var(--md-sys-typescale-title-large); }
@@ -1470,7 +1474,7 @@ dialog.settings.beside > .dialog-body { display: flex; flex-direction: column; m
    them touch, 8px from its top and bottom, each reaching out over its padding (`outset`), with
    a line between its groups (`setting-part`), 8px above and under it. */
 .account-parts { display: grid; gap: var(--space-l); }
-.account-part { display: grid; }
+.account-part { display: grid; grid-template-columns: minmax(0, 1fr); }
 /* A row that leads out of the app (Security.tsx, LinkRow): a link, lit as a clicked row is. */
 .link-row { display: block; color: inherit; text-decoration: none; }
 .link-row:hover > .list-row { background: color-mix(in srgb, var(--md-sys-color-on-surface) var(--md-sys-state-hover), transparent); }

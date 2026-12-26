@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { type Appearance, chosenAppearance, shownTheme, watchLook } from "./appearance";
 import { Banner } from "./Banner";
 import type { Client, Person, Security } from "./core";
@@ -140,6 +140,13 @@ export function SettingsList({
     language: languageNow(),
     about: versionLabel,
   };
+  // (The page that stands beside the list, opened by a link: its row in sight.)
+  const list = useRef<HTMLElement>(null);
+  // (A frame later: the dialog around it opens after this.)
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => void list.current?.querySelector("[aria-current='page']")?.scrollIntoView({ block: "nearest" }));
+    return () => cancelAnimationFrame(frame);
+  }, [here]);
   const name = person?.display_name ?? localpart(client.userId);
   // (A page beside the list is one that is chosen; else the row leads to it.)
   const row = (page: SettingsPage) =>
@@ -151,7 +158,7 @@ export function SettingsList({
       className: "outset",
     }) as const;
   return (
-    <nav className="settings-list" aria-label={t("Settings")}>
+    <nav ref={list} className="settings-list" aria-label={t("Settings")}>
       {advice}
       {notArriving && (
         <Banner
