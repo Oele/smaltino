@@ -5135,6 +5135,148 @@ test("what a message hides is not read out until it is opened, by a click or fro
   expect(await read()).not.toMatch(/\b(Oskar|see|proof|example)\b/);
 });
 
+// A spoiler written here: `||` around words, from the formatting bar or typed, or "/spoiler" for
+// all of a message. Whoever gets it sees it covered, and its words are nowhere else: not in the
+// plain text, which other apps show, nor in the list of conversations. To correct it, its writer
+// has the words back with their marks, and it stays hidden; copied, it has them too.
+test("a spoiler is written and shown hidden to the other, and corrected with its marks", async ({ browser }) => {
+  const run = runId();
+  const [ada, ben] = [await register(`spoada${run}`), await register(`spoben${run}`)];
+  const [mine, token] = [await apiToken(ada), await apiToken(ben)];
+  const name = `Twists ${run}`;
+  const roomId = await createPlainRoom(mine, name, [ben]);
+  await joinRoom(token, roomId);
+  const notes = `Notes ${run}`;
+  await createPlainRoom(mine, notes);
+  const sent = async (body: string) =>
+    (await rawEvents(token, roomId)).filter((e) => e.type === "m.room.message" && e.content.body === body).map((e) => e.content.formatted_body);
+  const a = await openPage(browser);
+  const b = await openPage(browser);
+  await signIn(a, ada);
+  await signIn(b, ben);
+  await row(a, name).click();
+  await conversationOpen(a);
+  await row(b, name).click();
+  await conversationOpen(b);
+
+  // The bar: after "Strikethrough", around what is selected, and away again when it is chosen
+  // again. A space at the end of what is selected stays outside: marks with one inside hide nothing.
+  await a.getByRole("button", { name: "Attach" }).click();
+  await a.getByRole("dialog", { name: "Attach" }).getByRole("button", { name: "Formatting" }).click();
+  const bar = a.getByRole("toolbar", { name: "Text formatting" });
+  const names = await bar.getByRole("button").evaluateAll((all) => all.map((one) => one.getAttribute("aria-label")));
+  expect(names.slice(names.indexOf("Strikethrough"), names.indexOf("Strikethrough") + 3)).toEqual(["Strikethrough", "Spoiler", "Code"]);
+  const spoiler = bar.getByRole("button", { name: "Spoiler" });
+  const select = (start: number, end: number) =>
+    composer(a).evaluate((field: HTMLTextAreaElement, [from, to]) => field.setSelectionRange(from!, to!), [start, end]);
+  await composer(a).fill("the red pot survives");
+  await select(4, 12);
+  await spoiler.click();
+  await expect(composer(a)).toHaveValue("the ||red pot|| survives");
+  expect(await composer(a).evaluate((field: HTMLTextAreaElement) => field.value.slice(field.selectionStart, field.selectionEnd))).toBe("red pot");
+  await spoiler.click();
+  await expect(composer(a)).toHaveValue("the red pot survives");
+  // Whole lines, a list here: marks on lines of their own, which leave the list one.
+  await composer(a).fill("- ash\n- bone");
+  await select(0, 12);
+  await spoiler.click();
+  await expect(composer(a)).toHaveValue("||\n- ash\n- bone\n||");
+  await spoiler.click();
+  await expect(composer(a)).toHaveValue("- ash\n- bone");
+  // Whatever is selected: with the marks in it they are taken away; around hidden words they
+  // become one pair; the whole of a word of which a part is selected; and in a table, where
+  // `||` is the end of a cell, the element itself. (An emoji before it counts for two.)
+  for (const [typed, start, end, then] of [
+    ["😀 ||red pot||", 3, 14, "😀 red pot"],
+    ["||red pot||", 0, 11, "red pot"],
+    ['it was "||Fin||"', 0, 16, '||it was "Fin"||'],
+    ["the red pot", 5, 6, "the ||red|| pot"],
+    ["| a |\n|---|\n| red |", 14, 17, "| a |\n|---|\n| <span data-mx-spoiler>red</span> |"],
+  ] as const) {
+    await composer(a).fill(typed);
+    await select(start, end);
+    await spoiler.click();
+    await expect(composer(a)).toHaveValue(then);
+  }
+  // All of the bar is within reach where the window is narrow.
+  const size = a.viewportSize()!;
+  await a.setViewportSize({ width: 360, height: 740 });
+  for (const button of await bar.getByRole("button").all()) await expect(button).toBeInViewport({ ratio: 1 });
+  await a.setViewportSize(size);
+
+  // Sent: formatted inside it, and the words neither in the plain text nor in the other's list.
+  await composer(a).fill("it ends well: ||the **red pot** survives|| at last");
+  await composer(a).press("Enter");
+  const plain = "it ends well: [Spoiler] at last";
+  await expect
+    .poll(() => sent(plain), { timeout: 30_000 })
+    .toEqual(["it ends well: <span data-mx-spoiler>the <strong>red pot</strong> survives</span> at last"]);
+  const ending = (page: Page) => messages(page).locator("li.message").filter({ hasText: "it ends well" });
+  await expect(ending(b).getByRole("button", { name: "Show hidden text" })).toHaveCount(1);
+  expect(await ending(b).ariaSnapshot()).not.toMatch(/red pot|survives/);
+  await expect(row(b, name)).toContainText("Message with a spoiler");
+  await expect(row(b, name)).not.toContainText("survives");
+  await ending(b).getByRole("button", { name: "Show hidden text" }).click();
+  await expect(ending(b).locator("[data-mx-spoiler] strong")).toBeVisible();
+  // Copied, by either of them, it still says what is hidden.
+  await allowClipboard(b);
+  await ending(b).locator(".line").hover();
+  await ending(b).getByRole("button", { name: "Copy text", exact: true }).click();
+  await expect.poll(() => b.evaluate(() => navigator.clipboard.readText())).toBe("it ends well: ||the **red pot** survives|| at last");
+
+  // Corrected: the words with their marks, and hidden again, for both.
+  await composer(a).focus();
+  await a.keyboard.press("ArrowUp");
+  await expect(composer(a)).toHaveValue("it ends well: ||the **red pot** survives|| at last");
+  await composer(a).fill("it ends well: ||the **blue pot** survives|| at last");
+  await composer(a).press("Enter");
+  await expect(ending(b).locator("[data-mx-spoiler]")).toHaveText("the blue pot survives");
+  await expect(ending(b).getByRole("button", { name: "Show hidden text" })).toHaveCount(1);
+  expect(await ending(b).ariaSnapshot()).not.toMatch(/pot|survives/);
+  // Corrected to the command: all of it is hidden.
+  await say(a, "the lid cracked");
+  await expect(messages(b).getByText("the lid cracked")).toBeVisible();
+  await composer(a).focus();
+  await a.keyboard.press("ArrowUp");
+  await expect(composer(a)).toHaveValue("the lid cracked");
+  await composer(a).fill("/spoiler the lid cracked");
+  await composer(a).press("Enter");
+  const lid = messages(b).locator("li.message").filter({ hasText: "the lid cracked" });
+  await expect(lid.getByRole("button", { name: "Show hidden text" })).toHaveCount(1);
+  await expect(lid.locator("[data-mx-spoiler]")).toHaveText("the lid cracked");
+
+  // Sent on, it is hidden there too.
+  await ending(a).locator(".line").hover();
+  await ending(a).getByRole("button", { name: "More", exact: true }).click();
+  await a.getByRole("menu", { name: "Message actions" }).getByRole("menuitem", { name: "Forward", exact: true }).click();
+  await forwardTo(a, notes);
+  await row(a, notes).click();
+  await expect(ending(a).getByRole("button", { name: "Show hidden text" })).toHaveCount(1);
+  await row(a, name).click();
+  await conversationOpen(a);
+
+  // The command, for all of a message; and what is no pair of marks goes as it was typed.
+  await say(a, "/spoiler if a || b, it breaks");
+  await expect.poll(() => sent("[Spoiler]"), { timeout: 30_000 }).toEqual(["<span data-mx-spoiler>if a || b, it breaks</span>"]);
+  await say(a, "ask a || b, or `||c||`");
+  await expect(messages(b).getByText("ask a || b, or ||c||")).toBeVisible();
+  // One whose hidden words cannot be put into the box (each of its lines would begin with ninety
+  // marks) is not offered to be corrected: from its plain text it would lose them.
+  const quotes = (words: string) => `${"<blockquote>".repeat(90)}${words}${"</blockquote>".repeat(90)}`;
+  await sendRaw(mine, roomId, {
+    msgtype: "m.text",
+    body: "[Spoiler], deep down",
+    format: "org.matrix.custom.html",
+    formatted_body: `<span data-mx-spoiler>ash</span>${quotes("deep down<br>".repeat(150))}`,
+  });
+  const deep = messages(a).locator("li.message").filter({ hasText: "deep down" });
+  await deep.locator(".line").hover();
+  await expect(deep.getByRole("button", { name: "Copy text", exact: true })).toHaveCount(1);
+  await expect(deep.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+  await say(a, "/help");
+  await expect(a.locator(".commands dt", { hasText: "/spoiler words" })).toBeVisible();
+});
+
 // A link in something hidden is hidden as its words are: the message's menu does not name it,
 // there is no card of its page, also none that its writer sent along, and no server is asked
 // about it, which would tell the server what the reader was not yet told. All of that once the
@@ -13463,7 +13605,7 @@ test("a quote shows a formatted message in its words, not in Markdown", async ({
 
 // The same words stand over the box when such a message is answered, and are what a picture with
 // a caption is called: neither the Markdown it was typed in, nor what a spoiler hides. Copying
-// and correcting take the text it was sent with.
+// and correcting take what makes the same message again.
 test("the card of what is answered and a picture's name show neither Markdown nor a spoiler", async ({ browser }) => {
   const run = runId();
   const [ivo, jop] = [await register(`ivo${run}`), await register(`jop${run}`)];
@@ -13543,15 +13685,17 @@ test("the card of what is answered and a picture's name show neither Markdown no
     await expect(card).toHaveCount(0);
   }
 
-  // One's own is copied and corrected as it was typed.
+  // One's own is copied and corrected with the marks that say what is hidden, also where the
+  // app that sent it had it in the plain text as any other words.
+  const marked = "mine: ||**the lid** cracked||";
   await allowClipboard(page);
   const own = line(page.locator(".text", { hasText: "mine:" }));
   await own.locator(".line").hover();
   await own.getByRole("button", { name: "Copy text", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(typed);
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(marked);
   await own.locator(".line").hover();
   await own.getByRole("button", { name: "Edit", exact: true }).click();
-  await expect(composer(page)).toHaveValue(typed);
+  await expect(composer(page)).toHaveValue(marked);
 });
 
 test("a quoted thread reply brings the original into view each time", async ({ browser }) => {

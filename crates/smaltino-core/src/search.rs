@@ -49,7 +49,7 @@ use matrix_sdk_ui::html_bounds::drop_unbounded;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    App, Error, Person, Result,
+    App, Error, Person, Result, one_line,
     previews::first_link,
     renewals,
     stickers::hidden,
@@ -374,6 +374,11 @@ impl Found {
     /// plain text may have where a link leads, and only the words a phrase that is partly bold.)
     fn answers(&self, query: &Query) -> bool {
         match self.said.formatted() {
+            // (What is hidden is in the formatting alone where its writer's app left it out of
+            // the plain text, as ours does.)
+            Some((plain, html)) if one_line::hides_something(html) => {
+                query.matches_between(&[&self.text, plain, &one_line::words(html, ' ')])
+            }
             Some((plain, _)) => query.matches_between(&[&self.text, plain]),
             None => query.matches(&self.text),
         }
@@ -1307,6 +1312,13 @@ mod tests {
             "it was <span data-mx-spoiler>the cat</span>",
         ));
         assert!(hidden.answers(&Query::read("cat")));
+        assert_eq!(hidden.text, "Message with a spoiler");
+        // Also where the plain text goes without it, as ours does.
+        let hidden = event(content(
+            "it was [Spoiler]",
+            "it was <span data-mx-spoiler>the cat</span>",
+        ));
+        assert!(hidden.answers(&Query::read("\"the cat\"")));
         assert_eq!(hidden.text, "Message with a spoiler");
         // A correction brings both.
         let correction = Found {

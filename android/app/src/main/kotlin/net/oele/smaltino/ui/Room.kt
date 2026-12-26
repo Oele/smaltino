@@ -4848,6 +4848,7 @@ private fun Composer(
                         Triple(Mark.ITALIC, Drawing.Italic, t("Italic")),
                         Triple(Mark.UNDERLINE, Drawing.Underline, t("Underline")),
                         Triple(Mark.STRIKE, Drawing.Strike, t("Strikethrough")),
+                        Triple(Mark.SPOILER, Drawing.EyeOff, t("Spoiler")),
                         Triple(Mark.CODE, Drawing.Code, t("Code")),
                         Triple(Mark.LINK, Drawing.Link, t("Link")),
                         Triple(Mark.QUOTE, Drawing.Quote, t("Quote")),

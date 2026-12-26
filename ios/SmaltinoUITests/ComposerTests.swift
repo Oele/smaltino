@@ -130,6 +130,84 @@ final class ComposerTests: RoomTest {
         XCTAssertTrue(element("format-bar").waitForNonExistence(timeout: 10), "the bar gone")
     }
 
+    /// Something hidden (a spoiler) that is written here: `||` around words, from the formatting
+    /// bar or typed, or `/spoiler` for all of a message. Its words are not in the plain text,
+    /// which other apps show; it is covered in the conversation; and it is corrected with its
+    /// marks. As on the web and Android.
+    func testWhatIsHiddenAsItIsWrittenIsHiddenOnceItIsSent() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let me = "eva\(run)"
+        let mine = try await lab.register(me, "eva-secret-1", signedIn: true)
+        let fay = try await lab.register("fay\(run)", "fay-secret-1", signedIn: true)
+        let room = "Twists \(run)"
+        let roomId = try await fay.createRoom(named: room, invite: [mine.userId])
+        try await fay.send("how does it end?", to: roomId)
+
+        signIn(lab, me, "eva-secret-1")
+        accept(room, saying: "how does it end?")
+        let composer = element("composer")
+        let typed = { composer.value as? String ?? "" }
+        /// What the other gets: a message with this plain text, and this formatting.
+        func got(_ what: String, _ plain: String, _ html: String) async throws {
+            try await eventually(what) {
+                try await fay.events(in: roomId).contains {
+                    formattedBody($0) == html && ($0["content"] as? [String: Any])?["body"] as? String == plain
+                }
+            }
+        }
+
+        tap(element("attach"), until: element("attach-formatting"), "the panel behind the plus")
+        tap(element("attach-formatting"), until: element("format-bar"), "the formatting bar")
+        composer.tap()
+        composer.typeText("Oskar did it")
+        selectFirstWord(of: composer)
+        let mark = element("format-spoiler")
+        XCTAssertEqual(mark.label, "Spoiler")
+        mark.tap()
+        try await eventually("hidden") { typed() == "||Oskar|| did it" }
+        XCTAssertTrue(element("format-close").isHittable, "the bar's cross in sight, beside the marks")
+        shot("spoiler-bar")
+        mark.tap()
+        try await eventually("hidden no more") { typed() == "Oskar did it" }
+        mark.tap()
+        try await eventually("hidden again") { typed() == "||Oskar|| did it" }
+        app.buttons["send"].tap()
+        try await got("the words in the formatting alone", "[Spoiler] did it", "<span data-mx-spoiler>Oskar</span> did it")
+        let sent = message("did it")
+        XCTAssertTrue(sent.waitForExistence(timeout: 30), "and here")
+        XCTAssertTrue(sent.label.contains("hidden text did it"), "covered here too: \(sent.label)")
+        XCTAssertFalse(sent.label.contains("Oskar"), "its words read out: \(sent.label)")
+        shot("spoiler-sent")
+
+        // Corrected with its marks, and hidden again.
+        press(sent, until: element("action-edit"), "what can be done with it")
+        element("action-edit").tap()
+        composerHolds("||Oskar|| did it", "its words with the marks")
+        composer.typeText(" after all")
+        app.buttons["send"].tap()
+        XCTAssertTrue(message("hidden text did it after all").waitForExistence(timeout: 30), "corrected, and hidden still")
+
+        // Whole lines: marks on lines of their own, which leave a list one.
+        composer.tap()
+        composer.typeText("cobalt\npotash")
+        selectAll(of: composer)
+        mark.tap()
+        try await eventually("both lines hidden") { typed() == "||\ncobalt\npotash\n||" }
+        // (With the marks among what is selected they are taken away as well.)
+        selectAll(of: composer)
+        mark.tap()
+        try await eventually("as they were") { typed() == "cobalt\npotash" }
+        app.buttons["send"].tap()
+        XCTAssertTrue(message("potash").waitForExistence(timeout: 30), "sent as it was")
+
+        // The command, for all of a message.
+        composer.tap()
+        composer.typeText("/spoiler if a || b, it breaks")
+        app.buttons["send"].tap()
+        try await got("all of it hidden", "[Spoiler]", "<span data-mx-spoiler>if a || b, it breaks</span>")
+    }
+
     /// Someone named in the message being written stands as a pill there too, as in the
     /// message, wherever the cursor stood; and the mention in the message shows their picture.
     func testSomeoneNamedStandsAsAPillInTheBoxAndWithTheirPictureInTheMessage() async throws {

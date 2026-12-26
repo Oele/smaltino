@@ -2,17 +2,13 @@
 // caret), which the core makes into formatting when the message goes. A mark already around
 // the selection is taken away again. As on Android (Formatting.kt), mark for mark. Markdown
 // has none for underlining: that is the element Matrix has for it, which the core leaves out
-// of the message's plain text (underline.rs).
+// of the message's plain text (underline.rs). Nor for hiding something (a spoiler): how that is
+// written the core says (`hideSelected`, hide_selected.rs), which can tell whether it is hidden.
 
-/** What the bar offers. */
+import type { MarkedText } from "./core/generated/MarkedText";
+
+/** What the bar offers besides hiding something. */
 export type Mark = "bold" | "italic" | "underline" | "strike" | "code" | "link" | "quote" | "bullets" | "numbers";
-
-/** The words of the box after a mark, and what is selected then. */
-export interface Marked {
-  text: string;
-  start: number;
-  end: number;
-}
 
 /** The marks put around words. */
 const AROUND: Partial<Record<Mark, string | [string, string]>> = { bold: "**", italic: "_", underline: ["<u>", "</u>"], strike: "~~", code: "`" };
@@ -21,13 +17,13 @@ const AROUND: Partial<Record<Mark, string | [string, string]>> = { bold: "**", i
 const BEFORE: Partial<Record<Mark, (line: number) => string>> = { quote: () => "> ", bullets: () => "- ", numbers: (n) => `${n + 1}. ` };
 
 /** `text` with `mark` applied to what lies between `start` and `end`. */
-export function marked(text: string, start: number, end: number, mark: Mark): Marked {
+export function marked(text: string, start: number, end: number, mark: Mark): MarkedText {
   const around = AROUND[mark];
   if (around !== undefined) {
     // Code over several lines is a block of its own.
-    const fence = mark === "code" && text.slice(start, end).includes("\n") ? "```\n" : undefined;
+    const fence = mark === "code" && text.slice(start, end).includes("\n");
     const [before, after] = typeof around === "string" ? [around, around] : around;
-    const open = fence ?? before;
+    const open = fence ? "```\n" : before;
     const close = fence ? "\n```" : after;
     if (text.slice(start - open.length, start) === open && text.slice(end, end + close.length) === close) {
       return { text: text.slice(0, start - open.length) + text.slice(start, end) + text.slice(end + close.length), start: start - open.length, end: end - open.length };

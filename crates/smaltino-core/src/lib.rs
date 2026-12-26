@@ -18,6 +18,7 @@ mod account;
 pub mod android_tls;
 mod announcements;
 mod app;
+mod as_typed;
 mod bidi;
 mod bundled;
 mod call_answer;
@@ -39,6 +40,7 @@ mod full_rooms;
 mod gestures;
 mod gifs;
 mod hearing;
+mod hide_selected;
 #[cfg(not(target_family = "wasm"))]
 mod http;
 mod identities;
@@ -87,6 +89,7 @@ mod settings;
 mod several;
 mod sources;
 mod spaces;
+mod spoilers;
 mod status;
 mod stickers;
 mod stopper;
@@ -125,6 +128,7 @@ pub use files::{RoomFile, RoomFiles};
 pub use forwards::ForwardedFrom;
 pub use gifs::Gif;
 pub use hearing::Hearing;
+pub use hide_selected::{MarkedText, hide_selected};
 #[cfg(not(target_family = "wasm"))]
 pub use http::{name_the_app, user_agent};
 pub use identities::IdentityChange;
@@ -174,6 +178,7 @@ pub use threads::{MessageVersion, RoomThread};
 pub use timeline::{
     Attachment, Effect, EventBody, MediaKind, Mention, PollAnswer, Reaction, Reader, ReplyPreview,
     SendState, Shield, SmallPicture, ThreadSummary, Thumbnail, TimelineHandle, TimelineItem,
+    first_link_written,
 };
 pub use timeline_change::TimelineChange;
 pub use transport::allow_plain_http;

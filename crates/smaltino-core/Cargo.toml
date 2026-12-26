@@ -27,6 +27,9 @@ matrix-sdk-base = { version = "0.21.0", default-features = false }
 # For what matrix-sdk does not pass on of it: how an identity stands (`identities.rs`).
 matrix-sdk-crypto = { version = "0.21.0", default-features = false }
 mime = "0.3"
+# Markdown, read here only for a message that hides something, with where in it each part was
+# typed (`spoilers.rs`); the SDK reads all others with the same one (ruma's `markdown`).
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 serde = { version = "1", features = ["derive"] }
 # Read a browser's Uint8Array as a byte buffer in one operation.
 serde_bytes = "0.11"

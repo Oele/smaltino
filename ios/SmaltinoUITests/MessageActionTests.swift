@@ -143,8 +143,8 @@ final class MessageActionTests: RoomTest {
     /// Where a message or a picture's caption is shown or named without its formatting, it is
     /// by the words the core gives for it: neither the Markdown it was typed in, nor what a
     /// spoiler hides. Over the box as it is answered, as the mark that chooses it, and as what
-    /// a picture by itself is called. Copying and correcting take the text it was sent with.
-    /// As on Android and the web.
+    /// a picture by itself is called. Copying and correcting take what makes the same message
+    /// again. As on Android and the web.
     func testNeitherMarkdownNorASpoilerStandsForAMessage() async throws {
         continueAfterFailure = true
         let lab = try Lab()
@@ -193,15 +193,17 @@ final class MessageActionTests: RoomTest {
         app.buttons["choosing-cancel"].tap()
         XCTAssertTrue(element("composer").waitForExistence(timeout: 15), "the box again")
 
-        // One's own is corrected and copied as it was typed.
+        // One's own is corrected and copied with the marks that say what is hidden, also where
+        // the app that sent it had it in the plain text as any other words.
+        let marked = "mine: ||**the lid** cracked||"
         press(message("mine:"), until: element("action-edit"), "correcting offered")
         element("action-edit").tap()
-        composerHolds(typed, "what is corrected, as it was typed")
+        composerHolds(marked, "what is corrected, with its marks")
         element("draft-cancel").tap()
         composerHolds("", "nothing to correct any more")
         press(message("mine:"), until: element("action-copy"), "copying offered")
         element("action-copy").tap()
-        XCTAssertEqual(pasted { $0.hasPrefix("mine") }, typed)
+        XCTAssertEqual(pasted { $0.hasPrefix("mine") }, marked)
 
         // A picture by itself, and the next one. (By the later of the two: with the keyboard still
         // there after pasting, the first is half under the room's name, where no tap reaches it.)

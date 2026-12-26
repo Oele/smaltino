@@ -71,6 +71,7 @@ import type { RoomFiles } from "./generated/RoomFiles";
 import type { RoomPolls } from "./generated/RoomPolls";
 import type { RoomSummary } from "./generated/RoomSummary";
 import type { LinkPreview } from "./generated/LinkPreview";
+import type { MarkedText } from "./generated/MarkedText";
 import type { MessageLink } from "./generated/MessageLink";
 import type { OutgoingPreview } from "./generated/OutgoingPreview";
 import type { SearchResults } from "./generated/SearchResults";
@@ -2142,6 +2143,11 @@ export class Client {
   /** The first link in `text` that a preview could be of, as a preview names it: what the box keys its preview by. */
   async firstLink(text: string): Promise<string | undefined> {
     return (await this.call<string | null>("firstLink", [text])) ?? undefined;
+  }
+
+  /** The words of the box with what lies between `start` and `end` hidden, or hidden no more: the formatting bar's "Spoiler". */
+  hideSelected(text: string, start: number, end: number): Promise<MarkedText> {
+    return this.call("hideSelected", [text, start, end]);
   }
 
   /**

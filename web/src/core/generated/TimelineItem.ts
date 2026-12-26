@@ -120,7 +120,10 @@ words: string | null,
 links: Array<MessageLink> | null, 
 /**
  * What goes into the box to correct it, where that is not its `text`: with the marks
- * for what is underlined, which the plain text goes without (`underline.rs`).
+ * for what is underlined, which the plain text goes without (`underline.rs`). And of
+ * any message that hides something (`links` is there), by whomever, what makes the same
+ * message, `||` around what is hidden: that is what is copied of it, as its plain text
+ * lacks what it hides, or has it with nothing that says so (`spoilers.rs`).
  */
 typed: string | null, 
 /**

@@ -1207,10 +1207,18 @@ impl Client {
     }
 
     /// The first link in `text` that a preview could be of, as a preview names it (see
-    /// `smaltino_core::first_link`): what a box being written in keys its preview by.
+    /// `smaltino_core::first_link_written`: none that will be hidden): what a box being written in
+    /// keys its preview by.
     #[wasm_bindgen(js_name = firstLink)]
     pub fn first_link(&self, text: &str) -> Option<String> {
-        smaltino_core::first_link(text)
+        smaltino_core::first_link_written(text)
+    }
+
+    /// A `MarkedText`: the words of the box with what is selected hidden, or hidden no more (the
+    /// formatting bar's "Spoiler"): see `smaltino_core::hide_selected`.
+    #[wasm_bindgen(js_name = hideSelected)]
+    pub fn hide_selected(&self, text: &str, start: u32, end: u32) -> Result<JsValue, JsError> {
+        to_js(&smaltino_core::hide_selected(text, start, end))
     }
 
     /// Resolves to `LinkPreview | null`: the preview of the first link in `text`, a

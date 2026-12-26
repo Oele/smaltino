@@ -277,7 +277,9 @@ struct MessageActions: View {
                 }
                 if copiesText {
                     action(t("Copy text"), "doc.on.doc", "action-copy") {
-                        UIPasteboard.general.string = text
+                        // (What it hides with the marks that say so, not in the clear or not at
+                        // all: `links` is there then. As on the web and Android.)
+                        UIPasteboard.general.string = message.links == nil ? text : message.typed ?? text
                         dismiss()
                     }
                 }

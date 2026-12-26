@@ -4316,6 +4316,7 @@ dependencies = [
  "matrix-sdk-ui",
  "mime",
  "prost",
+ "pulldown-cmark",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",

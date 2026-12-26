@@ -4,13 +4,15 @@ import SwiftUI
 // cursor), which the core makes into formatting when the message goes. A mark already
 // around the selection is taken away again. As on the web (formatting.ts) and Android
 // (ui/Formatting.kt), mark for mark. Markdown has none for underlining: that is the element
-// Matrix has for it, which the core leaves out of the message's plain text (underline.rs). There it stands over the box; here under it, between
-// the box and the keyboard, where iOS's own apps have such a bar: iOS shows its menu for
-// what is selected (Cut, Copy, …) above the selection, which would cover a bar over the box.
+// Matrix has for it, which the core leaves out of the message's plain text (underline.rs). Nor
+// for hiding something (a spoiler): how that is written the core says (hide_selected.rs), which
+// can tell whether it is hidden. There it stands over the box; here under it, between the box
+// and the keyboard, where iOS's own apps have such a bar: iOS shows its menu for what is
+// selected (Cut, Copy, …) above the selection, which would cover a bar over the box.
 
 /// What the bar offers.
 enum FormatMark: String, CaseIterable {
-    case bold, italic, underline, strike, code, link, quote, bullets, numbers
+    case bold, italic, underline, strike, spoiler, code, link, quote, bullets, numbers
 
     /// The marks put around words, before them and after.
     fileprivate var around: (String, String)? {
@@ -30,6 +32,7 @@ enum FormatMark: String, CaseIterable {
         case .italic: t("Italic")
         case .underline: t("Underline")
         case .strike: t("Strikethrough")
+        case .spoiler: t("Spoiler")
         case .code: t("Code")
         case .link: t("Link")
         case .quote: t("Quote")
@@ -44,6 +47,7 @@ enum FormatMark: String, CaseIterable {
         case .italic: "italic"
         case .underline: "underline"
         case .strike: "strikethrough"
+        case .spoiler: "eye.slash"
         case .code: "chevron.left.forwardslash.chevron.right"
         case .link: "link"
         case .quote: "text.quote"
@@ -65,12 +69,16 @@ func formatMarked(_ text: String, _ selected: NSRange, _ mark: FormatMark) -> Fo
     let all = text as NSString
     let start = min(max(selected.location, 0), all.length)
     let end = min(max(NSMaxRange(selected), start), all.length)
+    if mark == .spoiler {
+        let done = hideSelected(text: text, start: UInt32(start), end: UInt32(end))
+        return FormatMarked(text: done.text, selection: NSRange(location: Int(done.start), length: Int(done.end - done.start)))
+    }
     let chosen = all.substring(with: NSRange(location: start, length: end - start))
     if let around = mark.around {
         // Code over several lines is a block of its own.
-        let fenced = mark == .code && chosen.contains("\n")
-        let open = fenced ? "```\n" : around.0
-        let close = fenced ? "\n```" : around.1
+        let fence = mark == .code && chosen.contains("\n")
+        let open = fence ? "```\n" : around.0
+        let close = fence ? "\n```" : around.1
         let (opening, closing) = ((open as NSString).length, (close as NSString).length)
         let opened = start >= opening && all.substring(with: NSRange(location: start - opening, length: opening)) == open
         let closed = end + closing <= all.length && all.substring(with: NSRange(location: end, length: closing)) == close

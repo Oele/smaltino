@@ -3591,8 +3591,9 @@ const EventRow = memo(function EventRow({
     item.timestamp - previous.timestamp < 5 * 60 * 1000;
   const { text, quiet } = messageText(item.body);
   // What can be copied: the words, not what stands in for a message that is not there
-  // (deleted, not decrypted, unknown), and each web address in them, as on Android.
-  const copyable = quiet ? "" : text;
+  // (deleted, not decrypted, unknown), and each web address in them, as on Android. What they
+  // hide (`links` is there then) with the marks that say so, not in the clear or not at all.
+  const copyable = quiet ? "" : ((item.links && item.typed) ?? text);
   // Of what its writer hid, only what the reader has opened (`linksInSight`).
   const formatting = "html" in item.body ? item.body.html : null;
   const inSight = linksInSight(item.links, opened, formatting);
@@ -5821,8 +5822,9 @@ function Composer({
     onTyping(false);
     setProblem(undefined);
     // A command such as "/invite" or "/topic" is done and not sent; anything else goes
-    // out as a message. What a message is corrected to is never a command. Messages sent
-    // one right after another go out in that order: the core keeps a room's order
+    // out as a message. What a message is corrected to is never a command that does something
+    // (the core reads "/spoiler" there, which says how it is shown). Messages sent one right
+    // after another go out in that order: the core keeps a room's order
     // (turns.rs), and here they wait only behind what is made ready before it is sent, a
     // file that is read (sendOrder.ts).
     const writing = draft;
@@ -5840,6 +5842,15 @@ function Composer({
       setProblem(e instanceof Error ? e.message : String(e));
       giveBack(writing.kind === "edit" ? { correction: { item: writing.item, words: message } } : { words: message, mentions: pointedAt });
     });
+  }
+
+  /** Hides what is selected, or shows it again: as the core says it is written. */
+  async function hideSelected(start: number, end: number) {
+    const done = await client.hideSelected(text, start, end);
+    // (Not over what was typed in the meantime.)
+    if (done.text === text || box.current?.value !== text) return;
+    setText(done.text);
+    placeSelection.current = [done.start, done.end];
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -6162,6 +6173,7 @@ function Composer({
                   ["italic", t("Italic")],
                   ["underline", t("Underline")],
                   ["strike", t("Strikethrough")],
+                  ["spoiler", t("Spoiler")],
                   ["code", t("Code")],
                   ["link", t("Link")],
                   ["quote", t("Quote")],
@@ -6171,14 +6183,16 @@ function Composer({
               ).map(([mark, label]) => (
                 <IconButton
                   key={mark}
-                  icon={mark}
+                  icon={mark === "spoiler" ? "eye-off" : mark}
                   label={label}
                   // (The box keeps what is selected while the mark is chosen.)
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     const field = box.current;
                     if (!field) return;
-                    const done = marked(text, field.selectionStart, field.selectionEnd, mark);
+                    const [start, end] = [field.selectionStart, field.selectionEnd];
+                    if (mark === "spoiler") return void hideSelected(start, end);
+                    const done = marked(text, start, end, mark);
                     setText(done.text);
                     placeSelection.current = [done.start, done.end];
                   }}

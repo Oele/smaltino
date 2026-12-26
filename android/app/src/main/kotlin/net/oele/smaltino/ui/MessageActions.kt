@@ -394,7 +394,9 @@ fun MessageActions(
                 if (text.isNotEmpty() && !standsIn) {
                     SheetAction(Drawing.Copy, t("Copy text")) {
                         context.getSystemService(ClipboardManager::class.java)
-                            ?.setPrimaryClip(ClipData.newPlainText(t("Message"), text))
+                            // (What it hides with the marks that say so, not in the clear or not at
+                            // all: `links` is there then. As on the web and iOS.)
+                            ?.setPrimaryClip(ClipData.newPlainText(t("Message"), item.typed?.takeIf { item.links != null } ?: text))
                         onDismiss()
                     }
                 }
