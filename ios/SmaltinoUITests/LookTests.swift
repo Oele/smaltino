@@ -738,6 +738,17 @@ final class LookTests: RoomTest {
             settle()
             cards(beside: element("settings-devices"), inSheet: true, day: day, look, "the settings' list")
             shot("step9a-account-\(look)")
+            if day {
+                // The advice's button is drawn as high as its words, and touched over 44 points
+                // about them, also in a row of the list: a touch 10 points above them does it.
+                let act = app.buttons["settings-advice-act"]
+                XCTAssertTrue(act.waitForExistence(timeout: 30), "the way to set up recovery, over the settings' list")
+                XCTAssertLessThan(act.frame.height, 24, "drawn as high as its words")
+                act.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: act.frame.width / 2, dy: -10)).tap()
+                XCTAssertTrue(element("settings-page-security").waitForExistence(timeout: 15), "touched above its words, it opens the security")
+                backToTheSettings()
+                settle()
+            }
             openSettings("notifications")
             shot("step9a-settings-\(look)")
             // A code for parental control, set (the second time and after, changed).

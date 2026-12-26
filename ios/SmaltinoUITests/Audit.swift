@@ -534,6 +534,9 @@ final class AuditScene {
         ("dismiss ", "a banner's action (touchArea)"),
         ("choosing-cancel", "a banner's action (touchArea)"),
         ("join-requests-view", "a banner's action (touchArea)"),
+        // (Over the settings' list: LookTests touches the first above its words.)
+        ("settings-advice-act", "a banner's action (touchArea)"),
+        ("settings-silent-act", "a banner's action (touchArea)"),
         // A message that was not sent (Unsent.swift), an invitation (RoomsView.swift, Invitation.swift), who
         // asks to join (Knocking.swift), the stickers' packs (ComposerPicker.swift).
         ("send-again", "touchArea"),
