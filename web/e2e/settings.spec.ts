@@ -576,7 +576,8 @@ for (const [code, locale] of [
       for (const width of [320, 360, 393, 412, 480, 600, 1024, 1280]) {
         await a.setViewportSize({ width, height: 800 });
         // (Beside the list a page is open; on a narrower window the list stands alone.)
-        await expect(settings).toHaveClass(width >= 896 ? /beside/ : /^(?!.*beside)/);
+        // (From 56 rem, in the page's own size of text.)
+        await expect(settings).toHaveClass(width > 56 * 16 * (parseFloat(size) / 100) ? /beside/ : /^(?!.*beside)/);
         if (!(await settings.locator(".settings-list").isVisible())) await openSettings(a);
         const found = await settings.evaluate((dialog) => {
           const faults: string[] = [];
