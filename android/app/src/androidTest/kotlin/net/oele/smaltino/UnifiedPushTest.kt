@@ -293,7 +293,8 @@ class UnifiedPushTest : AppTest() {
         openSettings(SettingsPage.NOTIFICATIONS)
         app.onNodeWithTag("woken-$DISTRIBUTOR").performScrollTo().performClick()
         waitForPushers("the distributor's pusher", client, ::distributorsOnly)
-        assertTrue("registered through the distributor", UnifiedPushing.registered.value)
+        // (Only once Google's pusher is taken away too, after the homeserver has this one.)
+        waitUntil("registered through the distributor") { UnifiedPushing.registered.value }
 
         // Turned off: no pusher of this device is left, and both let go of it.
         app.onNodeWithTag("notify-off").performScrollTo().performClick()
@@ -317,7 +318,7 @@ class UnifiedPushTest : AppTest() {
         app.onNodeWithTag("notify-on").performScrollTo().performClick()
         waitFor("notifications, on", hasTestTag("notify-off"))
         waitForPushers("the distributor's pusher again", client) { distributor.registrations.get() == 2 && distributorsOnly(it) }
-        assertTrue("registered through the distributor", UnifiedPushing.registered.value)
+        waitUntil("registered through the distributor again") { UnifiedPushing.registered.value }
         assertEquals("tokens asked of Google", asked, firebase.asked.get())
         // Woken through it again, the app does not stay connected besides.
         assertFalse("staying connected, unasked", Built.staying?.wanted(context) == true)
