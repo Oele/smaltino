@@ -1064,7 +1064,9 @@ impl Proxy {
         }
     }
 
-    /// Waits until `check` finds what it looks for among the requests that `query` selects.
+    /// Waits until `check` finds what it looks for among the requests that `query` selects:
+    /// longer than one long poll takes (30 s), for a busy Synapse can answer the poll that was
+    /// open with nothing and give what came only to the next one.
     pub async fn wait_for<R>(
         &self,
         what: &str,
@@ -1079,7 +1081,7 @@ impl Proxy {
                 return found;
             }
             assert!(
-                started.elapsed() < TIMEOUT,
+                started.elapsed() < TIMEOUT * 3 / 2,
                 "timed out waiting for {what}; the proxy saw: {passed:#?}"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
