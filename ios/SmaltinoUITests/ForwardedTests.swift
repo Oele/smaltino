@@ -50,7 +50,7 @@ final class ForwardedTests: RoomTest {
         shot("forwarded-light")
         // By night too.
         back()
-        openSettings()
+        openSettings("appearance")
         let appearance = app.segmentedControls["appearance"]
         reach(appearance, "the choice of light or dark")
         appearance.buttons["Dark"].tap()

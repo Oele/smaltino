@@ -621,7 +621,7 @@ final class PhoneNotificationTests: AppTest {
         defer { Phone.keep("notification-words", words.joined(separator: "\n")) }
 
         // Everything, as it comes until chosen otherwise: who, where, and what.
-        openSettings()
+        openSettings("notifications")
         reach(choice, "what a notification shows")
         XCTAssertTrue(choice.buttons["Everything"].isSelected, "as it comes")
         closeAccount()
@@ -703,7 +703,7 @@ final class PhoneNotificationTests: AppTest {
 
     /// Chooses what a notification shows, in the settings, and back to the rooms.
     private func choose(_ choice: XCUIElement, _ which: String) throws {
-        openSettings()
+        openSettings("notifications")
         reach(choice, "what a notification shows")
         choice.buttons[which].tap()
         let chosen = choice.buttons[which]

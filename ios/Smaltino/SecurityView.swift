@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The safety of the account, as on Android (ui/Account.kt, its security tab): verifying this
+/// The safety of the account, as on Android (ui/Account.kt, its page Security): verifying this
 /// device with the recovery key or with another device, comparing emoji, making a recovery
 /// key, and starting over with a new identity when nothing else is left. What can be done
 /// besides the one thing a step is for is a row with its drawing (`ListRow`), the drawing where

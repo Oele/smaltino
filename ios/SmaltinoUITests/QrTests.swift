@@ -107,7 +107,7 @@ final class QrTests: AppTest {
     private func signedInAndVerified() async throws {
         XCTAssertTrue(app.buttons["account"].waitForExistence(timeout: 90), "signed in: the rooms")
         notNowToSavingThePassword(seconds: 3)
-        openAccount()
+        openSettings("security")
         tap(element("security"), until: element("device-verified"), "this device, verified at once")
         XCTAssertFalse(element("recovery-key-entry").exists, "no key asked for")
         shot("qr-verified")
@@ -214,8 +214,8 @@ final class QrTests: AppTest {
         XCTAssertTrue(element("device-verified").waitForExistence(timeout: 60), "recovery on")
         app.buttons["security-close"].tap()
 
-        openAccount()
-        tap(element("devices"), until: app.buttons["link-device-open"], "the devices, with the way to link one")
+        openSettings("devices")
+        XCTAssertTrue(app.buttons["link-device-open"].waitForExistence(timeout: 60), "the devices, with the way to link one")
         XCTAssertTrue(showing("Sign in on another device by a QR code, verified at once.").exists, "what it is for")
 
         // Showing a code, which the new device scans.

@@ -3,37 +3,34 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The account looked at closely, from the person over the rooms: who is signed in, with
-/// their name and picture to change; the ways to the settings, the safety of the account
-/// and its devices; signing out; the other accounts signed in here, and adding one; the
-/// account itself (its password, deleting it, its email addresses); and what this is. As Android's account screen (ui/Account.kt), which has
-/// these under four tabs: here each is a page that slides in.
+/// The settings, from the person over the rooms: a list of subjects, each a page of its own that
+/// slides in (SettingsList.swift), the account itself the first of them; over it what asks for
+/// something to be done, and signing out at its foot. As Android's (ui/Account.kt) and the web's,
+/// but for the security of the account, which is a sheet of its own (SecurityView.swift).
 struct AccountView: View {
     @Environment(Account.self) private var account
     @Environment(\.dismiss) private var dismiss
     let session: Session
-    /// Whether to open at once at the settings' choice of when pictures show (MediaOffer.swift).
+    /// The page it is opened at, which back leads from to the list; nil for the list.
+    var at: SettingsPage?
+    /// Whether that is for the choice of when pictures show (MediaOffer.swift), on the page of
+    /// conversations.
     var atPictures = false
-    /// Whether to open at once at the devices: the account's new identity is not the user's (ReplacedView.swift).
-    var atDevices = false
 
     /// The user's own name and picture, as the server has them.
     @State private var me: Person?
-    @State private var naming = false
-    @State private var photo: PhotosPickerItem?
-    @State private var busy = false
-    @State private var problem: String?
     @State private var securing = false
     /// Whether the security sheet is to ask at once about starting over with a new identity
     /// (from what to do where somebody else replaced it: ReplacedView.swift).
     @State private var startingOver = false
     @State private var weighing = false
     @State private var leaving = false
-    /// The page behind this one that is open.
-    @State private var page: AccountPage?
-    /// Whether a page was opened at once, as `atPictures` or `atDevices` asks.
+    /// The page behind the list that is open.
+    @State private var page: SettingsPage?
+    /// Whether a page was opened at once, as `at` asks.
     @State private var openedAt = false
-    @State private var report: DiagnosticReport?
+    /// What was found of push, where notifications are on (PushStatus.swift).
+    @State private var push: PushCheck?
     /// What signing out would cost, once asked: a question in an alert, or, whether the
     /// user has the recovery key, on a sheet where the key can be checked.
     @State private var question: SignOutRisk?
@@ -41,20 +38,13 @@ struct AccountView: View {
     /// saved, and the question comes back.
     @State private var settingUp = false
     @State private var askAgain = false
-    /// What the server says of the account itself: its own page, its email addresses.
-    @State private var facts = AccountFacts()
-
-    private var name: String { me?.displayName ?? localpart(session.userId) }
 
     var body: some View {
         NavigationStack {
             List {
+                SettingsNotices(session: session, secure: { securing = true }, go: { page = $0 }, found: push)
                 Group {
-                    if let problem {
-                        ErrorText(problem, id: "account-problem")
-                    }
-                    profile
-                    places
+                    SettingsRows(session: session, me: me) { page = $0 }
                     Section {
                         Button(role: .destructive) {
                             askToSignOut()
@@ -64,50 +54,27 @@ struct AccountView: View {
                         .disabled(leaving || weighing)
                         .accessibilityIdentifier("sign-out")
                     }
-                    // The other accounts here, and the way to a further one (AccountsSection.swift).
-                    AccountsSection(session: session)
-                    AccountItself(session: session, facts: facts)
-                    Section {
-                        Fact(t("Account"), session.userId).accessibilityIdentifier("about-account")
-                        Fact(t("This device"), session.client.deviceId()).accessibilityIdentifier("about-device")
-                        Fact(t("Version"), version).accessibilityIdentifier("about-version")
-                        ListRow(t("Report a problem"), leading: .icon("ladybug"), density: .oneLine, highlight: .card, wrap: true) {
-                            report = DiagnosticReport(text: "Smaltino iOS \(version)\n\(session.client.diagnosticLog())")
-                        }
-                        .accessibilityIdentifier("about-report")
-                        // Where to turn, as both app stores ask an app to say in it; as on the web and Android.
-                        LinkFact(t("Contact"), ProjectSite.contact, symbol: "envelope",
-                                 to: URL(string: "mailto:\(ProjectSite.contact)")!)
-                            .accessibilityIdentifier("about-contact")
-                        LinkFact(t("Help"), "smaltino.org/help", symbol: "questionmark.circle", to: ProjectSite.help)
-                            .accessibilityIdentifier("about-help")
-                        LinkFact(t("Community rules"), "smaltino.org/terms", symbol: "book", to: ProjectSite.rules)
-                            .accessibilityIdentifier("about-rules")
-                        LinkFact(t("Privacy policy"), "smaltino.org/privacy", symbol: "hand.raised", to: ProjectSite.privacy)
-                            .accessibilityIdentifier("about-privacy")
-                        // What the app holds that others made, and under which licences (Licences.swift).
-                        ListRow(t("Open-source licences"), leading: .icon("doc.text"), trailing: .chevron(), density: .oneLine,
-                                highlight: .card) { page = .licences }
-                            .accessibilityIdentifier("about-licences")
-                    } header: {
-                        SectionHeader(t("About"), tone: .primary, inCards: true).accessibilityIdentifier("about-head")
-                    }
                 }
                 .raised()
             }
             .surfaces()
-            .navigationTitle(t("Account"))
+            .navigationTitle(t("Settings"))
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(item: $page) { page in
-                switch page {
-                case .settings: SettingsView(session: session, sought: atPictures)
-                case .devices:
-                    DevicesView(session: session) {
-                        startingOver = true
-                        securing = true
+                Group {
+                    switch page {
+                    case .account: OwnAccountPage(session: session, me: $me)
+                    case .devices:
+                        DevicesView(session: session) {
+                            startingOver = true
+                            securing = true
+                        }
+                    case .security: SafetyPage(session: session) { securing = true }
+                    case .about: AboutPage(session: session)
+                    default: SettingsView(session: session, page: page, sought: atPictures && page == .conversations)
                     }
-                case .licences: LicencesView()
                 }
+                .accessibilityIdentifier("settings-page-\(page.rawValue)")
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -115,22 +82,22 @@ struct AccountView: View {
                 }
             }
             .task { me = try? await session.client.profile() }
-            .task { await facts.ask(session.client) }
-            // (Opened at the choice of pictures: at the settings at once, which back leads from. Or at the devices.)
-            .onAppear {
-                guard atPictures || atDevices, !openedAt else { return }
-                openedAt = true
-                var at = Transaction()
-                at.disablesAnimations = true
-                withTransaction(at) { page = atPictures ? .settings : .devices }
+            // Whether push works, for what the list says over itself: looked at again when Apple
+            // gives a token, and when the homeserver was told of it.
+            .task(id: [Push.shared.on ? "on" : "off", Push.shared.token, Push.shared.told]) {
+                guard Push.built, Push.shared.on else { return push = nil }
+                let found = await Push.shared.check(session.client)
+                // (A token can still be on its way as the app starts: then this is asked again.)
+                if found != .works { try? await Task.sleep(for: .seconds(5)) }
+                if !Task.isCancelled { push = found }
             }
-            .sheet(item: $report) { DiagnosticSheet(report: $0) }
-            .sheet(isPresented: $naming) {
-                NameSheet(name: me?.displayName ?? "") { name in
-                    naming = false
-                    guard let name else { return }
-                    attempt { try await session.client.setDisplayName(name: name) }
-                }
+            // (Opened at a page: at once, with the list behind it.)
+            .onAppear {
+                guard let at, !openedAt else { return }
+                openedAt = true
+                var atOnce = Transaction()
+                atOnce.disablesAnimations = true
+                withTransaction(atOnce) { page = at }
             }
             .sheet(isPresented: $securing, onDismiss: {
                 settingUp = false
@@ -175,15 +142,74 @@ struct AccountView: View {
             .onChange(of: session.verification != .idle) { _, begun in
                 if begun { securing = true }
             }
-            .onChange(of: photo) { _, picked in
-                guard let picked else { return }
-                photo = nil
-                attempt {
-                    guard let data = try? await picked.loadTransferable(type: Data.self), let picture = ownPicture(data) else {
-                        throw ClientError.Failed(message: t("That picture could not be read."))
-                    }
-                    _ = try await session.client.setAvatar(mime: "image/jpeg", bytes: picture)
+        }
+    }
+
+    /// Asks first what signing out would cost; with nothing to lose, signs out at once.
+    private func askToSignOut() {
+        weighing = true
+        Task {
+            let risk = await session.client.signOutRisk()
+            weighing = false
+            if risk == .nothingEncrypted { signOut() } else { question = risk }
+        }
+    }
+
+    private func signOut() {
+        question = nil
+        leaving = true
+        Task { await account.signOut(session) }
+    }
+}
+
+/// The page Account: who is signed in, with their name and picture to change and their status;
+/// the other accounts signed in here, and adding one; and the account itself (its password,
+/// deleting it, its email addresses).
+private struct OwnAccountPage: View {
+    let session: Session
+    /// The user's own name and picture, which the list behind this shows too.
+    @Binding var me: Person?
+    @State private var naming = false
+    @State private var photo: PhotosPickerItem?
+    @State private var busy = false
+    @State private var problem: String?
+    /// What the server says of the account itself: its own page, its email addresses.
+    @State private var facts = AccountFacts()
+
+    private var name: String { me?.displayName ?? localpart(session.userId) }
+
+    var body: some View {
+        List {
+            Group {
+                if let problem {
+                    ErrorText(problem, id: "account-problem")
                 }
+                profile
+                // The other accounts here, and the way to a further one (AccountsSection.swift).
+                AccountsSection(session: session)
+                AccountItself(session: session, facts: facts)
+            }
+            .raised()
+        }
+        .surfaces()
+        .navigationTitle(SettingsPage.account.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await facts.ask(session.client) }
+        .sheet(isPresented: $naming) {
+            NameSheet(name: me?.displayName ?? "") { name in
+                naming = false
+                guard let name else { return }
+                attempt { try await session.client.setDisplayName(name: name) }
+            }
+        }
+        .onChange(of: photo) { _, picked in
+            guard let picked else { return }
+            photo = nil
+            attempt {
+                guard let data = try? await picked.loadTransferable(type: Data.self), let picture = ownPicture(data) else {
+                    throw ClientError.Failed(message: t("That picture could not be read."))
+                }
+                _ = try await session.client.setAvatar(mime: "image/jpeg", bytes: picture)
             }
         }
     }
@@ -213,48 +239,6 @@ struct AccountView: View {
         .disabled(busy)
     }
 
-    /// The pages behind this one, each a row with its drawing, as a room's info has its own
-    /// (`ListRow`): the settings and the devices slide in, with a chevron; the security is a
-    /// sheet of its own, with what the safety of the account asks for (if anything) under it.
-    @ViewBuilder private var places: some View {
-        Section {
-            ListRow(t("Settings"), leading: .icon("gearshape"), trailing: .chevron(), density: .oneLine, highlight: .card) {
-                page = .settings
-            }
-            .accessibilityIdentifier("settings")
-            ListRow(t("Security"), supporting: session.security.flatMap(advice)?.text, leading: .icon("lock.shield"),
-                    density: .oneLine, highlight: .card, wrap: true) { securing = true }
-                .accessibilityIdentifier("security")
-            ListRow(t("Devices"), leading: .icon("laptopcomputer.and.iphone"), trailing: .chevron(), density: .oneLine,
-                    highlight: .card) { page = .devices }
-                .accessibilityIdentifier("devices")
-        }
-    }
-
-    /// The build number and commit, in the same order as on Android and the web.
-    private var version: String {
-        guard Build.version != "dev",
-              let number = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-              !number.isEmpty else { return Build.version }
-        return "\(number) (\(Build.version))"
-    }
-
-    /// Asks first what signing out would cost; with nothing to lose, signs out at once.
-    private func askToSignOut() {
-        weighing = true
-        Task {
-            let risk = await session.client.signOutRisk()
-            weighing = false
-            if risk == .nothingEncrypted { signOut() } else { question = risk }
-        }
-    }
-
-    private func signOut() {
-        question = nil
-        leaving = true
-        Task { await account.signOut(session) }
-    }
-
     /// Runs what a button asks of the core, one thing at a time; says what went wrong, and
     /// asks the server for the name and picture again.
     private func attempt(_ action: @escaping @MainActor () async throws -> Void) {
@@ -270,6 +254,60 @@ struct AccountView: View {
             busy = false
         }
     }
+}
+
+/// The page About and help: the account, this device and the app's version, where to turn, what
+/// the app holds that others made; and developer mode.
+private struct AboutPage: View {
+    let session: Session
+    @State private var report: DiagnosticReport?
+    @State private var licences = false
+
+    var body: some View {
+        List {
+            Group {
+                Section {
+                    Fact(t("Account"), session.userId).accessibilityIdentifier("about-account")
+                    Fact(t("This device"), session.client.deviceId()).accessibilityIdentifier("about-device")
+                    Fact(t("Version"), installedVersion()).accessibilityIdentifier("about-version")
+                    ListRow(t("Report a problem"), leading: .icon("ladybug"), density: .oneLine, highlight: .card, wrap: true) {
+                        report = DiagnosticReport(text: "Smaltino iOS \(installedVersion())\n\(session.client.diagnosticLog())")
+                    }
+                    .accessibilityIdentifier("about-report")
+                    // Where to turn, as both app stores ask an app to say in it; as on the web and Android.
+                    LinkFact(t("Contact"), ProjectSite.contact, symbol: "envelope",
+                             to: URL(string: "mailto:\(ProjectSite.contact)")!)
+                        .accessibilityIdentifier("about-contact")
+                    LinkFact(t("Help"), "smaltino.org/help", symbol: "questionmark.circle", to: ProjectSite.help)
+                        .accessibilityIdentifier("about-help")
+                    LinkFact(t("Community rules"), "smaltino.org/terms", symbol: "book", to: ProjectSite.rules)
+                        .accessibilityIdentifier("about-rules")
+                    LinkFact(t("Privacy policy"), "smaltino.org/privacy", symbol: "hand.raised", to: ProjectSite.privacy)
+                        .accessibilityIdentifier("about-privacy")
+                    // What the app holds that others made, and under which licences (Licences.swift).
+                    ListRow(t("Open-source licences"), leading: .icon("doc.text"), trailing: .chevron(), density: .oneLine,
+                            highlight: .card) { licences = true }
+                        .accessibilityIdentifier("about-licences")
+                }
+                // "View source" and "Developer tools", read-only (Sources.swift).
+                DeveloperSetting()
+            }
+            .raised()
+        }
+        .surfaces()
+        .navigationTitle(SettingsPage.about.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationDestination(isPresented: $licences) { LicencesView() }
+        .sheet(item: $report) { DiagnosticSheet(report: $0) }
+    }
+}
+
+/// The build number and commit, in the same order as on Android and the web.
+func installedVersion() -> String {
+    guard Build.version != "dev",
+          let number = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+          !number.isEmpty else { return Build.version }
+    return "\(number) (\(Build.version))"
 }
 
 /// Snapshot the allowlisted entries when the user asks. Later sync changes must
@@ -334,12 +372,6 @@ private struct DiagnosticSheet: View {
             }
         }
     }
-}
-
-/// The pages behind the account's that slide in.
-private enum AccountPage: Hashable, Identifiable {
-    case settings, devices, licences
-    var id: Self { self }
 }
 
 /// Something that is so: a row of what it is, with its value under it, to read and to copy.

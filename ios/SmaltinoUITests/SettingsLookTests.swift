@@ -76,15 +76,23 @@ final class SettingsLookTests: RoomTest {
         app.buttons["security-close"].tap()
         XCTAssertTrue(app.buttons["security-close"].waitForNonExistence(timeout: 10), "the security screen, gone")
 
-        // The account's page: who is signed in, the ways to its pages, the other accounts,
-        // the account itself, and what this is.
-        openAccount()
+        // The settings' list: who is signed in, then the subjects, each with its drawing, its
+        // name and, where it says something, how it stands now under that.
+        openSettings()
+        settle()
+        shot("settings-list")
+        let subjects = ["devices", "security", "notifications", "privacy", "parental",
+                        "conversations", "appearance", "language", "about"].map { "settings-\($0)" }
+        for id in subjects {
+            reach(element(id), "the subject \(id)")
+            actionRow(id, least: !["settings-devices", "settings-privacy", "settings-conversations"].contains(id))
+        }
+        inLine(subjects, "the settings' subjects")
+
+        // The account's page: who is signed in, the other accounts, and the account itself.
+        openSettings("account")
         settle()
         shot("settings-account")
-        // (Security has what the account's safety asks for under it, where it asks for something.)
-        let places = ["settings", "security", "devices"]
-        for id in places { actionRow(id, least: id == "security") }
-        inLine(places, "the ways to the account's pages")
         // One's name and status, each on a sheet whose answer is at its bar's end.
         sheet(element("change-name"), answer: "own-name-save", "settings-name", "the sheet for one's name")
         sheet(element("own-status"), answer: "save-status", "settings-status", "the sheet for one's status")
@@ -133,6 +141,8 @@ final class SettingsLookTests: RoomTest {
         app.buttons["cancel"].tap()
         XCTAssertTrue(element("delete-password").waitForNonExistence(timeout: 10), "the question, gone")
 
+        // What this is.
+        openSettings("about")
         let version = labelled("about-version", "Version")
         reach(version, "what this is")
         settle()
@@ -143,12 +153,11 @@ final class SettingsLookTests: RoomTest {
         note("what is known: words from \(known)")
         if let inCard = known.first {
             check(known.count == facts.count && known.allSatisfy { abs($0 - inCard) < 2 }, "what is known, in line: \(known)")
-            header("About", "about-head", at: inCard)
         }
         closeAccount()
 
-        // The settings, a part at a time.
-        openSettings()
+        // The settings, a subject at a time.
+        openSettings("notifications")
         let push = element("push")
         XCTAssertTrue(push.waitForExistence(timeout: 30), "whether push works")
         settle()
@@ -157,7 +166,6 @@ final class SettingsLookTests: RoomTest {
         let inCard = wordsBegin(push) ?? 0
         note("a card's words from \(inCard)")
         rowHeight(push, least: 72, "push")
-        header("Notifications", "notifications-head", at: inCard)
         header("Conversations of two", "one-to-one-head", at: inCard)
         header("Groups", "groups-head", at: inCard)
         // What is heard of, chosen with chips (Choices.swift): 32 high, from where the card's
@@ -174,25 +182,32 @@ final class SettingsLookTests: RoomTest {
         header("Keywords", "keywords-head", at: inCard)
         // (Each row measured on the way down the page, before what comes after it is reached: a
         // list draws only the rows on the screen, and `reach` goes down alone.)
+        openSettings("privacy")
+        settle()
+        shot("settings-privacy")
         for (id, title) in [("read-receipts", "Read receipts"), ("online-status", "Online status"),
                             ("previews", "Link previews in encrypted rooms"), ("maps", "Maps in encrypted rooms")] {
             switchRow(id, title, words: inCard, turned: id == "previews")
         }
+        openSettings("conversations")
         reach(app.segmentedControls["show-media"], "when pictures show")
         settle()
-        shot("settings-privacy")
+        shot("settings-conversations")
         header("Pictures and videos", "pictures-head", at: inCard)
         header("Show pictures and videos", "show-media-head", at: inCard)
-        for (id, title) in [("invite-pictures", "Pictures in invitations"), ("send-smaller", "Send pictures smaller")] {
+        for (id, title) in [("invite-pictures", "Pictures in invitations"), ("send-smaller", "Send pictures smaller"),
+                            ("show-unread-counts", "Show unread counts"), ("effects", "Effects")] {
             switchRow(id, title, words: inCard)
         }
-        // The language; then the theme and smaltino's accent, which lie between it and the rest
-        // of how the app looks (ThemesTests has what they do). The themes are a card of eight
-        // rows: its header is measured on the way down, as by the accents it has gone out of
-        // sight above, where a list no longer draws it.
+        // The language; then how the app looks, with the theme and smaltino's accent among it
+        // (ThemesTests has what they do). The themes are a card of eight rows: its header is
+        // measured on the way down, as by the accents it has gone out of sight above, where a
+        // list no longer draws it.
+        openSettings("language")
         reach(app.buttons["language-nl"], "the languages")
-        header("Language", "language-head", at: inCard)
+        shot("settings-language")
         chips([app.buttons["language-device"], app.buttons["language-nl"]], from: inCard, "the languages")
+        openSettings("appearance")
         reach(element("theme-head"), "the themes")
         header("Theme", "theme-head", at: inCard)
         reach(element("accent-green"), "smaltino's accents")
@@ -205,9 +220,12 @@ final class SettingsLookTests: RoomTest {
         for (title, id) in [("Appearance", "appearance-head"), ("Text size", "text-size-heading")] {
             header(title, id, at: inCard)
         }
-        for (id, title) in [("effects", "Effects"), ("app-lock", "App lock")] {
-            switchRow(id, title, words: inCard)
-        }
+        // The page of security: the way to verifying and the recovery key, and the lock.
+        openSettings("security")
+        settle()
+        shot("settings-safety")
+        actionRow("security", least: true)
+        switchRow("app-lock", "App lock", words: inCard)
         // The lock's code, chosen on a sheet whose answer is at its bar's end. Left there.
         app.switches["app-lock"].coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         let lockNext = app.buttons["lock-next"]
@@ -219,11 +237,11 @@ final class SettingsLookTests: RoomTest {
         XCTAssertTrue(lockNext.waitForNonExistence(timeout: 10), "the lock's sheet, gone")
         // Parental control, once it has a code (each step's answer at the bar's end): the
         // switch, what is allowed, the code.
+        openSettings("parental")
         setParentalCode(looked: true)
         reach(element("parental-change-code"), "the way to another code")
         settle()
         shot("settings-parental")
-        header("Parental control", "parental", at: inCard)
         switchRow("parental", "Use parental control", words: inCard)
         let allowed = element("parental-choose")
         rowHeight(allowed, high: 56, "what is allowed")
@@ -235,8 +253,8 @@ final class SettingsLookTests: RoomTest {
         // The devices: this one, the first (which the account vouches for), and two more that
         // nothing vouches for, all chosen at once.
         let more = [try await Peer.signIn(lab, me, "pia-secret-1"), try await Peer.signIn(lab, me, "pia-secret-1")]
-        openAccount()
-        tap(element("devices"), until: element("devices current"), "the devices")
+        openSettings("devices")
+        XCTAssertTrue(element("devices current").waitForExistence(timeout: 60), "the devices")
         for other in more + [first] {
             XCTAssertTrue(element("device \(other.client.deviceId())").waitForExistence(timeout: 90), "a device, listed")
         }
@@ -387,12 +405,8 @@ final class SettingsLookTests: RoomTest {
         note("largest: the box \(element("composer-box").frame), its field \(field.frame), the plus \(element("attach").frame), the emoji \(element("emoji-button").frame)")
         back()
 
-        // The account's own page: one's name and picture, and the ways to change them. (Its
-        // way out at the top known: at this size its last row, signing out, is drawn only
-        // once the page is drawn up to it.)
-        let person = app.buttons["account"]
-        XCTAssertTrue(person.waitForExistence(timeout: 60), "the person over the rooms")
-        tap(person, until: app.buttons["account-close"], "the account's screen")
+        // The settings: who is signed in, and the subjects under that.
+        openSettings()
         settle()
         shot("largest-account")
 
@@ -400,10 +414,9 @@ final class SettingsLookTests: RoomTest {
         // `chipsAtLargeText`), the chosen one selected, on as many lines as they need, each
         // within the page. (At this size the pages are long: each place on them is drawn into
         // sight by `bringInto`, which goes further than `reach`.)
-        let settings = element("settings")
-        bringInto(settings, "the way to the settings")
-        let top = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'notify' OR identifier == 'push'")).firstMatch
-        tap(settings, until: top, "the settings")
+        let looks = element("settings-appearance")
+        bringInto(looks, "the way to how the app looks")
+        tap(looks, until: element("settings-page-appearance"), "how the app looks")
         let page = app.windows.firstMatch.frame
         for (id, count) in [("appearance", 4), ("text-size", 3)] {
             let chips = (0..<count).map { element("\(id)-\($0)") }
@@ -417,11 +430,11 @@ final class SettingsLookTests: RoomTest {
             check(frames.allSatisfy { $0.minX >= page.minX && $0.maxX <= page.maxX }, "\(id): each chip within the page: \(frames)")
             check(Set(frames.map { Int($0.minY.rounded()) }).count > 1, "\(id): the chips on more than one line: \(frames)")
         }
-        let bars = app.navigationBars
-        bars.element(boundBy: bars.count - 1).buttons.firstMatch.tap()
+        closeAccount()
 
         // The devices, two of them chosen: the way to sign them out under how many are chosen.
-        let devices = element("devices")
+        openSettings()
+        let devices = element("settings-devices")
         bringInto(devices, "the way to the devices")
         tap(devices, until: element("devices current"), "the devices")
         let all = element("select all")
@@ -914,10 +927,10 @@ final class SettingsLookTests: RoomTest {
         }
     }
 
-    // Signing in, the lock, the account's screen and its pages in the theme's roles (design
+    // Signing in, the lock, the settings and their pages in the theme's roles (design
     // step 9d), pictured in light, dark and black as `step9d-<what>-<look>`, before and after.
 
-    /// The sign-in page, the lock, the account's screen and its pages, the settings and
+    /// The sign-in page, the lock, the settings' list and its pages, and
     /// parental control in each look, each started anew in it: words in the quiet role in
     /// the theme's on-surface-variant, not iOS's paler grey (one's Matrix ID, the step of a QR
     /// sign-in), and the wordmark in headline medium. First, while this device is not yet
@@ -925,7 +938,7 @@ final class SettingsLookTests: RoomTest {
     /// with its hints, the card that starts over with a new identity and the emoji compared
     /// with another device, and the lock's code being chosen (two that differ). Then, with
     /// the device verified and the lock on: the lock's screen, the rooms with one's name
-    /// over them, the account's screen, one's status, a new recovery key shown, another
+    /// over them, the account's page, one's status, a new recovery key shown, another
     /// password (two that differ), an email address to add, the settings, parental control's
     /// code in its steps and set, and the devices.
     func testTheAccountsPagesInEachLook() async throws {
@@ -972,7 +985,7 @@ final class SettingsLookTests: RoomTest {
         let unverified = showing("This device is not verified yet.")
         for (n, look) in looks.enumerated() {
             relaunch(in: look)
-            openAccount()
+            openSettings("security")
             tap(element("security"), until: unverified, "\(look): the security screen, not verified")
             reach(element("reset-identity"), "\(look): the way to start over")
             settle()
@@ -1019,7 +1032,7 @@ final class SettingsLookTests: RoomTest {
             XCTAssertTrue(app.buttons["security-close"].waitForNonExistence(timeout: 10), "\(look): the security screen, gone")
 
             // The lock's code, chosen twice and not the same; the last time chosen for good.
-            tap(element("settings"), until: app.navigationBars["Settings"], "\(look): the settings")
+            // (On the page behind that screen, under the way to it.)
             let lock = toggle("app-lock")
             clearOfTheFoot(lock)
             lock.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
@@ -1044,7 +1057,7 @@ final class SettingsLookTests: RoomTest {
         }
 
         // Verified with the recovery key.
-        openAccount()
+        openSettings("security")
         tap(element("security"), until: unverified, "the security screen, to verify")
         let entry = element("recovery-key-entry")
         reach(entry, "the field for the key")
@@ -1064,8 +1077,8 @@ final class SettingsLookTests: RoomTest {
             settle()
             shot("step9d-rooms-\(look)")
 
-            // The account's screen: one's name, and one's Matrix ID in the quiet role.
-            openAccount()
+            // The account's page: one's name, and one's Matrix ID in the quiet role.
+            openSettings("account")
             settle()
             shot("step9d-account-\(look)")
             quietInk(app.staticTexts[mine.userId].firstMatch, day: day, "\(look): one's Matrix ID")
@@ -1077,6 +1090,7 @@ final class SettingsLookTests: RoomTest {
             XCTAssertTrue(app.buttons["save-status"].waitForNonExistence(timeout: 10), "\(look): the status's sheet, gone")
 
             // A new recovery key, shown.
+            openSettings("security")
             tap(element("security"), until: element("device-verified"), "\(look): the security screen, verified")
             reach(element("new-recovery-key"), "\(look): the way to a new recovery key")
             element("new-recovery-key").tap()
@@ -1090,6 +1104,7 @@ final class SettingsLookTests: RoomTest {
             XCTAssertTrue(app.buttons["security-close"].waitForNonExistence(timeout: 10), "\(look): the security screen, gone")
 
             // Another password, given twice and not the same.
+            openSettings("account")
             let changing = element("change-password")
             reach(changing, "\(look): the way to another password")
             tap(changing, until: app.secureTextFields["password-old"], "\(look): the sheet for another password")
@@ -1112,18 +1127,18 @@ final class SettingsLookTests: RoomTest {
                 XCTAssertTrue(element("email-address").waitForNonExistence(timeout: 10), "\(look): the sheet, gone")
             }
 
-            // The settings: at their top, and where the typefaces are chosen. (From the
-            // account's screen opened anew, at its top.)
+            // The settings: their list, and where the typefaces are chosen.
             closeAccount()
-            openAccount()
-            tap(element("settings"), until: app.navigationBars["Settings"], "\(look): the settings")
+            openSettings()
             settle()
             shot("step9d-settings-top-\(look)")
+            openSettings("appearance")
             reach(element("font-chat"), "\(look): the typefaces")
             settle()
             shot("step9d-settings-\(look)")
 
             // Parental control's code, in its steps, and set; what it does, under it.
+            openSettings("parental")
             let way = element(codeSet ? "parental-change-code" : "parental-setup")
             reach(way, "\(look): the way to a code for parental control")
             clearOfTheFoot(way)
@@ -1149,8 +1164,8 @@ final class SettingsLookTests: RoomTest {
 
             // The devices: this one and the first, which the account vouches for.
             closeAccount()
-            openAccount()
-            tap(element("devices"), until: element("devices current"), "\(look): the devices")
+            openSettings("devices")
+            XCTAssertTrue(element("devices current").waitForExistence(timeout: 60), "\(look): the devices")
             XCTAssertTrue(element("device \(first.client.deviceId())").waitForExistence(timeout: 60), "\(look): the first device, listed")
             settle()
             shot("step9d-devices-\(look)")
@@ -1188,7 +1203,7 @@ final class SettingsLookTests: RoomTest {
         relaunch(in: "black")
 
         // The security screen, before starting over: black down to the foot of the screen.
-        openAccount()
+        openSettings("security")
         tap(element("security"), until: showing("This device is not verified yet."), "the security screen, not verified")
         // Its head too, beside the cross and below the sheet's round corner.
         settle()
@@ -1217,7 +1232,7 @@ final class SettingsLookTests: RoomTest {
         XCTAssertTrue(app.buttons["security-close"].waitForNonExistence(timeout: 10), "the security screen, gone")
 
         // The lock's code, chosen twice and not the same: the sheet half up, with the keyboard.
-        tap(element("settings"), until: app.navigationBars["Settings"], "the settings")
+        // (On the page behind that screen, under the way to it.)
         let lock = toggle("app-lock")
         clearOfTheFoot(lock)
         lock.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
@@ -1451,7 +1466,7 @@ final class SettingsLookTests: RoomTest {
         XCTAssertTrue(spaceName.waitForNonExistence(timeout: 10), "the space's form, gone")
 
         // What parental control allows: the room and Ada, each with a box at its end.
-        openSettings()
+        openSettings("parental")
         setParentalCode()
         let choose = element("parental-choose")
         reach(choose, "the way to what is allowed")

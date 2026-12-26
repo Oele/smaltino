@@ -264,7 +264,7 @@ final class ConversationTests: FurnitureTest {
 
         // Switched on by the user, the encrypted room gets previews too.
         back()
-        openSettings()
+        openSettings("privacy")
         XCTAssertFalse(isOn(toggle("previews")), "off, as it comes")
         flip("previews")
         XCTAssertTrue(showing("On: your homeserver fetches the page of every link").exists, "what that means")
@@ -315,7 +315,7 @@ final class ConversationTests: FurnitureTest {
 
         // Switched off in the settings: nothing plays.
         back()
-        openSettings()
+        openSettings("conversations")
         XCTAssertTrue(isOn(toggle("effects")), "on, as it comes")
         flip("effects")
         closeAccount()
@@ -1098,7 +1098,7 @@ final class ConversationTests: FurnitureTest {
         for look in ["Light", "Dark"] {
             if look == "Dark" {
                 back()
-                openSettings()
+                openSettings("appearance")
                 let choices = app.segmentedControls["appearance"]
                 reach(choices, "the choice of light or dark")
                 choices.buttons[look].tap()

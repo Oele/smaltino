@@ -381,10 +381,10 @@ final class NotificationActionTests: AppTest {
 
     // MARK: - Helpers of this class
 
-    /// Adds an account from the account's screen, through the sign-in form (as AccountsTests
+    /// Adds an account from the account's page, through the sign-in form (as AccountsTests
     /// does: the server there is the one signed in to last).
     private func addAccount(_ lab: Lab, _ name: String, _ password: String) {
-        openAccount()
+        openSettings("account")
         let add = element("add-account")
         reach(add, "the way to add an account")
         add.tap()
@@ -401,9 +401,9 @@ final class NotificationActionTests: AppTest {
         notNowToSavingThePassword()
     }
 
-    /// Puts the account `userId` on screen from the account's screen, and waits for `then`.
+    /// Puts the account `userId` on screen from the account's page, and waits for `then`.
     private func switchAccount(to userId: String, until then: XCUIElement) {
-        openAccount()
+        openSettings("account")
         let button = element("switch-account \(userId)")
         reach(button, "the way to \(userId)")
         tap(button, until: then, "the rooms of \(userId)")

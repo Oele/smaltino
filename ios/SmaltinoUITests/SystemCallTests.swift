@@ -40,7 +40,7 @@ final class SystemCallTests: RoomTest {
         XCTAssertTrue(app.buttons["room fay\(run)"].waitForExistence(timeout: 60), "the conversation with fay")
         if notified { try await turnNotificationsOn(eva) }
         if silent {
-            openSettings()
+            openSettings("notifications")
             let calls = app.segmentedControls["call-ringtone"]
             reach(calls, "the choice of a ringtone")
             calls.buttons["Silent"].tap()
@@ -303,7 +303,7 @@ final class SystemCallTests: RoomTest {
         let gil = try await lab.register("gil\(rung.run)", "gil-secret-1", signedIn: true)
         app.launchArguments = app.launchArguments.filter { $0 != "--forget-everything" }
         app.launch()
-        openAccount()
+        openSettings("account")
         let add = element("add-account")
         reach(add, "the way to add an account")
         add.tap()

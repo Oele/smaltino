@@ -50,7 +50,7 @@ final class ThemesTests: RoomTest {
     /// The settings opened anew, at their top: the page drawn down to a row is to be found again.
     private func settingsAgain() {
         closeAccount()
-        openSettings()
+        openSettings("appearance")
     }
 
     /// What the account keeps of its theme, at the server.
@@ -73,7 +73,7 @@ final class ThemesTests: RoomTest {
         let me = try await lab.register(name, "tilde-secret-1", signedIn: true)
         signIn(lab, name, "tilde-secret-1")
         appearance("Light")
-        openSettings()
+        openSettings("appearance")
 
         // Smaltino's own as it comes: iOS's grouped ground, the gold; by the app's name as it
         // is written.
@@ -216,7 +216,7 @@ final class ThemesTests: RoomTest {
             _ = try await lab.call("PUT", "/_matrix/client/v3/user/\(me.userId)/account_data/net.oele.smaltino.theme",
                                    ["theme": theme, "accent": "gold"], token: me.token)
             try await Task.sleep(for: .seconds(2))
-            openAccount()
+            openSettings("account")
             // (Drawn up to it: on an iPhone SE it is below the screen, and not there until then.)
             let add = element("add-email")
             reach(add, "\(look): the way to add an email address")
@@ -270,7 +270,7 @@ final class ThemesTests: RoomTest {
             }
 
             // The account's: one's name emptied, the status's words, a password's three.
-            openAccount()
+            openSettings("account")
             tap(element("change-name"), until: app.textFields["own-name"], "\(look): the field for one's name")
             let own = app.textFields["own-name"]
             own.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
@@ -291,7 +291,7 @@ final class ThemesTests: RoomTest {
             closeAccount()
 
             // A keyword of one's own, in the settings.
-            openSettings()
+            openSettings("notifications")
             let keyword = app.textFields["keyword-entry"]
             reach(keyword, "\(look): the keywords")
             try await measured(keyword, "keyword-entry", says: "A word of your own", named: "New keyword")
@@ -548,8 +548,8 @@ final class ThemesTests: RoomTest {
 
             // The account's devices: linking a new one (Show a code; Try again where the lab
             // server cannot), and Verify in the row of the other device.
-            openAccount()
-            tap(element("devices"), until: app.buttons["link-device-open"], "\(brightness): the devices")
+            openSettings("devices")
+            XCTAssertTrue(app.buttons["link-device-open"].waitForExistence(timeout: 60), "\(brightness): the devices")
             tap(app.buttons["link-device-open"], until: show, "\(brightness): linking a new device")
             try await everyLook(looks, "link", [("Show a code", show, words(of:))], choose: choose)
             show.tap()
@@ -581,7 +581,7 @@ final class ThemesTests: RoomTest {
         signIn(lab, name, "ines-secret-1")
         // A lock with a code, which the face opens too.
         Face.enrol(true)
-        openSettings()
+        openSettings("security")
         let lock = toggle("app-lock")
         lock.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         for id in ["lock-new-code", "lock-new-code-again"] {

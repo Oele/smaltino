@@ -399,7 +399,7 @@ final class PeopleTests: RoomTest {
         back()
 
         // A further account: the first is then among the others.
-        openAccount()
+        openSettings("account")
         let add = element("add-account")
         reach(add, "the way to add an account")
         add.tap()
@@ -415,7 +415,7 @@ final class PeopleTests: RoomTest {
         XCTAssertTrue(server.waitForNonExistence(timeout: 60), "the sign-in form, gone")
         notNowToSavingThePassword()
         XCTAssertTrue(showing("No conversations yet.").waitForExistence(timeout: 60), "pim's empty list")
-        openAccount()
+        openSettings("account")
         let other = element("account \(pia.userId)")
         reach(add, "the accounts, whole")
         reach(other, "pia among the accounts")

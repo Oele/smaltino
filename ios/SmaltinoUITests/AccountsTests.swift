@@ -1,7 +1,7 @@
 import XCTest
 
 /// Several accounts on one device, as Android's AccountsTest has them: a second one added
-/// from the account's screen (and the way back without one), each with its own rooms, one
+/// from the account's page (and the way back without one), each with its own rooms, one
 /// on screen at a time and switched between, all of them still signed in (an account put
 /// aside hears what was sent to it meanwhile once it is shown again), the one shown last
 /// coming back at a new start, and one signed out while the other stays. Their homeservers
@@ -29,7 +29,7 @@ final class AccountsTests: AppTest {
         XCTAssertTrue(adaRow.waitForExistence(timeout: 60), "Ada's room")
 
         // The way to a further account, and back from it without one: Ada as she was.
-        openAccount()
+        openSettings("account")
         let add = element("add-account")
         reach(add, "the way to add an account")
         shot("accounts-one")
@@ -48,7 +48,7 @@ final class AccountsTests: AppTest {
         shot("accounts-second")
 
         // Ada among the accounts on Bea's screen; switched to, her rooms are on screen.
-        openAccount()
+        openSettings("account")
         XCTAssertEqual(element("own-name-shown").label, "bea\(run)", "Bea's own account screen")
         let toAda = element("switch-account \(ada.userId)")
         reach(element("add-account"), "the accounts, whole")
@@ -83,12 +83,12 @@ final class AccountsTests: AppTest {
         // screen in her place, not the sign-in form.
         let before = try await deviceIds(of: ada)
         XCTAssertEqual(before.count, 2, "Ada's devices: the lab's and the app's")
-        openAccount()
+        openSettings()
         signOutHere()
         XCTAssertTrue(beaRow.waitForExistence(timeout: 60), "Bea's room, once Ada has signed out")
         XCTAssertFalse(app.textFields["server"].exists, "the sign-in form, with Bea still signed in")
         try await eventually("Ada's device of the app, gone") { try await self.deviceIds(of: ada).count == 1 }
-        openAccount()
+        openSettings("account")
         XCTAssertFalse(element("switch-account \(ada.userId)").exists, "Ada, among the accounts after signing out")
         shot("accounts-one-left")
         closeAccount()
@@ -97,7 +97,7 @@ final class AccountsTests: AppTest {
         app.terminate()
         app.launch()
         XCTAssertTrue(beaRow.waitForExistence(timeout: 60), "Bea's room, after a new start")
-        openAccount()
+        openSettings("account")
         XCTAssertFalse(element("switch-account \(ada.userId)").exists, "Ada, after a new start")
         signOutHere()
         XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 30), "the sign-in form, with nobody signed in")
@@ -209,14 +209,14 @@ final class AccountsTests: AppTest {
         XCTAssertFalse(adaRow.exists, "Ada's room, with Bea on screen")
 
         // Off in the settings: neither homeserver wakes the device. On again: both.
-        openSettings()
+        openSettings("notifications")
         flip("notify")
         closeAccount()
         try await eventually("no pusher for either, switched off") {
             let (adas, beas) = (try await self.pushkeys(of: ada), try await self.pushkeys(of: bea))
             return adas.isEmpty && beas.isEmpty
         }
-        openSettings()
+        openSettings("notifications")
         flip("notify")
         closeAccount()
         try await eventually("the pushers of both, switched on again") {
@@ -227,7 +227,7 @@ final class AccountsTests: AppTest {
         XCTAssertTrue(tagsAgain == (adaTag, beaTag), "the same tags, switched on again")
 
         // Bea signed out: her homeserver forgets the device, Ada's still wakes it.
-        openAccount()
+        openSettings()
         signOutHere()
         XCTAssertTrue(adaRow.waitForExistence(timeout: 60), "Ada's room, once Bea has signed out")
         try await eventually("no pusher for Bea after signing out") { try await self.pushkeys(of: bea).isEmpty }
@@ -297,7 +297,7 @@ final class AccountsTests: AppTest {
 
         // Ada signed out: Bea on screen in her place.
         switchAccount(to: ada.userId, until: adaRow)
-        openAccount()
+        openSettings()
         signOutHere()
         XCTAssertTrue(beaRow.waitForExistence(timeout: 60), "Bea's room, once Ada has signed out")
         // Her account keeps none any more (another device of hers emptied the list), and she
@@ -473,9 +473,9 @@ final class AccountsTests: AppTest {
 
     // MARK: - Helpers of this class
 
-    /// Adds an account from the account's screen, through the sign-in form.
+    /// Adds an account from the account's page, through the sign-in form.
     private func addAccount(_ lab: Lab, _ name: String, _ password: String) {
-        openAccount()
+        openSettings("account")
         let add = element("add-account")
         reach(add, "the way to add an account")
         add.tap()
@@ -519,9 +519,9 @@ final class AccountsTests: AppTest {
         app.buttons.matching(NSPredicate(format: "identifier == 'reaction' AND label == %@", label)).firstMatch
     }
 
-    /// Puts the account `userId` on screen from the account's screen, and waits for `then`.
+    /// Puts the account `userId` on screen from the account's page, and waits for `then`.
     private func switchAccount(to userId: String, until then: XCUIElement) {
-        openAccount()
+        openSettings("account")
         let button = element("switch-account \(userId)")
         reach(button, "the way to \(userId)")
         tap(button, until: then, "switching to \(userId)")

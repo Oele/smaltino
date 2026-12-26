@@ -396,7 +396,7 @@ final class FieldsLookTests: RoomTest {
         for look in Self.looks {
             app.launchArguments = base + ["-brightness", look] + lockArguments
             signIn(lab, name, "lia-secret-1", device: look == Self.looks.first ? .first : .later)
-            openSettings()
+            openSettings("security")
             let lock = toggle("app-lock")
             clearOfTheFoot(lock)
             lock.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
@@ -480,8 +480,8 @@ final class FieldsLookTests: RoomTest {
             app.buttons["cancel"].tap()
             XCTAssertTrue(inSpace.waitForNonExistence(timeout: 10), "\(look): the form, gone")
 
-            // The settings: what is heard of, each a row of choices.
-            openSettings()
+            // The settings' notifications: what is heard of, each a row of choices.
+            openSettings("notifications")
             let heardAll = app.buttons["hearing-one-to-one-all"]
             let heardMentions = app.buttons["hearing-one-to-one-mentions"]
             reach(app.buttons["hearing-groups-mentions"], "\(look): what is heard of")
@@ -506,15 +506,18 @@ final class FieldsLookTests: RoomTest {
             keyword.tap()
             XCTAssertTrue(keyword.waitForNonExistence(timeout: 30), "\(look): the keyword, taken out")
             // When pictures show, the language, and how the app looks.
+            openSettings("conversations")
             reach(app.segmentedControls["show-media"], "\(look): when pictures show")
             clear()
             shot("step8b-pictures-\(look)")
+            openSettings("language")
             let device = app.buttons["language-device"]
             reach(app.buttons["language-nl"], "\(look): the languages")
             clear()
             shot("step8b-language-\(look)")
             chip(device, look, chosen: true, "\(look): the device's language")
             chip(app.buttons["language-nl"], look, chosen: false, "\(look): Dutch")
+            openSettings("appearance")
             reach(app.segmentedControls["text-size"], "\(look): how the app looks")
             clear()
             shot("step8b-appearance-\(look)")

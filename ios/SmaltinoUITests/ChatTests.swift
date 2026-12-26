@@ -70,7 +70,7 @@ final class ChatTests: AppTest {
         stillSignedIn("the rooms again, after an update")
 
         // Signed out, it forgets the account: started again, it asks for a sign-in.
-        openAccount()
+        openSettings()
         signOutHere()
         XCTAssertTrue(app.textFields["server"].waitForExistence(timeout: 30), "the sign-in form after signing out")
         app.terminate()

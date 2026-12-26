@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The other accounts this app is signed in to, each with a way to put it on screen, and
-/// the way to a further one: a section of the account's screen (AccountView.swift). As on
+/// the way to a further one: a section of the settings' page Account (AccountView.swift). As on
 /// Android (ui/Account.kt, `Accounts`), with its words. All of them hear from their servers
 /// (through push, where notifications are on); one is on screen at a time.
 struct AccountsSection: View {

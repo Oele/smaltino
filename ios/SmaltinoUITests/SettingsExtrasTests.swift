@@ -44,7 +44,7 @@ final class SettingsExtrasTests: AppTest {
         notNowToSavingThePassword()
 
         // The account's own: changing the password asks for the one it has, with its eye.
-        openAccount()
+        openSettings("account")
         reach(element("change-password"), "the way to another password")
         element("change-password").tap()
         write("ivy-secret-1", in: "password-old")
@@ -107,7 +107,7 @@ final class SettingsExtrasTests: AppTest {
         expandSection("Invites")
         let accept = app.buttons["accept \(room)"]
         XCTAssertTrue(accept.waitForExistence(timeout: 60), "the invitation to \(room)")
-        openSettings()
+        openSettings("privacy")
         XCTAssertTrue(isOn(toggle("typing-notices")), "others see one typing, as an account comes")
         flip("typing-notices")
         XCTAssertTrue(showing("Off: others do not see when you are typing.").exists, "what that means")
@@ -138,7 +138,7 @@ final class SettingsExtrasTests: AppTest {
         app.launch()
         XCTAssertTrue(message("Nobody sees me write").waitForExistence(timeout: 60), "the conversation, after a new start")
         app.navigationBars.buttons.firstMatch.tap()
-        openSettings()
+        openSettings("privacy")
         XCTAssertFalse(isOn(toggle("typing-notices")), "still kept to oneself after a new start")
         flip("typing-notices")
         XCTAssertTrue(isOn(toggle("typing-notices")), "on again")
@@ -164,7 +164,7 @@ final class SettingsExtrasTests: AppTest {
         _ = try await lab.call("PUT", ignoredList, ["ignored_users": [vik.userId: [String: Any]()]], token: ines.token)
 
         signIn(lab, me, "ines-secret-1")
-        openSettings()
+        openSettings("privacy")
         reach(element("ignored-people"), "the way to the people ignored")
         let stop = app.buttons["unignore-\(vik.userId)"]
         tap(element("ignored-people"), until: stop, "the people ignored")
@@ -183,14 +183,14 @@ final class SettingsExtrasTests: AppTest {
         shot("ignored-none")
     }
 
-    /// About, on the account's screen: the privacy policy, and the open-source licences of
+    /// About and help, in the settings: the privacy policy, and the open-source licences of
     /// what the app holds, from the build (the core's crates, the Swift packages).
     func testAboutHasThePrivacyPolicyAndTheLicences() async throws {
         let lab = try Lab()
         let me = "ula\(Lab.run)"
         try await lab.register(me, "ula-secret-1")
         signIn(lab, me, "ula-secret-1")
-        openAccount()
+        openSettings("about")
         let licences = element("about-licences")
         reach(licences, "the licences, under About")
         let privacy = element("about-privacy").label
