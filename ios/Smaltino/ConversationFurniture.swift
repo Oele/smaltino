@@ -374,7 +374,7 @@ struct ConversationFurniture: ViewModifier {
               let last = conversation.lastWithServer, last != noted else { return }
         noted = last
         Task {
-            // (Not told: then the line stays where it was.)
+            // (Not told: then the server has the place they left before.)
             guard (try? await timeline.markLeftAt(eventId: last)) != nil else { return }
             // Put away with the conversation open, it is come back to: what is new begins
             // where it was left now, and the way to it leads there, as in a conversation

@@ -12613,14 +12613,77 @@ async fn what_is_seen_to_come_in_is_read_at_the_server() {
     );
 }
 
+/// The same in a room just joined, opened the moment the server has let the reader in, as the
+/// apps do: their joining, which comes in after that, is where they have read up to, and what
+/// they see come in after it is told. (Nothing was, until they left, where the room was opened
+/// before their joining came: `UnreadAwayTest` on Android waited for it in vain, 26 December
+/// 2026.)
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_seen_to_come_in_is_read_in_a_room_just_joined() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = StoreConfig {
+        base: dir.path().to_str().unwrap().to_owned(),
+        key: None,
+    };
+    let run = common::run();
+    let (gwen_name, hugo_name) = (format!("joingwen{run}"), format!("joinhugo{run}"));
+    register(&lab, &gwen_name, "gwen-secret-1").await;
+    let hugo_id = register(&lab, &hugo_name, "hugo-secret-1").await;
+    let (gwen, _gwen_sub, _gwen_rooms) = syncing(&store, &lab, &gwen_name, "gwen-secret-1").await;
+    let room = gwen
+        .create_room(Some("Just joined"), &[hugo_id.to_string()], false, None)
+        .await
+        .unwrap();
+    let (on_gwen, mut gwen_items) = channel::<Vec<TimelineItem>>();
+    let gwen_timeline = gwen.open_timeline(&room, on_gwen).await.unwrap();
+    gwen_timeline.send_text("before he came").await.unwrap();
+    wait_for(&mut gwen_items, "the first message sent", |items| {
+        is_sent(items, "before he came")
+    })
+    .await;
+    let (hugo, _hugo_sub, mut hugo_rooms) =
+        syncing(&store, proxy.url(), &hugo_name, "hugo-secret-1").await;
+    wait_for(&mut hugo_rooms, "hugo's invitation", |rooms| {
+        find(rooms, &room).map(|_| ())
+    })
+    .await;
+
+    // (The sync's answer is on its way as he opens it: nothing of the room is there yet.)
+    let slow = proxy
+        .add(&serde_json::json!({ "action": "hold", "path": "/sync" }))
+        .await;
+    hugo.join_room(&room).await.unwrap();
+    let (on_hugo, mut hugo_items) = channel::<Vec<TimelineItem>>();
+    let hugo_timeline = hugo.open_timeline(&room, on_hugo).await.unwrap();
+    hugo_timeline.watching(true);
+    assert!(hugo_items.borrow().is_empty(), "opened before any of it");
+    proxy.remove(slow).await;
+    wait_for(&mut hugo_items, "what was said before he came", |items| {
+        has_text(items, "before he came")
+    })
+    .await;
+    // (What the room holds by now did not come in before his eyes.)
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    gwen_timeline.send_text("welcome").await.unwrap();
+    let welcome = wait_for(&mut hugo_items, "the welcome", |items| {
+        sent_as(items, "welcome")
+    })
+    .await;
+    wait_for_fully_read(&lab, &hugo, &room, &welcome).await;
+}
+
 /// Leaving a conversation without closing it, as an app that is put away with it open
 /// does, moves its line too: back, what is new begins where the reader left it then, and
 /// the way to what is new leads there; not to where they had left it the time before it
 /// was opened. (It led there on iOS after a night away, far above what came in the night,
-/// 25 November 2026.)
+/// 25 November 2026.) Nor does it wait for the server to have heard, which on a slow connection
+/// may be after the reader is back.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_new_line_follows_a_reader_who_left_it_open() {
     let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
     let dir = tempfile::tempdir().unwrap();
     let store = StoreConfig {
         base: dir.path().to_str().unwrap().to_owned(),
@@ -12632,7 +12695,7 @@ async fn the_new_line_follows_a_reader_who_left_it_open() {
     let otto_id = register(&lab, &otto_name, "otto-secret-1").await;
     let (nell, _nell_sub, _nell_rooms) = syncing(&store, &lab, &nell_name, "nell-secret-1").await;
     let (otto, _otto_sub, mut otto_rooms) =
-        syncing(&store, &lab, &otto_name, "otto-secret-1").await;
+        syncing(&store, proxy.url(), &otto_name, "otto-secret-1").await;
     let room = nell
         .create_room(Some("Kiln log"), &[otto_id.to_string()], false, None)
         .await
@@ -12679,27 +12742,40 @@ async fn the_new_line_follows_a_reader_who_left_it_open() {
     })
     .await;
     otto_timeline.mark_as_read().await.unwrap();
-    otto_timeline.mark_left_at(&three).await.unwrap();
-    assert_eq!(
-        otto_timeline.left_at().as_deref(),
-        Some(three.as_str()),
-        "the way to what is new leads to where he left it now"
-    );
-    // (No line with nothing under it.)
-    wait_for(&mut otto_items, "no line at the foot", |items| {
-        (texts_and_new_line(items) == ["one", "two", "three"]).then_some(())
-    })
-    .await;
+    let slow = proxy
+        .add(&serde_json::json!({ "action": "stall", "path": "/receipt/m.fully_read/" }))
+        .await;
+    let away = async {
+        // (No line with nothing under it.)
+        wait_for(&mut otto_items, "no line at the foot", |items| {
+            (texts_and_new_line(items) == ["one", "two", "three"]).then_some(())
+        })
+        .await;
+        assert_eq!(
+            otto_timeline.left_at().as_deref(),
+            Some(three.as_str()),
+            "the way to what is new leads to where he left it now"
+        );
 
-    // What is said while he is away comes in under the line where he left.
-    for text in ["four", "five"] {
-        nell_timeline.send_text(text).await.unwrap();
-    }
-    wait_for(&mut otto_items, "the line after where he left", |items| {
-        (texts_and_new_line(items) == ["one", "two", "three", "(new)", "four", "five"])
-            .then_some(())
-    })
-    .await;
+        // What is said while he is away comes in under the line where he left.
+        for text in ["four", "five"] {
+            nell_timeline.send_text(text).await.unwrap();
+        }
+        wait_for(&mut otto_items, "the line after where he left", |items| {
+            (texts_and_new_line(items) == ["one", "two", "three", "(new)", "four", "five"])
+                .then_some(())
+        })
+        .await;
+        assert_eq!(
+            fully_read_at(&lab, &otto, &room).await.as_deref(),
+            Some(one.as_str()),
+            "the server has not heard of it"
+        );
+        proxy.remove(slow).await;
+    };
+    let (told, ()) = tokio::join!(otto_timeline.mark_left_at(&three), away);
+    told.unwrap();
+    wait_for_fully_read(&lab, &otto, &room, &three).await;
 }
 
 /// What a conversation shows, in order, for the line above what is new: the words of each

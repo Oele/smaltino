@@ -1210,7 +1210,7 @@ internal fun openTimeline(client: Client, roomId: String, thread: String?, at: S
                     try {
                         open.lastSeen.value?.let { opened.markLeftAt(it) }
                     } catch (_: ClientException) {
-                        // Then the line stays where it was.
+                        // Then the server has the place they left before.
                     }
                 }
             }
@@ -1353,7 +1353,7 @@ private fun ConversationAt(
                 try {
                     lastSeen.value?.let { open.markLeftAt(it) }
                 } catch (_: ClientException) {
-                    // Then the line stays where it was.
+                    // Then the server has the place they left before.
                 }
             }
         }

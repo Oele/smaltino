@@ -552,6 +552,12 @@ async fn a_request_called_off_while_the_device_was_away_does_not_come_up() {
     let away = proxy.add(&away).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     two.ada.end_verification().await;
+    // (She had verified who he was before he started over: nothing goes to him until that is
+    // settled.)
+    two.ada
+        .withdraw_verification(two.ben.user_id())
+        .await
+        .unwrap();
     let later = say(&two.ada, &two.room, "later, then").await;
     proxy.remove(away).await;
     heard(&proxy, &two.ben, &later).await;
