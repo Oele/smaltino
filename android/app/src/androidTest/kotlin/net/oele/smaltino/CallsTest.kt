@@ -542,7 +542,7 @@ class CallsTest : AppTest() {
             assertTrue("asked for the call: $asked", asked.length() == 0)
         } finally {
             rule?.let { runCatching { send("DELETE", "/_proxy/rules/$it", "", null, to = proxy!!) } }
-            allowPlainHttp(BuildConfig.DEBUG)
+            allowPlainHttp(BuildConfig.TESTED)
         }
     }
 
@@ -704,7 +704,7 @@ class CallsTest : AppTest() {
             assertTrue("nothing said of anyone", app.onAllNodes(hasTestTag("call-unreachable")).fetchSemanticsNodes().isEmpty())
             app.onNodeWithTag("call-leave").performClick()
         } finally {
-            allowPlainHttp(BuildConfig.DEBUG)
+            allowPlainHttp(BuildConfig.TESTED)
             runCatching { inCall(cy, cyToken, cyDevice, null) }
         }
     }

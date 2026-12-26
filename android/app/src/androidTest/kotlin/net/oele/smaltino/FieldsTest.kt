@@ -611,7 +611,9 @@ class FieldsTest {
                 assertEquals("$tag selected", option == selected, button.config.getOrNull(SemanticsProperties.Selected))
                 assertTrue("$tag accessible label", hasText(words).matches(button))
                 // As high as each other (two lines of label-large), whichever of them takes both.
-                val high = with(Density(compose.density.density, scale)) { 20.sp.toDp() * 2 }
+                // (A line grows with its letters, 14 to 20, and not as 20.sp would by itself:
+                // Android makes larger letters grow less than small ones.)
+                val high = with(Density(compose.density.density, scale)) { 14.sp.toDp() * (20f / 14f) * 2 }
                 near(high, bounds(tag).height, "$tag drawn")
                 near(maxOf(48.dp, high), touchedHeight(tag), "$tag touched over")
                 // Semantics still carries the full string when the last word is drawn as an ellipsis.
