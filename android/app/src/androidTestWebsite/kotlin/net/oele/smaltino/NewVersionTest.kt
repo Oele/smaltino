@@ -77,7 +77,7 @@ class NewVersionTest : AppTest() {
     private val handed = AtomicInteger()
 
     /** The files kept for installing. */
-    private fun kept() = File(instrumentation.targetContext.noBackupFilesDir, "updates").listFiles().orEmpty().map { it.name }.sorted()
+    private fun keptFiles() = File(instrumentation.targetContext.noBackupFilesDir, "updates").listFiles().orEmpty().map { it.name }.sorted()
 
     private fun on(site: SiteHere, unmetered: Boolean) {
         Updater.places(OwnSite(site.address))
@@ -108,7 +108,7 @@ class NewVersionTest : AppTest() {
             // Nothing pressed, over a network that costs nothing: fetched all the same.
             waitUntil("the new version fetched ahead") { Updater.progress.value == Updater.Progress.Fetched(site.offer, asked = false) }
             assertEquals("fetched once, before any press", 1, site.fetched.get())
-            assertEquals(listOf("99999-${site.offer.sha256}.apk"), kept())
+            assertEquals(listOf("99999-${site.offer.sha256}.apk"), keptFiles())
             // Said as any offer is: nothing about the fetching.
             waitFor("the offer", hasTestTag("new-version") and hasText(t("Smaltino {name} is available.", "name" to "99999 (9.9.99999)")))
             assertTrue("no Install now", app.onAllNodes(hasText(t("Install now"))).fetchSemanticsNodes().isEmpty())
@@ -124,13 +124,13 @@ class NewVersionTest : AppTest() {
             site.code = 100_000
             assertTrue("the site was asked again", Updater.look())
             waitUntil("the newer version fetched ahead") { Updater.progress.value == Updater.Progress.Fetched(site.offer, asked = false) }
-            assertEquals("only the newer one is kept", listOf("100000-${site.offer.sha256}.apk"), kept())
+            assertEquals("only the newer one is kept", listOf("100000-${site.offer.sha256}.apk"), keptFiles())
             waitFor("the newer offer", hasText(t("Smaltino {name} is available.", "name" to "100000 (9.9.100000)")))
 
             // Installed: the site has nothing newer than this version, and nothing is kept.
             site.code = BuildConfig.VERSION_CODE
             assertTrue("the site was asked once more", Updater.look())
-            assertEquals("nothing kept once installed", emptyList<String>(), kept())
+            assertEquals("nothing kept once installed", emptyList<String>(), keptFiles())
             assertEquals(Updater.Progress.Idle, Updater.progress.value)
             assertEquals("one press, one installation", 1, handed.get())
         }
@@ -197,7 +197,7 @@ class NewVersionTest : AppTest() {
             press(t("Install now"))
             app.waitUntil(2_000) { handed.get() == 4 }
             assertEquals("fetched once for all of it", 1, site.fetched.get())
-            assertEquals(listOf("99999-${site.offer.sha256}.apk"), kept())
+            assertEquals(listOf("99999-${site.offer.sha256}.apk"), keptFiles())
         }
     }
 

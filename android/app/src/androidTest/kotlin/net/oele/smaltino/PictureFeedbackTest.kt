@@ -174,6 +174,15 @@ class PictureFeedbackTest : AppTest() {
         waitFor("the conversation", hasTestTag("composer"))
     }
 
+    private fun token(name: String, password: String): String = JSONObject(
+        post(
+            "/_matrix/client/v3/login",
+            JSONObject().put("type", "m.login.password")
+                .put("identifier", JSONObject().put("type", "m.id.user").put("user", name))
+                .put("password", password),
+        ),
+    ).getString("access_token")
+
     /**
      * The second of two pictures sent at once is held up on its way to the server: it says it
      * is being sent, then that it still is, and offers to stop it, asked first. Refused by the
@@ -500,7 +509,9 @@ class PictureFeedbackTest : AppTest() {
         val kai = register("kai$run", "kai-secret-1")
         register("lea$run", "lea-secret-1")
         val lea = peer("lea$run", "lea-secret-1")
-        val (token, kais) = listOf(lea, peer("kai$run", "kai-secret-1")).map { JSONObject(it.session()).getString("access_token") }
+        val token = JSONObject(lea.session()).getString("access_token")
+        // (No client of kai's own: one makes keys, and the app would ask which device this is.)
+        val kais = token("kai$run", "kai-secret-1")
         val room = JSONObject(
             send(
                 "POST", "/_matrix/client/v3/createRoom",

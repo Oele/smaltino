@@ -2352,6 +2352,7 @@ class FilesTest : AppTest() {
         waitFor("the way to send it", hasTestTag("send-to") and isEnabled())
         app.onNodeWithTag("send-to").performClick()
         waitFor("the forward confirmed", hasText(t("Forwarded to {room}.", "room" to "Notes")))
+        waitUntil("the file among those of Notes") { runBlocking { client.roomFiles(notes, null) }.files.isNotEmpty() }
         val forwarded = runBlocking { client.roomFiles(notes, null) }.files.single()
         assertEquals("evening.png", (forwarded.body as EventBody.Media).filename)
         assertNull("nothing of the others", forwarded.together)
@@ -2399,12 +2400,18 @@ class FilesTest : AppTest() {
         waitUntil("the picture wider than high, as it was sent") { wide() }
         app.waitForIdle()
         val upright = shown()
-        waitFor("the way to turn it right", hasContentDescription(t("Turn right")))
-        waitFor("the way to turn it left", hasContentDescription(t("Turn left")))
+        // (In the bar, or behind the menu at its end where the bar has too little room.)
+        val inMenu = app.onAllNodes(hasContentDescription(t("Turn right"))).fetchSemanticsNodes().isEmpty()
+        fun way(words: String) = if (inMenu) hasText(t(words)) and hasAnyAncestor(hasTestTag("viewer-menu")) else hasContentDescription(t(words))
+        fun turn(words: String) {
+            if (inMenu) app.onNodeWithTag("viewer-more").performClick()
+            waitFor("the way to turn it: $words", way(words))
+            app.onNode(way(words)).performClick()
+        }
 
         // A quarter right: on its side, as large as fits that way (on a device held upright, as
         // wide as it was, and a third higher than that).
-        app.onNode(hasContentDescription(t("Turn right"))).performClick()
+        turn("Turn right")
         waitUntil("the picture on its side, higher than wide") { high() }
         app.waitForIdle()
         val sideways = shown()
@@ -2412,9 +2419,9 @@ class FilesTest : AppTest() {
         assertTrue("on its side ${sideways.height} high, ${sideways.width} wide", abs(sideways.height - sideways.width * 4 / 3) < 3 * dp)
         shotInEach("picture-turn")
         // A quarter left brings it back upright; another, on its other side.
-        app.onNode(hasContentDescription(t("Turn left"))).performClick()
+        turn("Turn left")
         waitUntil("upright again") { wide() }
-        app.onNode(hasContentDescription(t("Turn left"))).performClick()
+        turn("Turn left")
         waitUntil("on its other side") { high() }
 
         // Only as it is shown: looked at anew, it is as it was sent.

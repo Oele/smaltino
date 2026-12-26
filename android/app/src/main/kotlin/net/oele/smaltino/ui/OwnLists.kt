@@ -103,6 +103,12 @@ class OwnLists {
         seen = shown != null
     }
 
+    /** Before it is renamed: the core can tell of the new name before the renaming is said to be done ([renamed]). */
+    fun renaming(from: String, to: String) {
+        val kept = to.trim().split(Regex("\\s+")).joinToString(" ")
+        choice?.takeIf { it.names.first() == from }?.let { choice = it.copy(names = listOf(from, kept)) }
+    }
+
     /** Has a list that was renamed here stay the one that is shown. */
     fun renamed(from: String, to: String) {
         choice?.takeIf { it.names.first() == from }?.let { choice = it.copy(names = listOf(to, from)) }
@@ -204,7 +210,7 @@ internal fun OwnListsAsked(client: Client, own: OwnLists, onSaid: (String) -> Un
                 }
             }
         }
-        is ListAsked.Edit -> EditList(client, asked.list, onRenamed = own::renamed, onDismiss = { own.asked = null }) { own.asked = null }
+        is ListAsked.Edit -> EditList(client, asked.list, onRenaming = own::renaming, onRenamed = own::renamed, onDismiss = { own.asked = null }) { own.asked = null }
         is ListAsked.Delete -> DeleteList(client, asked.list) { own.asked = null }
     }
 }
@@ -292,6 +298,7 @@ internal fun EditList(
     client: Client,
     list: OwnList?,
     begun: List<String> = emptyList(),
+    onRenaming: (from: String, to: String) -> Unit = { _, _ -> },
     onRenamed: (from: String, to: String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit,
     onDone: (String) -> Unit,
@@ -318,6 +325,7 @@ internal fun EditList(
     fun save() {
         busy = true
         problem = null
+        kept?.let { was -> if (was != name) onRenaming(was, name) }
         scope.launch {
             try {
                 // (To its end, also where this page is gone before.)

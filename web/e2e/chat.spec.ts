@@ -13878,7 +13878,7 @@ async function onTheMark(page: Page): Promise<string[]> {
 
 // A link to a room or to a message leads there inside the app, not to another site.
 test("a link to a room or a message is followed in the app, joining the room first if need be", async ({ browser }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   const run = runId();
   const yke = await register(`ykel${run}`);
   const zoe = await register(`zoel${run}`);

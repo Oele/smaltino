@@ -63,6 +63,12 @@ final class OwnLists {
         seen = shown != nil
     }
 
+    /// Before it is renamed: the core can tell of the new name before the renaming is said to be
+    /// done (`renamed`).
+    func renaming(_ from: String, _ to: String) {
+        if names.first == from { names = [from, to.split(whereSeparator: \.isWhitespace).joined(separator: " ")] }
+    }
+
     /// Has a list that was renamed here stay the one that is shown.
     func renamed(_ from: String, _ to: String) {
         if names.first == from { names = [to, from] }
@@ -131,7 +137,7 @@ struct OwnListsAsked: ViewModifier {
                 case .new:
                     EditList(session: session) { own.choose($0) }
                 case .edit(let list):
-                    EditList(session: session, list: list, renamed: own.renamed)
+                    EditList(session: session, list: list, renaming: own.renaming, renamed: own.renamed)
                 case .holding(let room):
                     RoomLists(session: session, room: room, own: own)
                 }
@@ -169,6 +175,7 @@ private struct EditList: View {
     let list: OwnList?
     /// What it held as this opened: the order of the rows goes by that.
     let held: [String]
+    let renaming: (String, String) -> Void
     let renamed: (String, String) -> Void
     let done: (String) -> Void
 
@@ -186,11 +193,13 @@ private struct EditList: View {
     @State private var all = FollowedRooms()
     @FocusState private var naming: Bool
 
-    init(session: Session, list: OwnList? = nil, begun: [String] = [], renamed: @escaping (String, String) -> Void = { _, _ in },
+    init(session: Session, list: OwnList? = nil, begun: [String] = [], renaming: @escaping (String, String) -> Void = { _, _ in },
+         renamed: @escaping (String, String) -> Void = { _, _ in },
          done: @escaping (String) -> Void = { _ in }) {
         self.session = session
         self.list = list
         held = list?.roomIds ?? begun
+        self.renaming = renaming
         self.renamed = renamed
         self.done = done
         _name = State(initialValue: list?.name ?? "")
@@ -285,6 +294,7 @@ private struct EditList: View {
         busy = true
         problem = nil
         let client = session.client
+        if let was = kept, was != name { renaming(was, name) }
         Task {
             do {
                 let called: String
