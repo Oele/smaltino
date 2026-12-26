@@ -87,27 +87,34 @@ struct CallScreen: View {
                         .id(ours.id)
                 }
             }
-            // Over the top of the call, as on Android and the web.
-            .overlay(alignment: .top) {
-                VStack(spacing: Space.m) {
-                    if !unreachable.isEmpty {
-                        VStack(spacing: Space.xs) {
-                            ForEach(unreachable, id: \.self) { why in
-                                Text(why)
-                                    .font(.bodyMedium)
-                                    .multilineTextAlignment(.center)
-                                    .foregroundStyle(Theme.onErrorContainer)
-                                    .padding(.horizontal, Space.m)
-                                    .padding(.vertical, Space.xs)
-                                    .background(Theme.errorContainer, in: RoundedRectangle(cornerRadius: Radius.l))
+            // Over the top of the call, as on Android and the web. They scroll where there is no
+            // room for all of them, with large text or on a device on its side: those further
+            // down lay under the call's bar, where nobody saw them. (Nothing under them on the
+            // screen is touched.)
+            .overlay {
+                ScrollView {
+                    VStack(spacing: Space.m) {
+                        if !unreachable.isEmpty {
+                            VStack(spacing: Space.xs) {
+                                ForEach(unreachable, id: \.self) { why in
+                                    Text(why)
+                                        .font(.bodyMedium)
+                                        .multilineTextAlignment(.center)
+                                        .foregroundStyle(Theme.onErrorContainer)
+                                        .padding(.horizontal, Space.m)
+                                        .padding(.vertical, Space.xs)
+                                        .background(Theme.errorContainer, in: RoundedRectangle(cornerRadius: Radius.l))
+                                }
                             }
+                            .frame(maxWidth: .infinity)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("call-unreachable")
                         }
-                        .frame(maxWidth: .infinity)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityIdentifier("call-unreachable")
+                        CallGestures(state: state, name: name)
                     }
-                    CallGestures(state: state, name: name)
+                    .frame(maxWidth: .infinity)
                 }
+                .scrollBounceBehavior(.basedOnSize)
             }
             .padding(Space.m)
             CallBar(state: state, people: people, ownId: session.userId, onBack: back)

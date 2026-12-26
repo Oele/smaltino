@@ -553,6 +553,47 @@ private fun CallReactions(up: Boolean, onDismiss: () -> Unit) {
     }
 }
 
+/**
+ * Over the top of the call: who cannot be heard or seen, and why (on an SFU this device may not
+ * use), in the core's words, as on the web and iOS, in the order they are in it, a person's
+ * devices once; and under them who has a hand up (CallGestures). They scroll where there is no
+ * room for all of them, with large text or in a low window: those further down lay under the
+ * call's bar, where nobody saw them.
+ */
+@Composable
+internal fun CallOver(state: CallState, nameOf: (String) -> String, modifier: Modifier = Modifier) {
+    val unreachable = if (state.over) emptyList() else state.members.mapNotNull { state.unreachable[it.memberId] }.distinct()
+    Column(
+        modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Space.m),
+    ) {
+        if (unreachable.isNotEmpty()) {
+            Column(
+                Modifier.testTag("call-unreachable").semantics { liveRegion = LiveRegionMode.Polite },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Space.xs),
+            ) {
+                for (why in unreachable) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        shape = RoundedCornerShape(Radius.l),
+                    ) {
+                        Text(
+                            why,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = Space.m, vertical = Space.xs),
+                        )
+                    }
+                }
+            }
+        }
+        CallGestures(state, nameOf)
+    }
+}
+
 /** Who has a hand up, and the emoji shown just now, each with whose it is: over the top of the call. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -851,39 +892,7 @@ fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Bool
                     )
                 }
             }
-            // Who cannot be heard or seen, and why (on an SFU this device may not use), in the
-            // core's words: over the top of the call, as on the web and iOS, in the order they
-            // are in it, a person's devices once.
-            val unreachable = if (state.over) emptyList() else state.members.mapNotNull { state.unreachable[it.memberId] }.distinct()
-            Column(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(Space.m),
-            ) {
-                if (unreachable.isNotEmpty()) {
-                    Column(
-                        Modifier.testTag("call-unreachable").semantics { liveRegion = LiveRegionMode.Polite },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(Space.xs),
-                    ) {
-                        for (why in unreachable) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                shape = RoundedCornerShape(Radius.l),
-                            ) {
-                                Text(
-                                    why,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(horizontal = Space.m, vertical = Space.xs),
-                                )
-                            }
-                        }
-                    }
-                }
-                CallGestures(state, ::nameOf)
-            }
+            CallOver(state, ::nameOf, Modifier.align(Alignment.TopCenter))
         }
         CallBar(client, state, people, onBack = onBack)
     }

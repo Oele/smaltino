@@ -2836,12 +2836,15 @@ body { letter-spacing: var(--interface-spacing, normal); }
 }
 /* Who in the call cannot be heard or seen, and why (CallScreen, call.ts `unreachable`): over
    the top of the call, each in a pill of the error container, until they leave or can be
-   reached; over the pictures, which it lets clicks through to. */
+   reached; over the pictures, which it lets clicks through to. Not over the bar below: where
+   there is no room for all of them (large text in a small window) they scroll, by a finger or
+   the wheel on one of them, or by the keys. */
 .call-over {
-  position: absolute; top: 0; left: 0; right: 0; z-index: 1; max-height: 100%; box-sizing: border-box; overflow: hidden; /* (not over the bar below) */
+  position: absolute; top: 0; left: 0; right: 0; z-index: 1; max-height: 100%; box-sizing: border-box; overflow: hidden auto;
   display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--space-m); padding: var(--space-m); pointer-events: none;
 }
 .call-notices:empty { position: absolute; } /* (no gap for nothing) */
+.call-over li { pointer-events: auto; }
 .call-notices ul { display: grid; justify-items: center; gap: var(--space-xs); margin: 0; padding: 0; list-style: none; }
 .call-notices li {
   max-width: 40rem; padding: var(--space-xs) var(--space-m); border-radius: var(--radius-l);
@@ -2861,9 +2864,14 @@ body { letter-spacing: var(--interface-spacing, normal); }
 .call-emoji button.icon-button { color: inherit; font: var(--md-sys-typescale-title-large); }
 .menu[data-keys] .call-emoji button:focus { outline: 3px solid var(--md-sys-color-secondary); outline-offset: -3px; }
 /* On the call's screen, as on Android: what it is above, the buttons in a row under it, in the middle. */
-.call-screen .in-call-bar { justify-content: center; flex-wrap: wrap; }
+.call-screen .in-call-bar { --call-button: min(2.5rem, max(40px, calc((100vw - 2 * var(--space-l) - 6 * var(--space-m)) / 7))); justify-content: center; flex-wrap: wrap; }
 .call-screen .in-call-bar > .icon:first-child { display: none; }
 .call-screen .in-call-bar .call-told { flex-basis: 100%; text-align: center; overflow-wrap: anywhere; }
+/* The buttons grow with the text as long as all of them stand in one row, and are else as large
+   as at the usual size: at 320 px with text twice as large they stood on three rows, and the
+   bar left room for one raised hand above it. */
+.call-screen .in-call-bar .icon-button { width: var(--call-button); height: var(--call-button); }
+.call-screen .in-call-bar .icon-button svg { max-width: 60%; max-height: 60%; }
 
 /* The conversation and the box it is written in, in the theme's colours for it (theme.css,
    --in-chat-*, made by scripts/make-theme.sh): in smaltino's own black on white, and white on

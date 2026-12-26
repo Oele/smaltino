@@ -25350,6 +25350,20 @@ test("a raised hand and an emoji are seen by everybody in the call", async ({ br
       const pill = document.querySelector(".call-gestures li")!.getBoundingClientRect();
       return { inside: pill.left >= 0 && pill.right <= innerWidth, bar: bar.right <= innerWidth, clear: over.bottom <= bar.top + 1 };
     })).toEqual({ inside: true, bar: true, clear: true });
+    // With more hands up at once (stood in here by copies of hers) more than the first is in
+    // sight above the bar, and the last can be scrolled to.
+    expect(await b.evaluate(() => {
+      const list = document.querySelector(".call-gestures ul")!;
+      const over = document.querySelector(".call-over")!;
+      const bar = document.querySelector(".call-screen .in-call-bar")!.getBoundingClientRect();
+      const copies = [1, 2, 3, 4, 5].map(() => list.appendChild(list.children[0]!.cloneNode(true)) as HTMLElement);
+      const shown = (el: Element) => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= bar.top + 1;
+      const third = shown(copies[1]!);
+      over.scrollTop = over.scrollHeight;
+      const last = shown(copies.at(-1)!);
+      copies.forEach((copy) => copy.remove());
+      return { third, last };
+    })).toEqual({ third: true, last: true });
     await b.evaluate(() => { document.documentElement.style.fontSize = ""; });
     await b.setViewportSize({ width: 1280, height: 720 });
 
