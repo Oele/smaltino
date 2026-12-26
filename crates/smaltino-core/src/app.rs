@@ -687,7 +687,7 @@ impl App {
         let full_rooms_kept = full_rooms.keep_through_expiries(&sync);
         let full_rooms_let_go = full_rooms.let_go_in_time();
         let (gaps_filled, gaps) = crate::unread_gaps::fill(&client, &pausing);
-        let verifier = Verifier::new(&client, full_rooms.clone());
+        let verifier = Verifier::new(&client, full_rooms.clone(), &pausing, ended.subscribe());
         let key_queries = crate::key_queries::ask_at_once(&client, &verifier);
         let announcer = Announcer::new(&client).await;
         let parental = Guard::load(&client).await;

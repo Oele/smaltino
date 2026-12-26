@@ -789,7 +789,7 @@ diff -ruN a/src/encryption/identities/users.rs b/src/encryption/identities/users
 diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 --- a/src/encryption/mod.rs
 +++ b/src/encryption/mod.rs
-@@ -12,6 +12,12 @@
+@@ -12,6 +12,14 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
@@ -797,12 +797,14 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 +// Changed for smaltino on 2026-12-21: our secret requests go out only behind our
 +// `m.key.verification.done` (`secrets_behind_done`), and two switches for tests. And on
 +// 2026-12-25: no new cross-signing identity where the account shows signs of having had one
-+// (`shows_signs_of_an_identity`). See vendor/README.md and vendor/matrix-sdk.patch in the
++// (`shows_signs_of_an_identity`). And on 2026-12-26: whether a request to verify waits for the
++// keys of its device, all the requests with a person, and a way in for a verification message
++// that could be read only late. See vendor/README.md and vendor/matrix-sdk.patch in the
 +// smaltino repository.
  
  #![doc = include_str!("../docs/encryption.md")]
  #![cfg_attr(target_family = "wasm", allow(unused_imports))]
-@@ -24,7 +30,10 @@
+@@ -24,7 +32,10 @@
      iter, mem,
      path::{Path, PathBuf},
      str::FromStr,
@@ -814,7 +816,33 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      time::Duration,
  };
  
-@@ -118,6 +127,7 @@
+@@ -59,7 +70,8 @@
+ };
+ use matrix_sdk_common::{executor::spawn, locks::Mutex as StdMutex};
+ use ruma::{
+-    DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, TransactionId, UserId,
++    DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, RoomId, TransactionId,
++    UserId,
+     api::{
+         client::{
+             keys::{get_keys, upload_keys, upload_signing_keys},
+@@ -75,9 +87,12 @@
+         error::{ErrorBody, StandardErrorBody},
+     },
+     assign,
+-    events::room::{
+-        MediaSource, ThumbnailInfo,
+-        member::{MembershipChange, OriginalSyncRoomMemberEvent},
++    events::{
++        AnySyncMessageLikeEvent,
++        room::{
++            MediaSource, ThumbnailInfo,
++            member::{MembershipChange, OriginalSyncRoomMemberEvent},
++        },
+     },
+ };
+ #[cfg(feature = "experimental-send-custom-to-device")]
+@@ -118,6 +133,7 @@
  pub mod identities;
  pub mod recovery;
  pub mod secret_storage;
@@ -822,7 +850,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
  pub(crate) mod tasks;
  pub mod verification;
  
-@@ -216,6 +226,14 @@
+@@ -216,6 +232,14 @@
      /// All state related to secret storage recovery.
      pub recovery_state: SharedObservable<RecoveryState>,
  
@@ -837,7 +865,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      /// State for the dehydrated-devices manager (event channel, scheduled
      /// rotation task).
      #[cfg(feature = "unstable-msc3814")]
-@@ -230,6 +248,8 @@
+@@ -230,6 +254,8 @@
              tasks: StdMutex::new(Default::default()),
              backup_state: Default::default(),
              recovery_state: Default::default(),
@@ -846,7 +874,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
              #[cfg(feature = "unstable-msc3814")]
              dehydrated_devices_state: Default::default(),
          }
-@@ -991,36 +1011,52 @@
+@@ -991,36 +1017,52 @@
  
      #[instrument(skip_all)]
      pub(crate) async fn send_outgoing_requests(&self) -> Result<()> {
@@ -883,17 +911,17 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
 +        } else if !behind_done.is_empty() {
 +            debug!("Our verification done did not go out; secret requests wait for it");
 +        }
- 
--        let requests = outgoing_requests.buffer_unordered(MAX_CONCURRENT_REQUESTS);
++
 +        Ok(())
 +    }
  
--        requests
--            .for_each(|r| async move {
+-        let requests = outgoing_requests.buffer_unordered(MAX_CONCURRENT_REQUESTS);
 +    /// Sends `requests` side by side; returns whether every done among them is through.
 +    async fn send_outgoing_request_batch(&self, requests: Vec<OutgoingRequest>) -> bool {
 +        const MAX_CONCURRENT_REQUESTS: usize = 20;
-+
+ 
+-        requests
+-            .for_each(|r| async move {
 +        stream::iter(requests)
 +            .map(|r| async move {
 +                let done = secrets_behind_done::carries_done(&r);
@@ -918,7 +946,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      }
  }
  
-@@ -1186,6 +1222,26 @@
+@@ -1186,6 +1228,26 @@
          self.client.inner.e2ee.encryption_settings
      }
  
@@ -945,7 +973,59 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      /// Get the public ed25519 key of our own device. This is usually what is
      /// called the fingerprint of the device.
      pub async fn ed25519_key(&self) -> Option<String> {
-@@ -1791,6 +1847,9 @@
+@@ -1346,6 +1408,51 @@
+             .map(|r| VerificationRequest { inner: r, client: self.client.clone() })
+     }
+ 
++    /// (smaltino) Whether a request to verify that was received waits for the
++    /// keys of the device it is from. Once they have come in, by
++    /// [`Encryption::request_user_identity`] for one,
++    /// [`Encryption::get_verification_request`] gives the request.
++    pub async fn is_verification_request_waiting(
++        &self,
++        user_id: &UserId,
++        flow_id: impl AsRef<str>,
++    ) -> Result<bool> {
++        let olm = self.client.olm_machine().await;
++        let Some(olm) = olm.as_ref() else { return Ok(false) };
++
++        Ok(olm.is_verification_request_waiting(user_id, flow_id).await?)
++    }
++
++    /// (smaltino) All the `VerificationRequest` objects there are with the given
++    /// user.
++    pub async fn get_verification_requests(&self, user_id: &UserId) -> Vec<VerificationRequest> {
++        let olm = self.client.olm_machine().await;
++        let requests = olm.as_ref().map(|olm| olm.get_verification_requests(user_id));
++
++        requests
++            .into_iter()
++            .flatten()
++            .map(|r| VerificationRequest { inner: r, client: self.client.clone() })
++            .collect()
++    }
++
++    /// (smaltino) Hands a verification message of a room to the crypto machine
++    /// that could be decrypted only after it had arrived. (The sync hands over
++    /// what it can decrypt itself.)
++    pub async fn receive_late_verification_event(
++        &self,
++        room_id: &RoomId,
++        event: AnySyncMessageLikeEvent,
++    ) -> Result<()> {
++        let olm = self.client.olm_machine().await;
++
++        if let Some(olm) = olm.as_ref() {
++            olm.receive_verification_event(&event.into_full_event(room_id.to_owned())).await?;
++        }
++
++        Ok(())
++    }
++
+     /// Get a specific device of a user.
+     ///
+     /// # Arguments
+@@ -1791,6 +1898,9 @@
      /// This will only create a new cross-signing identity if the user had never
      /// done it before. If the user did it before, then this is a no-op.
      ///
@@ -955,7 +1035,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      /// See also the documentation of [`Self::bootstrap_cross_signing`] for the
      /// behavior of this function.
      ///
-@@ -1844,12 +1903,48 @@
+@@ -1844,12 +1954,48 @@
          self.ensure_initial_key_query().await?;
  
          if self.client.encryption().get_user_identity(user_id).await?.is_none() {
@@ -1004,7 +1084,7 @@ diff -ruN a/src/encryption/mod.rs b/src/encryption/mod.rs
      /// Export E2EE keys that match the given predicate encrypting them with the
      /// given passphrase.
      ///
-@@ -2368,7 +2463,11 @@
+@@ -2368,7 +2514,11 @@
  
                      if is_verified {
                          self.client.inner.verification_state.set(VerificationState::Verified);

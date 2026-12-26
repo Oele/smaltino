@@ -510,6 +510,65 @@ The crate's own unit tests build again with this change since 2026-12-18: the
 from the SDK's `matrix-sdk-crypto-0.21.0` tag with all of `matrix-sdk-crypto.patch` applied
 (`cargo test -p matrix-sdk-crypto --lib`), its 484 unit tests passed then, one ignored.
 
+## matrix-sdk-crypto and matrix-sdk 0.21.0 + a request to verify waits for the keys of who asks
+
+Ours, added on 2026-12-26, in matrix-sdk-crypto's `src/verification/early_requests.rs` (new),
+`src/verification/machine.rs`, `src/verification/mod.rs` and `src/machine/mod.rs`, and in
+matrix-sdk's `src/encryption/mod.rs` (each says so at its top); about 460 lines in
+`matrix-sdk-crypto.patch` and 60 in `matrix-sdk.patch`. Not upstream: the fault is reported as
+matrix-org/matrix-rust-sdk#5007 (May 2025, open), and `main` of 2026-12-26 still ignores such a
+request.
+
+Why it is needed: the crypto machine takes a request to verify only from a device whose keys it
+has, and ignored any other ("Could not retrieve the device data for the incoming verification
+request"), for good: a message is handed to it once. That is what someone meets who has started
+over, with a new identity on a new device, the best reason there is to verify them again: the
+new device does not know the devices of the one who verified them yet. So it is for a new
+device that asks the user's others to verify it, where the server is late in telling them of it.
+The core fetched the keys, so that asking again worked, but nobody was told to.
+
+What is different now:
+
+- A request from a device that is not known is kept, for as long as a request stands (ten
+  minutes from when it was sent), and taken up when a `/keys/query` response has brought the
+  device. The machine asks for no keys itself: the core does (`Verifier::learn_who_asks`), for
+  as long as `is_verification_request_waiting` says that the request waits. (That looks first
+  whether the device is known by now: the SDK's news of devices is sent out just before the
+  machine takes requests up.) Of one device the latest request is kept, and one that waited is
+  left out if a verification with its sender is going on by then, which it would end.
+- Anybody can have a request kept, so few are: four of one person, and 32 of all but our user
+  together. Our user's own make room for nobody. Of the others one that was sent in a room, which
+  takes being in one with our user, makes no room for one that was sent to the device.
+- One that waits is let go of by whatever message follows it, from the one who asked or from our
+  user: it was called off, or our user has answered it on another device. That it is over is
+  remembered as well (in a list of its own, as short as that of the requests, so that nobody can
+  have what has ended here forgotten): in a room the request itself can still be read late.
+- A request that has ended here is ignored when it comes by again. The sync brings a room's
+  messages a second time when the room is opened, and the machine, which removes what has ended
+  (`garbage_collect`), made a new request of it. If the sender had asked again since, as a
+  Smaltino does by itself when an answer could not be read in time, `insert_request` called both
+  off: "The verification was called off". (It also called off a new request over one that was
+  done and not removed yet.)
+- So is a request in a room that is older than the last one of the same device.
+- `Encryption::receive_late_verification_event` hands the machine a message of a room that could
+  be decrypted only after it had arrived. The SDK shows such a message but does not hand it over
+  (its event cache decrypts it, and the crypto machine is not told). The core used to turn such
+  a request away, to be asked again, which is how the first one came by again after the second.
+- `Encryption::get_verification_requests` tells of all the requests there are with a person, for
+  the core to end those before it makes one itself: `insert_request` would end both.
+
+The tests: `src/verification_early_tests.rs` of the core has two crypto machines meet each of
+these without a server, and `crates/smaltino-core/tests/early_request/` has the whole of it with
+one, as `verification_request_from_a_device_the_receiver_was_not_told_of` in `faults.rs` for the
+devices of one person. Each was seen to fail on both lab servers without the part of the change
+that it is about, but for two that say what must stay as it was: `a_request_that_waits_for_its_askers_keys_is_forgotten_when_it_is_over`
+and `a_request_that_an_older_smaltino_turns_away_is_asked_again`.
+
+When it can go: when a release of the SDK keeps a request until it knows the device (#5007) and
+hands over what its event cache decrypts late, and a request that comes by again does not end
+the one after it. (The first of the core's tests would then fail to build, for want of
+`is_verification_request_waiting`; the lab's say whether it works.)
+
 ## matrix-sdk-crypto and matrix-sdk 0.21.0 + a done that arrives before our user confirms the scan of our QR code
 
 Ours, added on 2026-12-25, in matrix-sdk-crypto's `src/verification/qrcode.rs` and

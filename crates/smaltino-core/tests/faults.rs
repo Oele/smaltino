@@ -33,10 +33,11 @@ use tokio::sync::watch;
 mod call_outage;
 mod common;
 mod dead_connection;
+mod early_request;
 mod other_app;
 use common::{
     Passed, Proxy, TIMEOUT, accept_until_comparing, api_create_encrypted_room, api_login,
-    ask_until_seen, channel, collecting, emoji_shown, find, has_text, is_sent, is_trusted, lab_url,
+    ask_and_see, channel, collecting, emoji_shown, find, has_text, is_sent, is_trusted, lab_url,
     register, security, sign_in, syncing, text_of, token, verification, wait_for,
     wait_until_client_knows, wait_until_known, wait_until_reachable, wait_while_sending,
     wait_within,
@@ -168,8 +169,8 @@ async fn message_key_reaches_the_backup_without_an_encryption_sync_answer() {
 /// The SDK drops a verification request from a device it has not heard of. A new sign-in
 /// that asks at once meets that when the homeserver is late in telling the account's other
 /// devices about it, as Synapse sometimes is. Here the trusted device is
-/// not told at all. The first request goes unseen; the core then asks the homeserver for
-/// the account's devices itself, so asking again works.
+/// not told at all. The core then asks the homeserver for the account's devices itself, and
+/// the request, kept until then, is taken up without being asked again.
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, told in order
 async fn verification_request_from_a_device_the_receiver_was_not_told_of() {
@@ -202,8 +203,12 @@ async fn verification_request_from_a_device_the_receiver_was_not_told_of() {
     .await;
     let (_phone_stage_sub, mut phone_stage) = verification(&phone);
 
-    // The phone asks. The request reaches the laptop in a sync answer, and the laptop is
-    // done with that answer when it sends its next sync request.
+    // The phone asks. The request reaches the laptop in a sync answer, and the laptop asks
+    // for the account's devices, which it is told a moment later.
+    let devices = json!({ "path": "/keys/query$", "token": token(&laptop) });
+    let late = proxy
+        .add(&with(&devices, json!({ "action": "hold" })))
+        .await;
     phone.request_verification().await.unwrap();
     let carried_request = json!({ "response": r"m\.key\.verification\.request" });
     let delivered = proxy
@@ -215,21 +220,23 @@ async fn verification_request_from_a_device_the_receiver_was_not_told_of() {
         .await;
     proxy
         .wait_for(
-            "the laptop done with that answer",
-            &with(&laptop_sync, json!({ "since": delivered })),
-            |next| (!next.is_empty()).then_some(()),
+            "the laptop asking for the account's devices",
+            &with(&devices, json!({ "since": delivered })),
+            one_held,
         )
         .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         *laptop_stage.borrow(),
         Verification::Idle,
         "the laptop was not to know the phone yet"
     );
-
-    // Asking again works once the laptop has looked up the account's devices, which the
-    // dropped request made it do. On a busy machine that takes longer than it takes the
-    // phone to ask, so the phone asks until it is heard, as a person would.
-    ask_until_seen(&phone, &mut laptop_stage).await;
+    proxy.remove(late).await;
+    wait_for(&mut laptop_stage, "the request taken up", |stage| {
+        matches!(stage, Verification::Requested { device_id, .. } if device_id == phone.device_id())
+            .then_some(())
+    })
+    .await;
 
     // What the laptop learned that way is enough to see the verification through and to
     // hand the phone the account's secrets.
@@ -258,9 +265,8 @@ async fn verification_request_from_a_device_the_receiver_was_not_told_of() {
 
 /// The everyday way into the same corner: the trusted device is out of reach while the new
 /// one signs in and asks. Back in reach, it gets the news of the new device and the request
-/// in one answer; the SDK reads the request first and drops it. Asking again works. For
-/// that the SDK's own next look at changed devices is enough, with or without the core's:
-/// the test above is the one that needs the core's.
+/// in one answer; the SDK reads the request first, and used to drop it. It is taken up once
+/// the new device's keys have been asked for, and need not be asked again.
 #[tokio::test(flavor = "multi_thread")]
 #[allow(clippy::too_many_lines)] // one story, told in order
 async fn verification_request_that_arrives_with_the_news_of_its_device() {
@@ -362,28 +368,10 @@ async fn verification_request_that_arrives_with_the_news_of_its_device() {
         );
         return;
     }
-    proxy
-        .wait_for(
-            "the laptop done with that answer",
-            &with(&laptop_sync, json!({ "since": delivered })),
-            |next| (!next.is_empty()).then_some(()),
-        )
-        .await;
-    assert_eq!(
-        *laptop_stage.borrow(),
-        Verification::Idle,
-        "the request was to be dropped"
-    );
-
-    phone.request_verification().await.unwrap();
-    wait_for(
-        &mut laptop_stage,
-        "the second request on the laptop",
-        |stage| {
-            matches!(stage, Verification::Requested { device_id, .. } if device_id == phone.device_id())
-                .then_some(())
-        },
-    )
+    wait_for(&mut laptop_stage, "the request on the laptop", |stage| {
+        matches!(stage, Verification::Requested { device_id, .. } if device_id == phone.device_id())
+            .then_some(())
+    })
     .await;
 }
 
@@ -421,7 +409,7 @@ async fn comparing_through(lab: &str, proxy: &Proxy, store: &StoreConfig, name: 
     })
     .await;
     let (phone_stage_sub, mut phone_stage) = verification(&phone);
-    ask_until_seen(&phone, &mut laptop_stage).await;
+    ask_and_see(&phone, &mut laptop_stage).await;
     let (on_phone, on_laptop) =
         accept_until_comparing(&laptop, &mut laptop_stage, &mut phone_stage).await;
     assert_eq!(on_phone, on_laptop);
@@ -2921,7 +2909,7 @@ async fn a_search_in_an_encrypted_room_tells_the_server_nothing() {
 
 /// Two people, each on a device that vouches for itself, with the first asking the second
 /// to verify: where the two tests below begin. The one named in `through_proxy` talks to
-/// the server through the proxy.
+/// the server through the proxy, or [`BOTH`] do.
 struct Pair {
     wanda: App,
     yusuf: App,
@@ -2932,6 +2920,9 @@ struct Pair {
     /// What must live as long as the two do: their subscriptions and open rooms.
     kept: Vec<Box<dyn std::any::Any>>,
 }
+
+/// For [`pair`]: both are behind the proxy.
+const BOTH: usize = 2;
 
 async fn pair(
     lab: &str,
@@ -2946,7 +2937,7 @@ async fn pair(
     register(lab, &wanda_name, "wanda-secret-1").await;
     let yusuf_id = register(lab, &yusuf_name, "yusuf-secret-1").await;
     let at = |who: usize| {
-        if who == through_proxy {
+        if who == through_proxy || through_proxy == BOTH {
             proxy.url()
         } else {
             lab
@@ -3053,10 +3044,7 @@ fn brings_a_key(app: &App) -> serde_json::Value {
 /// usually takes.
 ///
 /// The key to someone's message is on its way only if that message is the first they
-/// write in the room. It is not when the request itself arrived before its key, without
-/// any help from the test, and was turned away: that was a message too, and its key is
-/// with the other side already. Then the message the test meant to delay is read at once,
-/// and there is nothing to hold.
+/// write in the room.
 async fn held_soon(proxy: &Proxy, query: &serde_json::Value) -> bool {
     let started = std::time::Instant::now();
     while started.elapsed() < Duration::from_secs(5) {
@@ -3069,11 +3057,11 @@ async fn held_soon(proxy: &Proxy, query: &serde_json::Value) -> bool {
 }
 
 /// A request to verify arrives in the room before the key that reads it, which travels on
-/// the other connection. The SDK reads the request once the key is there and never takes
-/// it up. The one asked turns it away, saying why, and the one who asked asks again by
-/// itself: the second request is read at once, and the two go on as if nothing had been.
+/// the other connection. The SDK reads the request once the key is there and does not take
+/// it up by itself: the core hands it on, and the two go on as if nothing had been. The one
+/// who asked is not told, and does not ask again.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_verification_request_that_arrives_before_its_key_is_asked_again() {
+async fn a_verification_request_that_arrives_before_its_key_is_taken_up_with_it() {
     let Some(lab) = lab_url() else { return };
     let proxy = Proxy::start(&lab);
     let dir = tempfile::tempdir().unwrap();
@@ -3099,16 +3087,24 @@ async fn a_verification_request_that_arrives_before_its_key_is_asked_again() {
     // The request is in the room by now, and nothing has come of it.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(*pair.yusuf_stage.borrow(), Verification::Idle);
+    let (on_stage, first_saw) = collecting::<Verification>();
+    let _seeing = pair.wanda.subscribe_verification(on_stage);
     proxy.release(held).await;
 
     wait_for(
         &mut pair.yusuf_stage,
-        "the request, asked again, on the second one's side",
+        "the request on the second one's side",
         |stage| matches!(stage, Verification::Requested { is_self: false, .. }).then_some(()),
     )
     .await;
     pair.yusuf.accept_verification().await.unwrap();
     pair.compare_to_the_end().await;
+    let saw = first_saw.borrow();
+    let waiting = saw
+        .iter()
+        .filter(|stage| matches!(stage, Verification::Waiting { .. }))
+        .count();
+    assert_eq!(waiting, 1, "asked once: {saw:?}");
 }
 
 /// While the homeserver is asked for its SFU, a third person is invited to the conversation

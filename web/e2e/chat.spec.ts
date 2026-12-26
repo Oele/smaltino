@@ -2601,26 +2601,16 @@ test("a new device is verified by comparing emoji with a trusted one", async ({ 
   await a2.getByRole("button", { name: "Verify with another device" }).click();
   await expect(a2.getByRole("main").getByRole("status")).toContainText("accept the request");
 
-  // The trusted device is told, and the user accepts there. It hears of a new sign-in a
-  // moment after it happens, and the SDK drops a request from a device it has not heard of
-  // yet. A person is slower than that; the test asks again, as a person would.
-  const respond = a.getByRole("button", { name: "Respond" });
-  await expect(async () => {
-    if (!(await respond.isVisible())) await a2.getByRole("button", { name: "Ask again" }).click();
-    await expect(respond).toBeVisible({ timeout: 5000 });
-  }).toPass();
-  await respond.click();
+  // The trusted device is told, also where it has not heard of the new sign-in yet, and the
+  // user accepts there.
+  await a.getByRole("button", { name: "Respond" }).click();
   await expect(a.getByText("asks to be verified: ")).toContainText("Smaltino web");
 
-  // Both show the same seven emoji. If the request was asked again in the meantime, the
-  // one on screen is a new one: accept whichever is there until the comparison starts.
+  // Both show the same seven emoji.
   const emoji = (page: Page) => page.getByRole("list", { name: "Emoji to compare" }).getByRole("listitem");
   const shown = (page: Page) => emoji(page).allInnerTexts();
-  await expect(async () => {
-    const accept = a.getByRole("button", { name: "Accept", exact: true });
-    if (await accept.isVisible()) await accept.click();
-    await expect(emoji(a)).toHaveCount(7, { timeout: 5000 });
-  }).toPass();
+  await a.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(emoji(a)).toHaveCount(7);
   await expect(emoji(a2)).toHaveCount(7);
   expect(await shown(a2)).toEqual(await shown(a));
 
@@ -2665,20 +2655,11 @@ test("a new device is verified by the code that a signed-in browser shows", asyn
   await giveCamera(a2);
   await signInToConfirm(a2, alice);
   await a2.getByRole("button", { name: "Verify with another device" }).click();
-  const respond = a.getByRole("button", { name: "Respond" });
-  await expect(async () => {
-    if (!(await respond.isVisible())) await a2.getByRole("button", { name: "Ask again" }).click();
-    await expect(respond).toBeVisible({ timeout: 5000 });
-  }).toPass();
-  await respond.click();
+  await a.getByRole("button", { name: "Respond" }).click();
   const dialog = a.getByRole("dialog");
   const code = dialog.getByRole("img", { name: "QR code to verify with" });
-  // (Asked again meanwhile, the request on screen is a new one: whichever is there.)
-  await expect(async () => {
-    const accept = a.getByRole("button", { name: "Accept", exact: true });
-    if (await accept.isVisible()) await accept.click();
-    await expect(code).toBeVisible({ timeout: 5000 });
-  }).toPass();
+  await a.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(code).toBeVisible();
   await expect(dialog.getByRole("status")).toHaveText("Scan this code with your other device.");
   await expect(dialog.getByRole("button", { name: "Compare emoji instead" })).toBeVisible();
   // In a narrow window with the text at twice its size the code is a whole square, no wider
@@ -21602,12 +21583,8 @@ test("banners are one band in three tones", async ({ browser }) => {
   expect(await missed(changed.getByRole("button", { name: "Withdraw verification" })), "Withdraw verification: 48 px to a finger").toEqual([]);
 
   // Verified again from there, on the device that has the new identity: the notice goes. (Its
-  // account's window, which lies over the request, put away; and Una looked at there, until
-  // "Verify" says that her keys are known: a request from a device not known yet is lost.)
+  // account's window, which lies over the request, put away.)
   await v2.getByRole("dialog", { name: "Account" }).getByRole("button", { name: "Close" }).click();
-  await row(v2, `Glazes ${run}`).click();
-  await (await roomInfo(v2, "People")).getByRole("listitem").filter({ hasText: una.userId }).click();
-  await expect(v2.getByRole("complementary", { name: `About ${una.name}` }).getByRole("button", { name: "Verify", exact: true })).toBeVisible({ timeout: 30_000 });
   await changed.getByRole("button", { name: "Verify again" }).click();
   await expect(mine).toContainText(`Waiting for ${vic.name} to accept`);
   await v2.getByRole("button", { name: "Respond" }).click();
@@ -28421,11 +28398,8 @@ test("the other person of a conversation of two is verified from its info", asyn
   if (process.env.SHOTS) await i.screenshot({ path: "../.lab/shots/identity-changed-person.png" });
 
   // Verified again from there, on the device that has the new identity: "Verified" again. (Its
-  // account's window, which lies over the request, put away; and the conversation opened, until
-  // its info can verify Ines: a request from a device not known yet is lost.)
+  // account's window, which lies over the request, put away.)
   await o2.getByRole("dialog", { name: "Account" }).getByRole("button", { name: "Close" }).click();
-  await row(o2, new RegExp(ines.name)).click();
-  await expect((await roomInfo(o2)).getByRole("button", { name: `Verify ${ines.name}` })).toBeVisible({ timeout: 30_000 });
   await about.getByRole("button", { name: "Verify again" }).click();
   await expect(iDialog).toContainText(`Waiting for ${otto.name} to accept`);
   await o2.getByRole("button", { name: "Respond" }).click();

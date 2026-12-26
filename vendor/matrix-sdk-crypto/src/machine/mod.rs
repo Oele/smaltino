@@ -15,8 +15,9 @@
 // Changed for smaltino on 2026-12-21: a switch for tests,
 // `keep_secret_requests_until_verified`. And on 2026-12-22: a new Olm session
 // goes into the changes it is stored with as soon as its message is
-// decrypted. See vendor/README.md and vendor/matrix-sdk-crypto.patch in the
-// smaltino repository.
+// decrypted. And on 2026-12-26: requests to verify that waited for the keys of
+// their device are taken up when keys come in. See vendor/README.md and
+// vendor/matrix-sdk-crypto.patch in the smaltino repository.
 
 #[cfg(feature = "experimental-encrypted-state-events")]
 use std::borrow::Borrow;
@@ -977,7 +978,12 @@ impl OlmMachine {
         request_id: &TransactionId,
         response: &KeysQueryResponse,
     ) -> OlmResult<(DeviceChanges, IdentityChanges)> {
-        self.inner.identity_manager.receive_keys_query_response(request_id, response).await
+        let changes =
+            self.inner.identity_manager.receive_keys_query_response(request_id, response).await?;
+        // (smaltino) Requests to verify can have come before these keys.
+        self.inner.verification_machine.take_up_early_requests(None).await?;
+
+        Ok(changes)
     }
 
     /// Get a request to upload E2EE keys to the server.
@@ -1509,6 +1515,10 @@ impl OlmMachine {
     /// request for this user's device info by calling
     /// [`OlmMachine::query_keys_for_users`], sending the request, and
     /// processing the response with [`OlmMachine::mark_request_as_sent`].
+    ///
+    /// (smaltino) Such a request is not ignored but kept, and taken up when that
+    /// response is processed, also where the query is made only afterwards: see
+    /// [`OlmMachine::is_verification_request_waiting`].
     pub async fn receive_verification_event(&self, event: &AnyMessageLikeEvent) -> StoreResult<()> {
         self.inner.verification_machine.receive_any_event(event).await
     }
@@ -1624,6 +1634,22 @@ impl OlmMachine {
         flow_id: impl AsRef<str>,
     ) -> Option<VerificationRequest> {
         self.inner.verification_machine.get_request(user_id, flow_id)
+    }
+
+    /// (smaltino) Whether a verification request that we received waits for the
+    /// keys of the device it is from: it is not among the requests of that user
+    /// yet, and will be when a `/keys/query` response brings them. Nothing here
+    /// asks for them.
+    ///
+    /// It waits for as long as a request stands, ten minutes from when it was
+    /// sent, unless it is called off, answered on another device of our user's,
+    /// or the device asks again.
+    pub async fn is_verification_request_waiting(
+        &self,
+        user_id: &UserId,
+        flow_id: impl AsRef<str>,
+    ) -> StoreResult<bool> {
+        self.inner.verification_machine.is_request_waiting(user_id, flow_id.as_ref()).await
     }
 
     /// Get all the verification requests of a given user.

@@ -17,8 +17,8 @@
 //! of four on asaroton of `those_in_a_room_know_the_device_of_someone_who_joins_within_seconds`
 //! (2026-12-02); after accepting an invitation, the one who joined learned those of the
 //! others that late (until `App::learn_devices`), and now and then the inviter the joiner's.
-//! Meanwhile a request to verify from them is dropped (the SDK takes one only from a device
-//! it knows), and their messages carry a warning of a device unknown.
+//! Meanwhile a request to verify from them waits (the SDK takes one only from a device it
+//! knows; `Verifier::learn_who_asks`), and their messages carry a warning of a device unknown.
 //!
 //! So after anything that can make the SDK follow someone new, every change to what the SDK
 //! keeps of a room (which sync answers and loaded member lists make), the people followed are
