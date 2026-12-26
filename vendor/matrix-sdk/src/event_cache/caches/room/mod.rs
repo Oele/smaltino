@@ -37,6 +37,7 @@ use eyeball::SharedObservable;
 use matrix_sdk_base::{
     deserialized_responses::{AmbiguityChange, ThreadSummary},
     event_cache::Event,
+    linked_chunk::ChunkContent,
     sync::Timeline,
 };
 use ruma::{
@@ -285,6 +286,20 @@ impl RoomEventCache {
         };
         let before_a_gap = state.lies_before_a_gap(event_id).await?;
         Ok(Some((event, corrections, before_a_gap)))
+    }
+
+    /// (smaltino) The events held in memory that came after the newest gap in
+    /// what the sync brought, in their order: this cache knows all that
+    /// happened to each of them, and what else happened since the first.
+    pub async fn events_since_a_gap(&self) -> Result<Vec<Event>> {
+        let state = self.inner.state.read().await?;
+        let mut events = Vec::new();
+        for chunk in state.room_linked_chunk().rchunks() {
+            let ChunkContent::Items(items) = chunk.content() else { break };
+            events.extend(items.iter().rev().cloned());
+        }
+        events.reverse();
+        Ok(events)
     }
 
     /// Try to find the related events for an event by ID in this room.

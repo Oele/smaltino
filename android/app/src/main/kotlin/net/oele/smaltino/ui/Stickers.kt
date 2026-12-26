@@ -173,13 +173,6 @@ fun Picker(
             }
         }
     }
-    LaunchedEffect(client, roomId) {
-        try {
-            load()
-        } catch (e: Exception) {
-            problem = e.message
-        }
-    }
     var addingTo by remember { mutableStateOf<ImagePack?>(null) }
     val adding = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         val pack = addingTo ?: return@rememberLauncherForActivityResult
@@ -240,6 +233,14 @@ fun Picker(
     val kept = remember { context.getSharedPreferences("picker", android.content.Context.MODE_PRIVATE) }
     var tab by remember {
         mutableStateOf(tabs.firstOrNull { it.name == kept.getString("tab", null) } ?: PickerTab.EMOJI)
+    }
+    // (Read again with each way back to the stickers: an emoji taken out may have been one too.)
+    LaunchedEffect(client, roomId, tab == PickerTab.STICKERS) {
+        try {
+            load()
+        } catch (e: Exception) {
+            problem = e.message
+        }
     }
     // Under the box, where the keyboard would be, as WhatsApp has it:
     // what is being written stays in sight, and an emoji goes into it with each touch. The
