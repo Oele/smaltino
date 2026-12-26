@@ -113,12 +113,21 @@ class AppTest: XCTestCase {
     }
 
     /// Past the step after signing in, without confirming this device: it stays unverified.
+    /// (Where the account's first device is signed out, nothing is left to confirm this one with:
+    /// once that is known the step goes on at once, with no "Can't confirm?" before it. How
+    /// soon it is known differs from one time to the next.)
     func postponeConfirmation() {
-        waitForConfirmation()
-        let help = element("cannot-confirm")
-        if !help.isHittable { reach(help, "the way past the step") }
-        tap(help, until: element("continue-unconfirmed"), "what going on without means")
-        tap(element("continue-unconfirmed"), until: app.buttons["account"], "the room list, without confirming")
+        let (help, on) = (element("cannot-confirm"), element("continue-unconfirmed"))
+        let step = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in help.exists || on.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [step], timeout: 60), .completed, "the new device is to be confirmed")
+        notNowToSavingThePassword()
+        XCTAssertTrue(element("device-check-title").exists)
+        XCTAssertFalse(app.buttons["account"].exists || app.buttons["start"].exists, "no room list before that")
+        if help.exists {
+            if !help.isHittable { reach(help, "the way past the step") }
+            tap(help, until: on, "what going on without means")
+        }
+        tap(on, until: app.buttons["account"], "the room list, without confirming")
     }
 
     /// Opens a folded room-list section once its rooms arrive. Touched again while it stays
