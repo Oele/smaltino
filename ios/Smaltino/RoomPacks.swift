@@ -260,13 +260,8 @@ struct RoomPacksPage: View {
     /// Puts pictures into a pack, each named after its file.
     private func add(_ items: [PhotosPickerItem], to key: String) {
         change(key) {
-            for item in items {
-                guard let read = await readPicked(item)?.attachment else { throw PickerProblem(t("That picture could not be read.")) }
-                guard read.mime.hasPrefix("image/") else { throw PickerProblem(t("{name} is not a picture.", ["name": read.filename])) }
-                let name = (read.filename as NSString).deletingPathExtension
-                _ = try await session.client.fillPack(
-                    roomId: roomId, key: key, name: name.isEmpty ? read.filename : name, mime: read.mime, bytes: read.bytes,
-                    width: read.width, height: read.height)
+            try await putPictures(items) { picture in
+                _ = try await session.client.fillPack(roomId: roomId, key: key, name: picture.name, bytes: picture.bytes)
             }
         }
     }

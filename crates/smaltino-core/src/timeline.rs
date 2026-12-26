@@ -869,6 +869,10 @@ const NOT_TEXT: [&str; 17] = [
 /// its writer hid it, where they say so ([`reasons_shown`]).
 fn safe_html(formatted: Option<&FormattedBody>) -> Option<String> {
     let formatted = formatted.filter(|f| f.format == MessageFormat::Html)?;
+    // (Its plain text is shown then.)
+    if !matrix_sdk_ui::html_bounds::bounded(&formatted.body) {
+        return None;
+    }
     let config = SanitizerConfig::strict()
         .remove_reply_fallback()
         .remove_elements(NOT_TEXT)
@@ -3245,6 +3249,10 @@ impl App {
         self.full_rooms.open(room.room_id()).await;
 
         let ignored = self.ignored.clone();
+        // (Before the timeline is made: a page of the room that comes in while it is may bring
+        // the user's own latest event, which the SDK then takes for a receipt, too late for its
+        // line above what is new.)
+        let read_somewhere = receipt_known(&room);
         // (Once the app is awake, and once more if a pause closed the stores under it.)
         let built = self.pausing.through(|| build(&room, &focus, &ignored));
         let (mut timeline, mut items, updates) = built.await?;
@@ -3286,7 +3294,7 @@ impl App {
         )
         .await;
         let unplaced = match (&left, &focus) {
-            (None, Focus::Live) => newest_where_unplaced(&room, &items),
+            (None, Focus::Live) if !read_somewhere => newest_without_a_line(&items),
             _ => None,
         };
         let left = Left::opened(left, &room, &focus, &self.pausing, unplaced);
@@ -3465,14 +3473,25 @@ fn left_at_noted(room: &Room) -> Option<OwnedEventId> {
         .cloned()
 }
 
-/// The newest event among `items`, where nothing says up to where the user had read `room`:
-/// the device knows no read receipt of theirs in it, neither one it counts from (the SDK
-/// takes their own latest event for one, and one kept from the sync where it holds no event
-/// of theirs) nor one whose event it waits for, and the room has no place where they left
-/// it (the caller knows). None where something does.
-fn newest_where_unplaced(room: &Room, items: &Vector<Arc<SdkItem>>) -> Option<OwnedEventId> {
+/// Whether the device knows a read receipt of the user's in `room`: one it counts from (the SDK
+/// takes their own latest event for one, and one kept from the sync where it holds no event of
+/// theirs), or one whose event it waits for.
+fn receipt_known(room: &Room) -> bool {
     let seen = room.read_receipts();
-    if seen.latest_active.is_some() || !seen.pending.is_empty() {
+    seen.latest_active.is_some() || !seen.pending.is_empty()
+}
+
+/// The newest event among `items`, those of a timeline that was opened where nothing said up to
+/// where the user had read the room (`receipt_known`, and no place where they left it). None
+/// where the SDK drew its line above what is new after all: a receipt came just in time.
+fn newest_without_a_line(items: &Vector<Arc<SdkItem>>) -> Option<OwnedEventId> {
+    let line = |item: &Arc<SdkItem>| {
+        matches!(
+            item.kind(),
+            TimelineItemKind::Virtual(VirtualTimelineItem::ReadMarker)
+        )
+    };
+    if items.iter().any(line) {
         return None;
     }
     items
@@ -3528,7 +3547,7 @@ impl Left {
     /// ever.
     ///
     /// `unplaced` is the newest event the room held, where nothing said up to where the
-    /// reader had read (see `newest_where_unplaced`).
+    /// reader had read (see `newest_without_a_line`).
     fn opened(
         left: Option<OwnedEventId>,
         room: &Room,
@@ -4889,6 +4908,79 @@ mod tests {
         caption_with_names, compose, describe, effect_of, reason_shown, safe_html, said,
         with_new_line,
     };
+
+    /// What `safe_html` makes of `html`, on a stack as small as an app's thread may have one.
+    fn safe_on_a_small_stack(html: String) -> Option<String> {
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || safe_html(Some(&FormattedBody::html(html))))
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn what_people_write_is_read_however_long_it_is() {
+        // As much as an event has room for, in the shortest elements there are.
+        for (html, piece) in [
+            ("<b>x</b>".repeat(8_000), "<b>x</b>"),
+            ("<p>x".repeat(16_000), "<p>x</p>"),
+            ("&amp;<br>".repeat(7_000), "&amp;<br>"),
+            ("é<br>".repeat(9_000), "é<br>"),
+            ("<a href=\"https://a.b\">x</a>".repeat(2_300), ">x</a>"),
+            (
+                format!("<table>{}</table>", "<tr><td>x</td></tr>".repeat(3_400)),
+                "<tr><td>x</td></tr>",
+            ),
+        ] {
+            let many = html.matches('x').count().max(html.matches("<br>").count());
+            let safe = safe_on_a_small_stack(html).unwrap();
+            assert_eq!(safe.matches(piece).count(), many, "{piece}");
+        }
+        let nested = |deep: usize| {
+            let (open, close) = ("<blockquote>".repeat(deep), "</blockquote>".repeat(deep));
+            safe_on_a_small_stack(format!("{open}x{close}"))
+        };
+        assert!(nested(90).unwrap().contains('x'));
+        // (The sanitizer takes away what is deeper than a hundred.)
+        assert_eq!(nested(450).map(|safe| safe.contains('x')), Some(false));
+        assert_eq!(nested(600), None);
+    }
+
+    /// Elements inside each other by the thousand ran the app out of stack, for whoever opened
+    /// the conversation; whatever is said to end them without doing so.
+    #[test]
+    fn a_message_too_deep_to_be_read_has_no_formatting() {
+        for deep in [
+            "<b>",
+            "<div>",
+            "<b><!--</b>-->",
+            "<b></i>",
+            "<b a='</b>'>",
+            "<table><td>",
+            "<b><textarea></b></textarea>",
+        ] {
+            let html = deep.repeat(60_000 / deep.len());
+            assert_eq!(safe_on_a_small_stack(html), None, "{deep}");
+        }
+        let hidden = format!("<style><!--</style>{}", "<b>".repeat(15_000));
+        assert_eq!(safe_on_a_small_stack(hidden), None);
+    }
+
+    /// HTML has formatting go on in every paragraph after it: a few kilobytes make millions of
+    /// elements, or of attributes.
+    #[test]
+    fn a_message_that_repeats_itself_without_end_has_no_formatting() {
+        let each = |count: usize, one: &dyn Fn(usize) -> String| -> String {
+            (0..count).map(one).collect::<Vec<_>>().concat()
+        };
+        let many = each(400, &|n| format!("<i a={n}>"));
+        let html = format!("<p>{many}{}", "<p>x".repeat(5_000));
+        assert_eq!(safe_on_a_small_stack(html), None);
+        let one = each(8_000, &|n| format!(" a{n}"));
+        let html = format!("<p><i{one}>{}", "x<p>".repeat(90));
+        assert_eq!(safe_on_a_small_stack(html), None);
+    }
 
     #[test]
     fn updates_before_a_reply_load_starts_do_not_use_up_its_retries() {
