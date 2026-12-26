@@ -1127,8 +1127,8 @@ impl App {
         self.parental.check()?;
         let id = <&RoomId>::try_from(room_id)?;
         // Whoever invited may have written already, a request to verify among it. The
-        // SDK takes such a request only from a device it knows, and cannot be handed it
-        // again later, so their devices are fetched before the room's events come.
+        // SDK takes such a request only from a device it knows, so their devices are fetched
+        // before the room's events come, and it need not wait for them.
         if let Some(room) = self.client.get_room(id)
             && let Some(inviter) = who_invited(&room).await
             && let Err(e) = self
@@ -1157,7 +1157,7 @@ impl App {
     /// seconds later on Synapse after a join from an invitation (but for the inviter's
     /// devices, when `join_room` could fetch them before), and on both lab servers after a
     /// join without one (2026-12-02). Meanwhile a request to verify that they send
-    /// in the room is dropped, and their first message carries a shield for a moment (its
+    /// in the room waits, and their first message carries a shield for a moment (its
     /// key comes by the encryption sync, which then asks). So the list is loaded here; that
     /// the device follows more people then has the encryption sync go round at once
     /// (`key_queries.rs`).

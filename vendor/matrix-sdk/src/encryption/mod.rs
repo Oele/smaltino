@@ -16,8 +16,9 @@
 // Changed for smaltino on 2026-12-21: our secret requests go out only behind our
 // `m.key.verification.done` (`secrets_behind_done`), and two switches for tests. And on
 // 2026-12-25: no new cross-signing identity where the account shows signs of having had one
-// (`shows_signs_of_an_identity`). See vendor/README.md and vendor/matrix-sdk.patch in the
-// smaltino repository.
+// (`shows_signs_of_an_identity`). And on 2026-12-26: whether a request to verify waits for the
+// keys of its device, and a way in for a verification message that could be read only late. See
+// vendor/README.md and vendor/matrix-sdk.patch in the smaltino repository.
 
 #![doc = include_str!("../docs/encryption.md")]
 #![cfg_attr(target_family = "wasm", allow(unused_imports))]
@@ -68,7 +69,8 @@ use matrix_sdk_base::{
 };
 use matrix_sdk_common::{executor::spawn, locks::Mutex as StdMutex};
 use ruma::{
-    DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, TransactionId, UserId,
+    DeviceId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, RoomId, TransactionId,
+    UserId,
     api::{
         client::{
             keys::{get_keys, upload_keys, upload_signing_keys},
@@ -84,9 +86,12 @@ use ruma::{
         error::{ErrorBody, StandardErrorBody},
     },
     assign,
-    events::room::{
-        MediaSource, ThumbnailInfo,
-        member::{MembershipChange, OriginalSyncRoomMemberEvent},
+    events::{
+        AnySyncMessageLikeEvent,
+        room::{
+            MediaSource, ThumbnailInfo,
+            member::{MembershipChange, OriginalSyncRoomMemberEvent},
+        },
     },
 };
 #[cfg(feature = "experimental-send-custom-to-device")]
@@ -1400,6 +1405,37 @@ impl Encryption {
 
         olm.get_verification_request(user_id, flow_id)
             .map(|r| VerificationRequest { inner: r, client: self.client.clone() })
+    }
+
+    /// (smaltino) Whether a request to verify that was received waits for the
+    /// keys of the device it is from. Once they have come in, by
+    /// [`Encryption::request_user_identity`] for one,
+    /// [`Encryption::get_verification_request`] gives the request.
+    pub async fn is_verification_request_waiting(
+        &self,
+        user_id: &UserId,
+        flow_id: impl AsRef<str>,
+    ) -> bool {
+        let olm = self.client.olm_machine().await;
+
+        olm.as_ref().is_some_and(|olm| olm.is_verification_request_waiting(user_id, flow_id))
+    }
+
+    /// (smaltino) Hands a verification message of a room to the crypto machine
+    /// that could be decrypted only after it had arrived. (The sync hands over
+    /// what it can decrypt itself.)
+    pub async fn receive_late_verification_event(
+        &self,
+        room_id: &RoomId,
+        event: AnySyncMessageLikeEvent,
+    ) -> Result<()> {
+        let olm = self.client.olm_machine().await;
+
+        if let Some(olm) = olm.as_ref() {
+            olm.receive_verification_event(&event.into_full_event(room_id.to_owned())).await?;
+        }
+
+        Ok(())
     }
 
     /// Get a specific device of a user.

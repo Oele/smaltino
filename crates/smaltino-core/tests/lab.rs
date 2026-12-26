@@ -31,7 +31,7 @@ mod common;
 mod other_app;
 use common::{
     Passed, Proxy, TIMEOUT, accept_until_comparing, api_create_encrypted_room,
-    api_create_public_room, api_create_space, api_login, ask_until_seen, channel, collecting,
+    api_create_public_room, api_create_space, api_login, ask_and_see, channel, collecting,
     emoji_shown, find, has_text, is_sent, is_trusted, lab_admin, lab_url, register, security,
     sign_in, syncing, text_of, token, verification, wait_for, wait_until_client_knows,
     wait_until_known, wait_until_reachable, wait_while_sending, wait_within,
@@ -1572,7 +1572,7 @@ async fn emoji_verification_between_devices() {
     })
     .await;
     let (_phone_stage_sub, mut phone_stage) = verification(&phone);
-    ask_until_seen(&phone, &mut laptop_stage).await;
+    ask_and_see(&phone, &mut laptop_stage).await;
     wait_for(
         &mut phone_stage,
         "the phone waiting for an answer",
@@ -1756,7 +1756,7 @@ async fn a_backup_replaced_by_another_client() {
     // Comparing emoji with the browser, which holds everything.
     let (_phone_stage_sub, mut phone_stage) = verification(&phone);
     let (_web_stage_sub, mut web_stage) = verification(&web);
-    ask_until_seen(&phone, &mut web_stage).await;
+    ask_and_see(&phone, &mut web_stage).await;
     let (on_phone, on_web) = accept_until_comparing(&web, &mut web_stage, &mut phone_stage).await;
     assert_eq!(on_phone, on_web);
     phone.confirm_verification().await.unwrap();
