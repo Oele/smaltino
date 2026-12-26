@@ -484,3 +484,50 @@ test("one's own emoji move to a room that is in none of the lists", async ({ bro
   await expect(pack.getByRole("button", { name: "Send sticker: cup" })).toHaveCount(0);
   expect(await joinedRooms(token)).toHaveLength(3);
 });
+
+test("an emoji is taken out of its pack from the emoji, by whoever may change it", async ({ browser }) => {
+  const run = runId();
+  const [ada, ben] = [await register(`packstakeada${run}`), await register(`packstakeben${run}`)];
+  const [token, theirs] = [await apiToken(ada), await apiToken(ben)];
+  const name = `Kiln ${run}`;
+  const kiln = await createPlainRoom(token, name, [ben]);
+  await joinRoom(theirs, kiln);
+  const url = await upload(token);
+  // (The cup is an emoji alone: no sticker, so nothing among the stickers to take it out by.)
+  await sendState(token, kiln, "m.room.image_pack", "", { images: { cup: { url, usage: ["emoticon"] }, wheel: { url } } });
+  const named = async () => Object.keys((await packsOf(token, kiln))[0]?.images ?? {}).sort();
+
+  const a = await signIn(browser, ada);
+  await openRoom(a, name);
+  const picker = await openPicker(a, "Emoji");
+  const [cup, wheel] = [picker.getByRole("button", { name: ":cup:" }), picker.getByRole("button", { name: ":wheel:" })];
+  const asked = a.getByRole("alertdialog", { name: "Take this emoji out of the pack?" });
+  await cup.click({ button: "right" });
+  await expect(asked).toContainText("If the pack has it as a sticker too, that goes with it.");
+  await asked.getByRole("button", { name: "Cancel" }).click();
+  await expect(asked).toHaveCount(0);
+  expect(await named()).toEqual(["cup", "wheel"]);
+  await cup.click({ button: "right" });
+  await asked.getByRole("button", { name: "Take out" }).click();
+  await expect(asked).toHaveCount(0);
+  await expect(cup).toHaveCount(0);
+  await expect(wheel).toBeVisible();
+  expect(await named()).toEqual(["wheel"]);
+  await expect(composer(a)).toHaveText("");
+  // By the keys as well; and leaving the question leaves the picker as it was.
+  await wheel.press("Delete");
+  await expect(asked).toBeVisible();
+  await a.keyboard.press("Escape");
+  await expect(asked).toHaveCount(0);
+  await expect(wheel).toBeVisible();
+
+  // Who may not change the pack is asked nothing: a right click is the browser's.
+  const b = await signIn(browser, ben);
+  await openRoom(b, name);
+  const his = (await openPicker(b, "Emoji")).getByRole("button", { name: ":wheel:" });
+  await expect(his).toBeVisible();
+  expect(await his.evaluate((e) => e.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })))).toBe(true);
+  await his.press("Delete");
+  await expect(b.getByRole("alertdialog")).toHaveCount(0);
+  expect(await named()).toEqual(["wheel"]);
+});

@@ -12,6 +12,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -373,6 +375,7 @@ fun EmojiPicker(onDismiss: () -> Unit, custom: CustomEmoji? = null, user: String
  * is kept from the edge of the screen, as a sheet's rows are ([keptFromEdge]).
  */
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null, user: String? = custom?.client?.userId(), inSheet: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -382,6 +385,9 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
     var added by remember { mutableStateOf(0) }
     val save = if (custom != null) rememberPackZip(custom.client, custom.roomId, personal = true) else null
     var adding by remember(custom?.client, custom?.roomId) { mutableStateOf(false) }
+    // One asked about, to take it out of its pack, and what went wrong with that.
+    var leaving by remember(custom?.client, custom?.roomId) { mutableStateOf<Pair<ImagePack, PackImage>?>(null) }
+    var problem by remember(custom?.client, custom?.roomId) { mutableStateOf<String?>(null) }
     val packs by produceState(emptyList<ImagePack>(), custom?.client, custom?.roomId, added) {
         val asked = custom ?: return@produceState
         val loaded = try {
@@ -464,6 +470,34 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
             }
         }
     }
+    problem?.let { ErrorText(it) }
+    leaving?.let { (pack, image) ->
+        AlertDialog(
+            onDismissRequest = { leaving = null },
+            title = { Text(t("Take this emoji out of the pack?")) },
+            text = { Text(t("If the pack has it as a sticker too, that goes with it. Where it was sent before, it stays.")) },
+            confirmButton = {
+                DangerTextButton(onClick = {
+                    leaving = null
+                    problem = null
+                    val client = custom?.client ?: return@DangerTextButton
+                    scope.launch {
+                        val failed = try {
+                            pack.roomId?.let { client.removeFromPack(it, pack.key, image.name) } ?: client.removeFromOwnPack(image.name)
+                            null
+                        } catch (e: ClientException) {
+                            errorWords(e)
+                        }
+                        backOnMain {
+                            problem = failed
+                            if (failed == null) added++
+                        }
+                    }
+                }) { Text(t("Take out")) }
+            },
+            dismissButton = { TextButton(onClick = { leaving = null }) { Text(t("Cancel")) } },
+        )
+    }
     if (found == null) {
         // Each wide enough to touch; with more of them than fit, the row moves sideways.
         Row(Modifier.fillMaxWidth().padding(top = Space.s).horizontalScroll(rememberScrollState())) {
@@ -523,14 +557,25 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
             Text(emoji.symbol, fontSize = 24.sp)
         }
     }
-    // One of the room's own, by its name as it is written.
-    val ownTile: @Composable (PackImage) -> Unit = { image ->
+    // One of the room's own, by its name as it is written; taken out by a long press where it
+    // is told of a pack that the user may change here.
+    val ownTile: @Composable (PackImage, ImagePack?) -> Unit = { image, pack ->
         val (kept, cut) = if (inSheet) keptFromEdge() else Modifier to false
         Box(
             kept
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(Radius.s))
-                .then(if (cut) Modifier else Modifier.clickable { custom?.onPick?.invoke(image) })
+                .then(
+                    if (cut) {
+                        Modifier
+                    } else {
+                        Modifier.combinedClickable(
+                            onLongClickLabel = pack?.let { t("Take out of the pack") },
+                            onLongClick = pack?.let { { leaving = it to image } },
+                            onClick = { custom?.onPick?.invoke(image) },
+                        )
+                    },
+                )
                 // (Before what clears: a tag after it would be cleared as well.)
                 .testTag("own-emoji")
                 .clearAndSetSemantics {
@@ -546,7 +591,7 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
         all == null -> Text(t("Fetching the emoji…"), modifier = Modifier.padding(top = Space.m))
         found != null && found.isEmpty() && foundOwn.isEmpty() -> Text(t("No emoji by that name."), modifier = Modifier.padding(top = Space.m))
         found != null -> LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.fillMaxWidth().weight(1f).padding(top = Space.xs)) {
-            items(foundOwn, key = { "own:${it.name}:${it.url}" }) { ownTile(it) }
+            items(foundOwn, key = { "own:${it.name}:${it.url}" }) { ownTile(it, null) }
             items(found, key = { it.symbol }) { tile(it) }
         }
         else -> LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.fillMaxWidth().weight(1f).padding(top = Space.xs), state = grid) {
@@ -566,7 +611,8 @@ fun ColumnScope.EmojiBody(onPick: (String) -> Unit, custom: CustomEmoji? = null,
                         PackOrigin(pack, Modifier.padding(start = Space.xs, bottom = Space.xxs))
                     }
                 }
-                items(pack.images, key = { "pack:$index:${it.name}" }) { ownTile(it) }
+                val changed = pack.takeIf { custom != null && it.editableIn(custom.roomId) }
+                items(pack.images, key = { "pack:$index:${it.name}" }) { ownTile(it, changed) }
             }
             for (group in sections) {
                 item(key = "group:${group.name}", span = { GridItemSpan(maxLineSpan) }) {

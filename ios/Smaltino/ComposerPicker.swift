@@ -146,8 +146,13 @@ struct PickerProblem: LocalizedError {
     init(_ said: String) { errorDescription = said }
 }
 
+extension ImagePack {
+    /// Whether pictures can be added to it, and taken out of it, in this room's picker.
+    func editable(in room: String) -> Bool { mayChange && (roomId == room || roomId == nil) }
+}
+
 /// A picture asked about, to take it out of its pack.
-private struct StickerLeaving {
+struct StickerLeaving {
     let pack: ImagePack
     let image: PackImage
 }
@@ -178,9 +183,7 @@ struct StickerBody: View {
     @State private var bundling: String?
 
     /// Whether pictures can be added to this pack, and taken out of it, from here.
-    private func canAdd(to pack: ImagePack) -> Bool {
-        pack.mayChange && (pack.roomId == roomId || pack.roomId == nil)
-    }
+    private func canAdd(to pack: ImagePack) -> Bool { pack.editable(in: roomId) }
 
     var body: some View {
         ScrollView {

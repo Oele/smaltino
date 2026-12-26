@@ -8,7 +8,7 @@ import { type EmojiWords, emojiWords, folded } from "./emojiNames";
 import { packOrigin, Sticker, watchPictures, WhenNear } from "./PackPicture";
 import { SavePack } from "./SavePack";
 import { Button } from "./Button";
-import { Dialog } from "./Dialog";
+import { ConfirmDialog, Dialog } from "./Dialog";
 import { IconButton } from "./Icon";
 import { ListRow } from "./ListRow";
 import { AddLinkedPacks } from "./LinkedPacks";
@@ -158,6 +158,8 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
   // Asked again once one was added.
   const [added, setAdded] = useState(0);
   const [adding, setAdding] = useState(false);
+  // One asked about, to take it out of its pack.
+  const [leaving, setLeaving] = useState<{ pack: ImagePack; image: PackImage }>();
   const opener = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     // The import dialog replaces the one opened by this button.
@@ -230,11 +232,28 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
   );
   // The room's own, by their names as they are written.
   const watch = useMemo(watchPictures, []);
-  const ownGrid = (images: PackImage[]) =>
+  // (Of a pack that the user may change here: taken out of it by a long press, a right click or Delete.)
+  const ownGrid = (images: PackImage[], pack?: ImagePack) =>
     client && (
       <div className="emoji-grid">
         {images.map((image) => (
-          <button key={`${image.name} ${image.url}`} type="button" className="custom-emoji" title={`:${image.name}:`} aria-label={`:${image.name}:`} onClick={() => custom?.onPick(image)}>
+          <button
+            key={`${image.name} ${image.url}`}
+            type="button"
+            className="custom-emoji"
+            title={`:${image.name}:`}
+            aria-label={`:${image.name}:`}
+            aria-keyshortcuts={pack && "Delete"}
+            onClick={() => custom?.onPick(image)}
+            onContextMenu={
+              pack &&
+              ((event) => {
+                event.preventDefault();
+                setLeaving({ pack, image });
+              })
+            }
+            onKeyDown={pack && ((event) => event.key === "Delete" && setLeaving({ pack, image }))}
+          >
             <WhenNear watch={watch}>
               <Sticker client={client} image={image} />
             </WhenNear>
@@ -250,7 +269,7 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
       sign: client && pack.images[0] && <Sticker client={client} image={pack.images[0]} />,
       action: client && pack.room_id === null && <SavePack key={roomId} client={client} />,
       from: packOrigin(pack),
-      body: ownGrid(pack.images),
+      body: ownGrid(pack.images, pack.may_change && (pack.room_id === roomId || pack.room_id === null) ? pack : undefined),
     })),
     ...emojiSections.map((group) => ({
       key: group.name,
@@ -312,6 +331,20 @@ export function EmojiBody({ onPick, custom, userId = custom?.client.userId }: { 
             setAdded((n) => n + 1);
           }}
           onClose={() => setAdding(false)}
+        />
+      )}
+      {leaving && client && roomId && (
+        <ConfirmDialog
+          title={t("Take this emoji out of the pack?")}
+          text={t("If the pack has it as a sticker too, that goes with it. Where it was sent before, it stays.")}
+          action={t("Take out")}
+          onConfirm={async () => {
+            const { pack, image } = leaving;
+            await (pack.room_id ? client.removeFromPack(pack.room_id, pack.key, image.name) : client.removeFromOwnPack(image.name));
+            setLeaving(undefined);
+            setAdded((n) => n + 1);
+          }}
+          onCancel={() => setLeaving(undefined)}
         />
       )}
       {!found && groups && (

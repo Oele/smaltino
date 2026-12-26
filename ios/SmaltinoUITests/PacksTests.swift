@@ -386,6 +386,37 @@ final class PacksTests: RoomTest {
         try await nothingCame(of: server, mine, roomId)
     }
 
+    /// An emoji that is no sticker is taken out of its pack by a long press among the emoji,
+    /// asked first.
+    func testAnEmojiIsTakenOutOfItsPack() async throws {
+        let lab = try Lab()
+        let run = Lab.run
+        let mine = try await lab.register("take\(run)", "packs-secret-1", signedIn: true)
+        let room = "Kiln \(run)"
+        let roomId = try await mine.createRoom(named: room, invite: [])
+        try await mine.send("the kiln is cooling", to: roomId)
+        let url = try await mine.uploadMedia(pngOf(.systemOrange, width: 32, height: 32), mime: "image/png")
+        try await mine.setState("m.room.image_pack", ["images": ["cup": ["url": url, "usage": ["emoticon"]], "wheel": ["url": url]]], in: roomId)
+        signIn(lab, "take\(run)", "packs-secret-1")
+        touch(app.buttons["room \(room)"], until: message("the kiln is cooling"), "the room")
+        touch(element("emoji-button"), until: element("tab-Emoji"), "the picker")
+        element("tab-Emoji").tap()
+        let cup = app.buttons[":cup:"]
+        XCTAssertTrue(cup.waitForExistence(timeout: 30), "the room's own emoji")
+        press(cup, until: element("emoji-take-out"), "what a long press on it offers")
+        element("emoji-take-out").tap()
+        let asked = app.alerts.firstMatch
+        XCTAssertTrue(asked.waitForExistence(timeout: 10), "asked first")
+        shot("emoji-take-out")
+        asked.buttons["Take out"].tap()
+        XCTAssertTrue(cup.waitForNonExistence(timeout: 30), "gone")
+        XCTAssertTrue(app.buttons[":wheel:"].exists, "the other still there")
+        try await eventually("and from the room's pack") {
+            let images = try await mine.state("m.room.image_pack", in: roomId)?["images"] as? [String: Any] ?? [:]
+            return Array(images.keys) == ["wheel"]
+        }
+    }
+
     /// A sticker pack of Signal's, by its link: seen first, and then with me in every room, its
     /// author named.
     func testAStickerPackOfSignalsIsSeenAndThenTakenAlong() async throws {

@@ -351,6 +351,34 @@ class PacksTest : AppTest() {
         }
     }
 
+    /** An emoji that is no sticker is taken out of its pack by a long press among the emoji, asked first. */
+    @Test
+    fun anEmojiIsTakenOutOfItsPack() {
+        var room = ""
+        openPicker("take$run", "Kiln", "tab-Emoji") {
+            val url = runBlocking { mine.uploadForPack("image/png", picture(Color.RED)) }
+            room = runBlocking { mine.createRoom("Kiln", emptyList(), false, null) }
+            val images = JSONObject()
+                .put("cup", JSONObject().put("url", url).put("usage", JSONArray().put("emoticon")))
+                .put("wheel", JSONObject().put("url", url))
+            put(room, "m.room.image_pack", "", JSONObject().put("images", images), mine)
+        }
+        val cup = hasTestTag("own-emoji") and hasContentDescription(":cup:")
+        fun named() = held(room).flatMap { it.images }.map { it.name }.sorted()
+        waitFor("the room's own emoji", cup)
+        for (answer in listOf(t("Cancel"), t("Take out"))) {
+            app.onNode(cup).performTouchInput { longClick() }
+            waitFor("asked first", hasText(t("Take this emoji out of the pack?")))
+            shot("emoji-take-out")
+            app.onNodeWithText(answer).performClick()
+            waitUntil("the question gone") { gone(hasText(t("Take this emoji out of the pack?"))) }
+            if (answer == t("Cancel")) assertEquals("nothing changed yet", listOf("cup", "wheel"), named())
+        }
+        waitUntil("the cup gone") { gone(cup) }
+        waitFor("the other still there", hasTestTag("own-emoji") and hasContentDescription(":wheel:"))
+        assertEquals(listOf("wheel"), named())
+    }
+
     /** A sticker pack of Signal's, by its link: seen first, and then with me in every room, its author named. */
     @Test
     fun aStickerPackOfSignalsIsSeenAndThenTakenAlong() {

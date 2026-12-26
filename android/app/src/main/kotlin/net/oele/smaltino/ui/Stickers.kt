@@ -116,7 +116,7 @@ internal fun PackPictureNotice() {
 }
 
 /** Whether pictures can be added to this pack, and taken out of it, in [room]'s picker. */
-private fun ImagePack.editableIn(room: String) = mayChange && (roomId == room || roomId == null)
+internal fun ImagePack.editableIn(room: String) = mayChange && (roomId == room || roomId == null)
 
 /**
  * The stickers that can be sent here: the packs of this room, those of the space it belongs
