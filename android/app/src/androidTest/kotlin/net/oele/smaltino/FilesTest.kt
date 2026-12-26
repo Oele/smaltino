@@ -1089,7 +1089,8 @@ class FilesTest : AppTest() {
 
             for (name in listOf("drawing.svg", "elsewhere.svg")) {
                 val tile = hasContentDescription(t("Picture: {name}", "name" to name))
-                app.onNodeWithTag("messages").performScrollToNode(tile)
+                // (That it is with the one who sent it does not say that it has come here.)
+                waitUntil("$name in $title, come") { runCatching { app.onNodeWithTag("messages").performScrollToNode(tile) }.isSuccess }
                 waitFor("$name in $title, shown", tile)
                 app.waitForIdle()
                 val drawn = app.onNode(tile).captureToImage().asAndroidBitmap()
@@ -2286,6 +2287,7 @@ class FilesTest : AppTest() {
         val token = JSONObject(hal.session()).getString("access_token")
         val room = runBlocking { hal.createRoom("Harbour", listOf(gus), false, null) }
         signIn("gus$run", "gus-secret-1")
+        waitFor("the rooms", hasTestTag("me"))
         val client = account.everyone().single()
         val notes = runBlocking { client.createRoom("Notes", emptyList(), true, null) }
         waitFor("the forwarding destination", hasText("Notes"))

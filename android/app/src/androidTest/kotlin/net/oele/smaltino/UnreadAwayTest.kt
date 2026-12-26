@@ -175,6 +175,9 @@ class UnreadAwayTest : AppTest() {
             // for the one that is under way.)
             app.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
             for (n in 1..3) says("during $n of three")
+            // (What came before she looks again is told from what comes after it by their times: the
+            // server's and this device's, and an emulator's clock was half a second behind.)
+            Thread.sleep(2_000)
             app.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
 
             // Back, she sees the line with the three under it; then forty more come before her
