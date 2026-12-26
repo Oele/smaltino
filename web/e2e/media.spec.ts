@@ -4,7 +4,7 @@ import { type Browser, type BrowserContextOptions, expect, type Locator, type Pa
 import type { TimelineItem } from "../src/core";
 import { foldRoomChanges } from "../src/room-changes";
 import {
-  apiToken, banFromRoom, createPlainRoom, filesIn, joinRoom, LAB, rawEvents, redact, register, roomInfo, runId, sendRaw, sendState, setAccountData,
+  apiToken, banFromRoom, createEncryptedRoom, createPlainRoom, downloadMedia, filesIn, joinRoom, LAB, rawEvents, redact, register, roomInfo, runId, sendRaw, sendState, setAccountData,
   type User,
 } from "./lab";
 
@@ -498,6 +498,13 @@ const rooms = (page: Page) => page.getByRole("navigation", { name: "Rooms" }).lo
 const pictures = async (token: string, room: string) =>
   (await rawEvents(token, room)).filter((event) => event.type === "m.room.message" && event.content.msgtype === "m.image").map((event) => event.content);
 
+/** Each of these has a file of its own, none of them the one at `original`; and it is the picture. */
+async function haveTheirOwn(token: string, contents: { url?: unknown }[], original: string) {
+  const urls = contents.map((content) => String(content.url));
+  expect(new Set([original, ...urls]).size).toBe(contents.length + 1);
+  for (const url of urls) expect((await downloadMedia(token, url)).equals(PICTURE)).toBe(true);
+}
+
 test("the picture that is looked at is shown in the conversation and forwarded, from the conversation and from the room's files", async ({ browser }) => {
   test.setTimeout(120_000);
   const run = runId();
@@ -552,7 +559,7 @@ test("the picture that is looked at is shown in the conversation and forwarded, 
   await chooser(page).getByRole("button", { name: "Forward to 1 conversation" }).click();
   await expect(page.locator(".toast")).toHaveText(`Forwarded to Shed ${run}.`);
   await expect.poll(() => pictures(token, shed)).toEqual([expect.objectContaining({
-    msgtype: "m.image", body: "second.png", url,
+    msgtype: "m.image", body: "second.png", info: expect.objectContaining({ mimetype: "image/png", w: 64, h: 48 }),
     "com.famedly.app.forwarded": expect.objectContaining({ room_id: kiln, event_id: second }),
   })]);
   await expect(chooser(page)).toHaveCount(0);
@@ -570,9 +577,10 @@ test("the picture that is looked at is shown in the conversation and forwarded, 
   await chooser(page).getByRole("checkbox", { name: `Shed ${run}` }).check();
   await chooser(page).getByRole("button", { name: "Forward to 1 conversation" }).click();
   await expect.poll(() => pictures(token, shed)).toEqual([
-    expect.objectContaining({ body: "a glaze, corrected", filename: "second.png", url }), // (the newest first)
-    expect.objectContaining({ body: "second.png", url }),
+    expect.objectContaining({ body: "a glaze, corrected", filename: "second.png" }), // (the newest first)
+    expect.objectContaining({ body: "second.png" }),
   ]);
+  await haveTheirOwn(token, await pictures(token, shed), url);
 
   // Deleted while it is asked where to: it is not forwarded any more.
   // (The files are still open beside the conversation.)
@@ -741,6 +749,79 @@ test("a room's files stand under the month they were sent in, and its pictures a
   await shot(page, "files-months");
 });
 
+// A file that is forwarded goes into each conversation as a file of its own, encrypted where that
+// conversation is, with its small version and its words; it is on its way for as long as it takes
+// to fetch it, and one that cannot be fetched goes nowhere.
+test("a forwarded file is a file of its own in each conversation", async ({ browser }) => {
+  const run = runId();
+  const [ann, ben] = [await register(`owned${run}`), await register(`owner${run}`)];
+  const [token, other] = [await apiToken(ann), await apiToken(ben)];
+  const kiln = await createPlainRoom(token, `Kiln ${run}`);
+  const shed = await createPlainRoom(token, `Shed ${run}`);
+  const vault = await createEncryptedRoom(token, `Vault ${run}`, [ben]);
+  await joinRoom(other, vault);
+  const url = await upload(token, PICTURE, "image/png");
+  const info = {
+    mimetype: "image/png", w: 64, h: 48, size: PICTURE.length, "xyz.amorgan.blurhash": "LEHV6nWB2yk8pyo0adR*.7kCMdnj",
+    thumbnail_info: { mimetype: "image/png", w: 32, h: 24, size: PICTURE.length },
+  };
+  const words = { filename: "glaze.png", body: "the *blue* one", format: "org.matrix.custom.html", formatted_body: "the <em>blue</em> one" };
+  await sendRaw(token, kiln, { msgtype: "m.image", ...words, url, info: { ...info, thumbnail_url: url } });
+  const [page, theirs] = [await openPage(browser), await openPage(browser)];
+  await signIn(theirs, ben);
+  await openRow(theirs, `Vault ${run}`);
+  await signIn(page, ann);
+  await openRow(page, `Kiln ${run}`);
+  const forward = async (name: string, ...to: string[]) => {
+    await messages(page).getByRole("button", { name: `Show picture: ${name}` }).click();
+    await action(page, "Forward").click();
+    for (const room of to) await chooser(page).getByRole("checkbox", { name: `${room} ${run}` }).check();
+    await chooser(page).getByRole("button", { name: /^Forward to/ }).click();
+  };
+  await forward("the blue one", "Shed", "Vault");
+  const summary = page.getByRole("dialog", { name: "Sent to 2 conversations" });
+  await expect(summary).toBeVisible();
+  await shot(page, "forwarded-files");
+  await summary.getByRole("button", { name: "Done" }).click();
+  const [plain] = await pictures(token, shed);
+  const { thumbnail_url: small, ...said } = plain!.info as typeof info & { thumbnail_url: string };
+  expect(said).toEqual(info);
+  expect(plain).toEqual(expect.objectContaining(words));
+  await haveTheirOwn(token, [plain!, { url: small }], url);
+  const shown = messages(theirs).getByRole("button", { name: "Show picture: the blue one" }).locator("img");
+  await expect(shown).toBeVisible();
+  await expect.poll(() => shown.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+
+  // One that takes long to be fetched is said to be on its way, and then to be there.
+  const [slow, gone] = [await upload(token, PICTURE, "image/png"), await upload(token, PICTURE, "image/png")];
+  let answer = () => {};
+  const held = new Promise<void>((go) => (answer = go));
+  const mediaId = (mxc: string) => mxc.split("/").at(-1)!;
+  await page.context().route((at) => at.pathname.includes(mediaId(slow)), async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.context().route((at) => at.pathname.includes(mediaId(gone)), (route) =>
+    route.fulfill({ status: 404, json: { errcode: "M_NOT_FOUND", error: "Not found" } }));
+  await sendRaw(token, kiln, { msgtype: "m.image", body: "slow.png", url: slow, info: { mimetype: "image/png", w: 64, h: 48 } });
+  await sendRaw(token, kiln, { msgtype: "m.image", body: "gone.png", url: gone, info: { mimetype: "image/png", w: 64, h: 48 } });
+  await forward("slow.png", "Shed");
+  await expect(page.locator(".toast")).toHaveText(`Forwarding to Shed ${run}…`);
+  await shot(page, "forwarding");
+  expect(await pictures(token, shed)).toHaveLength(1);
+  answer();
+  await expect(page.locator(".toast")).toHaveText(`Forwarded to Shed ${run}.`);
+  const came = await pictures(token, shed);
+  expect(came.map((content) => content.body)).toEqual(["slow.png", "the *blue* one"]);
+  await haveTheirOwn(token, came, slow);
+
+  await forward("gone.png", "Shed");
+  const failed = page.getByRole("dialog", { name: "Not sent" });
+  await expect(failed).toContainText("Not sent: the file could not be fetched.");
+  await shot(page, "forward-failed");
+  expect(await pictures(token, shed)).toHaveLength(2);
+});
+
 // Several files sent as one message (MSC4274) are among the room's files each by itself, in their
 // order; what is looked at is that one, and so is what is forwarded, from the files and from the
 // conversation. (In a room that is not encrypted the server does not count such a message among
@@ -803,7 +884,7 @@ test("files sent as one message are among the room's files each by itself, and a
   };
   await send();
   const origin = { "com.famedly.app.forwarded": expect.objectContaining({ room_id: kiln, event_id: together }) };
-  const evening = expect.objectContaining({ msgtype: "m.image", body: "the *ferry*", filename: "evening.png", formatted_body: "the <em>ferry</em>", url, ...origin });
+  const evening = expect.objectContaining({ msgtype: "m.image", body: "the *ferry*", filename: "evening.png", formatted_body: "the <em>ferry</em>", ...origin });
   await expect.poll(() => pictures(token, shed)).toEqual([evening]);
 
   // From the files to their message; and from the conversation one of them is forwarded as well.
@@ -813,7 +894,8 @@ test("files sent as one message are among the room's files each by itself, and a
   await messages(page).getByRole("button", { name: "Show picture: morning.png" }).click();
   await action(page, "Forward").click();
   await send();
-  await expect.poll(() => pictures(token, shed)).toEqual([expect.objectContaining({ msgtype: "m.image", body: "morning.png", url, ...origin }), evening]);
+  await expect.poll(() => pictures(token, shed)).toEqual([expect.objectContaining({ msgtype: "m.image", body: "morning.png", ...origin }), evening]);
+  await haveTheirOwn(token, await pictures(token, shed), url);
 
   // By its kind, where the server that searches takes that (asaroton).
   await page.locator(".room > header").getByRole("button", { name: "Search", exact: true }).click();

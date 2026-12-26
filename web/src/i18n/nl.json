@@ -383,6 +383,7 @@
   "Forward to": "Doorsturen naar",
   "Rooms to forward to": "Kamers om naar door te sturen",
   "Forwarded to {room}.": "Doorgestuurd naar {room}.",
+  "Forwarding to {room}…": "Doorsturen naar {room}…",
   "Forwarded from {name}": "Doorgestuurd van {name}",
   "Forwarded from {name}, {date}": "Doorgestuurd van {name}, {date}",
   "the room": "de kamer",

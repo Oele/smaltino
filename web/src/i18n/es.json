@@ -383,6 +383,7 @@
   "Forward to": "Reenviar a",
   "Rooms to forward to": "Salas a las que reenviar",
   "Forwarded to {room}.": "Reenviado a {room}.",
+  "Forwarding to {room}…": "Reenviando a {room}…",
   "Forwarded from {name}": "Reenviado de {name}",
   "Forwarded from {name}, {date}": "Reenviado de {name}, {date}",
   "the room": "la sala",
