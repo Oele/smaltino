@@ -90,7 +90,7 @@ private final class StandIn: @unchecked Sendable {
 /// room's own packs, and those behind a link, are PickerTests'.)
 ///
 /// Pictures: `packs-of-space`, `space-packs`, `emoji-server-asked`, `server-emoji`,
-/// `server-emoji-for-whom`, `signal-link`, `signal-stickers`.
+/// `server-emoji-for-whom`, `signal-link`, `signal-stickers`, `pack-photos-added`.
 final class PacksTests: RoomTest {
     /// Signs in as somebody with a room of their own, and opens its picker on `tab`.
     private func openPicker(_ name: String, tab: String) async throws -> (Someone, String) {
@@ -414,6 +414,38 @@ final class PacksTests: RoomTest {
         try await eventually("and from the room's pack") {
             let images = try await mine.state("m.room.image_pack", in: roomId)?["images"] as? [String: Any] ?? [:]
             return Array(images.keys) == ["wheel"]
+        }
+    }
+
+    /// Photos of the library go into a pack smaller, whatever kind the camera made them (among
+    /// those of the test's library are a JPEG of 3000 by 2000 and HEIC ones), and the pack says
+    /// of each what went up.
+    func testPhotosGoIntoAPackSmaller() async throws {
+        let (mine, _) = try await openPicker("photos", tab: "tab-Stickers")
+        let photos = app.images.matching(identifier: "PXGGridLayout-Info")
+        let add = app.buttons.matching(identifier: "sticker-add").firstMatch
+        tap(add, until: photos.firstMatch, "the photos of the library")
+        photos.element(boundBy: 0).tap()
+        photos.element(boundBy: 1).tap()
+        // (iOS's picker's own button: the packs' own ways to add say "Add" too, under it.)
+        let picker = app.buttons.matching(NSPredicate(format: "identifier != 'sticker-add'"))
+        let done = picker["Add"].exists ? picker["Add"] : picker["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10), "the picker's button to add what was chosen")
+        done.tap()
+        var images: [String: [String: Any]] = [:]
+        try await eventually("both in the pack of one's own", seconds: 60) {
+            images = await mine.ownPacks().first?["images"] as? [String: [String: Any]] ?? [:]
+            return images.count == 2
+        }
+        XCTAssertTrue(app.buttons.matching(identifier: "sticker").element(boundBy: 1).waitForExistence(timeout: 30), "both stickers now")
+        shot("pack-photos-added")
+        for (name, image) in images {
+            let info = image["info"] as? [String: Any] ?? [:]
+            XCTAssertEqual(info["mimetype"] as? String, "image/jpeg", "a kind every app shows: \(name)")
+            XCTAssertEqual(max(info["w"] as? Int ?? 0, info["h"] as? Int ?? 0), 512, "made smaller: \(name) \(info)")
+            let there = try await mine.media(try XCTUnwrap(image["url"] as? String))
+            XCTAssertEqual(info["size"] as? Int, there.count, "what went up: \(name)")
+            XCTAssertEqual([UInt8](there.prefix(2)), [0xff, 0xd8], "a JPEG: \(name)")
         }
     }
 
