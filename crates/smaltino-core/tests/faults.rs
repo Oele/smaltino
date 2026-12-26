@@ -11959,6 +11959,8 @@ async fn a_poll_is_not_changed_while_the_server_cannot_say_who_voted() {
 async fn a_link_preview_refused_as_too_many_at_once_is_asked_for_again() {
     let Some(lab) = lab_url() else { return };
     let proxy = Proxy::start(&lab);
+    // (The lab Synapse says that it makes none.)
+    proxy.add(&previews_said(None, Some(true))).await;
     let dir = tempfile::tempdir().unwrap();
     let name = format!("manylinks{}", common::run());
     register(&lab, &name, "links-secret-1").await;
