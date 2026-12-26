@@ -187,8 +187,8 @@ async fn started_over(lab: &str, proxy: &Proxy, dirs: &[tempfile::TempDir; 2]) -
 
 impl StartedOver {
     /// Ada asks to verify again, and Ben's device is done with the answer that brings it, which
-    /// it cannot take up yet.
-    async fn asked_too_early(&mut self, proxy: &Proxy) {
+    /// it cannot take up yet. The ID of what she asked with.
+    async fn asked_too_early(&mut self, proxy: &Proxy) -> String {
         let before = requests(&self.ada_items.borrow()).len();
         self.ada
             .request_verification_of_person(self.ben_id.as_str())
@@ -200,6 +200,25 @@ impl StartedOver {
         .await;
         heard(proxy, &self.ben, &asked).await;
         assert_eq!(*self.ben_stage.borrow(), Verification::Idle);
+        asked
+    }
+
+    /// Ada gives up what she asked with `asked`, and Ben's device has heard that too.
+    async fn given_up(&self, lab: &str, proxy: &Proxy, asked: &str) {
+        self.ada.end_verification().await;
+        let latest = format!("rooms/{}/messages?dir=b&limit=1", self.room);
+        let hers = token(&self.ada);
+        let started = std::time::Instant::now();
+        let end = loop {
+            let answer = api(lab, &hers, reqwest::Method::GET, &latest, json!({})).await;
+            let id = answer["chunk"][0]["event_id"].as_str().unwrap_or_default();
+            if !id.is_empty() && id != asked {
+                break id.to_owned();
+            }
+            assert!(started.elapsed() < TIMEOUT, "she never said its end");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        heard(proxy, &self.ben, &end).await;
     }
 
     /// Ben's new device is not asked to verify, though it knows Ada's devices by now.
@@ -297,16 +316,14 @@ async fn a_request_that_waits_for_its_askers_keys_is_forgotten_when_it_is_over()
         let proxy = Proxy::start(&lab);
         let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let mut two = started_over(&lab, &proxy, &dirs).await;
-        two.asked_too_early(&proxy).await;
+        let asked = two.asked_too_early(&proxy).await;
         if ignored {
             two.ben
                 .set_ignored(two.ada_id.as_str(), true)
                 .await
                 .unwrap();
         } else {
-            two.ada.end_verification().await;
-            // (Its end on its way to the new device.)
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            two.given_up(&lab, &proxy, &asked).await;
         }
         two.never_asked(&proxy, &format!("ignored: {ignored}"))
             .await;

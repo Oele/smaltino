@@ -132,7 +132,8 @@ sync() {
     revision=$(sed -n 's/^source = "git+.*vermiculatum\.git?rev=[0-9a-f]*#\([0-9a-f]*\)"$/\1/p' Cargo.lock | head -1)
     for mirror in "$HOME"/.cargo/git/db/vermiculatum-*/; do
         if [ -d "$mirror" ] && git -C "$mirror" cat-file -e "$revision^{commit}" 2>/dev/null; then
-            rsync -a --delete "$mirror" "$mac:src/mirrors/vermiculatum.git/"
+            # (All the trees share this one, and two that wrote it at once ended each other's copy.)
+            flock "$HOME/.cargo/.smaltino-mirror.lock" rsync -a --delete "$mirror" "$mac:src/mirrors/vermiculatum.git/"
             had=1
             break
         fi
