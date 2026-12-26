@@ -1,0 +1,4 @@
+platforms = ["ios"]
+en = "Someone who joins your call is shown within seconds, also when a notification came in during the call."
+nl = "Wie aan je oproep meedoet, verschijnt binnen enkele seconden, ook als er tijdens de oproep een melding binnenkwam."
+es = "Quien se une a tu llamada aparece en segundos, también si llegó una notificación durante la llamada."
