@@ -102,6 +102,10 @@ const JOIN_SLACK_MS: u64 = 10_000;
 /// events, and the timeline is stirred again when it is.
 const SETTLE: Duration = Duration::from_millis(250);
 
+/// The longest wait at once for a membership to run out. How long one holds is for its
+/// sender to say, and a browser's timer of more than 24 days goes off at once.
+const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// Where a call that the memberships say is on is not on by the room's word: how soon it
 /// is looked at again, while its last membership is this recent (a leave can come just
 /// after its being out of the call is told).
@@ -253,7 +257,8 @@ async fn watch(room: Room, shared: Arc<Shared>) {
     // (Looked at once to begin with: for when something changes by itself.)
     let mut first = true;
     loop {
-        let wait = next.map(|at| Duration::from_millis(at.saturating_sub(now_ms())));
+        let wait =
+            next.map(|at| Duration::from_millis(at.saturating_sub(now_ms())).min(LONGEST_WAIT));
         if !std::mem::take(&mut first) {
             tokio::select! {
                 Some(_) = info.next() => {}
