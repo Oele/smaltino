@@ -12141,6 +12141,37 @@ async fn the_new_line_stands_where_the_reader_left() {
         },
     )
     .await;
+
+    // He leaves it, and comes back with nothing new. With the end before him he sees come in
+    // what is said next: no line stands above it. What is said once he looks away has one.
+    let (five, _) = wait_for(&mut finn_items, "the last message at finn", |items| {
+        message_and_thread(items, "five")
+    })
+    .await;
+    finn_timeline.mark_left_at(&five).await.unwrap();
+    drop(finn_timeline);
+    let (on_finn, mut finn_items) = channel::<Vec<TimelineItem>>();
+    let finn_timeline = finn.open_timeline(&room, on_finn).await.unwrap();
+    finn_timeline.watching(true);
+    emma_timeline.send_text("six").await.unwrap();
+    wait_for(&mut finn_items, "what he sees come in", |items| {
+        (texts_and_new_line(items) == ["one", "two", "three", "four", "five", "six"]).then_some(())
+    })
+    .await;
+    finn_timeline.watching(false);
+    emma_timeline.send_text("seven").await.unwrap();
+    wait_for(
+        &mut finn_items,
+        "the line above what came as he looked away",
+        |items| {
+            (texts_and_new_line(items)
+                == [
+                    "one", "two", "three", "four", "five", "six", "(new)", "seven",
+                ])
+            .then_some(())
+        },
+    )
+    .await;
 }
 
 /// Leaving a conversation without closing it, as an app that is put away with it open
