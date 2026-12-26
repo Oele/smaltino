@@ -10,7 +10,7 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{StreamExt, TryStreamExt, stream};
-use image::{ImageFormat, ImageReader, Limits};
+use image::ImageFormat;
 use matrix_sdk::{
     RoomState,
     ruma::{TransactionId, time::Instant},
@@ -21,18 +21,29 @@ use serde_json::{Map, Value, json, value::RawValue};
 use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-use super::{EMOTICON, NAME_AT_MOST, PACK, PackUse, WAITED_FOR, pack_name};
+use super::{
+    EMOTICON, NAME_AT_MOST, PACK, PackUse, WAITED_FOR,
+    by_hand::{MAX_MOVING, MAX_MOVING_MEMORY, MAX_MOVING_SIDE, limits, moves, reader},
+    pack_name,
+};
 use crate::{App, Error, Result};
 
 pub(super) const MIB: usize = 1024 * 1024;
 pub(super) const MAX_ARCHIVE: usize = 16 * MIB;
 const MAX_ENTRIES: usize = 2048;
 const MAX_IMAGES: usize = 1000;
+/// What one picture may be, as a file (with [`MIB`]) and on each side, and what reading it may
+/// take. One that moves may be as large as where it is put into a pack by hand (`by_hand.rs`):
+/// what is in a pack can be saved, and what was saved can be read again. All together have the
+/// same limits either way.
 const MAX_SIDE: u32 = 1024;
+pub(super) const MAX_MEMORY: u64 = 16 * MIB as u64;
 /// For all pictures together: as many as a pack takes, each as large as Matrix has a sticker
 /// (512 pixels on each side). They are read one after the other, so this is time, not memory;
 /// and others get their turn in between ([`Turns`]).
 const MAX_PIXELS: u64 = MAX_IMAGES as u64 * 512 * 512;
+/// So much of a file says what kind of picture it is.
+const BEGINNING: u64 = 16;
 /// How long pictures are read before something else gets its turn.
 const STRETCH: Duration = Duration::from_millis(20);
 const MANIFESTS: [&str; 2] = ["pack.json", "meta.json"];
@@ -150,18 +161,48 @@ fn picture(bytes: &[u8], pixels_left: &mut u64) -> Result<Option<(ImageFormat, u
     picture_once(bytes, pixels_left, &mut Looked::new())
 }
 
+/// The kind of a picture, and its width and height as it says them: nothing else is read.
+fn measured(bytes: &[u8]) -> Option<(ImageFormat, u32, u32)> {
+    let Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP)) =
+        image::guess_format(bytes)
+    else {
+        return None;
+    };
+    let (width, height) = reader(bytes, format, limits(MAX_MOVING_SIDE, MAX_MEMORY))
+        .into_dimensions()
+        .ok()?;
+    (width > 0 && height > 0).then_some((format, width, height))
+}
+
+/// Whether it is no larger than a picture may be that stands still.
+fn is_small(bytes: &[u8], width: u32, height: u32) -> bool {
+    bytes.len() <= MIB && width.max(height) <= MAX_SIDE
+}
+
+/// Whether what begins so can be a picture that moves.
+fn may_move(beginning: &[u8]) -> bool {
+    matches!(
+        image::guess_format(beginning),
+        Ok(ImageFormat::Png | ImageFormat::Gif | ImageFormat::WebP)
+    )
+}
+
 fn picture_once(
     bytes: &[u8],
     pixels_left: &mut u64,
     looked: &mut Looked,
 ) -> Result<Option<(ImageFormat, u32, u32)>> {
-    let Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP)) =
-        image::guess_format(bytes)
-    else {
+    let Some((format, width, height)) = measured(bytes) else {
         return Ok(None);
     };
-    let reader = || ImageReader::with_format(Cursor::new(bytes), format);
-    let Ok((width @ 1..=MAX_SIDE, height @ 1..=MAX_SIDE)) = reader().into_dimensions() else {
+    let room = if is_small(bytes, width, height) {
+        limits(MAX_SIDE, MAX_MEMORY)
+    } else if bytes.len() <= MAX_MOVING
+        && width.max(height) <= MAX_MOVING_SIDE
+        && moves(bytes, format)
+    {
+        limits(MAX_MOVING_SIDE, MAX_MOVING_MEMORY)
+    } else {
         return Ok(None);
     };
     *pixels_left = pixels_left
@@ -169,13 +210,7 @@ fn picture_once(
         .ok_or(Error::BadEmojiZip)?;
     let digest = Sha256::digest(bytes).into();
     if !looked.contains(&digest) {
-        let mut limits = Limits::default();
-        limits.max_image_width = Some(MAX_SIDE);
-        limits.max_image_height = Some(MAX_SIDE);
-        limits.max_alloc = Some(16 * MIB as u64);
-        let mut decoder = reader();
-        decoder.limits(limits);
-        if decoder.decode().is_err() {
+        if reader(bytes, format, room).decode().is_err() {
             return Ok(None);
         }
         looked.insert(digest);
@@ -246,9 +281,6 @@ impl Export {
     }
 
     fn write_file(&mut self, filename: &str, data: &[u8]) -> Result<()> {
-        if data.len() > MIB {
-            return Err(Error::PackTooLarge);
-        }
         // Stored entries also fit the reader's larger uncompressed byte budget.
         self.bytes_left = self
             .bytes_left
@@ -268,13 +300,18 @@ impl Export {
             .take()
             .and_then(|n| n.checked_sub(1))
             .ok_or(Error::BadEmojiZip)?;
-        if bytes.len() > MIB || bytes.len() > self.bytes_left {
+        if bytes.len() > self.bytes_left {
             return Err(Error::PackTooLarge);
         }
-        // (An error, rather than none: over the budget.)
+        // (An error, rather than none: over the budget. And one that another app put there can
+        // be larger than any here.)
         let (format, _, _) = picture(bytes, &mut self.pixels_left)
             .map_err(|_| Error::PackTooLarge)?
-            .ok_or(Error::BadEmojiZip)?;
+            .ok_or(if bytes.len() > MIB {
+                Error::PackTooLarge
+            } else {
+                Error::BadEmojiZip
+            })?;
         let mut base = pack_name(name).map_err(|_| Error::BadEmojiZip)?;
         // Windows treats these as device names even with an image extension.
         if matches!(
@@ -303,6 +340,10 @@ impl Export {
             return Err(Error::BadEmojiZip);
         }
         for (filename, data) in MANIFESTS.into_iter().zip(manifests(&self.entries)) {
+            // (Read again up to this.)
+            if data.len() > MIB {
+                return Err(Error::PackTooLarge);
+            }
             self.write_file(filename, &data)?;
         }
         let data = self
@@ -426,29 +467,24 @@ fn read_names(manifest: usize, bytes: &[u8]) -> Option<Names> {
     }
 }
 
-/// One picture that stands by itself, looked at as one of a ZIP is.
+/// One picture that stands by itself, looked at as one of a ZIP is that stands still.
 pub(super) fn one_picture(bytes: Vec<u8>) -> Result<Picture> {
-    if bytes.len() > MIB {
-        return Err(Error::BadEmojiZip);
-    }
-    checked_picture(
-        String::new(),
-        bytes,
-        &mut { MAX_PIXELS },
-        0,
-        &mut Looked::new(),
-    )?
-    .ok_or(Error::BadEmojiZip)
+    let (format, width, height) = small_one(&bytes).ok_or(Error::BadEmojiZip)?;
+    Ok(Picture::new(format, bytes, width, height))
 }
 
 /// The width and height of one picture that stands by itself, if it is within what one emoji
-/// may be.
+/// may be, whether it moves or not.
 pub(super) fn size_of_one(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.len() > MIB {
+    small_one(bytes).map(|(_, width, height)| (width, height))
+}
+
+fn small_one(bytes: &[u8]) -> Option<(ImageFormat, u32, u32)> {
+    let (_, width, height) = measured(bytes)?;
+    if !is_small(bytes, width, height) {
         return None;
     }
-    let (_, width, height) = picture(bytes, &mut { MAX_PIXELS }).ok()??;
-    Some((width, height))
+    picture(bytes, &mut { MAX_PIXELS }).ok()?
 }
 
 fn checked_picture(
@@ -495,7 +531,7 @@ async fn selected_files(
     let mut turns = Turns::new();
     for EmojiFile { name, bytes } in files {
         turns.give_way().await;
-        if bytes.len() > MIB || name.len() > MAX_HINT_BYTES || name.ends_with(['/', '\\']) {
+        if name.len() > MAX_HINT_BYTES || name.ends_with(['/', '\\']) {
             continue;
         }
         let Some(base) = shortcode(&name) else {
@@ -538,7 +574,7 @@ async fn unpack(
             continue;
         }
         files += 1;
-        if !raw.is_file() || raw.encrypted() || raw.size() > MIB as u64 {
+        if !raw.is_file() || raw.encrypted() || raw.size() > MAX_MOVING as u64 {
             continue;
         }
         let Ok(path) = raw.name() else {
@@ -557,12 +593,23 @@ async fn unpack(
         let manifest = MANIFESTS.iter().position(|&name| name == path);
         let size = raw.size();
         drop(raw);
+        let large = size > MIB as u64;
+        if large && manifest.is_some() {
+            continue;
+        }
         let Ok(file) = zip.by_index(index) else {
             continue;
         };
         // Account even for bad files, and never rely on the uncompressed size in a ZIP header.
+        // Of a large one no more than its beginning is unfolded, unless it can be a picture that
+        // moves: nothing else may be so large.
         let mut data = Vec::new();
-        let result = file.take(size + 1).read_to_end(&mut data);
+        let mut file = file.take(if large { BEGINNING } else { size + 1 });
+        let mut result = file.read_to_end(&mut data);
+        if large && result.is_ok() && may_move(&data) {
+            file.set_limit(size + 1 - BEGINNING);
+            result = file.read_to_end(&mut data);
+        }
         bytes_left = bytes_left
             .checked_sub(data.len())
             .ok_or(Error::BadEmojiZip)?;
@@ -1199,6 +1246,167 @@ mod tests {
         });
         let (images, skipped) = selected_files(files.collect(), HashSet::new()).unwrap();
         assert_eq!((images.len(), skipped), (200, 0));
+    }
+
+    fn moving_gif(width: u32, frames: usize) -> Vec<u8> {
+        let mut gif = Vec::new();
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+        for n in 0..frames {
+            let colour = if n == 0 {
+                [250, 0, 0, 255]
+            } else {
+                [0, 0, 250, 255]
+            };
+            let shown = image::RgbaImage::from_pixel(width, 24, image::Rgba(colour));
+            encoder.encode_frame(image::Frame::new(shown)).unwrap();
+        }
+        drop(encoder);
+        gif
+    }
+
+    fn padded(bytes: &[u8], length: usize) -> Vec<u8> {
+        let mut bytes = bytes.to_vec();
+        bytes.resize(length, 0);
+        bytes
+    }
+
+    const MOVING_GIF: &[u8] = include_bytes!("../../../../tests/fixtures/metadata/comment.gif");
+    const MOVING_WEBP: &[u8] = include_bytes!("../../../../tests/fixtures/metadata/moving.webp");
+    const MOVING_PNG: &[u8] = include_bytes!("../../../../tests/fixtures/metadata/moving.png");
+
+    /// As many pixels as one that moves may have, each as large as a PNG has them.
+    fn vast_moving_png() -> Vec<u8> {
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba16(2048, 2048)
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        // (What says that it moves, after its first part.)
+        let at = MOVING_PNG
+            .windows(4)
+            .position(|four| four == b"acTL")
+            .unwrap();
+        let mut png = png.into_inner();
+        png.splice(33..33, MOVING_PNG[at - 4..at + 16].iter().copied());
+        png
+    }
+
+    /// What the app itself lets a user put into a pack can be saved, and read again: also a
+    /// picture that moves and is larger than an emoji that stands still may be.
+    #[test]
+    fn what_goes_into_a_pack_by_hand_is_saved_and_read_again() {
+        let noise = image::RgbaImage::from_fn(600, 600, |x, y| {
+            let n = Sha256::digest([x.to_le_bytes(), y.to_le_bytes()].concat());
+            image::Rgba([n[0], n[1], n[2], n[3]])
+        });
+        let mut drawing = Cursor::new(Vec::new());
+        noise.write_to(&mut drawing, ImageFormat::Png).unwrap();
+        for (what, chosen) in [
+            ("a GIF over 1 MiB", padded(MOVING_GIF, MIB + 1)),
+            ("a GIF of 4 MiB", padded(MOVING_GIF, 4 * MIB)),
+            ("a WebP of 4 MiB", padded(MOVING_WEBP, 4 * MIB)),
+            ("a PNG of 4 MiB", padded(MOVING_PNG, 4 * MIB)),
+            ("a GIF over 1024 pixels wide", moving_gif(1025, 2)),
+            ("a GIF of 2048 pixels wide", moving_gif(2048, 2)),
+            ("a PNG of 2048 pixels on each side", vast_moving_png()),
+            ("a drawing that does not get smaller", drawing.into_inner()),
+        ] {
+            let taken = crate::stickers::by_hand::for_pack(chosen)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            let mut export = Export::new(2).unwrap();
+            for name in ["wave", "still"] {
+                let bytes = if name == "wave" { &taken.bytes } else { PNG };
+                export
+                    .push(name, bytes)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+            }
+            let saved = export.finish().unwrap_or_else(|e| panic!("{what}: {e}"));
+            let (from_zip, skipped) = unpack(&saved, HashSet::new()).unwrap();
+            assert_eq!((from_zip.len(), skipped), (2, 0), "{what}");
+            let files = vec![file("wave.gif", &taken.bytes), file("still.png", PNG)];
+            let (from_files, skipped) = selected_files(files, HashSet::new()).unwrap();
+            assert_eq!((from_files.len(), skipped), (2, 0), "{what}");
+            for read in [&from_zip[0], &from_files[0]] {
+                assert_eq!(read.name, "wave");
+                assert!(read.bytes == taken.bytes, "{what}: not a byte changed");
+                assert_eq!(
+                    (read.mime, read.width, read.height),
+                    (taken.mime, taken.width, taken.height),
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    /// Nothing else is let in with them: one that stands still has the limits it had.
+    #[test]
+    fn only_one_that_moves_may_be_larger_and_no_larger_than_by_hand() {
+        let mut wide = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(1025, 8)
+            .write_to(&mut wide, ImageFormat::Png)
+            .unwrap();
+        for (what, bytes) in [
+            ("a still PNG over 1 MiB", padded(PNG, MIB + 1)),
+            ("a still PNG over 1024 pixels wide", wide.into_inner()),
+            ("a GIF with one frame", moving_gif(1025, 1)),
+            (
+                "a GIF with one frame over 1 MiB",
+                padded(&moving_gif(64, 1), MIB + 1),
+            ),
+            ("a GIF over 4 MiB", padded(MOVING_GIF, 4 * MIB + 1)),
+            ("a WebP over 4 MiB", padded(MOVING_WEBP, 4 * MIB + 1)),
+            ("a PNG over 4 MiB", padded(MOVING_PNG, 4 * MIB + 1)),
+            ("a GIF over 2048 pixels wide", moving_gif(2049, 2)),
+            (
+                "a GIF over 1 MiB that breaks off",
+                padded(&MOVING_GIF[..60], MIB + 1),
+            ),
+        ] {
+            assert!(
+                Export::new(1).unwrap().push("wave", &bytes).is_err(),
+                "{what}"
+            );
+            let zipped = archive(&[("wave.gif", &bytes), ("cup.png", PNG)]);
+            let (images, skipped) = unpack(&zipped, HashSet::new()).unwrap();
+            assert_eq!((images.len(), skipped), (1, 1), "{what}");
+            let files = vec![file("wave.gif", &bytes), file("cup.png", PNG)];
+            let (images, skipped) = selected_files(files, HashSet::new()).unwrap();
+            assert_eq!((images.len(), skipped), (1, 1), "{what}");
+            // Nor is it one of those that are fetched one by one.
+            assert!(one_picture(bytes).is_err(), "{what}");
+        }
+        assert!(one_picture(moving_gif(1025, 2)).is_err());
+        assert!(one_picture(padded(MOVING_GIF, MIB + 1)).is_err());
+    }
+
+    /// A small file that unfolds into much: what all of its pictures may be together is what
+    /// it was, however large one of them may be.
+    #[test]
+    fn a_zip_of_large_pictures_that_move_keeps_to_what_a_zip_may_hold() {
+        let large = padded(MOVING_GIF, 4 * MIB);
+        let zip_of = |count: usize, bytes: &[u8]| {
+            let names: Vec<String> = (0..count).map(|n| format!("p{n}.gif")).collect();
+            let files: Vec<_> = names.iter().map(|name| (name.as_str(), bytes)).collect();
+            archive(&files)
+        };
+        let six = zip_of(6, &large);
+        assert!(six.len() < MIB, "{}", six.len());
+        assert_eq!(unpack(&six, HashSet::new()).unwrap().0.len(), 6);
+        let seven = zip_of(7, &large);
+        assert!(matches!(
+            unpack(&seven, HashSet::new()),
+            Err(Error::BadEmojiZip)
+        ));
+        // What cannot be a picture that moves is not even unfolded: it is left out as before.
+        let names: Vec<String> = (0..20).map(|n| format!("p{n}.bmp")).collect();
+        let empty = vec![0; 3 * MIB];
+        let mut files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &*empty)).collect();
+        files.push(("cup.png", PNG));
+        let (images, skipped) = unpack(&archive(&files), HashSet::new()).unwrap();
+        assert_eq!((images.len(), skipped), (1, 20));
+        // Its pixels count like any other's, before it is read.
+        let wide = moving_gif(2048, 2);
+        assert!(picture(&wide, &mut (2048 * 24)).unwrap().is_some());
+        assert!(picture(&wide, &mut (2048 * 24 - 1)).is_err());
     }
 
     #[test]

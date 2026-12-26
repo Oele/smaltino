@@ -699,7 +699,7 @@ struct AddEmoji: View {
                             .disabled(busy)
                             .accessibilityIdentifier("emoji-zip-pick")
                     } footer: {
-                        Text(t("PNG, GIF, JPEG or WebP up to 1 MiB each. ZIP up to 16 MiB.")).formNote()
+                        Text(t("PNG, GIF, JPEG or WebP up to 1 MiB each, or 4 MiB if it moves. ZIP up to 16 MiB.")).formNote()
                     }
                     .raised()
                     Section {
@@ -714,7 +714,7 @@ struct AddEmoji: View {
                         VStack(alignment: .leading, spacing: Space.xxs) {
                             Text(t("Includes pictures in subfolders."))
                                 .accessibilityIdentifier("emoji-folder-includes")
-                            Text(t("PNG, GIF, JPEG or WebP up to 1 MiB each. Select up to 16 MiB in total."))
+                            Text(t("PNG, GIF, JPEG or WebP up to 1 MiB each, or 4 MiB if it moves. Select up to 16 MiB in total."))
                         }
                         .formNote().lineLimit(nil).fixedSize(horizontal: false, vertical: true)
                         .accessibilityElement(children: .contain)

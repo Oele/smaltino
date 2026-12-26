@@ -27267,16 +27267,17 @@ test("a ring is declined, and one that is given up goes by itself", async ({ bro
  * of `token`; the call itself is never joined, so the ring is given up after some seconds. No
  * SFU is needed for that: it rings on every lab server. The ring lasts `lifetime` ms at
  * most. With `from`, it says that it goes on from that ring, as smaltino's own does when the
- * homeserver had ended its caller's membership of the call. Returns the ring's event ID.
+ * homeserver had ended its caller's membership of the call. With `intent` null it does not say
+ * whether it is a voice or a video call, as other apps may not. Returns the ring's event ID.
  */
-async function ringFor(token: string, room: string, user: User, lifetime = 60_000, from?: string): Promise<string> {
+async function ringFor(token: string, room: string, user: User, lifetime = 60_000, from?: string, intent: string | null = "audio"): Promise<string> {
   const answer = await fetch(`${LAB}/_matrix/client/v3/rooms/${encodeURIComponent(room)}/send/org.matrix.msc4075.rtc.notification/ring-${runId()}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
     body: JSON.stringify({
       "m.mentions": { user_ids: [user.userId] },
       notification_type: "ring",
-      "m.call.intent": "audio",
+      "m.call.intent": intent ?? undefined,
       sender_ts: Date.now(),
       lifetime,
       "net.oele.smaltino.goes_on_from": from,
@@ -27371,8 +27372,9 @@ test("a call invitation in the form MSC4075 has now rings in a conversation of t
     // An ordinary event: no ring, no word, nothing told; the first form's ring after it rings.
     await inCallByState(annToken, bell, ann, true);
     const invited = await inviteToCall(annToken, bell, forBen);
-    const first = await ringFor(annToken, bell, ben);
+    const first = await ringFor(annToken, bell, ben, 60_000, undefined, null);
     await expect(ringing).toBeVisible({ timeout: 30_000 });
+    await expect(ringing.locator(".ring-kind")).toHaveText("Incoming call");
     await expect(word(first)).toContainText(`${ann.name} started a call`);
     await expect(b.getByRole("alert")).toHaveCount(1);
     await expect(word(invited)).toHaveCount(0);
@@ -27396,6 +27398,8 @@ test("a call invitation in the form MSC4075 has now rings in a conversation of t
   await inCallByState(annToken, bell, ann, true);
   const given = await inviteToCall(annToken, bell, forBen);
   await expect(ringing).toBeVisible({ timeout: 30_000 });
+  // (The invitation says nothing of voice or video, and so neither does the ring.)
+  await expect(ringing.locator(".ring-kind")).toHaveText("Incoming call");
   await expect(word(given)).toContainText(`${ann.name} started a call`);
   await expect(word(given).getByRole("button", { name: "Join" })).toBeVisible();
   await expect(row(b, "Bell")).toContainText(`${ann.name}: Call`);
@@ -27731,12 +27735,12 @@ test("with no tab open, a ring whose caller gives up is a missed call at once, a
     await pushRing(await ringFor(annToken, kiln, ben, 10_000));
     await expect.poll(() => shownByWorker(b, app), { timeout: 30_000 }).toEqual([missed(2)]);
 
-    // She rings once more, and Ben answers on another device of his: the ring goes, and
-    // nothing is said of it.
+    // She rings once more, from an app that does not say whether by voice or by video, and Ben
+    // answers on another device of his: the ring goes, and nothing is said of it.
     await b.goto("about:blank");
-    await pushRing(await ringFor(annToken, kiln, ben));
+    await pushRing(await ringFor(annToken, kiln, ben, 60_000, undefined, null));
     const ringShown = async () => (await shownByWorker(b, app)).filter((shown) => shown.tag === kiln);
-    await expect.poll(ringShown, { timeout: 30_000 }).toEqual([ringing]);
+    await expect.poll(ringShown, { timeout: 30_000 }).toEqual([{ ...ringing, body: "Incoming call" }]);
     await inCallByState(benToken, kiln, ben, true);
     await expect.poll(ringShown, { timeout: 20_000 }).toEqual([]);
     // (The missed calls of before stand as they were, if their time has not closed them.)
@@ -29085,7 +29089,7 @@ test("selected pictures are previewed in order and imported once for everyone in
   expect(await adding.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await open.press("Enter");
   await expect(files).toBeFocused();
-  await expect(files).toHaveAccessibleDescription("PNG, GIF, JPEG or WebP up to 1 MiB each. Select up to 16 MiB in total.");
+  await expect(files).toHaveAccessibleDescription("PNG, GIF, JPEG or WebP up to 1 MiB each, or 4 MiB if it moves. Select up to 16 MiB in total.");
   await files.setInputFiles(PICTURE);
   await expect(rows).toHaveText([":picture:"]);
   await dialog.getByRole("button", { name: "Cancel" }).click();

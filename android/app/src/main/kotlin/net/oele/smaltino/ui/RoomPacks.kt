@@ -145,7 +145,7 @@ internal fun RoomPacks(client: Client, roomId: String, joined: Boolean, onShare:
         addingTo = null
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         change(key) {
-            putPictures(context, uris) { client.fillPack(roomId, key, it.name, it.bytes) }
+            putPictures(context, uris) { picture, file -> client.fillPack(roomId, key, picture.name, picture.bytes, file) }
         }
     }
     var making by remember { mutableStateOf(false) }

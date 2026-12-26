@@ -282,8 +282,12 @@ fun wording(ring: Ring): String {
     }
 }
 
-/** Whether a ring is for a voice or a video call, said under who is calling. */
-fun ringKind(video: Boolean): String = if (video) t("Incoming video call") else t("Incoming voice call")
+/** Whether a ring is for a voice or a video call ([Ring.video]), said under who is calling; not where the caller's app does not say. */
+fun ringKind(video: Boolean?): String = when (video) {
+    true -> t("Incoming video call")
+    false -> t("Incoming voice call")
+    null -> t("Incoming call")
+}
 
 /**
  * One file of a message, by an ID of its own (which the core forwards that file alone by): what it

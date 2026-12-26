@@ -441,6 +441,14 @@ export interface EmojiFile {
   bytes: Uint8Array;
 }
 
+/**
+ * A picture for a pack, by the name it is to have there. `file` is what the user knows it by, its
+ * file's name with its ending: one that cannot go into a pack is refused in words that say it.
+ */
+export interface PictureForPack extends EmojiFile {
+  file?: string;
+}
+
 /** Someone a message points at: `text` is what stands for them in the message, "@Ann" say. */
 export interface Mention {
   user_id: string;
@@ -1650,20 +1658,20 @@ export class Client {
   /**
    * Uploads a picture into a pack of a room; resolves to the name it got there. The core makes a
    * large one smaller; one that cannot go into a pack fails as `PictureRefused`, in words that
-   * name it.
+   * name its file.
    */
-  addToPack(roomId: string, key: string, picture: EmojiFile, usage: PackUse = "both"): Promise<string> {
-    return this.call("addToPack", [roomId, key, picture.name, picture.bytes, usage], [picture.bytes.buffer]);
+  addToPack(roomId: string, key: string, picture: PictureForPack, usage: PackUse = "both"): Promise<string> {
+    return this.call("addToPack", [roomId, key, picture.name, picture.bytes, usage, picture.file], [picture.bytes.buffer]);
   }
 
   /** As `addToPack`, beside the pictures that are there: a name that is taken gets a number. Resolves to the name it got. */
-  fillPack(roomId: string, key: string, picture: EmojiFile): Promise<string> {
-    return this.call("fillPack", [roomId, key, picture.name, picture.bytes], [picture.bytes.buffer]);
+  fillPack(roomId: string, key: string, picture: PictureForPack): Promise<string> {
+    return this.call("fillPack", [roomId, key, picture.name, picture.bytes, picture.file], [picture.bytes.buffer]);
   }
 
   /** Uploads a picture, for a pack; resolves to what the pack is to hold of it (`putInOwnPack`). Made smaller or refused as by `addToPack`. */
-  uploadForPack(picture: EmojiFile): Promise<PackImage> {
-    return this.call("uploadForPack", [picture.name, picture.bytes], [picture.bytes.buffer]);
+  uploadForPack(picture: PictureForPack): Promise<PackImage> {
+    return this.call("uploadForPack", [picture.name, picture.bytes, picture.file], [picture.bytes.buffer]);
   }
 
   /**

@@ -103,7 +103,7 @@ private suspend fun readPictures(resolver: ContentResolver, uris: List<Uri>): Li
     return uris.map { uri ->
         val (name, bytes) = readDocument(resolver, uri, remaining)
         remaining -= bytes.size
-        // Never suggest a URI as a shortcode. Core counts missing names and pictures over 1 MiB as skipped.
+        // Never suggest a URI as a shortcode. Core counts missing names and pictures that are too large as skipped.
         EmojiFile(name?.takeIf { it.length <= PATH_LIMIT }.orEmpty(), bytes)
     }
 }
@@ -411,8 +411,8 @@ internal fun EmojiImportDialog(
                     if (preview == null || preview.images.isEmpty()) {
                         count?.let { Text(it) }
                         Text(
-                            if (pictures) t("PNG, GIF, JPEG or WebP up to 1 MiB each. Select up to 16 MiB in total.")
-                            else t("PNG, GIF, JPEG or WebP up to 1 MiB each. ZIP up to 16 MiB.")
+                            if (pictures) t("PNG, GIF, JPEG or WebP up to 1 MiB each, or 4 MiB if it moves. Select up to 16 MiB in total.")
+                            else t("PNG, GIF, JPEG or WebP up to 1 MiB each, or 4 MiB if it moves. ZIP up to 16 MiB.")
                         )
                     }
                 }

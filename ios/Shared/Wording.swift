@@ -125,9 +125,14 @@ func ringWording(_ ring: Ring) -> String {
     }
 }
 
-/// Whether a ring is for a voice or a video call, said under who is calling.
+/// Whether a ring is for a voice or a video call, said under who is calling; not where the
+/// caller's app does not say.
 func ringKind(_ ring: Ring) -> String {
-    ring.video ? t("Incoming video call") : t("Incoming voice call")
+    switch ring.video {
+    case true?: t("Incoming video call")
+    case false?: t("Incoming voice call")
+    case nil: t("Incoming call")
+    }
 }
 
 /// What the notification of a ring says: who is calling, and where (`ringWording`), also with

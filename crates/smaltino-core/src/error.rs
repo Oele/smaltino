@@ -129,9 +129,10 @@ pub enum Error {
     NoSuchPack,
     StickerNeedsAName,
     BadEmojiZip,
-    /// A picture chosen for a pack, called so, that cannot go into one (`stickers/by_hand.rs`):
-    /// others that were chosen with it can.
-    PictureRefused(String, NotTaken),
+    /// A picture chosen for a pack that cannot go into one (`stickers/by_hand.rs`), and what its
+    /// file is called, where that is known ([`Error::of_file`]): others that were chosen with it
+    /// can.
+    PictureRefused(Option<String>, NotTaken),
     /// More, or larger, pictures than a ZIP of a pack holds.
     PackTooLarge,
     EmojiPreviewChanged,
@@ -341,8 +342,9 @@ impl std::fmt::Display for Error {
             Self::NoSuchPack => t("that pack of stickers is not there (any more)"),
             Self::StickerNeedsAName => t("a sticker needs a name of letters or digits"),
             Self::BadEmojiZip => t("cannot read these emoji files or they are too large"),
-            Self::PictureRefused(name, why) => {
-                let name: &[(&str, &dyn std::fmt::Display)] = &[("name", name)];
+            Self::PictureRefused(file, why) => {
+                let name = file.clone().unwrap_or_else(|| t("This picture"));
+                let name: &[(&str, &dyn std::fmt::Display)] = &[("name", &name)];
                 match why {
                     NotTaken::Kind => t_with(
                         "{name} cannot be shown by every app. Choose a PNG, JPEG, GIF or WebP picture.",

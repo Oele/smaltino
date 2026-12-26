@@ -368,13 +368,11 @@ impl App {
             config.sticky_event_type = vermiculatum_matrix_sdk::StickyEventType::Stable;
         }
         config.notify = notify;
-        // What it says of itself: what the ring it answers said. A call that rings is one to
-        // talk, unless it is begun as a video call ([`App::join_person_call`]).
-        if let Some(video) = answering
-            .as_ref()
-            .and_then(|rung| rung.video)
-            .or((notify == Some(Kind::Ring)).then_some(false))
-        {
+        // What it says of itself: what the ring it answers said. One that said nothing, and a
+        // call that rings, is one to talk, unless it is begun as a video call
+        // ([`App::join_person_call`]).
+        if answering.is_some() || notify == Some(Kind::Ring) {
+            let video = answering.as_ref().and_then(|rung| rung.video) == Some(true);
             config.upkeep.intent = Some(if video { VIDEO } else { AUDIO }.to_owned());
         }
         tracing::info!(
@@ -1081,7 +1079,7 @@ async fn who_rang(room: &matrix_sdk::Room, mut rung: Rung) -> Rung {
         }
         rung.caller.get_or_insert(heard.caller);
         rung.sent.get_or_insert(heard.sent);
-        rung.video.get_or_insert(heard.video);
+        rung.video = rung.video.or(heard.video);
     }
     rung
 }

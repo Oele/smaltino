@@ -86,9 +86,10 @@ pub struct Ring {
     pub caller: Person,
     /// Whether to ring, as for a phone call; otherwise it is enough to say so once.
     pub rings: bool,
-    /// Whether it rings for a video call, as whoever calls says (`m.call.intent`); answered,
-    /// our own camera stays off all the same. (Smaltino before this said so of every call.)
-    pub video: bool,
+    /// Whether it rings for a video call, or for one to talk, as whoever calls says
+    /// (`m.call.intent`); none where they do not say, as other apps may not. Answered, our own
+    /// camera stays off all the same. (Smaltino before this said video of every call.)
+    pub video: Option<bool>,
     /// When it stops by itself: milliseconds since 1970.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub until: u64,
@@ -416,8 +417,8 @@ pub(crate) struct Rung {
     pub(crate) caller: Option<OwnedUserId>,
     /// When it went out, by the homeserver's clock (milliseconds since 1970), where known.
     pub(crate) sent: Option<u64>,
-    /// Whether it rang for a video call, where that is known: the call that answers it says
-    /// the same.
+    /// Whether it rang for a video call, where that is known and it said so: the call that
+    /// answers it says the same, and else that it is one to talk.
     pub(crate) video: Option<bool>,
     /// Until when a call joined in the room answers it: milliseconds since 1970.
     until: u64,
@@ -661,8 +662,8 @@ pub(crate) struct Heard {
     /// When it went out, by the homeserver's clock: milliseconds since 1970.
     pub(crate) sent: u64,
     kind: Kind,
-    /// Whether it says that it is a video call: see [`Ring::video`].
-    pub(crate) video: bool,
+    /// Whether it says that it is a video call, or one to talk: see [`Ring::video`].
+    pub(crate) video: Option<bool>,
     /// When it stops holding: milliseconds since 1970.
     pub(crate) until: u64,
     pub(crate) form: Form,
@@ -791,7 +792,7 @@ impl Heard {
             room_avatar,
             caller,
             rings: self.kind == Kind::Ring,
-            video: self.kind == Kind::Ring && self.video,
+            video: self.video.filter(|_| self.kind == Kind::Ring),
             until: self.until,
             event_id: self.event_id.to_string(),
             goes_on_from: self.goes_on_from.map(|id| id.to_string()),
@@ -1121,7 +1122,11 @@ pub(crate) fn heard_of(raw: &Raw<AnySyncTimelineEvent>, own: &UserId, two: bool)
         caller,
         sent,
         kind,
-        video: invite.notification().intent.as_deref() == Some(VIDEO),
+        video: match invite.notification().intent.as_deref() {
+            Some(VIDEO) => Some(true),
+            Some(AUDIO) => Some(false),
+            _ => None,
+        },
         // Its time runs from when its sender made it: under the stable name never later than
         // the homeserver took it (MSC4075), under the older one up to twenty seconds later.
         until: invite.expires_ts(sent, now_ms()),
@@ -1273,7 +1278,7 @@ async fn ring_until_over(heard: Heard, room: Room, ears: Ears) {
         membership,
         caller: Some(caller_id.clone()),
         sent: Some(sent),
-        video: Some(ring.video),
+        video: ring.video,
         until: ring.until,
     };
     put_on(&rings, &lately, (room.room_id(), &ring), kept);
@@ -1595,7 +1600,7 @@ impl App {
                 video: before
                     .as_ref()
                     .and_then(|rung| rung.video)
-                    .or_else(|| known.as_ref().map(|ring| ring.video)),
+                    .or_else(|| known.as_ref().and_then(|ring| ring.video)),
                 caller: before
                     .as_ref()
                     .and_then(|rung| rung.caller.clone())
@@ -1661,7 +1666,7 @@ impl App {
             membership: None,
             caller: OwnedUserId::try_from(on.caller.user_id).ok(),
             sent: None,
-            video: Some(on.video),
+            video: on.video,
             until: on.until,
         })
     }
@@ -1766,7 +1771,7 @@ impl App {
                     membership,
                     caller: OwnedUserId::try_from(on.caller.user_id).ok(),
                     sent,
-                    video: Some(on.video),
+                    video: on.video,
                     until: on.until.max(now_ms() + ANSWER_JOINS_WITHIN_MS),
                 },
             );
@@ -2081,6 +2086,51 @@ mod tests {
             heard_of(&word("shout"), &me, true).unwrap().kind,
             Kind::Notification
         );
+    }
+
+    /// The apps say "Incoming call" of one that does not say whether to talk or by video.
+    #[test]
+    fn a_ring_says_whether_it_is_by_video_only_where_its_caller_did() {
+        let me = UserId::parse(ME).unwrap();
+        let room = RoomId::parse("!r:x").unwrap();
+        let sent = now_ms() - 1_000;
+        let rung = |event: &serde_json::Value, two: bool| {
+            let caller = Person {
+                user_id: THEM.to_owned(),
+                display_name: None,
+                avatar_url: None,
+            };
+            let heard = heard_of(&raw(event), &me, two).unwrap();
+            let ring = heard.ring(&room, String::new(), None, caller);
+            (ring.rings, ring.video)
+        };
+        for (intent, video) in [
+            (json!("video"), Some(true)),
+            (json!("audio"), Some(false)),
+            (json!("screen"), None),
+            (json!(null), None),
+        ] {
+            let word = |kind: &str| {
+                let mut event = json!({
+                    "type": notification::EVENT_TYPE, "event_id": "$ring", "sender": THEM,
+                    "origin_server_ts": sent, "content": {
+                        "m.mentions": { "room": true }, "notification_type": kind,
+                        "sender_ts": sent, "lifetime": 30_000,
+                    },
+                });
+                if !intent.is_null() {
+                    event["content"]["m.call.intent"] = intent.clone();
+                }
+                event
+            };
+            assert_eq!(rung(&word("ring"), false), (true, video), "{intent}");
+            // One that is only told of is not said to be either.
+            assert_eq!(rung(&word("notification"), true), (false, None), "{intent}");
+        }
+        // The newer shape, which says it in the same place.
+        assert_eq!(rung(&invite(sent, &json!({})), true), (true, None));
+        let by_video = invite(sent, &json!({ "m.call.intent": "video" }));
+        assert_eq!(rung(&by_video, true), (true, Some(true)));
     }
 
     #[test]

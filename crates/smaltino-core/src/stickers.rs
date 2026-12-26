@@ -902,10 +902,11 @@ impl App {
 
     /// Uploads a picture that the user chose for a pack, called `name`: resolves to what a pack
     /// is to hold of it, for [`App::put_in_own_pack`]. A large one is made smaller here, and what
-    /// not every app can show is refused ([`Error::PictureRefused`]). Not encrypted, as nothing
-    /// in a pack is.
+    /// not every app can show is refused ([`Error::PictureRefused`]), in words that do not name
+    /// it unless they are told its file's name ([`Error::of_file`]). Not encrypted, as nothing in
+    /// a pack is.
     pub async fn upload_for_pack(&self, name: &str, bytes: Vec<u8>) -> Result<PackImage> {
-        let picture = by_hand::for_pack(name, bytes)?;
+        let picture = by_hand::for_pack(bytes)?;
         let size = picture.bytes.len() as u64;
         Ok(PackImage {
             name: name.to_owned(),
@@ -967,7 +968,7 @@ impl App {
         bytes: Vec<u8>,
         usage: PackUse,
     ) -> Result<String> {
-        let picture = by_hand::for_pack(name, bytes)?;
+        let picture = by_hand::for_pack(bytes)?;
         self.put_in_pack(room_id, key, name, picture, usage).await
     }
 

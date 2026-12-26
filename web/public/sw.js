@@ -208,9 +208,10 @@ function announced(announcement, say, showing) {
 
 /**
  * The title and the words below it of a call that the core found: who is calling, and where
- * if that is not said by who, and whether by voice or by video (Ringing.tsx); or, rung for and over by now, that it
- * was missed (notify.ts, `announceMissed`), said by `showMissed`. Where `showing` is to say
- * nothing of who, that someone is calling, or that a call was missed.
+ * if that is not said by who, and whether by voice or by video, if the caller's app says
+ * (Ringing.tsx); or, rung for and over by now, that it was missed (notify.ts, `announceMissed`),
+ * said by `showMissed`. Where `showing` is to say nothing of who, that someone is calling, or
+ * that a call was missed.
  */
 function rung(ring, say, showing) {
   const name = ring.caller.display_name ?? localpart(ring.caller.user_id);
@@ -223,7 +224,8 @@ function rung(ring, say, showing) {
   }
   if (showing === "nothing") return { title: say.incoming, body: "" };
   if (ring.rings) {
-    return { title: elsewhere ? filled(say.callingIn, { name, room }) : filled(say.calling, { name }), body: ring.video ? say.incomingVideo : say.incomingVoice };
+    const body = ring.video == null ? say.incoming : ring.video ? say.incomingVideo : say.incomingVoice;
+    return { title: elsewhere ? filled(say.callingIn, { name, room }) : filled(say.calling, { name }), body };
   }
   return { title: elsewhere ? filled(say.startedIn, { name, room }) : filled(say.started, { name }), body: "" };
 }
