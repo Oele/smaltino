@@ -290,9 +290,11 @@ export function Picker({
   const [fromSignal, setFromSignal] = useState(false);
   const fail = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
   const load = useCallback(() => client.imagePacks(roomId).then(setPacks), [client, roomId]);
+  // (Read again with each way back to the stickers: an emoji taken out may have been one too.)
+  const atStickers = tab === "stickers";
   useEffect(() => {
     load().catch(fail);
-  }, [load]);
+  }, [load, atStickers]);
 
   useEscape(onClose);
 

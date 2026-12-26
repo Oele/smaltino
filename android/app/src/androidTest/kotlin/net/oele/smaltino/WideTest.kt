@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.view.View
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
@@ -32,6 +33,8 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.lifecycle.Lifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage as LifecycleStage
 import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import kotlin.math.abs
@@ -99,7 +102,21 @@ class WideTest : AppTest() {
      */
     private fun screen(size: String?) {
         shell(if (size == null) "wm size reset" else "wm size $size")
+        // (Until the app's window has it, where it is not turned.)
+        if (size != null) {
+            val wide = size.substringBefore('x').toInt()
+            waitUntil("the window $size") { shownWindow()?.width == wide }
+        }
         app.waitForIdle()
+    }
+
+    /** The window of the app's screen that is up, anew where the change of size made it anew. */
+    private fun shownWindow(): View? {
+        var shown: View? = null
+        instrumentation.runOnMainSync {
+            shown = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(LifecycleStage.RESUMED).firstOrNull()?.window?.decorView
+        }
+        return shown
     }
 
     private fun turn(rotation: Int) {
@@ -303,14 +320,14 @@ class WideTest : AppTest() {
         app.waitForIdle()
         val tops = buttons.map { app.onNodeWithTag(it).assertIsDisplayed().fetchSemanticsNode().boundsInWindow }
         assertTrue("all in one row: $tops", tops.all { abs(it.top - tops[0].top) < 1f })
-        val foot = app.activity.window.decorView.height
+        val foot = shownWindow()!!.height
         assertTrue("their names above the screen's foot, $foot: $tops", tops.all { it.bottom <= foot + 1 })
         shot("low-attach")
         back()
         waitUntil("the panel gone") { !shownNow(hasTestTag("attach-panel")) }
 
-        // A tablet held sideways.
-        screen("2400x1500")
+        // A large tablet held sideways, 1143 by 686dp: beside the list there is room for more than a page.
+        screen("3000x1800")
         waitFor("the list in a pane of its own", hasTestTag("list-pane"))
         waitFor("the message", hasText("the kiln is lit") and inDetail)
         app.onNode(hasText("the kiln is lit") and inDetail).performTouchInput { longClick() }
@@ -321,11 +338,21 @@ class WideTest : AppTest() {
         back()
         waitUntil("the actions gone") { !shownNow(hasText(t("Delete")) and hasClickAction()) }
 
+        // The attach panel there: whole too.
+        waitFor("the plus", hasContentDescription(t("Attach")) and isEnabled())
+        app.onNode(hasContentDescription(t("Attach"))).performClick()
+        waitFor("the panel's last button", hasTestTag(buttons.last()))
+        app.waitForIdle()
+        for (one in buttons) app.onNodeWithTag(one).assertIsDisplayed()
+        shot("wide-attach")
+        back()
+        waitUntil("the panel gone") { !shownNow(hasTestTag("attach-panel")) }
+
         app.onNodeWithTag("room-title").performClick()
         waitFor("the room's info", hasText(t("Room info")))
         waitFor("one of its rows", hasText(t("Files")) and hasClickAction())
         val row = app.onNode(hasText(t("Files")) and hasClickAction()).fetchSemanticsNode().size.width / dp
-        assertTrue("a row of the info $row wide", row <= 641f)
+        assertTrue("a row of the info $row dp wide, not a page's 640", abs(row - 640f) < 2f)
         shot("wide-info")
         back()
         waitFor("the conversation again", hasTestTag("composer"))

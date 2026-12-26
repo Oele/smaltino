@@ -347,7 +347,8 @@ async fn taken_in(room: &Room, id: &EventId, change: &EventId) {
 
 /// The events of a room that this device holds in one piece, up to the newest: it knows all that
 /// happened to each of them, and since. (The SDK lets go of what came before a gap in what sync
-/// brought. What it stored of that stays as it was, whatever became of it in the gap.)
+/// brought, but for a room that is open, whose older events are left out here. What it stored of
+/// those stays as it was, whatever became of it in the gap.)
 struct OnePiece {
     ids: HashSet<OwnedEventId>,
     newest: OwnedEventId,
@@ -360,7 +361,7 @@ struct OnePiece {
 impl OnePiece {
     async fn of(room: &Room) -> Option<Self> {
         let (cache, _held) = event_cache(room).await.ok()?;
-        let events = cache.events().await.ok()?;
+        let events = cache.events_since_a_gap().await.ok()?;
         let mut piece = Self {
             newest: events
                 .iter()
