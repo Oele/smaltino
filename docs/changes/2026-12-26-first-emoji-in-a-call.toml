@@ -1,0 +1,4 @@
+en = "Fixed: the first emoji someone showed in an encrypted call was sometimes never seen by the others."
+nl = "Verholpen: de eerste emoji die iemand in een versleuteld gesprek toonde, was soms nooit te zien bij de anderen."
+es = "Corregido: a veces los demás no veían nunca el primer emoji que alguien mostraba en una llamada cifrada."
+platforms = ["web", "android", "ios"]

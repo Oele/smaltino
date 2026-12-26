@@ -3831,6 +3831,69 @@ async fn in_a_call(
     Some((call, heard))
 }
 
+/// An emoji shown in a call is encrypted as a message is, and is often the first thing its
+/// sender says in the room: it can be there before the key that reads it, which travels on the
+/// other connection. It is shown when the key has come. (Before, it was never seen there.)
+#[tokio::test(flavor = "multi_thread")]
+async fn an_emoji_in_a_call_that_arrives_before_its_key_is_shown_when_the_key_comes() {
+    let Some(lab) = lab_url() else { return };
+    let proxy = Proxy::start(&lab);
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let run = common::run();
+    let (una_name, vic_name) = (format!("lateuna{run}"), format!("latevic{run}"));
+    register(&lab, &una_name, "una-secret-1").await;
+    register(&lab, &vic_name, "vic-secret-1").await;
+    let (una, _una_sub, mut una_rooms) = syncing(&store, &lab, &una_name, "una-secret-1").await;
+    let (vic, _vic_sub, mut vic_rooms) =
+        syncing(&store, proxy.url(), &vic_name, "vic-secret-1").await;
+    let room = shared_room(&lab, (&una, &mut una_rooms), (&vic, &mut vic_rooms)).await;
+    let Some((unas, mut una_heard)) = in_a_call(&una, &room).await else {
+        return;
+    };
+    let Some((_vics, mut vic_heard)) = in_a_call(&vic, &room).await else {
+        return;
+    };
+    // Both have the keys to the other's voice: the next one that comes is to the emoji.
+    for (heard, who) in [(&mut una_heard, "una"), (&mut vic_heard, "vic")] {
+        wait_for(heard, &format!("the other's key, at {who}"), |all| {
+            all.iter()
+                .any(|u| matches!(u, CallUpdate::Key { key } if !key.own))
+                .then_some(())
+        })
+        .await;
+    }
+    let shown = |all: &Vec<CallUpdate>| {
+        all.iter()
+            .any(|u| {
+                matches!(u, CallUpdate::Gestures { emoji, .. }
+                    if emoji.len() == 1 && emoji[0].emoji == "👍")
+            })
+            .then_some(())
+    };
+
+    // (With a new key: the word that the call began was encrypted too, and brought the first.)
+    let id = <&matrix_sdk::ruma::RoomId>::try_from(room.as_str()).unwrap();
+    let unas_room = una.client().get_room(id).unwrap();
+    unas_room.discard_room_key().await.unwrap();
+    let key = brings_a_key(&vic);
+    let held = proxy
+        .add(&with(&key, json!({ "action": "hold", "times": 1 })))
+        .await;
+    unas.react("👍").await.unwrap();
+    wait_for(&mut una_heard, "una's emoji, at una", shown).await;
+    proxy
+        .wait_for("the key to the emoji, kept at the proxy", &key, |answers| {
+            answers.iter().any(|a| a.state == "held").then_some(())
+        })
+        .await;
+    // Time enough for the emoji itself, which cannot be read yet.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(shown(&vic_heard.borrow()).is_none(), "read without its key");
+    proxy.release(held).await;
+    wait_for(&mut vic_heard, "una's emoji, at vic", shown).await;
+}
+
 /// Has the room list's sync of `app` wait at the proxy from its next request on, until the
 /// rule returned is taken out: whatever happens meanwhile comes to `app` in one answer.
 ///
