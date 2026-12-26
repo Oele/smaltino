@@ -5061,18 +5061,19 @@ diff -ruN a/src/media.rs b/src/media.rs
 diff -ruN a/src/room/mod.rs b/src/room/mod.rs
 --- a/src/room/mod.rs
 +++ b/src/room/mod.rs
-@@ -11,6 +11,10 @@
+@@ -11,6 +11,11 @@
  // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  // See the License for the specific language governing permissions and
  // limitations under the License.
 +//
 +// Changed for smaltino: a room marked as direct, or not any more, is so at once, before a sync
-+// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`, and `redact_correction`. See
-+// vendor/README.md and vendor/matrix-sdk.patch.
++// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`, `redact_correction`, and an
++// attachment is sent as the kind of file its info is of. See vendor/README.md and
++// vendor/matrix-sdk.patch.
  
  //! High-level room API
  
-@@ -45,6 +49,7 @@
+@@ -45,6 +50,7 @@
      deserialized_responses::{
          RawAnySyncOrStrippedState, RawSyncOrStrippedState, SyncOrStrippedState,
      },
@@ -5080,7 +5081,7 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
      media::{MediaThumbnailSettings, store::IgnoreMediaRetentionPolicy},
      serde_helpers::extract_relation,
      store::{StateStoreExt, ThreadSubscriptionStatus},
-@@ -54,7 +59,7 @@
+@@ -54,7 +60,7 @@
  #[cfg(feature = "e2e-encryption")]
  use matrix_sdk_common::BoxFuture;
  use matrix_sdk_common::{
@@ -5089,7 +5090,7 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
      executor::{JoinHandle, spawn},
      timeout::timeout,
  };
-@@ -201,6 +206,7 @@
+@@ -201,6 +207,7 @@
  mod member;
  mod messages;
  pub mod power_levels;
@@ -5097,7 +5098,26 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
  pub mod reply;
  
  pub mod calls;
-@@ -397,6 +403,16 @@
+@@ -316,7 +323,17 @@
+ 
+         let (thumbnail_source, thumbnail_info) = $thumbnail.unzip();
+ 
+-        match $content_type.type_() {
++        // (smaltino) The info says what the file is sent as; the media type only
++        // where there is none.
++        let kind = match &$info {
++            Some(AttachmentInfo::Image(_)) => mime::IMAGE,
++            Some(AttachmentInfo::Video(_)) => mime::VIDEO,
++            Some(AttachmentInfo::Audio(_) | AttachmentInfo::Voice(_)) => mime::AUDIO,
++            Some(AttachmentInfo::File(_)) => mime::APPLICATION,
++            None => $content_type.type_(),
++        };
++
++        match kind {
+             mime::IMAGE => {
+                 let info = assign!($info.map(ImageInfo::from).unwrap_or_default(), {
+                     mimetype: Some($content_type.as_ref().to_owned()),
+@@ -397,6 +414,16 @@
      }};
  }
  
@@ -5114,7 +5134,7 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
  impl Room {
      /// Create a new `Room`
      ///
-@@ -911,6 +927,67 @@
+@@ -911,6 +938,67 @@
          // comment pointing to this comment to avoid duplicated explanations.
      }
  
@@ -5182,7 +5202,7 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
      /// Try to load the event and its relations from the
      /// [`EventCache`][crate::event_cache], if it's enabled, or fetch it from
      /// the homeserver.
-@@ -1940,6 +2017,7 @@
+@@ -1940,6 +2028,7 @@
          let request = set_global_account_data::v3::Request::new(user_id.to_owned(), &content)?;
  
          self.client.send(request).await?;
@@ -5190,7 +5210,7 @@ diff -ruN a/src/room/mod.rs b/src/room/mod.rs
          Ok(())
      }
  
-@@ -3511,6 +3589,23 @@
+@@ -3511,6 +3600,23 @@
          self.client.send(request).await
      }
  

@@ -36,6 +36,7 @@ mod emoji_only;
 mod error;
 mod export;
 mod files;
+mod forwarding;
 mod forwards;
 mod full_rooms;
 mod gestures;

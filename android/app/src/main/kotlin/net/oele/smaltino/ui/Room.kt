@@ -1222,8 +1222,9 @@ internal fun openTimeline(client: Client, roomId: String, thread: String?, at: S
 /**
  * Forwards the messages [ids] of the conversation [open] to the rooms [to]: from the
  * conversation itself, and from a picture opened in the room's info. To one, a toast says
- * where it went ([told]), unless it did not; to several, or then, how it went in each is
- * handed over to be shown ([onSummary], SendTo.kt).
+ * where it went ([told]), unless it did not, and before that, where it takes a while, that it
+ * is on its way (a file is fetched first, and goes up again); to several, or where it did not
+ * go, how it went in each is handed over to be shown ([onSummary], SendTo.kt).
  */
 internal fun forwardMessages(
     client: Client,
@@ -1245,12 +1246,17 @@ internal fun forwardMessages(
     val one = to.singleOrNull()
     if (one == null) onSummary(run)
     // In its place among what is sent in each of the rooms (SendOrder.kt).
+    val name = one?.name.orEmpty().ifEmpty { t("Unnamed room") }
+    val long = if (one == null) null else scope.launch {
+        delay(1_000)
+        told.value = Told(t("Forwarding to {room}…", "room" to name))
+    }
     SendOrder.launchAfter(scope, to.map { it.id }) {
         try {
             val all = open.forwardToRooms(ids, to.map { it.id }, run.listener)
+            long?.cancel()
             val first = all.firstOrNull()
             if (one != null && first != null) {
-                val name = one.name.ifEmpty { t("Unnamed room") }
                 if (first.sent) {
                     told.value = Told(if (ids.size == 1) t("Forwarded to {room}.", "room" to name) else t("{n} forwarded to {room}.", "n" to ids.size, "room" to name))
                 } else {
@@ -1259,6 +1265,7 @@ internal fun forwardMessages(
                 }
             }
         } catch (e: ClientException) {
+            long?.cancel()
             // (To several: said in each that was not heard of yet.)
             if (one != null) {
                 told.value = Told(e.message ?: t("That did not work."), failed = true)
@@ -1266,6 +1273,7 @@ internal fun forwardMessages(
                 to.filter { it.id !in run.outcomes }.forEach { run.outcomes[it.id] = SentTo(it.id, false, NotSent.OTHER, e.message, emptyList()) }
             }
         } finally {
+            long?.cancel()
             onFinished()
         }
     }

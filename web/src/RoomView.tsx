@@ -2156,9 +2156,10 @@ function fileAmong(items: TimelineItem[], file: GalleryItem): string | undefined
 
 /**
  * Forwarding messages of `timeline` to other conversations. To one, `say` tells where it went,
- * and `onGone` is called then; to several, or where it did not go, how it went in each stands
- * in `sending`, to be shown for as long as that is wanted (SendTo.tsx). What `forwardTo` gives
- * back is settled once `timeline` is done with it.
+ * and `onGone` is called then (and before that, where it takes a while, that it is on its way:
+ * a file is fetched first, and goes up again); to several, or where it did not go, how it went
+ * in each stands in `sending`, to be shown for as long as that is wanted (SendTo.tsx). What
+ * `forwardTo` gives back is settled once `timeline` is done with it.
  */
 function useForwarding(client: Client, timeline: Timeline | undefined, say: (words: string) => void) {
   // Messages forwarded to several conversations at once: where, and how it went in each so
@@ -2172,17 +2173,24 @@ function useForwarding(client: Client, timeline: Timeline | undefined, say: (wor
     const run = { rooms: to, outcomes: new Map<string, SentTo>(), ids };
     // To several: how it goes in each is shown as it comes. To one: where it went, once it has.
     const several = to.length > 1;
+    const room = to[0]?.name || t("the room");
     if (several) setSending(run);
+    const long = several ? undefined : setTimeout(() => say(t("Forwarding to {room}…", { room })), 1_000);
     return afterSends(
       to.map((r) => r.id),
-      () => timeline.forwardToRooms(ids, to.map((r) => r.id), (one) => heard(to, one)),
-    ).then(
+      () => {
+        // (Until the core has it in its queue, a file is nowhere but in this page: sendOrder.ts.)
+        let queued = () => {};
+        const inQueue = new Promise<void>((there) => (queued = there));
+        void besideOrder(() => inQueue);
+        return timeline.forwardToRooms(ids, to.map((r) => r.id), (one) => heard(to, one), queued).finally(queued);
+      },
+    ).finally(() => clearTimeout(long)).then(
       (all) => {
         // (Heard already as each came; once more, whole, for any that was not.)
         if (several) return all.forEach((one) => heard(to, one));
         const [one] = all;
         if (!one) return;
-        const room = to[0]?.name || t("the room");
         if (one.sent) {
           say(ids.length === 1 ? t("Forwarded to {room}.", { room }) : t("{n} forwarded to {room}.", { n: ids.length, room }));
           onGone?.();
@@ -4262,7 +4270,7 @@ function DeleteMessageDialog({ timeline, id, onClose }: { timeline: Timeline; id
  * M_FORBIDDEN] …").
  */
 function NotSentWhy({ state }: { state: Extract<SendState, { state: "failed" }> }) {
-  const unexplained = state.why === "other" || state.why === "unreadable";
+  const unexplained = state.why === "other" || state.why === "unreadable" || state.why === "not_fetched" || state.why === "too_large_here";
   const detail = state.server_said !== null
     ? t("The server said: {words}", { words: state.server_said })
     : unexplained && state.message.trim() ? state.message : null;
@@ -4290,6 +4298,8 @@ export function unsentWords(why: NotSent): string {
     case "suspended":
       return t("Your account is suspended: you can read, but not send.");
     case "unreadable":
+    case "not_fetched":
+    case "too_large_here":
     case "other":
       return t("Something went wrong while sending.");
   }

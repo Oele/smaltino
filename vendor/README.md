@@ -2335,3 +2335,21 @@ and an older version reads what this one left there, without the field.
 
 When it can go: when Matrix has a way to delete a message with all that belongs to it (MSC3912
 proposes one) and the servers have it, or when matrix-sdk lets a deletion carry more fields.
+
+## matrix-sdk 0.21.0 + a file is sent as the kind its info is of
+
+Ours, 2026-12-26: `matrix-sdk.patch` (`make_media_type!` in `src/room/mod.rs`, some ten lines).
+Not reported upstream.
+
+Why it is needed: an attachment became a picture, a video, sound or a file by its media type
+alone. A picture that was sent as a file (`m.file` with `image/png`), or sound whose media type
+is `application/ogg`, was another kind of message once it was sent on, and lost what it was sent
+with: `AttachmentConfig::extra_content` cannot say it, as the fields the SDK writes itself win.
+
+What it does: where an `AttachmentInfo` is given, its kind is the message's. Without one the media
+type says it, as before; and so it comes to the same for a new attachment, whose info
+`FileParts::of` makes by its media type.
+
+`crates/smaltino-core/tests/forwarding.rs` has it: `a_file_goes_on_with_all_that_was_said_of_it`.
+
+When it can go: when a release of matrix-sdk lets the caller say what kind of message a file is.

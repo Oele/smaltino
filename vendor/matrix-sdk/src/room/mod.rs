@@ -13,8 +13,9 @@
 // limitations under the License.
 //
 // Changed for smaltino: a room marked as direct, or not any more, is so at once, before a sync
-// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`, and `redact_correction`. See
-// vendor/README.md and vendor/matrix-sdk.patch.
+// says so; and on 2026-12-26: `load_or_fetch_event_as_it_is`, `redact_correction`, and an
+// attachment is sent as the kind of file its info is of. See vendor/README.md and
+// vendor/matrix-sdk.patch.
 
 //! High-level room API
 
@@ -322,7 +323,17 @@ macro_rules! make_media_type {
 
         let (thumbnail_source, thumbnail_info) = $thumbnail.unzip();
 
-        match $content_type.type_() {
+        // (smaltino) The info says what the file is sent as; the media type only
+        // where there is none.
+        let kind = match &$info {
+            Some(AttachmentInfo::Image(_)) => mime::IMAGE,
+            Some(AttachmentInfo::Video(_)) => mime::VIDEO,
+            Some(AttachmentInfo::Audio(_) | AttachmentInfo::Voice(_)) => mime::AUDIO,
+            Some(AttachmentInfo::File(_)) => mime::APPLICATION,
+            None => $content_type.type_(),
+        };
+
+        match kind {
             mime::IMAGE => {
                 let info = assign!($info.map(ImageInfo::from).unwrap_or_default(), {
                     mimetype: Some($content_type.as_ref().to_owned()),

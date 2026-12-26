@@ -454,7 +454,7 @@ async fn picture(client: &Client, image: &str, sealed: bool) -> Option<Map<Strin
 }
 
 /// What kind of picture `bytes` are, by how they begin: PNG, JPEG, GIF or WebP; else none.
-fn sniffed(bytes: &[u8]) -> Option<mime::Mime> {
+pub(crate) fn sniffed(bytes: &[u8]) -> Option<mime::Mime> {
     if bytes.starts_with(b"\x89PNG") {
         Some(mime::IMAGE_PNG)
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {

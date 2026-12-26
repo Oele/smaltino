@@ -176,6 +176,8 @@ fun notSentWords(why: NotSent?): String = when (why) {
     NotSent.ROOM_GONE -> t("Not sent: the conversation is gone or was replaced.")
     NotSent.SUSPENDED -> t("Not sent: your account is suspended.")
     NotSent.UNREADABLE -> t("What was shared could not be read.")
+    NotSent.NOT_FETCHED -> t("Not sent: the file could not be fetched.")
+    NotSent.TOO_LARGE_HERE -> t("Not sent: too large to forward from this device.")
     NotSent.OTHER, null -> t("Could not be sent.")
 }
 
@@ -190,7 +192,13 @@ fun unsentWords(why: NotSent): String = when (why) {
     NotSent.TOO_MANY -> t("Too many at once. Try again in a moment.")
     NotSent.NO_CONNECTION -> t("No connection to the server.")
     NotSent.SUSPENDED -> t("Your account is suspended: you can read, but not send.")
-    NotSent.UNREADABLE, NotSent.OTHER -> t("Something went wrong while sending.")
+    NotSent.UNREADABLE, NotSent.NOT_FETCHED, NotSent.TOO_LARGE_HERE, NotSent.OTHER -> t("Something went wrong while sending.")
+}
+
+/** Whether [unsentWords] say no more of a failure than that there was one. */
+fun unexplained(why: NotSent): Boolean = when (why) {
+    NotSent.UNREADABLE, NotSent.NOT_FETCHED, NotSent.TOO_LARGE_HERE, NotSent.OTHER -> true
+    else -> false
 }
 
 /**
@@ -200,7 +208,7 @@ fun unsentWords(why: NotSent): String = when (why) {
  */
 fun unsentDetail(failure: SendState.Failed): String? =
     failure.serverSaid?.let { t("The server said: {words}", "words" to it) }
-        ?: failure.message.takeIf { it.isNotBlank() && (failure.why == NotSent.OTHER || failure.why == NotSent.UNREADABLE) }
+        ?: failure.message.takeIf { it.isNotBlank() && unexplained(failure.why) }
 
 /** What the dialog that says how it went is headed with. */
 private fun headed(sending: SendingTo): String {

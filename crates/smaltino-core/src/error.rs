@@ -92,6 +92,12 @@ pub enum Error {
     /// The server gave the same part of a space's rooms again (`spaces.rs`).
     RepeatedSpacePage,
     NothingToSend,
+    /// A file to be forwarded that could not be fetched, so that no copy of it can go
+    /// (`forwarding.rs`).
+    FileNotFetched(#[source] Box<matrix_sdk::Error>),
+    /// Files to be forwarded that are more together than this device holds at once
+    /// (`forwarding.rs`).
+    TooLargeToForward,
     UnknownCommand(String),
     Notifications(#[from] matrix_sdk::NotificationSettingsError),
     /// This device has yet to hear the account's rules for what is heard (`tending.rs`).
@@ -289,6 +295,8 @@ impl std::fmt::Display for Error {
             }
             Self::RepeatedSpacePage => t("the server repeated a page of rooms in this space"),
             Self::NothingToSend => t("there is nothing to send"),
+            Self::FileNotFetched(_) => t("the file could not be fetched"),
+            Self::TooLargeToForward => t("that is too large to forward from this device"),
             Self::UnknownCommand(command) => t_with(
                 "/{command} is not a command here. To send it as a message, start it with two slashes: //{command}",
                 &[("command", command)],

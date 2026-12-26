@@ -154,10 +154,12 @@ final class MessageWork {
     }
 
     /// Sends messages on to other conversations (or one file of a message: `filesOf`), in the
-    /// order they were said, to each as one written there goes (SendTo.swift). To one, it says so: as one message that was
-    /// sent on, or (`together`) as so many that were chosen; to several, or where it did not
-    /// go, how it went in each (`sending`). `summed`: so to one as well, where the words said
-    /// for a moment would be out of sight (over a picture that is looked at).
+    /// order they were said, to each as one written there goes (SendTo.swift). To one, it says
+    /// so: as one message that was sent on, or (`together`) as so many that were chosen, and
+    /// before that, where it takes a while, that it is on its way (a file is fetched first, and
+    /// goes up again); to several, or where it did not go, how it went in each (`sending`).
+    /// `summed`: so to one as well, where the words said for a moment would be out of sight
+    /// (over a picture that is looked at).
     func forward(_ ids: Set<String>, to rooms: [RoomSummary], together: Bool = false, summed: Bool = false) {
         guard let conversation, !rooms.isEmpty else { return }
         // In the order they were said, whatever the order they were chosen in.
@@ -176,16 +178,21 @@ final class MessageWork {
             return again?.first ?? was
         }
         if summed || rooms.count > 1 { sending = run }
+        let name = rooms.first.map { $0.name.isEmpty ? t("Unnamed room") : $0.name } ?? ""
+        let long = summed || rooms.count > 1 ? nil : Task {
+            try await Task.sleep(for: .seconds(1))
+            tell(t("Forwarding to {room}…", ["room": name]))
+        }
         Task {
+            defer { long?.cancel() }
             let all = await conversation.asking { open in
                 try await open.forwardToRooms(ids: ordered, roomIds: rooms.map(\.id), listener: run.listener)
             }
             all?.forEach(run.heard)
             // (Why it could not be sent at all was said in the toast.)
             run.failRest(.other, nil)
-            guard !summed, rooms.count == 1, let room = rooms.first else { return }
+            guard !summed, rooms.count == 1 else { return }
             if all?.first?.sent == true {
-                let name = room.name.isEmpty ? t("Unnamed room") : room.name
                 tell(together ? t("{n} forwarded to {room}.", ["n": ordered.count, "room": name])
                      : t("Forwarded to {room}.", ["room": name]))
             } else if all != nil {

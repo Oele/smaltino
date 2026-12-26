@@ -32,6 +32,7 @@ import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.Ring
 import net.oele.smaltino.ui.localpart
 import net.oele.smaltino.ui.oneLine
+import net.oele.smaltino.ui.unexplained
 import net.oele.smaltino.ui.wording
 
 /**
@@ -675,12 +676,12 @@ class Notifier(private val context: Context, private val settings: SharedPrefere
             NotSent.NO_CONNECTION -> t("Your answer was not sent: no connection to the server.")
             NotSent.ROOM_GONE -> t("Your answer was not sent: the conversation is gone or was replaced.")
             NotSent.SUSPENDED -> t("Your answer was not sent: your account is suspended.")
-            NotSent.UNREADABLE, NotSent.OTHER -> t("Your answer was not sent.")
+            NotSent.UNREADABLE, NotSent.NOT_FETCHED, NotSent.TOO_LARGE_HERE, NotSent.OTHER -> t("Your answer was not sent.")
         }
         // After it, what the server said; where it said nothing, what the core or the app did,
         // for a failure the words above do not name.
         val after = told.serverSaid?.let { t("The server said: {words}", "words" to it) }
-            ?: problem.takeIf { told.why == NotSent.OTHER || told.why == NotSent.UNREADABLE }
+            ?: problem.takeIf { unexplained(told.why) }
         val said = listOfNotNull(why, after).joinToString("\n")
         val shows = shows()
         if (shows != NotificationShows.NOTHING) {

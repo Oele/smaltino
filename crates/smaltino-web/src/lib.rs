@@ -2968,7 +2968,8 @@ impl Timeline {
 
     /// Forwards messages, in the order given, to each of several rooms, side by side;
     /// resolves to a `SentTo` for each room, in the order of `room_ids`, and `on_sent` is
-    /// called with each as it comes (`TimelineHandle::forward_to_rooms`).
+    /// called with each as it comes, and with null once every room has them in its queue: a
+    /// page closed before that would lose them (`TimelineHandle::forward_to_rooms_telling`).
     #[wasm_bindgen(js_name = forwardToRooms)]
     pub async fn forward_to_rooms(
         &self,
@@ -2976,10 +2977,11 @@ impl Timeline {
         room_ids: Vec<String>,
         on_sent: Function,
     ) -> Result<JsValue, JsError> {
+        let queued = callback::<()>(on_sent.clone());
         to_js(
             &self
                 .handle()?
-                .forward_to_rooms(&ids, &room_ids, callback(on_sent))
+                .forward_to_rooms_telling(&ids, &room_ids, callback(on_sent), queued)
                 .await,
         )
     }
