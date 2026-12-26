@@ -8,6 +8,7 @@
 
 use std::{
     collections::{HashSet, VecDeque},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -256,19 +257,27 @@ enum Asked {
 #[derive(Debug)]
 pub struct CallHandle {
     asked: mpsc::UnboundedSender<Asked>,
+    /// Why the call ended, once it has for a reason worth telling.
+    why: Arc<OnceLock<String>>,
     _running: Subscription,
 }
 
 impl CallHandle {
+    /// What is asked of a call that is over fails with why it ended, where that is known: an
+    /// app may be told of this failure before it gets to the end that its listener was told
+    /// ([`CallUpdate::Ended`]), and shows whichever comes first.
+    fn over(&self) -> Error {
+        let why = self.why.get().cloned();
+        Error::Call(why.unwrap_or_else(|| crate::words::t("the call is over")))
+    }
+
     /// How to get into the SFU that our own media goes to.
     pub async fn own_sfu(&self) -> Result<CallSfu> {
         let (answer, answered) = oneshot::channel();
         self.asked
             .send(Asked::OwnSfu(answer))
-            .map_err(|_| Error::Call(crate::words::t("the call is over")))?;
-        answered
-            .await
-            .map_err(|_| Error::Call(crate::words::t("the call is over")))?
+            .map_err(|_| self.over())?;
+        answered.await.map_err(|_| self.over())?
     }
 
     /// How to get into the SFU that a member's media comes from: `None` when it is on
@@ -280,10 +289,8 @@ impl CallHandle {
         let (answer, answered) = oneshot::channel();
         self.asked
             .send(Asked::SfuOf(member_id.to_owned(), answer))
-            .map_err(|_| Error::Call(crate::words::t("the call is over")))?;
-        answered
-            .await
-            .map_err(|_| Error::Call(crate::words::t("the call is over")))?
+            .map_err(|_| self.over())?;
+        answered.await.map_err(|_| self.over())?
     }
 
     /// Tells whom the SFU has besides this device: all of them, by the identities they go by
@@ -315,10 +322,8 @@ impl CallHandle {
         let (answer, answered) = oneshot::channel();
         self.asked
             .send(Asked::Gesture(wanted, answer))
-            .map_err(|_| Error::Call(crate::words::t("the call is over")))?;
-        answered
-            .await
-            .map_err(|_| Error::Call(crate::words::t("the call is over")))?
+            .map_err(|_| self.over())?;
+        answered.await.map_err(|_| self.over())?
     }
 
     /// Leaves the call. What follows is told to the listener: leaving, left, ended.
@@ -495,6 +500,8 @@ impl App {
             .await
             .map_err(|e| Error::Call(e.to_string()))?;
         let (asked, mut asking) = mpsc::unbounded_channel();
+        let why = Arc::new(OnceLock::new());
+        let ended_for = why.clone();
         // Whether the homeserver is out of reach, as syncing tells it (see `Company::reach`).
         let mut syncing = self.sync.state();
         if let Some(company) = company.as_mut() {
@@ -689,24 +696,30 @@ impl App {
                 }
             });
             pass_on(&mut held, &on_update);
+            // (Before `asking` goes, as whatever is asked from then on fails with it.)
+            if let Some(problem) = &problem {
+                let _ = ended_for.set(problem.clone());
+            }
             on_update(CallUpdate::Ended { problem });
         });
         Ok(CallHandle {
             asked,
+            why,
             _running: running,
         })
     }
 }
 
 /// A call that ended before it was joined, with `ended`: told so as a call that ends by
-/// itself is, from a task of its own, and what is asked of it after that answered as of a
-/// call that is over. Never before the end is told: an app that asks for its SFU as soon as
-/// it has the handle (all three do) hears first why the call ended, and says that.
+/// itself is, from a task of its own. An app that asks for its SFU as soon as it has the
+/// handle (all three do) may get that answer before it gets to what its listener was told:
+/// it fails with why the call ended too ([`CallHandle::over`]).
 fn ended_at_once(
     ended: &vermiculatum_matrix_sdk::CallError,
     on_update: Callback<CallUpdate>,
 ) -> CallHandle {
     let problem = problem_of(ended);
+    let why = Arc::new(OnceLock::from(problem.clone()));
     let (asked, asking) = mpsc::unbounded_channel::<Asked>();
     let running = Subscription::spawn(async move {
         on_update(CallUpdate::Ended {
@@ -716,6 +729,7 @@ fn ended_at_once(
     });
     CallHandle {
         asked,
+        why,
         _running: running,
     }
 }

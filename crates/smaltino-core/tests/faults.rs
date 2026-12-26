@@ -11380,10 +11380,9 @@ async fn a_call_at_a_homeserver_without_an_sfu_ends_at_once_and_asks_for_one_onc
         why,
         "This homeserver has no call server, so calls can't be made here."
     );
-    assert!(
-        call.own_sfu().await.is_err(),
-        "an SFU of a call that is over"
-    );
+    // (An app may get to this answer before it gets to what its listener was told.)
+    let refused = call.own_sfu().await.err().map(|e| e.to_string());
+    assert_eq!(refused.as_ref(), Some(why), "an SFU of a call that is over");
 
     assert_eq!(named.asked(&proxy, &host).await, 1, "the routes asked");
     let of_the_call =
