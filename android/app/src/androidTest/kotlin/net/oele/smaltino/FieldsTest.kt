@@ -619,7 +619,9 @@ class FieldsTest {
                 compose.onNode(hasText(words) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
                     .fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(laid)
                 val text = laid.single()
-                assertFalse("$tag clipped", text.hasVisualOverflow)
+                // (Not `hasVisualOverflow`: see TabsTest.)
+                assertFalse("$tag clipped", text.didOverflowHeight)
+                assertTrue("$tag on two lines at most", text.lineCount <= 2)
                 assertFalse("$tag cut short", (0 until text.lineCount).any { text.isLineEllipsized(it) })
             }
         }
