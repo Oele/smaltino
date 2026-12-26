@@ -278,6 +278,7 @@ final class PacksTests: RoomTest {
         called.tap()
         called.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: name.count + 2) + "Clay things")
         XCTAssertEqual(called.value as? String, "Clay things")
+        called.typeText("\n")  // (Done: a drag that begins on the keyboard draws nothing up.)
         reach(element("outside-owner"), "whose they are")
         shot("server-emoji-for-whom")
         element("outside-add").tap()
