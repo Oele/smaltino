@@ -29,6 +29,7 @@ use crate::{
     App, Callback, Error, Result, Subscription,
     call_away::{CallAway, Waiting},
     gestures::{self, Gestures, Heard, Wanted},
+    late_keys::OfACall,
     redactions::Named,
     ring_again::RingAgain,
     rings::{AUDIO, Rung, VIDEO, heard_of, in_two, now_ms},
@@ -507,6 +508,11 @@ impl App {
         // open: who joins, a decline of the ring (see `FullRooms`).
         let in_full = self.full_rooms.hold(room.room_id()).await;
         let joined_at = now_ms();
+        // The keys to the others' media, where there are to be any.
+        let mut keys = config
+            .keys
+            .is_some()
+            .then(|| OfACall::new(&self.nudging.nudges));
         let mut call = vermiculatum_matrix_sdk::join(&room, Slot::room_call(), Some(config))
             .await
             .map_err(|e| Error::Call(e.to_string()))?;
@@ -656,6 +662,10 @@ impl App {
                     event = call.events().next() => match event {
                         Some(Event::Members(now)) => {
                             seen.change(now, &room, &own, company.as_mut(), &mut held).await;
+                            if let Some(keys) = keys.as_mut() {
+                                let others = seen.members.iter().filter(|m| !mine(m));
+                                keys.members(others.map(|m| (m.user_id.clone(), m.device_id.clone())).collect());
+                            }
                             gestures.members(&seen.members, Instant::now());
                             let me = seen.members.iter().find(mine);
                             if let (Some(ringing), Some(me)) = (ringing.as_mut(), me) {
@@ -673,7 +683,12 @@ impl App {
                                 wanting.push_back((Wanted::Renew, None));
                             }
                         }
-                        Some(event) => report(event, &mut held, &on_update),
+                        Some(event) => {
+                            if let (Some(keys), Event::Key(key)) = (&keys, &event) {
+                                keys.came((key.user_id.clone(), key.device_id.clone()));
+                            }
+                            report(event, &mut held, &on_update);
+                        }
                         // The stream ends when the call does.
                         None => break call.ended().await.err().map(|e| problem_of(&e)),
                     },

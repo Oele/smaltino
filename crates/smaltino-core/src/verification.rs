@@ -21,11 +21,7 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{
-    StreamExt,
-    future::{Either, select},
-    pin_mut, stream,
-};
+use futures_util::{StreamExt, future::select, pin_mut, stream};
 use matrix_sdk::{
     Client, Room,
     encryption::verification::{
@@ -35,19 +31,15 @@ use matrix_sdk::{
     },
     event_cache::RedecryptorReport,
     ruma::{
-        DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, RoomId,
-        TransactionId, UserId,
-        api::client::to_device::send_event_to_device,
+        DeviceId, EventId, MilliSecondsSinceUnixEpoch, OwnedDeviceId, OwnedUserId, RoomId, UserId,
         events::{
-            AnySyncMessageLikeEvent, AnySyncTimelineEvent, AnyToDeviceEventContent,
-            SyncMessageLikeEvent, ToDeviceEvent,
+            AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
             key::verification::{
                 VerificationMethod,
                 cancel::{CancelCode, KeyVerificationCancelEventContent},
                 request::ToDeviceKeyVerificationRequestEvent,
                 start::{StartMethod, ToDeviceKeyVerificationStartEvent},
             },
-            macros::EventContent,
             relation::Reference,
             room::message::{
                 KeyVerificationRequestEventContent, MessageType, OriginalSyncRoomMessageEvent,
@@ -55,16 +47,16 @@ use matrix_sdk::{
         },
         serde::Raw,
         time::Instant,
-        to_device::DeviceIdOrAllDevices,
     },
     sleep::sleep,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::sync::{Notify, watch};
 
 use crate::{
     App, Callback, Error, Result, Subscription,
     full_rooms::{FullRooms, HeldRoom},
+    nudges::Nudges,
     pause::Pausing,
     session_end::SessionEnd,
 };
@@ -172,6 +164,34 @@ impl Verification {
         }
     }
 
+    /// After which pauses the encryption sync is nudged for what the other side does next, while
+    /// it stands so. Not where the user here has to do something, or nobody has.
+    pub(crate) fn nudged_after(&self) -> Vec<Duration> {
+        match self {
+            Self::Starting | Self::Confirmed | Self::Finishing => {
+                vec![DEVICE_ANSWERS; STEP_AT_MOST]
+            }
+            Self::Waiting { .. } | Self::WeScanned => {
+                let mut left = REQUEST_STANDS;
+                let longer = |pause: &Duration| Some((*pause * 2).min(PERSON_ANSWERS_AT_LAST));
+                std::iter::successors(Some(PERSON_ANSWERS), longer)
+                    .take_while(|pause| {
+                        let stands = *pause <= left;
+                        left = left.saturating_sub(*pause);
+                        stands
+                    })
+                    .collect()
+            }
+            Self::Idle
+            | Self::Requested { .. }
+            | Self::Choosing { .. }
+            | Self::TheyScanned
+            | Self::Comparing { .. }
+            | Self::Done
+            | Self::Cancelled { .. } => Vec::new(),
+        }
+    }
+
     fn cancelled(info: &CancelInfo) -> Self {
         Self::Cancelled {
             reason: why(info.cancel_code()),
@@ -253,17 +273,6 @@ fn other_account() -> String {
     crate::words::t("That code belongs to another account")
 }
 
-/// The type of the to-device event this device sends itself in `nudge`.
-const NUDGE_EVENT_TYPE: &str = "net.oele.smaltino.nudge";
-
-/// That event as it comes back: it says nothing.
-#[derive(Clone, Debug, Deserialize, Serialize, EventContent)]
-#[ruma_event(type = "net.oele.smaltino.nudge", kind = ToDevice)]
-struct NudgeEventContent {}
-
-/// How long [`Verifier::nudge_through`] waits for a nudge to come back.
-const NUDGE_BACK: Duration = Duration::from_secs(2);
-
 /// The code of a cancellation that says: a message of this verification could not be read
 /// when it arrived, so the verification cannot go on. Whoever asked should ask again, and a
 /// smaltino that asked does so by itself (see [`Verifier::read_late`]).
@@ -311,38 +320,24 @@ const BEFORE_THE_NEXT: Duration = Duration::from_millis(500);
 /// of the Matrix specification. An older one that becomes readable is history.
 const REQUEST_STANDS: Duration = Duration::from_secs(600);
 
+/// How long the other device has for its next step before the encryption sync is nudged for it
+/// (`nudges.rs`), and again as long after that: such a step takes well under a second.
+const DEVICE_ANSWERS: Duration = Duration::from_secs(3);
+
+/// How often at most, for one step: for the minute after which the SDK gives up a comparison in
+/// which nothing comes.
+const STEP_AT_MOST: usize = 20;
+
+/// And for the account's secrets, after a verification: some twenty seconds.
+const SECRETS_AT_MOST: usize = 7;
+
+/// The same where a person has to do something on the other side: after five seconds, then each
+/// time twice as long, up to a minute, for as long as a request stands.
+const PERSON_ANSWERS: Duration = Duration::from_secs(5);
+const PERSON_ANSWERS_AT_LAST: Duration = Duration::from_mins(1);
+
 fn now() -> u64 {
     MilliSecondsSinceUnixEpoch::now().0.into()
-}
-
-/// Makes the SDK send what its crypto machine has queued. A verification message that
-/// answers one received in a room (the key after an accept, the done after a mac) is
-/// queued for the next request of the encryption sync, and the SDK sends that request
-/// only once the current long poll has returned: up to 30 seconds later, at every step.
-/// A to-device event to this very device returns that poll at once. (matrix-sdk 0.20 sends
-/// what an answer of the encryption sync makes due right after it, #6753, but a room's
-/// messages come with the room list's sync, whose answers send nothing: without this, a
-/// verification with another person stayed at its start in the lab, 2026-12-01.)
-async fn nudge(client: &Client) {
-    let (Some(user), Some(device)) = (client.user_id(), client.device_id()) else {
-        return;
-    };
-    let content = Raw::<AnyToDeviceEventContent>::from_json(
-        serde_json::value::to_raw_value(&serde_json::json!({})).expect("an empty object"),
-    );
-    let mut messages = send_event_to_device::v3::Messages::new();
-    messages.insert(
-        user.to_owned(),
-        BTreeMap::from([(DeviceIdOrAllDevices::DeviceId(device.to_owned()), content)]),
-    );
-    let request = send_event_to_device::v3::Request::new_raw(
-        NUDGE_EVENT_TYPE.into(),
-        TransactionId::new(),
-        messages,
-    );
-    if let Err(e) = client.send(request).await {
-        tracing::warn!("could not nudge the encryption sync: {e}");
-    }
 }
 
 /// Asks the server for the keys of a person who was just verified, until they say so here too: the
@@ -383,6 +378,14 @@ async fn say_unread(room: &Room, flow_id: &EventId) {
     if let Err(e) = room.send(content).await {
         tracing::warn!("could not say that a verification message was unreadable: {e}");
     }
+}
+
+/// Whether this device holds what the account's devices hand each other once verified: the keys
+/// of its identity, and the one to its backup.
+async fn has_the_secrets(client: &Client) -> bool {
+    let encryption = client.encryption();
+    let identity = encryption.cross_signing_status().await;
+    identity.is_some_and(|keys| keys.is_complete()) && encryption.backups().are_enabled().await
 }
 
 /// Fetches the room's members if that is still to be done. The SDK starts a new room key
@@ -475,9 +478,12 @@ pub(crate) struct Verifier {
     stage: watch::Sender<Verification>,
     flow: Mutex<Flow>,
     again: Mutex<Again>,
-    /// Held while a message of ours is being sent, so that no nudge flushes a queued
-    /// answer meanwhile (see `Verifier::nudge`).
-    sending: tokio::sync::Mutex<()>,
+    /// What wakes the encryption sync: for what the SDK has queued, and while this device waits
+    /// for a step of the other one.
+    nudges: Arc<Nudges>,
+    /// The nudges for the account's secrets, after a verification between two of its devices
+    /// ([`Self::done`]).
+    secrets: Mutex<Option<Subscription>>,
     /// Who asks to verify from a device that is not known here yet; the keys of each are
     /// being asked for (see [`Self::learn_who_asks`]).
     early: Mutex<BTreeMap<OwnedUserId, WhoAsks>>,
@@ -490,8 +496,6 @@ pub(crate) struct Verifier {
     /// The tasks that watch for verification messages that could be read only late, and for
     /// the devices of who is among `early`.
     watching: Mutex<Vec<Subscription>>,
-    /// How many nudges have come back (see [`Self::nudge_through`]).
-    nudges: watch::Sender<u64>,
     /// The flows that have ended here, the latest ones, by the ID of their request. A sync
     /// can bring the messages of a room a second time, when the room is opened for one,
     /// and the SDK makes a new request of a request it sees again, whatever became of the
@@ -524,35 +528,27 @@ impl Verifier {
     #[allow(clippy::arc_with_non_send_sync)]
     pub(crate) fn new(
         client: &Client,
-        full_rooms: Arc<FullRooms>,
+        full_rooms: &Arc<FullRooms>,
         pausing: &Arc<Pausing>,
-        ended: watch::Receiver<Option<SessionEnd>>,
+        ended: &watch::Sender<Option<SessionEnd>>,
+        nudges: &Arc<Nudges>,
     ) -> Arc<Self> {
         let verifier = Arc::new(Self {
             client: client.clone(),
-            full_rooms,
+            full_rooms: full_rooms.clone(),
             pausing: pausing.clone(),
-            ended,
+            ended: ended.subscribe(),
             stage: watch::Sender::new(Verification::Idle),
             flow: Mutex::default(),
             again: Mutex::default(),
-            sending: tokio::sync::Mutex::new(()),
+            nudges: nudges.clone(),
+            secrets: Mutex::default(),
             early: Mutex::default(),
             later: Mutex::default(),
             keys_asked: Mutex::default(),
             watching: Mutex::default(),
-            nudges: watch::Sender::new(0),
             over: Mutex::default(),
             scans: AtomicBool::new(false),
-        });
-        let weak = Arc::downgrade(&verifier);
-        client.add_event_handler(move |_: ToDeviceEvent<NudgeEventContent>| {
-            let weak = weak.clone();
-            async move {
-                if let Some(verifier) = weak.upgrade() {
-                    verifier.nudges.send_modify(|seen| *seen += 1);
-                }
-            }
         });
         *verifier
             .watching
@@ -563,6 +559,9 @@ impl Verifier {
                 Arc::downgrade(&verifier),
                 client.clone(),
             )),
+            verifier
+                .nudges
+                .while_it_stands(verifier.stage.subscribe(), Verification::nudged_after),
         ];
         // The client keeps its event handlers, so the handler must not keep the client.
         let weak = Arc::downgrade(&verifier);
@@ -607,7 +606,7 @@ impl Verifier {
         });
         // Every verification message that arrives in the room of the flow may have an
         // answer queued, which only goes out with the encryption sync's next request
-        // (see `nudge`); the SDK has processed the message by the time this runs.
+        // (see `Nudges::nudge`); the SDK has processed the message by the time this runs.
         let weak = Arc::downgrade(&verifier);
         client.add_event_handler(move |event: AnySyncMessageLikeEvent, room: Room| {
             let weak = weak.clone();
@@ -631,7 +630,7 @@ impl Verifier {
                 // queued. The other side waits for it.
                 if in_this_room {
                     tracing::debug!(event_type = %event.event_type(), "nudging after a verification message");
-                    verifier.nudge().await;
+                    verifier.nudges.nudge().await;
                 }
             }
         });
@@ -666,25 +665,36 @@ impl Verifier {
         }
     }
 
-    /// `nudge`, once nothing of ours is in flight. A queued answer must not overtake
-    /// the message being sent: the other's MAC can arrive while our own MAC is still on
-    /// its way, and the `done` it queues would then reach the room before our MAC, where
-    /// their SAS waits for a `done` that it has already seen (1 in 40 runs before this).
-    /// That alone did not stop the SDK's own sync loop from sending the done, in a room
-    /// or to a device; since 2026-12-01 the SDK keeps it until our MAC is sent
-    /// (vendor/README.md), and this stays as a second guard. Also what has the devices of
-    /// people newly followed asked for at once (`key_queries.rs`).
-    pub(crate) async fn nudge(&self) {
-        let _sending = self.sending.lock().await;
-        nudge(&self.client).await;
-    }
-
     fn flow(&self) -> std::sync::MutexGuard<'_, Flow> {
         self.flow.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn set(&self, stage: Verification) {
         self.stage.send_replace(stage);
+    }
+
+    /// The verification has succeeded; `is_self`: between two devices of the account. Then the
+    /// new one asks the other for the account's secrets, and where the server does not wake one
+    /// of them for that it stays without: it could not read older messages for that long. So the
+    /// one that lacks them nudges until they are there, and the one that has them once, for what
+    /// it is asked.
+    fn done(&self, is_self: bool) {
+        self.set(Verification::Done);
+        if !is_self {
+            return;
+        }
+        let (client, nudges) = (self.client.clone(), self.nudges.clone());
+        let nudging = async move {
+            if has_the_secrets(&client).await {
+                let asked = || std::future::ready(false);
+                nudges.until([DEVICE_ANSWERS], asked).await;
+            } else {
+                let come = || has_the_secrets(&client);
+                nudges.until([DEVICE_ANSWERS; SECRETS_AT_MOST], come).await;
+            }
+        };
+        let mut secrets = self.secrets.lock().unwrap_or_else(PoisonError::into_inner);
+        *secrets = Some(Subscription::spawn(nudging));
     }
 
     fn busy(&self) -> bool {
@@ -1502,7 +1512,7 @@ impl Verifier {
             if let Err(e) = request.cancel().await {
                 tracing::warn!("could not end a verification that the other side ended: {e}");
             }
-            self.nudge().await;
+            self.nudges.nudge().await;
             return;
         }
         tracing::warn!(
@@ -1525,7 +1535,7 @@ impl Verifier {
         if let Err(e) = request.cancel().await {
             tracing::warn!("could not call off a verification that cannot go on: {e}");
         }
-        self.nudge().await;
+        self.nudges.nudge().await;
         self.after_unread(&request);
     }
 
@@ -1550,20 +1560,6 @@ impl Verifier {
         }
     }
 
-    /// `nudge`, and then waits until the nudge has come back: by then the encryption sync
-    /// has sent everything that was queued when the nudge left, the queries for keys
-    /// among it.
-    async fn nudge_through(&self) {
-        let mut back = self.nudges.subscribe();
-        back.borrow_and_update();
-        self.nudge().await;
-        let back = pin!(back.changed());
-        let late = pin!(sleep(NUDGE_BACK));
-        if let Either::Right(_) = select(back, late).await {
-            tracing::debug!("a nudge did not come back in time");
-        }
-    }
-
     /// [`say_unread`], without the wait that the first message this device sends in a room
     /// can meet. The sync answer that brings a late key often says as well that the keys
     /// of the room's members are to be fetched anew, this account's among them. The SDK
@@ -1572,7 +1568,7 @@ impl Verifier {
     /// (`key_claim_lock`, matrix-sdk 0.19), gives up after five seconds, and goes out
     /// only then. So the sync is nudged through first.
     async fn say_unread(&self, room: &Room, flow_id: &EventId) {
-        self.nudge_through().await;
+        self.nudges.nudge_through().await;
         say_unread(room, flow_id).await;
     }
 
@@ -2020,7 +2016,7 @@ impl Verifier {
                 _ => {}
             }
             if in_room {
-                this.nudge().await;
+                this.nudges.nudge().await;
             }
             if over {
                 return;
@@ -2054,11 +2050,11 @@ impl Verifier {
                     this.set(Verification::TheyScanned);
                 }
                 QrVerificationState::Confirmed => this.set(Verification::Finishing),
-                QrVerificationState::Done { .. } => this.set(Verification::Done),
+                QrVerificationState::Done { .. } => this.done(request.is_self_verification()),
                 QrVerificationState::Cancelled(info) => this.code_cancelled(&request, &info).await,
             }
             if in_room {
-                this.nudge().await;
+                this.nudges.nudge().await;
             }
             if over {
                 return;
@@ -2136,7 +2132,7 @@ impl Verifier {
                     this.set(Verification::Comparing { emoji, numbers });
                 }
                 SasState::Confirmed => this.set(Verification::Confirmed),
-                SasState::Done { .. } => this.set(Verification::Done),
+                SasState::Done { .. } => this.done(sas.is_self_verification()),
                 // `read_late` and the request's follower say what follows an ending that
                 // is theirs to deal with.
                 SasState::Cancelled(info)
@@ -2153,7 +2149,7 @@ impl Verifier {
                 _ => {}
             }
             if in_room {
-                this.nudge().await;
+                this.nudges.nudge().await;
             }
             if over {
                 return;
@@ -2289,7 +2285,7 @@ impl App {
             CodeFor::SomethingElse => return Ok(false),
         };
         let scanned = {
-            let _sending = self.verifier.sending.lock().await;
+            let _sending = self.verifier.nudges.sending().await;
             request.scan_qr_code(code.clone()).await
         };
         let refused = match scanned {
@@ -2349,7 +2345,7 @@ impl App {
         let qr = qr.ok_or(Error::NoVerification)?;
         // (Nothing but a code that has been scanned can be confirmed.)
         let confirmed = {
-            let _sending = self.verifier.sending.lock().await;
+            let _sending = self.verifier.nudges.sending().await;
             qr.confirm().await
         };
         match confirmed {
@@ -2382,7 +2378,7 @@ impl App {
     pub async fn confirm_verification(&self) -> Result<()> {
         let sas = self.verifier.flow().sas.clone();
         let sas = sas.ok_or(Error::NoVerification)?;
-        let _sending = self.verifier.sending.lock().await;
+        let _sending = self.verifier.nudges.sending().await;
         sas.confirm().await?;
         Ok(())
     }
@@ -2391,7 +2387,7 @@ impl App {
     pub async fn reject_verification(&self) -> Result<()> {
         let sas = self.verifier.flow().sas.clone();
         let sas = sas.ok_or(Error::NoVerification)?;
-        let _sending = self.verifier.sending.lock().await;
+        let _sending = self.verifier.nudges.sending().await;
         sas.mismatch().await?;
         Ok(())
     }
@@ -2423,7 +2419,7 @@ impl App {
         // Whatever the flow left to send (a cancellation, the signature on the other's
         // identity) goes out now rather than with the encryption sync's next long poll.
         if in_room {
-            self.verifier.nudge().await;
+            self.verifier.nudges.nudge().await;
         }
         self.verifier.next_in_line();
     }

@@ -34,6 +34,7 @@ mod call_outage;
 mod common;
 mod dead_connection;
 mod early_request;
+mod missed_wakeups;
 mod other_app;
 use common::{
     Passed, Proxy, TIMEOUT, accept_until_comparing, api_create_encrypted_room, api_login,

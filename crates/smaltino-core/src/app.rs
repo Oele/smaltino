@@ -25,6 +25,7 @@ use crate::{
     devices::DevicesChanged,
     full_rooms::FullRooms,
     ignored::Ignored,
+    nudges::Nudging,
     parental::Guard,
     pause::Pausing,
     renewals::{self, Shared},
@@ -139,8 +140,9 @@ pub struct App {
     /// other order: how pictures show, rooms for adults, and sticker packs.
     pub(crate) setting: tokio::sync::Mutex<()>,
     pub(crate) verifier: Arc<Verifier>,
-    /// The devices of people newly followed, asked for at once (`key_queries.rs`).
-    _key_queries: Subscription,
+    /// What wakes the encryption sync, for whoever waits for something that comes with it
+    /// (`nudges.rs`).
+    pub(crate) nudging: Nudging,
     pub(crate) full_rooms: Arc<FullRooms>,
     /// The rooms of `full_rooms` asked for again whenever the sync stops or starts.
     _full_rooms_kept: Subscription,
@@ -693,8 +695,8 @@ impl App {
         let full_rooms_kept = full_rooms.keep_through_expiries(&sync);
         let full_rooms_let_go = full_rooms.let_go_in_time();
         let (gaps_filled, gaps) = crate::unread_gaps::fill(&client, &pausing);
-        let verifier = Verifier::new(&client, full_rooms.clone(), &pausing, ended.subscribe());
-        let key_queries = crate::key_queries::ask_at_once(&client, &verifier);
+        let nudging = Nudging::begin(&client, &sync, &pausing);
+        let verifier = Verifier::new(&client, &full_rooms, &pausing, &ended, &nudging.nudges);
         let announcer = Announcer::new(&client).await;
         let parental = Guard::load(&client).await;
         let (ignored, ignored_task) = Ignored::watch(&client).await;
@@ -724,7 +726,7 @@ impl App {
             own_lists,
             setting: tokio::sync::Mutex::default(),
             verifier,
-            _key_queries: key_queries,
+            nudging,
             full_rooms,
             _full_rooms_kept: full_rooms_kept,
             _full_rooms_let_go: full_rooms_let_go,

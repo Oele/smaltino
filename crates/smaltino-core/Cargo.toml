@@ -89,7 +89,8 @@ reqwest = { version = "0.13", default-features = false, features = ["http2", "ru
 reqwest = { version = "0.13", default-features = false, features = ["json", "cookies", "form"] }
 tempfile = "3"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "net", "io-util"] }
+# (test-util: a clock that does not wait, for how often something is tried: `src/nudges.rs`.)
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "sync", "net", "io-util", "test-util"] }
 # A homeserver that answers what a test says, for what no lab server does
 # (tests/sliding_sync_v4.rs); the SDK's own tests use it the same way.
 wiremock = "0.6.5"
