@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -38,6 +39,7 @@ import net.oele.smaltino.core.IdentityReset
 import net.oele.smaltino.core.Membership
 import net.oele.smaltino.core.RoomList
 import net.oele.smaltino.core.RoomSummary
+import net.oele.smaltino.ui.pictureId
 import net.oele.smaltino.core.Security
 import net.oele.smaltino.core.TimelineItem
 import net.oele.smaltino.core.Verification
@@ -441,6 +443,24 @@ class RoomHeadTest : AppTest() {
         app.onNodeWithText(t("Continue")).performScrollTo().performClick()
         waitFor("the check again", hasTestTag("room-title") and hasContentDescription(t("Verified")))
         waitUntil("the notice gone") { app.onAllNodesWithTag("identity-notice").fetchSemanticsNodes().isEmpty() }
+
+        // In the list his words without his name before them, which the row has already, and the
+        // letter of his picture in his own colour, as by his messages.
+        runBlocking { looking.sendText("the clay is wedged") }
+        waitFor("his words", hasText("the clay is wedged"))
+        app.onNodeWithContentDescription(t("Back to rooms")).performClick()
+        waitFor("his words in the list, without his name", hasText("the clay is wedged") and hasText("jan$run") and hasClickAction())
+        assertTrue("his name before them", app.onAllNodes(hasText("jan$run: ", substring = true)).fetchSemanticsNodes().isEmpty())
+        shot("list-conversation-of-two")
+        val room = AtomicReference<RoomSummary?>(null)
+        val listed = account.everyone().single().subscribeRooms(
+            object : RoomListListener {
+                override fun onUpdate(list: RoomList) = room.set(list.rooms.find { it.id == talk })
+            },
+        )
+        waitUntil("the conversation in the list") { room.get() != null }
+        assertEquals("whose colour its letter has", jan.userId(), room.get()?.pictureId)
+        listed.cancel()
         looking.close()
         subscriptions.forEach { it.cancel() }
     }

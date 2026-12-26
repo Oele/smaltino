@@ -309,7 +309,7 @@ struct RoomInfoView: View {
             Section {
                 WholePoints {
                     VStack(spacing: Space.s) {
-                        OwnPicture(session: session, id: roomId, name: name, mxc: room?.avatarUrl ?? info.details?.avatarUrl, size: 88)
+                        OwnPicture(session: session, id: room?.pictureId ?? roomId, name: name, mxc: room?.avatarUrl ?? info.details?.avatarUrl, size: 88)
                         if info.details?.canSetPicture == true {
                             // (Words a line high, touched over `Touch.least`.)
                             PhotosPicker(selection: $chosen, matching: .images) {

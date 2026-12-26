@@ -500,7 +500,7 @@ fun RoomScreen(
         ) {
             // An invitation's picture is someone else's choice (PictureRules.kt).
             val picture = if (room.membership == Membership.INVITED && !LocalPictureRules.current.invitePictures) null else room.avatarUrl
-            Avatar(client, room.id, picture, name, 32.dp)
+            Avatar(client, room.pictureId, picture, name, 32.dp)
             Column(Modifier.widthIn(min = TITLE_WORDS_LEAST)) {
                 // Whether it is encrypted: a lock before the name, as a browser's
                 // before an address, that shows what that means (RoomLock.kt). (The
@@ -913,7 +913,7 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
         ) {
             // What the room is.
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                Avatar(client, room.id, if (pictures) room.avatarUrl else null, name, 72.dp)
+                Avatar(client, room.pictureId, if (pictures) room.avatarUrl else null, name, 72.dp)
                 Text(
                     name,
                     style = MaterialTheme.typography.titleLarge,
@@ -1017,7 +1017,7 @@ private fun Invitation(client: Client, room: RoomSummary, onDeclined: () -> Unit
                         )
                     }
                 }
-                DeclineAndReport(client, room, enabled = !answering, row = false)
+                DeclineAndReport(client, room, enabled = !answering)
             }
         }
     }

@@ -785,7 +785,7 @@ private struct AddRoomPage: View {
                     ForEach(choices) { room in
                         let name = name(room)
                         ListRow(name, supporting: peopleCount(room.memberCount),
-                                leading: .picture(way.session, id: room.id, name: name, mxc: room.avatarUrl)) { chosen = room }
+                                leading: .picture(way.session, id: room.pictureId, name: name, mxc: room.avatarUrl)) { chosen = room }
                             .accessibilityIdentifier("space-add-choice \(name)")
                     }
                     if rooms.list?.hasMore == true {

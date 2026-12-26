@@ -12,6 +12,7 @@ import { JoinRequestsDialog } from "./Knocking";
 import { ALL_CONVERSATIONS, GROUP_ROOMS, useScopedRooms } from "./known-rooms";
 import { ListRow } from "./ListRow";
 import { LoadingInline, LoadingRows } from "./Loading";
+import { pictureId } from "./hue";
 import { OwnPicture } from "./OwnPicture";
 import { PersonPanel } from "./PersonPanel";
 import { ChangePicture, EditRoom, FoldedTopic, HeadAction, PeoplePage } from "./RoomDetails";
@@ -680,7 +681,7 @@ function AddRoom({ client, spaceId, spaceName, onClose, onAdded }: { client: Cli
                   <ListRow
                     headline={name(room)}
                     supporting={room.member_count === 1 ? t("1 person") : t("{n} people", { n: room.member_count })}
-                    leading={{ avatar: { client, id: room.id, url: room.avatar_url, name: name(room) } }}
+                    leading={{ avatar: { client, id: pictureId(room), url: room.avatar_url, name: name(room) } }}
                     onClick={() => setChosen(room)}
                   />
                 </li>

@@ -10,6 +10,7 @@ import { OwnPicture } from "./OwnPicture";
 import type { Banned, Client, EventBody, JoinRequest, Member, RoomDetails, RoomFile, RoomPoll, RoomSummary, RoomThread } from "./core";
 import { dayLabel, fileTitle, localpart, monthOf, oneLine } from "./format";
 import { copyWhenReady } from "./clipboard";
+import { pictureId } from "./hue";
 import { Icon, IconButton, type IconName } from "./Icon";
 import { ListRow } from "./ListRow";
 import { download, fileSize, readFile, useMedia } from "./media";
@@ -282,7 +283,7 @@ export function RoomInfoPanel({
           {/* As on Android: the picture with the way to change it, the name and topic, and
               under them Edit, Invite and Copy link. */}
           <div className="room-info-head">
-            <OwnPicture client={client} id={room.id} url={room.avatar_url} name={name} />
+            <OwnPicture client={client} id={pictureId(room)} url={room.avatar_url} name={name} />
             {details?.can_set_picture && <ChangePicture client={client} roomId={room.id} />}
             <h4>{name}</h4>
             {/* The address the room goes by, under its name, as Element X has it (in a

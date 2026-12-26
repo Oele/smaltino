@@ -1,8 +1,9 @@
 import { t } from "./i18n";
 import { useContext } from "react";
-import type { Client, RoomSummary } from "./core";
+import type { Client, LatestEvent, RoomSummary } from "./core";
 import { inCallLine, localpart, oneLine, recency } from "./format";
 import { Avatar } from "./Avatar";
+import { pictureId } from "./hue";
 import { Icon } from "./Icon";
 import { ListRow } from "./ListRow";
 import { PictureRulesContext } from "./pictures";
@@ -25,6 +26,14 @@ export function UnreadBadge({ unread, named = false, section = false, drawn = fa
     </span>
   );
 }
+
+/**
+ * Whose words the preview says it has, for what the user did not write: nobody's in a
+ * conversation of two, whose name is on the row already. (Who called is still said: "Call" has
+ * no words of theirs.)
+ */
+const named = (room: RoomSummary, latest: LatestEvent) =>
+  room.direct_with && room.member_count <= 2 && latest.text !== "Call" ? undefined : latest.sender;
 
 /**
  * A room, in the list and wherever else conversations are listed (the search's): a row of two
@@ -52,13 +61,13 @@ export function RoomRow({ client, room, current, onSelect }: { client: Client; r
           ? t("Invitation from {name}", { name: room.inviter.display_name ?? localpart(room.inviter.user_id) })
           : t("Invitation")
         : room.latest
-          ? `${room.latest.is_failed ? t("Not sent") : room.latest.is_own ? t("You") : room.latest.sender}: ${oneLine(room.latest.text)}`
+          ? [room.latest.is_failed ? t("Not sent") : room.latest.is_own ? t("You") : named(room, room.latest), oneLine(room.latest.text)].filter(Boolean).join(": ")
           : "";
   const calling = room.in_call.length > 0;
   // Marked as unread, with nothing new in it to count.
   const dotted = unread === 0 && room.marked_unread;
   const muted = room.is_muted;
-  const named = room.unread_mentions > 0;
+  const mentioned = room.unread_mentions > 0;
   // Muted, a call going on, then what waits: as on Android, side by side under the time.
   const marks =
     muted || calling || unread > 0 || dotted ? (
@@ -73,7 +82,7 @@ export function RoomRow({ client, room, current, onSelect }: { client: Client; r
             <Icon name="call" />
           </span>
         )}
-        {unread > 0 && <UnreadBadge unread={unread} named={named} />}
+        {unread > 0 && <UnreadBadge unread={unread} named={mentioned} />}
         {dotted && <span className="badge dot" role="img" aria-label={t("Marked as unread")} />}
       </span>
     ) : undefined;
@@ -93,7 +102,7 @@ export function RoomRow({ client, room, current, onSelect }: { client: Client; r
       // the user, or that they asked to join, wraps whole.)
       preview={!invited && room.membership !== "knocked" && !!room.latest}
       // An invitation's picture is someone else's choice: shown as the user wants (pictures.ts).
-      leading={{ avatar: { client, id: room.id, url: invited && !pictureRules.invite_pictures ? null : room.avatar_url, name } }}
+      leading={{ avatar: { client, id: pictureId(room), url: invited && !pictureRules.invite_pictures ? null : room.avatar_url, name } }}
       trailing={time || marks ? { meta: time, badge: marks } : undefined}
       onClick={onSelect}
     />
@@ -125,7 +134,7 @@ export function RailRoom({ client, room, current, onSelect }: { client: Client; 
   ].filter(Boolean).join(", ");
   return (
     <button type="button" className={current ? "rail-room current" : "rail-room"} aria-current={current ? "page" : undefined} aria-label={said} title={name} onClick={onSelect}>
-      <Avatar client={client} id={room.id} url={invited && !pictureRules.invite_pictures ? null : room.avatar_url} name={name} />
+      <Avatar client={client} id={pictureId(room)} url={invited && !pictureRules.invite_pictures ? null : room.avatar_url} name={name} />
       {unread > 0 && <UnreadBadge unread={unread} named={named} drawn />}
       {dotted && <span className="badge dot" aria-hidden="true" />}
       {calling && (

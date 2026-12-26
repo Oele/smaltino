@@ -72,7 +72,7 @@ struct ChooseRooms: View {
                 ForEach(shown) { room in
                     let name = nameOf(room)
                     let on = ticked.contains(room.id)
-                    ListRow(name, leading: .picture(session, id: room.id, name: name, mxc: room.avatarUrl),
+                    ListRow(name, leading: .picture(session, id: room.pictureId, name: name, mxc: room.avatarUrl),
                             trailing: .check(on), density: .compact) {
                         if on { ticked.remove(room.id) } else { ticked.insert(room.id) }
                     }
@@ -264,7 +264,7 @@ struct SentSummary: View {
 
     @ViewBuilder private func row(_ room: RoomSummary) -> some View {
         let name = nameOf(room)
-        let picture = Leading.picture(session, id: room.id, name: name, mxc: room.avatarUrl)
+        let picture = Leading.picture(session, id: room.pictureId, name: name, mxc: room.avatarUrl)
         if let outcome = sending.outcomes[room.id], !outcome.sent {
             ListRow(name, supporting: notSentWords(outcome.why),
                     supportingLines: 2, leading: picture,

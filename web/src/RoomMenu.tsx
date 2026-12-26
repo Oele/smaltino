@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { type MenuPoint, overPage, useMenuMarks, useMenuPlace } from "./ContextMenu";
 import type { Client, Notifying, RoomSummary, Tending } from "./core";
 import { ConfirmDialog } from "./Dialog";
+import { pictureId } from "./hue";
 import { IconButton } from "./Icon";
 import { ListRow } from "./ListRow";
 import { SectionHeader } from "./SectionHeader";
@@ -240,7 +241,7 @@ export function RoomMenu({
               <ListRow
                 aria-hidden="true"
                 headline={name}
-                leading={{ avatar: { client, id: room.id, url: room.avatar_url, name } }}
+                leading={{ avatar: { client, id: pictureId(room), url: room.avatar_url, name } }}
                 density="one-line"
                 highlight="bleed"
                 emphasized

@@ -1655,7 +1655,7 @@ function RoomEntry({
     <li data-flip={room.id} onContextMenu={invited ? undefined : (e) => setPointer(menuPoint(e) ?? pointer)}>
       <RoomRow client={client} room={room} current={current} onSelect={onSelect} />
       {invited ? (
-        <InvitationAnswers client={client} room={room} onAccepted={onAccepted} onDeclined={onLeft} />
+        <InvitationAnswers key={room.inviter?.user_id} client={client} room={room} onAccepted={onAccepted} onDeclined={onLeft} />
       ) : (
         <RoomMenu client={client} room={room} pointer={pointer} onLists={onLists} onLeft={onLeft} onSaid={onSaid} />
       )}

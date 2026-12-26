@@ -37,7 +37,7 @@ struct RoomTitle: View {
         HStack(spacing: Space.m) {
             if let room {
                 // An invitation's picture is someone else's choice (PictureRules.swift).
-                Avatar(session: session, id: room.id, name: room.name,
+                Avatar(session: session, id: room.pictureId, name: room.name,
                        mxc: room.membership == .invited ? Shown.shared.invitationPicture(room.avatarUrl) : room.avatarUrl, size: 32)
                     .accessibilityHidden(true)
             }

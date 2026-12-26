@@ -2028,6 +2028,10 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
   flex: none; max-width: 40%; display: grid; justify-items: end; gap: var(--space-xs);
   font: var(--md-sys-typescale-label-small); font-variant-numeric: tabular-nums; color: var(--md-sys-color-on-surface-variant); text-align: end; overflow-wrap: anywhere;
 }
+/* Beside a preview of what was said last, when that was stands on the headline's line, with a
+   badge under it or without. (The words stand where they do without it: in the middle of 72px.) */
+.list-row.preview > :is(.list-row-text, .list-row-meta) { align-self: baseline; }
+:root:not([data-large-text]) .list-row.preview > .list-row-text { padding-top: calc(var(--space-s) - var(--space-xxs)); }
 /* A room's: a call going on in it and how much waits to be read, side by side under the time
    (stacked, a row with both grew past its 72px). */
 .room-marks { display: flex; align-items: center; gap: var(--space-xs); }
@@ -2086,14 +2090,13 @@ dialog:has(> .dialog-body > .reaction-tabs) > .dialog-body > :not(.reaction-list
 .list-row-under.compact { --row-picture: 2.25rem; }
 /* The rooms left: each one's answers side by side at the end, the main one last. */
 .left-rooms .list-row-under { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); }
-/* Keep the primary answers together. Where the four do not fit, report and ignore
-   wrap under them, aligned with the row's words. */
+/* An invitation's answers: the two together at the end; in its row the dots of the menu with
+   the others at the start of their line, their drawing in line with the row's words. */
 .invitation > .actions { justify-content: center; }
 .invitation .dialog-actions, .invitation-answers .dialog-actions { flex-wrap: wrap; }
-.invitation-answers > .actions { display: flex; flex-wrap: wrap-reverse; column-gap: var(--space-m); }
+.invitation-answers > .actions { display: flex; align-items: center; column-gap: var(--space-s); }
+.invitation-answers > .actions > .icon-button { flex: none; margin-inline-start: calc(-1 * var(--space-s)); }
 .invitation-answers .answers { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-s); margin-inline-start: auto; }
-/* (Its words, not its padding, in line with the row's, as the way to a file's message is.) */
-.invitation-answers > .actions > .danger { margin-inline-start: calc(-1 * var(--space-m)); }
 /* A list or a header in something with padding of its own (a dialog, a panel, a card) reaches
    out over that padding by 16px on either side: its pictures and words then line up with the
    title and the fields there, and its highlight lies around them as in a list (Android's

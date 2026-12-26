@@ -794,7 +794,7 @@ fun CallScreen(client: Client, state: CallState, room: RoomSummary?, known: Bool
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(Space.m),
                 ) {
-                    Avatar(client, room?.id ?: state.roomId, room?.avatarUrl, name, 128.dp)
+                    Avatar(client, room?.pictureId ?: state.roomId, room?.avatarUrl, name, 128.dp)
                     Text(name, color = CallInk, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
                     // Nobody else in it: they are being called, while nobody has been here
                     // yet; once someone was, who left last, until the call ends.

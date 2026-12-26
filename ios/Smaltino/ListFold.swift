@@ -247,7 +247,7 @@ struct RailRoom: View {
 
     var body: some View {
         Button(action: open) {
-            Avatar(session: session, id: room.id, name: name,
+            Avatar(session: session, id: room.pictureId, name: name,
                    mxc: invited ? Shown.shared.invitationPicture(room.avatarUrl) : room.avatarUrl)
                 .overlay(alignment: .topTrailing) { waiting.alignmentGuide(.top) { $0.height / 2 }.alignmentGuide(.trailing) { $0.width / 2 } }
                 .overlay(alignment: .bottomTrailing) { marks }

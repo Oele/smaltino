@@ -1295,7 +1295,11 @@ test("an invitation can be declined and reported from its row or once opened", a
     if (action[2] === "report") reasons.push(request.postDataJSON());
   });
   const ask = (name: string) => page.getByRole("alertdialog", { name: `Decline and report ${name}?`, exact: true });
-  const fromList = (name: string) => page.getByRole("button", { name: `Decline and report: ${name}`, exact: true });
+  // From the row, behind its dots.
+  const fromList = async (name: string) => {
+    await page.getByRole("button", { name: `More about ${name}`, exact: true }).click();
+    await page.getByRole("menuitem", { name: "Decline and report", exact: true }).click();
+  };
   const action = { name: "Decline and report", exact: true };
   await row(page, "Kiln").click();
   const opened = page.locator(".invitation");
@@ -1308,7 +1312,7 @@ test("an invitation can be declined and reported from its row or once opened", a
   await expect(ask("Kiln")).toHaveCount(0);
 
   // The list can report a different room while Kiln remains open.
-  await fromList("Glaze").click();
+  await fromList("Glaze");
   const dialog = ask("Glaze");
   await expect(dialog.getByText("It is reported to those who run your server. Nobody in it is told.")).toBeVisible();
   await expect(dialog.getByLabel("Reason (optional)")).toHaveValue("");
@@ -1322,7 +1326,7 @@ test("an invitation can be declined and reported from its row or once opened", a
   expect(reasons).toEqual([{ reason: "unsolicited" }]);
 
   // A withdrawn invitation takes its pending question away. No report can slip to Kiln.
-  await fromList("Wheel").click();
+  await fromList("Wheel");
   await ask("Wheel").getByLabel("Reason (optional)").fill("not submitted");
   await banFromRoom(token, last, bo);
   await expect(ask("Wheel")).toHaveCount(0);
@@ -1383,7 +1387,10 @@ test("a refused report keeps the invitation and a refused decline never repeats 
   await expect(asked).toHaveCount(0);
   await expect(opened.getByRole("alert")).toHaveText("The room was reported. The invitation may still be open.");
   await expect(opened.getByRole("button", report)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Decline and report: Kiln" })).toHaveCount(0);
+  await page.getByRole("button", { name: "More about Kiln", exact: true }).click();
+  await expect(page.getByRole("menuitem")).toHaveText(["Decline and ignore"]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menuitem")).toHaveCount(0);
   expect(writes).toEqual(["report", "report", "leave"]);
   await opened.getByRole("button", { name: "Decline", exact: true }).click();
   await expect(row(page, "Kiln")).toHaveCount(0);
@@ -16543,9 +16550,27 @@ test("room list: invitations answered in their row and opened with what the room
   // The row says who invited, by name and by Matrix ID, and is answered there.
   await expect(row(b, kilnName)).toContainText(`Invitation from ${ada.name}`);
   await expect(row(b, kilnName)).toContainText(ada.userId);
-  for (const answer of ["Decline and ignore", "Decline", "Accept"]) {
-    await expect(b.getByRole("button", { name: `${answer}: ${kilnName}`, exact: true })).toHaveText(answer);
+  const [declining, accepting] = ["Decline", "Accept"].map((answer) => b.getByRole("button", { name: `${answer}: ${kilnName}`, exact: true })) as [Locator, Locator];
+  await expect(declining).toHaveText("Decline");
+  await expect(accepting).toHaveText("Accept");
+  // Two buttons on one line, the other answers in a menu behind the dots before them.
+  await expect(declining).toHaveClass(/outlined/);
+  await expect(accepting).toHaveClass(/filled/);
+  const others = b.getByRole("button", { name: `More about ${kilnName}`, exact: true });
+  const [dotsAt, declineAt, acceptAt] = (await Promise.all([others, declining, accepting].map((one) => one.boundingBox()))) as { x: number; y: number; width: number; height: number }[];
+  for (const [one, next] of [[dotsAt!, declineAt!], [declineAt!, acceptAt!]] as const) {
+    expect(one.x + one.width, "one after the other").toBeLessThanOrEqual(next.x);
+    expect(Math.abs(one.y + one.height / 2 - (next.y + next.height / 2)), "on one line").toBeLessThan(1.01);
   }
+  await expect(b.getByRole("button", { name: /^Decline and/ })).toHaveCount(0);
+  await others.click();
+  await expect(b.getByRole("menuitem")).toHaveText(["Decline and ignore", "Decline and report"]);
+  if (process.env.SHOTS) await b.screenshot({ path: "../.lab/shots/invitation-row-menu.png" });
+  await b.getByRole("menuitem", { name: "Decline and ignore" }).click();
+  const ignoring = b.getByRole("alertdialog", { name: `Decline and ignore ${ada.name}?` });
+  await ignoring.getByRole("button", { name: "Cancel" }).click();
+  await expect(ignoring).toHaveCount(0);
+  await expect(others).toBeFocused();
   // Opened: what the room is, and who invited.
   await row(b, kilnName).click();
   const view = b.locator(".invitation");
@@ -19970,6 +19995,7 @@ test("rooms are listed in one kind of row, their badges in line", async ({ brows
   expect(calling.ok, String(calling.status)).toBe(true);
   await sendRaw(boToken, kiln, { msgtype: "m.text", body: "the kiln is lit" });
   await sendRaw(boToken, kiln, { msgtype: "m.text", body: "bring your own glaze" });
+  await sendRaw(adaToken, raku, { msgtype: "m.text", body: "the smoke is out" });
   const a = await openPage(browser);
   await signIn(a, ada);
 
@@ -20021,6 +20047,20 @@ test("rooms are listed in one kind of row, their badges in line", async ({ brows
   expect(right(callBox)).toBeLessThan(badgeBox.x);
   expect(callBox.y).toBeGreaterThan(timeBox.y + timeBox.height - 1);
   near(metaBox.x, right(wordsBox) + 16, "the time, from the words");
+  // The time on the line of the name, whether a badge stands under it or not, and the name at
+  // the same height in both rows.
+  const rakuRow = row(a, `Raku ${run}`);
+  await expect(rakuRow).toContainText("You: the smoke is out");
+  await expect(rakuRow.locator(".badge")).toHaveCount(0);
+  const heights = [];
+  for (const target of [kilnRow, rakuRow]) {
+    const [whole, name, time] = await Promise.all([box(target), box(target.locator(".list-row-headline")), box(target.locator("time"))]);
+    expect(Math.abs(time.y + time.height / 2 - (name.y + name.height / 2)), "the time on the line of the name").toBeLessThan(4);
+    heights.push([name.y - whole.y, time.y - whole.y]);
+  }
+  near(heights[0]![0]!, heights[1]![0]!, "the name, with a badge and without");
+  near(heights[0]![1]!, heights[1]![1]!, "the time, with a badge and without");
+  if (process.env.SHOTS) await a.screenshot({ path: "../.lab/shots/list-time-line.png" });
   const rowBadgeEnd = right(badgeBox);
 
   // A section's header: as tall as a touch, its chevron in line with the pictures.
@@ -27940,6 +27980,20 @@ test("the other person of a conversation of two is verified from its info", asyn
   await expect(messages(o).getByText("Unsupported message")).toHaveCount(0);
   if (process.env.SHOTS) await o.screenshot({ path: "../.lab/shots/verify-line-phone.png" });
   await expect(row(i, new RegExp(otto.name))).toContainText("Verification request");
+
+  // One colour for him wherever his letter stands: in the list, over the conversation, by his
+  // messages and here; in the list his words without his name before them, mine with "You".
+  await say(o, "the clay is wedged");
+  const from = row(i, "the clay is wedged");
+  await expect(from.locator(".list-row-supporting")).toHaveText("the clay is wedged");
+  const hue = async (letter: Locator) => /hue-\d/.exec((await letter.getAttribute("class")) ?? "")?.[0];
+  const his = await hue(messages(i).locator("li.message:not(.own) .avatar").last());
+  expect(his).toBeTruthy();
+  expect(await hue(from.locator(".avatar")), "his colour in the list").toBe(his);
+  expect(await hue(i.locator(".room > header .avatar")), "his colour over the conversation").toBe(his);
+  expect(await hue(info.locator(".room-info-head .avatar")), "his colour in the info").toBe(his);
+  await say(i, "then I throw");
+  await expect(row(i, "then I throw").locator(".list-row-supporting")).toHaveText("You: then I throw");
 
   // Verified: a check beside his name in the bar (a click on it is one on the name); said under
   // his name in the info, and in the row about him; nothing left to ask.

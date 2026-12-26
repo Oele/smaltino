@@ -60,7 +60,7 @@ import { EventSourceDialog } from "./Sources";
 import { developerMode } from "./developer";
 import { Icon, IconButton } from "./Icon";
 import { type AttachAction, AttachPanel } from "./AttachPanel";
-import { hueOf } from "./hue";
+import { hueOf, pictureId } from "./hue";
 import { ListRow } from "./ListRow";
 import { Toast, Toasts, useToasts } from "./Toast";
 import { Unfold } from "./Unfold";
@@ -475,7 +475,7 @@ export function RoomView({
             pointer finds that button anywhere on the three, which its area covers. */}
         <div className="room-title">
           <div className="room-heading">
-            <Avatar client={client} id={room.id} url={roomPicture} name={name} small />
+            <Avatar client={client} id={pictureId(room)} url={roomPicture} name={name} small />
             <div className="room-heading-words">
               {/* Whether it is encrypted: a lock before the name, as a browser's before an
                   address, that shows what that means (RoomLock.tsx). */}
@@ -678,7 +678,7 @@ export function RoomView({
           {room.membership === "knocked" ? (
             <AskedToJoin client={client} room={room} onWithdrawn={onBack} />
           ) : room.membership === "invited" ? (
-            <Invitation client={client} room={room} onDeclined={onBack} />
+            <Invitation key={`${room.id} ${room.inviter?.user_id}`} client={client} room={room} onDeclined={onBack} />
           ) : (
             <>
             {joined && <JoinRequests client={client} roomId={room.id} />}

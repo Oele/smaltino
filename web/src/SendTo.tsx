@@ -4,6 +4,7 @@ import type { Client, NotSent, RoomSummary, SentTo } from "./core";
 import { Dialog } from "./Dialog";
 import { EmptyState } from "./EmptyState";
 import { t } from "./i18n";
+import { pictureId } from "./hue";
 import { ListRow } from "./ListRow";
 import { SearchField } from "./TextInput";
 
@@ -73,7 +74,7 @@ export function ChooseRooms({
               <ListRow
                 density="compact"
                 headline={name}
-                leading={{ avatar: { client, id: r.id, url: r.avatar_url, name } }}
+                leading={{ avatar: { client, id: pictureId(r), url: r.avatar_url, name } }}
                 trailing={{ check: { checked: chosen.has(r.id), onChange: (on) => choose(r.id, on), label: name } }}
               />
             </li>
@@ -154,7 +155,7 @@ export function SentSummary({
       <ul className="forward-to outset sent-to" aria-label={title} aria-live="polite">
         {sending.rooms.map((r) => {
           const name = nameOf(r);
-          const leading = { avatar: { client, id: r.id, url: r.avatar_url, name } };
+          const leading = { avatar: { client, id: pictureId(r), url: r.avatar_url, name } };
           const outcome = sending.outcomes.get(r.id);
           if (outcome && !outcome.sent) {
             return (

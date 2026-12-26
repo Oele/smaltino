@@ -429,7 +429,7 @@ fun RoomDetailsScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(Space.s),
                 ) {
-                    OwnPicture(client, room.id, room.avatarUrl, name)
+                    OwnPicture(client, room.pictureId, room.avatarUrl, name)
                     if (details?.canSetPicture == true) {
                         TextButton(onClick = { picker.launch("image/*") }) { Text(t("Change picture")) }
                     }
@@ -769,26 +769,36 @@ internal fun rememberInvitationReports(client: Client): InvitationReports {
     return reports
 }
 
+/** Whether an invitation can be declined and its room reported now: not once it was reported. */
 @Composable
-internal fun DeclineAndReport(client: Client, room: RoomSummary, enabled: Boolean, row: Boolean) {
-    if (LocalParentalLock.current || LocalSuspended.current || appLocked() || room.membership != Membership.INVITED) return
+internal fun mayDeclineAndReport(room: RoomSummary): Boolean =
+    mayReportInvitation(room) && LocalInvitationReports.current.rooms[room.id] == null
+
+@Composable
+private fun mayReportInvitation(room: RoomSummary): Boolean =
+    !LocalParentalLock.current && !LocalSuspended.current && !appLocked() && room.membership == Membership.INVITED
+
+/** Declining an invitation and reporting its room: a button that asks, or, with [asked], the question alone (a row's menu asks it). */
+@Composable
+internal fun DeclineAndReport(client: Client, room: RoomSummary, enabled: Boolean, asked: MutableState<Boolean>? = null) {
+    if (!mayReportInvitation(room)) return
     val reports = LocalInvitationReports.current
     val account = (LocalContext.current.applicationContext as SmaltinoApplication).account
     val name = room.name.ifEmpty { t("Unnamed room") }
     val id = room.id
     val state = reports.rooms[id]
-    var asking by remember(client, id, name) { mutableStateOf(false) }
+    val own = remember(client, id, name) { mutableStateOf(false) }
+    var asking by asked ?: own
     var failure by remember(client, id) { mutableStateOf<String?>(null) }
     fun current() = !AppLock.locked.value && (account.stage.value as? Stage.SignedIn)?.client === client &&
         account.accountState.value == AccountState.Usable && !client.parental().locked
-    val button = if (row) Modifier.testTag("row-decline-report").semantics {
-        contentDescription = t("Decline and report: {name}", "name" to name)
-    } else Modifier.testTag("decline-report")
-    DangerTextButton(
-        modifier = button,
-        enabled = enabled && state == null,
-        onClick = { asking = true },
-    ) { Text(t("Decline and report")) }
+    if (asked == null) {
+        DangerTextButton(
+            modifier = Modifier.testTag("decline-report"),
+            enabled = enabled && state == null,
+            onClick = { asking = true },
+        ) { Text(t("Decline and report")) }
+    }
     if (state == InvitationReports.State.DeclineFailed) {
         ErrorText(t("The room was reported. The invitation may still be open."), urgent = true)
     } else if (state == null) {

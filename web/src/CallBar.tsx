@@ -11,6 +11,7 @@ import type { Client, Person, RoomSummary } from "./core";
 import { type MenuPoint, overPage, useMenuMarks, useMenuPlace } from "./ContextMenu";
 import { localpart } from "./format";
 import { t } from "./i18n";
+import { pictureId } from "./hue";
 import { Icon, IconButton } from "./Icon";
 import { ListRow } from "./ListRow";
 import { Unfold } from "./Unfold";
@@ -434,7 +435,7 @@ export function CallScreen({ client, ownId, room }: { client: Client; ownId: str
         </div>
         {theirs.length === 0 && (
           <div className="call-face">
-            <Avatar client={client} id={room?.id ?? state.roomId} url={room?.avatar_url} name={name} />
+            <Avatar client={client} id={room ? pictureId(room) : state.roomId} url={room?.avatar_url} name={name} />
             <h2>{name}</h2>
             {awaited && <p>{awaited}</p>}
             {alone && (

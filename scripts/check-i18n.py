@@ -120,8 +120,9 @@ def ios_strings():
 # otherwise. `name == "GIFs"`, where "GIFs" is also given to t(), holds in English only.
 COMPARED = re.compile(r'(?:===?|!==?)\s*("(?:[^"\\]|\\.)*")|("(?:[^"\\]|\\.)*")\s*(?:===?|!==?)')
 # Words that are both shown and, elsewhere, the name of something that is not shown
-# (a key on the keyboard, a kind of thing in the core). Compared in that other sense.
-NOT_SHOWN_HERE = {"Tab", "Enter", "Home", "End", "Delete", "File", "Video", "Sound", "Picture"}
+# (a key on the keyboard, a kind of thing in the core, or what its preview of a call says,
+# which `oneLine` puts into words). Compared in that other sense.
+NOT_SHOWN_HERE = {"Tab", "Enter", "Home", "End", "Delete", "File", "Video", "Sound", "Picture", "Call"}
 
 
 def compared(texts: dict[str, str]) -> list[str]:

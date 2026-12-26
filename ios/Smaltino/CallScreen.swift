@@ -41,7 +41,7 @@ struct CallScreen: View {
             ZStack(alignment: .bottomTrailing) {
                 if theirs.isEmpty {
                     VStack(spacing: Space.m) {
-                        Avatar(session: session, id: room?.id ?? state.roomId, name: state.roomName, mxc: room?.avatarUrl, size: 128)
+                        Avatar(session: session, id: room?.pictureId ?? state.roomId, name: state.roomName, mxc: room?.avatarUrl, size: 128)
                         Text(state.roomName)
                             .font(.headlineSmall)
                             .foregroundStyle(callInk)
