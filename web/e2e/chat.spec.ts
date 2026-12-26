@@ -14635,9 +14635,12 @@ test("no button leads to one's own messages", async ({ browser }) => {
   // Nothing unread in the list.
   await expect(row(z, `Wall ${run}`).locator(".badge")).toHaveCount(0);
 
-  // Opened again: still no line, and no way up.
+  // Opened again: still no line, and no way up. (He pinned something meanwhile, which the
+  // conversation says nothing of: that is not what is new, and holds no line over what he says
+  // next.)
   await row(z, `Aside ${run}`).click();
   await expect(z.locator(".room > header").getByRole("heading", { name: `Aside ${run}` })).toBeVisible();
+  await sendState(token, roomId, "m.room.pinned_events", "", { pinned: [asked] });
   await row(z, `Wall ${run}`).click();
   // (At the foot the latest of hers in the server's order: the message written after the
   // pictures now and then stands above them, on both servers.)
