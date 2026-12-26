@@ -9617,6 +9617,9 @@ test("unread counts can become dots on this device while mentions and totals sta
     }
     return button;
   };
+  // (On a busy machine the list can take its new order only after the counts are there: Wheel, of
+  // which the last message is, goes over Kiln, and Kiln then stands under the pointer.)
+  await expect.poll(async () => (await box(wheelRow)).y < (await box(row(page, "Kiln"))).y).toBe(true);
   // (What unfolds above the list moves its rows from under the pointer.)
   const settled = async () => {
     let before = -1;
@@ -15034,9 +15037,12 @@ test("the wheel and the button lead down to the latest, also past reactions left
   expect(await fromEnd()).toBeLessThan(2);
   expect(back(await places())).toEqual([]);
   await expect(messages(z).getByText(said(22))).toBeInViewport();
-  // The row is still open up there, and closes as ever.
+  // That click was one beside the row up there, which closed it. Opened again, its button closes it.
+  await expect(offered).toHaveCount(0);
   await tenth.scrollIntoViewIfNeeded();
   await tenth.locator(".text").first().hover();
+  await tenth.getByRole("button", { name: "React", exact: true }).click();
+  await expect(offered).toHaveCount(1);
   await tenth.getByRole("button", { name: "React", exact: true }).click();
   await expect(offered).toHaveCount(0);
   // The rest of what can be done with a message is a menu over the page ("More"), which

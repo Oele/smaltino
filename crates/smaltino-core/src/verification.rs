@@ -1893,6 +1893,31 @@ impl Verifier {
         }
     }
 
+    /// Goes on with a verification asked for here, now that the other device has accepted it:
+    /// with a code possible the users choose; else either side may begin the comparison, and the
+    /// one that asked does it here.
+    async fn go_on_once_accepted(self: &Arc<Self>, request: &VerificationRequest) {
+        let offer = self.offer_code(request).await;
+        if matches!(offer, Offer::Impossible) {
+            self.set(Verification::Starting);
+            // Some apps begin it too, right after accepting (Element X, by what
+            // was seen of it). Two beginnings that cross on the way are no harm:
+            // the one of the device that comes first in order stands, and the
+            // SDK sees to that for a beginning it receives. Not for one it sends:
+            // made while the other device's is coming in, ours and theirs are
+            // taken for two verifications at once, and the SDK ends both here
+            // while the other device waits (see `end_collided`). So theirs gets
+            // a moment to come: then it is answered and ours is never made, and
+            // if none comes, the other device is not one that begins.
+            sleep(THEIR_START_FIRST).await;
+        }
+        if matches!(offer, Offer::Impossible | Offer::NoCode)
+            && let Err(e) = self.begin_emoji(request).await
+        {
+            tracing::warn!("could not start comparing emoji: {e}");
+        }
+    }
+
     async fn follow_request(weak: Weak<Self>, request: VerificationRequest) {
         let in_room = request.room_id().is_some();
         // What has happened to it by now comes first: the changes tell only what follows. A
@@ -1933,28 +1958,9 @@ impl Verifier {
             }
             match state {
                 // The other device accepted what we asked for. (What this one accepted goes on
-                // in `accept`.) With a code possible the users choose; else either side may
-                // begin the comparison, and the one that asked does it here.
+                // in `accept`.)
                 VerificationRequestState::Ready { .. } if request.we_started() => {
-                    let offer = this.offer_code(&request).await;
-                    if matches!(offer, Offer::Impossible) {
-                        this.set(Verification::Starting);
-                        // Some apps begin it too, right after accepting (Element X, by what
-                        // was seen of it). Two beginnings that cross on the way are no harm:
-                        // the one of the device that comes first in order stands, and the
-                        // SDK sees to that for a beginning it receives. Not for one it sends:
-                        // made while the other device's is coming in, ours and theirs are
-                        // taken for two verifications at once, and the SDK ends both here
-                        // while the other device waits (see `end_collided`). So theirs gets
-                        // a moment to come: then it is answered and ours is never made, and
-                        // if none comes, the other device is not one that begins.
-                        sleep(THEIR_START_FIRST).await;
-                    }
-                    if matches!(offer, Offer::Impossible | Offer::NoCode)
-                        && let Err(e) = this.begin_emoji(&request).await
-                    {
-                        tracing::warn!("could not start comparing emoji: {e}");
-                    }
+                    this.go_on_once_accepted(&request).await;
                 }
                 VerificationRequestState::Transitioned { verification } => {
                     let sas = match verification {
