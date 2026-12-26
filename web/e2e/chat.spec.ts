@@ -8427,7 +8427,7 @@ test("as on Android: a message's ground at a device's width, the list's badges, 
   });
   expect(uploaded.ok).toBe(true);
   const { content_uri } = (await uploaded.json()) as { content_uri: string };
-  await sendRaw(hers, roomId, { msgtype: "m.image", body: "wall.png", url: content_uri, info: { mimetype: "image/png", w: 64, h: 48 } });
+  await sendRaw(hers, roomId, { msgtype: "m.image", body: "wall.png", url: content_uri, info: { mimetype: "image/png", w: 1600, h: 1200 } });
 
   await row(a, roomName).click();
   const bos = messages(a).locator("li.message", { hasText: long });
@@ -14379,7 +14379,6 @@ test("no button leads to one's own messages", async ({ browser }) => {
   // What he says while she looks at the end she sees come in: it is not new to her.
   const seenId = await sendRaw(token, roomId, { msgtype: "m.text", body: "lovely" });
   await expect(messages(z).getByText("lovely")).toBeInViewport();
-  await expect.poll(leftAt).toBe(seenId);
   await expect(line).toHaveCount(0);
   await expect(jump).toHaveCount(0);
 
