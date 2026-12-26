@@ -344,7 +344,14 @@ async fn a_request_that_comes_by_again_does_not_end_the_one_asked_after_it() {
     proxy
         .wait_for("the key to his answer, kept", &key, one_held)
         .await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // (On her side first: read in time, it would be taken up.)
+    let his = token(&pair.yusuf);
+    let latest = format!("rooms/{room}/messages?dir=b&limit=1");
+    let latest = api(&lab, &his, reqwest::Method::GET, &latest, json!({})).await;
+    let latest = &latest["chunk"][0];
+    assert_eq!(latest["sender"], pair.yusuf_id.as_str(), "{latest}");
+    let answer = latest["event_id"].as_str().unwrap();
+    heard(&proxy, &pair.wanda, answer).await;
     proxy.release(held).await;
     let first = wait_for(&mut items, "asked again", |items| {
         let asked = requests(items);
