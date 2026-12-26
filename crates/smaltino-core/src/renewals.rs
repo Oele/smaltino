@@ -188,7 +188,6 @@ impl Shared {
         *self.session.lock().unwrap_or_else(PoisonError::into_inner) = Some(session.clone());
     }
 
-    /// The tokens kept for `client`'s device, if what is kept is of that device.
     /// What is kept for `client`'s device, if it is of that device.
     fn kept(&self, client: &Client) -> Option<Session> {
         let user_id = client.user_id()?;
