@@ -35,10 +35,11 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 
 use crate::{
-    App, Callback, Result, Subscription,
+    App, Callback, Result, SmallPicture, Subscription,
     announcements::{correction, correction_in, preview},
     ignored::Ignored,
     rooms::event_cache,
+    timeline::{describe_msgtype, describe_sticker},
 };
 
 /// How many pinned messages are listed: the latest pinned ones.
@@ -75,6 +76,8 @@ pub struct Pinned {
     /// When it was written, in milliseconds since the Unix epoch, if known.
     #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub timestamp: Option<u64>,
+    /// Its picture, where it is one, or a video.
+    pub picture: Option<SmallPicture>,
 }
 
 /// What the server said a room keeps pinned (`App::pinned_at_server`).
@@ -420,6 +423,7 @@ impl Looking<'_> {
                 text: None,
                 timestamp: None,
                 edited: false,
+                picture: None,
             });
         };
         if event.is_redacted() || self.piece.as_ref().is_some_and(|p| p.deleted.contains(&id)) {
@@ -439,6 +443,7 @@ impl Looking<'_> {
             edited: now.is_some(),
             text: Some(now.unwrap_or_else(|| preview(&event))),
             timestamp: Some(event.origin_server_ts().0.into()),
+            picture: picture(&event, event.sender() == self.room.own_user_id()),
         })
     }
 
@@ -510,6 +515,23 @@ impl Looking<'_> {
         let corrections = self.room.relations(id.to_owned(), options).await?.chunk;
         Ok((event, corrections))
     }
+}
+
+/// The picture of a message that is one.
+fn picture(event: &AnySyncTimelineEvent, is_own: bool) -> Option<SmallPicture> {
+    let AnySyncTimelineEvent::MessageLike(event) = event else {
+        return None;
+    };
+    let body = match event {
+        AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(message)) => {
+            describe_msgtype(&message.content.msgtype, String::new())
+        }
+        AnySyncMessageLikeEvent::Sticker(SyncMessageLikeEvent::Original(sticker)) => {
+            describe_sticker(&sticker.content)
+        }
+        _ => return None,
+    };
+    SmallPicture::of(&body, is_own)
 }
 
 /// Whether a message came with a correction of it.

@@ -652,6 +652,14 @@ export class Timeline {
   }
 
   /**
+   * Whether the reader has the end of the conversation before them, the page in front: nothing
+   * that comes in then is marked as new.
+   */
+  watching(watching: boolean): Promise<void> {
+    return this.call("watching", [watching]);
+  }
+
+  /**
    * Notes that the conversation was read up to the event with this ID and is being left:
    * the line above what is new stands after it when the user comes back.
    */

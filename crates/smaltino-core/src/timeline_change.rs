@@ -424,6 +424,7 @@ mod tests {
             actionable: true,
             read_by: Vec::new(),
             highlighted: false,
+            names_room: false,
             effect: None,
             emoji_only: false,
             words: None,

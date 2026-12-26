@@ -172,7 +172,7 @@ pub use theme_choice::ThemeChoice;
 pub use threads::{MessageVersion, RoomThread};
 pub use timeline::{
     Attachment, Effect, EventBody, MediaKind, Mention, PollAnswer, Reaction, Reader, ReplyPreview,
-    SendState, Shield, ThreadSummary, Thumbnail, TimelineHandle, TimelineItem,
+    SendState, Shield, SmallPicture, ThreadSummary, Thumbnail, TimelineHandle, TimelineItem,
 };
 pub use timeline_change::TimelineChange;
 pub use transport::allow_plain_http;
