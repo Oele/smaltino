@@ -4,9 +4,9 @@
 //! The other marks an app puts there by itself (`formatting.ts`, `Formatting.kt`,
 //! `FormattingBar.swift`). Of this one it matters that it does what it says: whoever chose it
 //! and sees marks takes the words for hidden. And `||` hides nothing in the middle of a word, in
-//! the cell of a table, in code, over an empty line or around other such marks. So this is
-//! done here, once for the three apps, where it can be seen what comes of it: a way to write it
-//! is taken only if a message with it hides all that was selected.
+//! the cell of a table or in code, and other marks in what is selected may be in its way. So
+//! this is done here, once for the three apps, where it can be seen what comes of it: a way to
+//! write it is taken only if a message with it hides all that was selected.
 
 use std::ops::Range;
 
@@ -14,7 +14,7 @@ use serde::Serialize;
 
 use crate::{
     as_typed::hides_as_much,
-    spoilers::{CLOSES, MARK, OPENS, blocks, hiding, uncovered},
+    spoilers::{CLOSES, MARK, OPENS, block_marks, blocks, hiding, uncovered},
 };
 
 /// The words of the box after a mark, and what is selected then, counted as the box counts:
@@ -44,6 +44,7 @@ pub fn hide_selected(text: &str, start: u32, end: u32) -> MarkedText {
 }
 
 fn hidden_or_not(text: &str, mut chosen: Range<usize>) -> (String, Range<usize>) {
+    let before = html_of(text);
     // Marks with nothing between them yet.
     for (opens, closes) in [(MARK, MARK), (OPENS, CLOSES)] {
         if chosen.is_empty()
@@ -59,7 +60,7 @@ fn hidden_or_not(text: &str, mut chosen: Range<usize>) -> (String, Range<usize>)
         if shown.all_hidden {
             return (shown.text, shown.at);
         }
-        return hidden(&shown.text, shown.at).unwrap_or_else(|| (text.to_owned(), chosen));
+        return hidden(&shown.text, shown.at, &before).unwrap_or_else(|| (text.to_owned(), chosen));
     }
     if chosen.is_empty() && !is_in_a_word(text, chosen.start) {
         if let Some(marks) = marks_to_write_between(text, chosen.start) {
@@ -75,7 +76,7 @@ fn hidden_or_not(text: &str, mut chosen: Range<usize>) -> (String, Range<usize>)
         chosen = trimmed(text, around);
     }
     // (Marks that hide nothing would only say that they do.)
-    hidden(text, chosen.clone()).unwrap_or_else(|| (text.to_owned(), chosen))
+    hidden(text, chosen.clone(), &before).unwrap_or_else(|| (text.to_owned(), chosen))
 }
 
 /// The words of the box without marks that were there.
@@ -90,7 +91,7 @@ struct Shown {
 /// `text` without the marks that hide any of what is `chosen`; `None` where nothing of it is
 /// hidden.
 fn without_marks_in(text: &str, chosen: &Range<usize>) -> Option<Shown> {
-    let hiding = hiding(text, false).filter(|hiding| !hiding.open_ended)?;
+    let hiding = hiding(text, false)?;
     let mut parts = hiding.parts;
     parts.retain(|part| {
         let within = part.start < chosen.start && chosen.end < part.end;
@@ -101,9 +102,9 @@ fn without_marks_in(text: &str, chosen: &Range<usize>) -> Option<Shown> {
     marks.retain(|mark| whole.start <= mark.start && mark.end <= whole.end);
     // (A mark on a line of its own ends a table or a paragraph. Without it, what follows would
     // be of that: an empty line stays then.)
-    let same = uncovered(text);
+    let same = uncovered(text, true);
     let (shown, whole) = Some(without(text, &marks, &whole, false))
-        .filter(|(text, _)| uncovered(text) == same)
+        .filter(|(text, _)| uncovered(text, false) == same)
         .unwrap_or_else(|| without(text, &marks, &whole, true));
     Some(Shown {
         at: said_in(&shown, whole),
@@ -113,9 +114,10 @@ fn without_marks_in(text: &str, chosen: &Range<usize>) -> Option<Shown> {
 }
 
 /// `text` with `chosen` hidden, in the first way that hides it and leaves the message what it is
-/// otherwise; or else in the first that hides it. `None` where nothing does (between tags of
-/// HTML that hide something themselves, say).
-fn hidden(text: &str, chosen: Range<usize>) -> Option<(String, Range<usize>)> {
+/// otherwise; or else in the first that hides it. Neither shows anything that was hidden in the
+/// message as it was (`before`, its HTML). `None` where nothing does (between tags of HTML that hide something
+/// themselves, say).
+fn hidden(text: &str, chosen: Range<usize>, before: &str) -> Option<(String, Range<usize>)> {
     let mut chosen = chosen;
     while chosen.start > 0 && is_in_a_word(text, chosen.start) {
         chosen.start = text.floor_char_boundary(chosen.start - 1);
@@ -124,8 +126,7 @@ fn hidden(text: &str, chosen: Range<usize>) -> Option<(String, Range<usize>)> {
         chosen.end = text.ceil_char_boundary(chosen.end + 1);
     }
     let lines = whole_lines(text, &chosen);
-    let paragraphs = pieces(text, &chosen, false);
-    let each_line = pieces(text, &chosen, true);
+    let each_line = pieces(text, &chosen);
     let blocks: Vec<Range<usize>> = blocks(text)
         .into_iter()
         .filter(|block| block.start < chosen.end && chosen.start < block.end)
@@ -140,41 +141,29 @@ fn hidden(text: &str, chosen: Range<usize>) -> Option<(String, Range<usize>)> {
     if lines == chosen && text[chosen.clone()].contains('\n') {
         ways.push(around_it(text, one, "||\n", "\n||"));
     }
-    for pieces in [one, &paragraphs, &each_line] {
+    for pieces in [one, &each_line] {
         ways.push(around_it(text, pieces, MARK, MARK));
         ways.push(around_it(text, pieces, OPENS, CLOSES));
     }
     // More than was selected: all with one pair of marks, or around those that are in it, which
-    // words may need (`は||_a_||で`). Where a block of code is not ended yet, it is ended too.
+    // words may need (`は||_a_||で`).
     let in_all = trimmed(text, 0..text.len());
-    for (lines, ends) in [
-        (Some(lines), None),
-        (blocks, None),
-        (Some(in_all.clone()), None),
-        (Some(in_all.clone()), Some("```")),
-        (Some(in_all), Some("~~~")),
-    ] {
-        let Some(lines) = lines else { continue };
-        let fence = ends.map_or_else(String::new, |fence| {
-            let long = longest_row(text, &fence[..1]).div_ceil(fence.len());
-            format!("\n{}", fence.repeat(long.max(1)))
-        });
-        let closes = format!("{fence}\n||");
+    for lines in [Some(lines), blocks, Some(in_all)].into_iter().flatten() {
         if let Some(shown) = without_marks_in(text, &lines) {
             let lines = whole_lines(&shown.text, &shown.at);
-            ways.push(around_it(&shown.text, &[lines], "||\n", &closes));
+            ways.push(around_it(&shown.text, &[lines], "||\n", "\n||"));
         }
-        ways.push(around_it(text, &[lines], "||\n", &closes));
+        ways.push(around_it(text, &[lines], "||\n", "\n||"));
     }
 
-    let (before, same) = (html_of(text), uncovered(text));
+    let same = uncovered(text, true);
     let mut other = None;
     for way in ways {
         // (It says the same words, and nothing that was hidden is shown by it.)
-        if !hides(&way.0, &way.1) || !hides_as_much(&before, &html_of(&way.0)) {
+        if !hides(&way.0, &way.1) || !hides_as_much(before, &html_of(&way.0)) {
             continue;
         }
-        if uncovered(&way.0) == same {
+        if uncovered(&way.0, true) == same {
             return Some(way);
         }
         other = other.or(Some(way));
@@ -186,21 +175,14 @@ fn hidden(text: &str, chosen: Range<usize>) -> Option<(String, Range<usize>)> {
 /// that hides something, without which it is not seen (`one_line.rs`).
 fn html_of(text: &str) -> String {
     hiding(text, false).map_or_else(
-        || uncovered(text),
+        || uncovered(text, true),
         |hiding| hiding.html.replace(OPENS, "<span data-mx-spoiler=\"\">"),
     )
 }
 
-/// How many times `c` stands in a row, at most.
-fn longest_row(text: &str, c: &str) -> usize {
-    let rows = text.split(|other| !c.contains(other)).map(str::len);
-    rows.max().unwrap_or_default()
-}
-
 /// Whether a message `text` hides all that is said `inside`.
 fn hides(text: &str, inside: &Range<usize>) -> bool {
-    hiding(text, false)
-        .is_some_and(|hiding| !hiding.open_ended && is_all_in(text, inside, &hiding.parts))
+    hiding(text, false).is_some_and(|hiding| is_all_in(text, inside, &hiding.parts))
 }
 
 /// Marks at `at`, to write between, that hide what will be written there.
@@ -332,49 +314,18 @@ fn said(text: &str) -> String {
         .collect()
 }
 
-/// How much of the beginning of a line says what kind of a line it is: `> `, `- `, `1. `, `# `.
-fn block_marks(line: &str) -> usize {
-    let mut rest = line;
-    loop {
-        rest = rest.trim_start_matches([' ', '\t', '>']);
-        let mark = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-        let after = if mark.len() < rest.len() {
-            mark.strip_prefix(['.', ')'])
-        } else if rest.starts_with('#') {
-            Some(rest.trim_start_matches('#'))
-        } else {
-            rest.strip_prefix(['-', '+', '*'])
-        };
-        match after {
-            Some(after) if after.is_empty() || after.starts_with([' ', '\t']) => rest = after,
-            _ => return line.len() - rest.len(),
-        }
-    }
-}
-
-/// `chosen` in pieces that marks among words can go around: each paragraph of it, or each line
-/// after what says what kind of a line it is.
-fn pieces(text: &str, chosen: &Range<usize>, by_line: bool) -> Vec<Range<usize>> {
+/// `chosen` in pieces that marks among words can go around: each line, after what says what kind
+/// of a line it is.
+fn pieces(text: &str, chosen: &Range<usize>) -> Vec<Range<usize>> {
     let mut all: Vec<Range<usize>> = Vec::new();
     let mut at = chosen.start;
-    let mut goes_on = false;
     for line in text[chosen.clone()].split_inclusive('\n') {
-        let mut piece = trimmed(text, at..at + line.len());
+        let start = at + block_marks(line);
         at += line.len();
-        if by_line {
-            piece.start = piece
-                .end
-                .min(piece.start + block_marks(&text[piece.clone()]));
+        let piece = trimmed(text, start.min(at)..at);
+        if !piece.is_empty() {
+            all.push(piece);
         }
-        if is_empty_line(&text[piece.clone()]) {
-            goes_on = false;
-            continue;
-        }
-        match all.last_mut().filter(|_| goes_on) {
-            Some(before) => before.end = piece.end,
-            None => all.push(piece),
-        }
-        goes_on = !by_line;
     }
     all
 }
@@ -432,7 +383,7 @@ mod tests {
 
     use super::{MarkedText, hide_selected};
     use crate::{
-        spoilers::made::{Made, chance, told},
+        spoilers::made::{Made, chance, told, words},
         timeline::{made_of, with_formatting},
     };
 
@@ -470,6 +421,8 @@ mod tests {
             // With nothing selected: marks to write between.
             ("‹", "||‹||"),
             ("so ‹", "so ||‹||"),
+            ("The ending‹", "The ending||‹||"),
+            ("‹the end", "||‹||the end"),
             ("犯人は‹です", "犯人は||‹||です"),
             // In the middle of a word nothing could be hidden: all of it is.
             ("the r‹e›d pot", "the ||‹red›|| pot"),
@@ -480,8 +433,8 @@ mod tests {
             // Whole lines go between lines with a mark.
             ("‹- a\n- b›\n\nc", "||\n‹- a\n- b›\n||\n\nc"),
             ("‹a\n\nb›", "||\n‹a\n\nb›\n||"),
-            // Parts of paragraphs, of a list and of a quote each have their own.
-            ("a ‹b\n\nc› d", "a ||‹b||\n\n||c›|| d"),
+            // Parts of several paragraphs, or of several things in a list.
+            ("a ‹b\n\nc› d", "a ||‹b\n\nc›|| d"),
             ("- a ‹b\n- c› d", "- a ||‹b\n- c›|| d"),
             ("‹# title›", "# ||‹title›||"),
             ("‹- a›", "- ||‹a›||"),
@@ -500,13 +453,9 @@ mod tests {
             ),
             // In code there is no mark: all of the block is hidden.
             ("```\na ‹b› c\n```", "||\n‹```\na b c\n```›\n||"),
-            ("```\na ‹b› c", "||\n‹```\na b c›\n```\n||"),
             ("a `b ‹c› d` e", "||\n‹a `b c d` e›\n||"),
             // In an address.
-            (
-                "https://example.org/‹a›",
-                "https://example.org/<span data-mx-spoiler>‹a›</span>",
-            ),
+            ("https://example.org/‹a›", "https://example.org/||‹a›||"),
             ("‹https://example.org/a›", "||‹https://example.org/a›||"),
         ] {
             assert_eq!(pressed(text), pressed_then, "{text}");
@@ -526,6 +475,9 @@ mod tests {
             ("||\n‹- a\n- b›\n||\n\nc", "‹- a\n- b›\n\nc"),
             ("‹||\n- a\n- b\n||›", "‹- a\n- b›"),
             ("a ||‹b||\n\n||c›|| d", "a ‹b\n\nc› d"),
+            // And those in it.
+            ("‹||a ||b|| c||›", "‹a b c›"),
+            ("||if ‹a || b›||", "‹if a || b›"),
             // What stands apart stays apart.
             (
                 "> ||\n> ‹| a |\n> |---|›\n> ||\n> b",
@@ -566,8 +518,8 @@ mod tests {
         for _ in 0..3_000 {
             let text = made.message();
             // (Not the addresses that links refer to: those are part of links elsewhere.)
-            let words = text.rfind("\n\n[").map_or(text.as_str(), |at| &text[..at]);
-            let units: Vec<u16> = words.encode_utf16().collect();
+            let said = text.rfind("\n\n[").map_or(text.as_str(), |at| &text[..at]);
+            let units: Vec<u16> = said.encode_utf16().collect();
             let mut ends = [one_of(units.len() + 1), one_of(units.len() + 1)];
             ends.sort_unstable();
             let selected = String::from_utf16_lossy(&units[ends[0]..ends[1]]);
@@ -577,10 +529,7 @@ mod tests {
             let [hidden, _] = told(&made_of(&text));
             let [hidden_then, seen_then] = told(&made_of(&marked.text));
             let (plain, _) = with_formatting(marked.text.clone(), &marked.text, false);
-            let chosen: Vec<&str> = selected
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .filter(|w| w.starts_with(['h', 'v']) && w.ends_with('x') && w.len() > 2)
-                .collect();
+            let chosen: Vec<&str> = words(&selected).collect();
             let is_one = |words: &[String], word: &str| words.iter().any(|one| one == word);
             let shows = !chosen.is_empty() && chosen.iter().all(|word| is_one(&hidden, word));
             for word in &chosen {

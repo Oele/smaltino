@@ -5152,7 +5152,7 @@ test("a spoiler is written and shown hidden to the other, and corrected with its
   await conversationOpen(b);
 
   // The bar: after "Strikethrough", around what is selected, and away again when it is chosen
-  // again. A space at the end of what is selected stays outside: marks with one inside hide nothing.
+  // again. A space at the end of what is selected stays outside: it is none of the hidden words.
   await a.getByRole("button", { name: "Attach" }).click();
   await a.getByRole("dialog", { name: "Attach" }).getByRole("button", { name: "Formatting" }).click();
   const bar = a.getByRole("toolbar", { name: "Text formatting" });
@@ -5177,12 +5177,14 @@ test("a spoiler is written and shown hidden to the other, and corrected with its
   await expect(composer(a)).toHaveValue("- ash\n- bone");
   // Whatever is selected: with the marks in it they are taken away; around hidden words they
   // become one pair; the whole of a word of which a part is selected; and in a table, where
-  // `||` is the end of a cell, the element itself. (An emoji before it counts for two.)
+  // `||` is the end of a cell, the element itself. (An emoji before it counts for two.) With
+  // nothing selected, right after a word too, marks to write between.
   for (const [typed, start, end, then] of [
     ["😀 ||red pot||", 3, 14, "😀 red pot"],
     ["||red pot||", 0, 11, "red pot"],
     ['it was "||Fin||"', 0, 16, '||it was "Fin"||'],
     ["the red pot", 5, 6, "the ||red|| pot"],
+    ["the red pot", 11, 11, "the red pot||||"],
     ["| a |\n|---|\n| red |", 14, 17, "| a |\n|---|\n| <span data-mx-spoiler>red</span> |"],
   ] as const) {
     await composer(a).fill(typed);

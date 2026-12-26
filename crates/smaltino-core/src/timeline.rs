@@ -5793,6 +5793,11 @@ mod tests {
                 "saw [Spoiler]",
                 "saw <||<em>it</em>||>".to_owned(),
             ),
+            (
+                "/me is ||dead\n\nor not||",
+                "is [Spoiler]",
+                "<p>is <||dead||></p>\n<p><||or not||></p>\n".to_owned(),
+            ),
             ("||@ann, look||", "[Spoiler]", format!("<||{to}, look||>")),
             ("||a|| @ann", "[Spoiler] @ann", format!("<||a||> {to}")),
             (
